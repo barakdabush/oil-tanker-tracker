@@ -138,7 +138,7 @@ class NewsLLMEnricher:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             resp = await client.post(
                 url,
-                params={"key": api_key},
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json={
                     "contents": [{"parts": [{"text": f"{_SYSTEM_PROMPT}\n\n{user_msg}"}]}],
                     "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},

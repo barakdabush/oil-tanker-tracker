@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
+  BottomLineForecastResponse,
   EventPriceReaction,
   HorizonStatCell,
   ImpactMatrixResponse,
@@ -40,6 +42,14 @@ function fmtPct(val: number | null | undefined, fromLogRet = false): string {
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
 }
 
+function normalizedPressureScore(summary: NewsSummaryResponse | null): number {
+  if (!summary) return 0;
+  if (typeof summary.net_pressure_score === "number") {
+    return Math.max(-100, Math.min(100, Math.round(summary.net_pressure_score)));
+  }
+  return Math.max(-100, Math.min(100, Math.round(Math.tanh((summary.net_pressure_24h ?? 0) / 4.0) * 100)));
+}
+
 function cellBgForZ(cell: HorizonStatCell | undefined): string {
   if (!cell || cell.sample_count === 0 || cell.mean_z === null) {
     return "rgba(30, 41, 59, 0.45)";
@@ -64,11 +74,124 @@ function directionBadge(dir: number): { label: string; color: string; bg: string
   return { label: "● Neutral", color: "#94a3b8", bg: "rgba(148, 163, 184, 0.14)" };
 }
 
-function rankColor(rank: number): string {
-  if (rank >= 70) return "#ef4444";
-  if (rank >= 55) return "#f59e0b";
-  if (rank >= 40) return "#06b6d4";
-  return "#64748b";
+function impactTier(rank: number): { label: string; color: string; bg: string; border: string } {
+  if (rank >= 70) {
+    return {
+      label: "Critical",
+      color: "#f87171",
+      bg: "rgba(239, 68, 68, 0.14)",
+      border: "rgba(239, 68, 68, 0.35)",
+    };
+  }
+  if (rank >= 55) {
+    return {
+      label: "High",
+      color: "#fbbf24",
+      bg: "rgba(245, 158, 11, 0.14)",
+      border: "rgba(245, 158, 11, 0.35)",
+    };
+  }
+  if (rank >= 40) {
+    return {
+      label: "Medium",
+      color: "#38bdf8",
+      bg: "rgba(56, 189, 248, 0.12)",
+      border: "rgba(56, 189, 248, 0.28)",
+    };
+  }
+  return {
+    label: "Low",
+    color: "#94a3b8",
+    bg: "rgba(148, 163, 184, 0.12)",
+    border: "rgba(148, 163, 184, 0.24)",
+  };
+}
+
+function timeAgoShort(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.max(0, Math.floor(diffMs / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
+interface ActionableStance {
+  badge: string;
+  color: string;
+  bg: string;
+  border: string;
+  reason: string;
+}
+
+function computeActionableStance(
+  forecast: BottomLineForecastResponse | null,
+  summary: NewsSummaryResponse | null,
+  pressureScore: number
+): ActionableStance {
+  const primaryH = forecast
+    ? forecast.horizons[forecast.primary_horizon] ??
+      forecast.horizons["5d"] ??
+      Object.values(forecast.horizons)[0]
+    : null;
+  const h3d = forecast?.horizons["3d"] ?? primaryH;
+  const volAlert = primaryH?.volatility_alert ?? null;
+  const spikeRadar = h3d?.spike_radar ?? primaryH?.spike_radar ?? null;
+
+  const isHighVol =
+    volAlert?.alert_state === "High Volatility Alert" || (volAlert?.live_prob_pct ?? 0) >= 65;
+  const isSpikeElevated =
+    spikeRadar?.alert_state === "Spike Risk Elevated" || (spikeRadar?.live_spike_prob_pct ?? 0) >= 60;
+
+  const dir = primaryH?.direction ?? (pressureScore >= 20 ? "bullish" : pressureScore <= -20 ? "bearish" : "neutral");
+
+  if (dir === "bullish") {
+    return {
+      badge: isHighVol ? "▲ BUY BIAS · HIGH VOL" : "▲ BUY BIAS",
+      color: "#34d399",
+      bg: "rgba(16, 185, 129, 0.16)",
+      border: "rgba(16, 185, 129, 0.4)",
+      reason:
+        forecast?.headline_summary ||
+        "Supply-risk headlines and physical signals lean upward — watch position sizing if volatility is high.",
+    };
+  }
+  if (dir === "bearish") {
+    return {
+      badge: isHighVol ? "▼ SELL BIAS · HIGH VOL" : "▼ SELL BIAS",
+      color: "#f87171",
+      bg: "rgba(239, 68, 68, 0.16)",
+      border: "rgba(239, 68, 68, 0.4)",
+      reason:
+        forecast?.headline_summary ||
+        "Easing supply risk and softer macro signals point downward.",
+    };
+  }
+  if (isHighVol || isSpikeElevated) {
+    const swingPct = volAlert?.threshold_pct ? `±${volAlert.threshold_pct}%` : "large";
+    const spikeProb = spikeRadar?.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : null;
+    return {
+      badge: "⚡ HOLD & HEDGE",
+      color: "#fbbf24",
+      bg: "rgba(245, 158, 11, 0.16)",
+      border: "rgba(245, 158, 11, 0.4)",
+      reason:
+        `Mixed directional signals, but elevated risk of a ${swingPct} swing` +
+        (spikeProb && isSpikeElevated ? ` and a ${spikeProb} chance of an upside supply spike.` : "."),
+    };
+  }
+  return {
+    badge: "● HOLD / WAIT",
+    color: "#cbd5e1",
+    bg: "rgba(148, 163, 184, 0.16)",
+    border: "rgba(148, 163, 184, 0.35)",
+    reason:
+      forecast?.headline_summary ||
+      (summary?.pressure_label
+        ? `Signals are balanced (${summary.pressure_label}) — wait for a clearer catalyst.`
+        : "No strong directional edge right now — wait for a clearer catalyst."),
+  };
 }
 
 function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; label: string }) {
@@ -132,6 +255,7 @@ function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; l
 
 export default function NewsIntelligencePage() {
   const [summary, setSummary] = useState<NewsSummaryResponse | null>(null);
+  const [forecast, setForecast] = useState<BottomLineForecastResponse | null>(null);
   const [matrix, setMatrix] = useState<ImpactMatrixResponse | null>(null);
   const [events, setEvents] = useState<NewsEventResponse[]>([]);
   const [briefing, setBriefing] = useState<AIMarketBriefingResponse | null>(null);
@@ -141,6 +265,9 @@ export default function NewsIntelligencePage() {
   const [chokepointFilter, setChokepointFilter] = useState<string>("All Chokepoints");
   const [sortBy, setSortBy] = useState<"rank" | "recent" | "learned">("rank");
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [showAllBrief, setShowAllBrief] = useState<boolean>(false);
+  const [showPlaybook, setShowPlaybook] = useState<boolean>(false);
+  const [showAdminMenu, setShowAdminMenu] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [recomputing, setRecomputing] = useState<boolean>(false);
@@ -158,8 +285,9 @@ export default function NewsIntelligencePage() {
       if (categoryFilter !== "all") evParams.set("event_type", categoryFilter);
       if (chokepointFilter !== "All Chokepoints") evParams.set("chokepoint", chokepointFilter);
 
-      const [sumRes, matRes, evRes, briefRes] = await Promise.allSettled([
+      const [sumRes, forecastRes, matRes, evRes, briefRes] = await Promise.allSettled([
         fetch(`${API}/api/news/summary`),
+        fetch(`${API}/api/forecast/bottom-line?symbol=${encodeURIComponent(symbol)}`, { cache: "no-store" }),
         fetch(`${API}/api/news/impact-matrix?symbol=${encodeURIComponent(symbol)}`),
         fetch(`${API}/api/news/events?${evParams.toString()}`),
         fetch(`${API}/api/agent-intel/briefings/latest`),
@@ -167,6 +295,9 @@ export default function NewsIntelligencePage() {
 
       if (sumRes.status === "fulfilled" && sumRes.value.ok) {
         setSummary(await sumRes.value.json());
+      }
+      if (forecastRes.status === "fulfilled" && forecastRes.value.ok) {
+        setForecast(await forecastRes.value.json());
       }
       if (matRes.status === "fulfilled" && matRes.value.ok) {
         setMatrix(await matRes.value.json());
@@ -204,6 +335,7 @@ export default function NewsIntelligencePage() {
   const handleRecompute = async () => {
     const API = getApiUrl();
     setRecomputing(true);
+    setShowAdminMenu(false);
     try {
       await fetch(`${API}/api/news/recompute?recalculate_snapshots=true`, { method: "POST" });
       await loadData();
@@ -219,30 +351,59 @@ export default function NewsIntelligencePage() {
     return matrix.rows.map((r) => ({ code: r.event_type, label: r.event_type_label }));
   }, [matrix]);
 
+  const pressureScore = normalizedPressureScore(summary);
+  const stance = useMemo(
+    () => computeActionableStance(forecast, summary, pressureScore),
+    [forecast, summary, pressureScore]
+  );
+
+  const primaryH = forecast
+    ? forecast.horizons[forecast.primary_horizon] ??
+      forecast.horizons["5d"] ??
+      Object.values(forecast.horizons)[0]
+    : null;
+  const h3d = forecast?.horizons["3d"] ?? primaryH;
+  const volAlert = primaryH?.volatility_alert ?? null;
+  const spikeRadar = h3d?.spike_radar ?? primaryH?.spike_radar ?? null;
+  const symbolShort = symbol === "BZ=F" ? "Brent" : "WTI";
+
+  const visibleKeyPoints = briefing
+    ? showAllBrief
+      ? briefing.key_points
+      : briefing.key_points.slice(0, 3)
+    : [];
+  const visibleWatchItems = briefing
+    ? showAllBrief
+      ? briefing.watch_items
+      : briefing.watch_items.slice(0, 3)
+    : [];
+  const hiddenBriefCount = briefing
+    ? Math.max(0, briefing.key_points.length - 3) + Math.max(0, briefing.watch_items.length - 3)
+    : 0;
+
   return (
-    <div style={{ padding: "24px 28px", overflowY: "auto", height: "100%" }}>
-      {/* Header */}
+    <div style={{ padding: "20px 22px", overflowY: "auto", height: "100%", maxWidth: 1200, margin: "0 auto" }}>
+      {/* Compact Header */}
       <div
         style={{
           display: "flex",
           justifyContent: "space-between",
-          alignItems: "flex-start",
+          alignItems: "center",
           flexWrap: "wrap",
-          gap: 16,
-          marginBottom: 22,
+          gap: 12,
+          marginBottom: 18,
         }}
       >
         <div>
-          <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 4 }}>
-            📰 News &amp; Event Intelligence
+          <h1 style={{ fontSize: 22, fontWeight: 700, marginBottom: 2 }}>
+            📰 News &amp; Oil Outlook
           </h1>
           <p style={{ color: "var(--text-secondary)", fontSize: 13 }}>
-            Clustered global oil &amp; tanker events ranked in real time and paired with learned
-            Brent / WTI price-reaction intervals (-24h to +14d).
+            Real-time oil headlines paired with tanker signals &amp; historical price reactions.
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", position: "relative" }}>
           <div
             style={{
               display: "flex",
@@ -255,9 +416,10 @@ export default function NewsIntelligencePage() {
             {(["BZ=F", "CL=F"] as const).map((sym) => (
               <button
                 key={sym}
+                type="button"
                 onClick={() => setSymbol(sym)}
                 style={{
-                  padding: "7px 14px",
+                  padding: "7px 13px",
                   border: "none",
                   cursor: "pointer",
                   fontSize: 12,
@@ -266,169 +428,402 @@ export default function NewsIntelligencePage() {
                   color: symbol === sym ? "#0a0e17" : "var(--text-secondary)",
                 }}
               >
-                {sym === "BZ=F" ? "Brent (BZ=F)" : "WTI (CL=F)"}
+                {sym === "BZ=F" ? "Brent" : "WTI"}
               </button>
             ))}
           </div>
 
           <button
+            type="button"
             onClick={handleRefresh}
             disabled={refreshing || recomputing}
+            title="Fetch latest news feeds"
             style={{
-              padding: "8px 14px",
+              padding: "7px 12px",
               borderRadius: 8,
-              border: "1px solid var(--accent-blue)",
-              background: "rgba(59, 130, 246, 0.16)",
-              color: "#93c5fd",
+              border: "1px solid var(--border)",
+              background: "var(--bg-card)",
+              color: "var(--text-primary)",
               fontSize: 12,
               fontWeight: 600,
               cursor: refreshing ? "wait" : "pointer",
             }}
           >
-            {refreshing ? "Fetching & Analyzing…" : "↻ Fetch New"}
+            {refreshing ? "Refreshing…" : "↻ Refresh"}
           </button>
 
           <button
-            onClick={handleRecompute}
-            disabled={recomputing || refreshing}
-            title="Replay all raw Bronze articles through current classification, clustering, price-impact learning, and ML snapshots"
+            type="button"
+            onClick={() => setShowAdminMenu((v) => !v)}
+            title="Pipeline tools"
+            aria-label="Pipeline tools"
             style={{
-              padding: "8px 14px",
+              padding: "7px 10px",
               borderRadius: 8,
               border: "1px solid var(--border)",
               background: "var(--bg-card)",
-              color: "var(--text-secondary)",
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: recomputing ? "wait" : "pointer",
+              color: "var(--text-muted)",
+              fontSize: 13,
+              fontWeight: 700,
+              cursor: "pointer",
             }}
           >
-            {recomputing ? "Replaying Pipeline…" : "⚙️ Recompute All"}
+            ⋯
           </button>
+
+          {showAdminMenu && (
+            <div
+              style={{
+                position: "absolute",
+                top: "100%",
+                right: 0,
+                marginTop: 6,
+                zIndex: 20,
+                background: "#0f172a",
+                border: "1px solid var(--border)",
+                borderRadius: 10,
+                padding: 8,
+                minWidth: 190,
+                boxShadow: "0 12px 28px rgba(0,0,0,0.45)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleRecompute}
+                disabled={recomputing || refreshing}
+                style={{
+                  width: "100%",
+                  textAlign: "left",
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--text-primary)",
+                  fontSize: 12,
+                  cursor: recomputing ? "wait" : "pointer",
+                }}
+              >
+                {recomputing ? "⚙️ Recomputing…" : "⚙️ Recompute Full Pipeline"}
+              </button>
+              <div style={{ fontSize: 10, color: "var(--text-muted)", padding: "4px 10px" }}>
+                Engine: {summary?.llm_enabled ? `Hybrid + ${summary.llm_provider}` : "Local Rules"}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Top KPI Strip */}
+      {/* 1. HERO: Bottom-Line Verdict + 3 Clear Gauges with Explicit Units & Ranges */}
       <div
+        data-testid="news-bottom-line-card"
         style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-          gap: 14,
-          marginBottom: 22,
+          background:
+            "linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(17, 24, 39, 0.94) 60%, rgba(30, 41, 59, 0.88) 100%)",
+          border: `1px solid ${stance.border}`,
+          borderRadius: 14,
+          padding: "18px 20px",
+          marginBottom: 18,
+          boxShadow: "0 10px 28px rgba(0, 0, 0, 0.25)",
         }}
       >
+        {/* Verdict & Price Row */}
         <div
           style={{
-            background: "var(--bg-card)",
-            border: "1px solid var(--border)",
-            borderRadius: 12,
-            padding: 16,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            flexWrap: "wrap",
+            gap: 14,
+            marginBottom: 14,
           }}
         >
-          <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase" }}>
-            24h Clustered Events
+          <div style={{ flex: "1 1 280px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  letterSpacing: 0.7,
+                  textTransform: "uppercase",
+                  color: "var(--text-muted)",
+                }}
+              >
+                Bottom Line ({symbolShort})
+              </span>
+              <span
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: 999,
+                  background: stance.bg,
+                  color: stance.color,
+                  border: `1px solid ${stance.border}`,
+                  fontSize: 13,
+                  fontWeight: 800,
+                  letterSpacing: 0.3,
+                }}
+              >
+                {stance.badge}
+              </span>
+            </div>
+            <p style={{ fontSize: 13.5, color: "var(--text-primary)", lineHeight: 1.5, margin: 0 }}>
+              {stance.reason}
+            </p>
           </div>
-          <div style={{ fontSize: 26, fontWeight: 700, marginTop: 4 }}>
-            {summary?.events_24h ?? 0}
-            <span style={{ fontSize: 12, color: "#f59e0b", marginLeft: 8, fontWeight: 600 }}>
-              {summary?.high_impact_events_24h ?? 0} high-rank
-            </span>
-          </div>
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-            {summary?.total_events_30d ?? 0} unique events tracked in last 30d
-          </div>
+
+          {/* Spot -> 5d Target Price Box */}
+          {forecast && primaryH && (
+            <div
+              style={{
+                padding: "10px 14px",
+                borderRadius: 10,
+                background: "rgba(2, 6, 23, 0.55)",
+                border: "1px solid rgba(148, 163, 184, 0.16)",
+                minWidth: 195,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                <span style={{ fontSize: 10.5, color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 600 }}>
+                  {symbolShort} {primaryH.horizon} Outlook
+                </span>
+                <Link href="/market" style={{ fontSize: 11, color: "#38bdf8", textDecoration: "none", fontWeight: 600 }}>
+                  Full Model →
+                </Link>
+              </div>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 14, color: "var(--text-secondary)", fontWeight: 600 }}>
+                  {forecast.current_price_usd != null ? `$${forecast.current_price_usd.toFixed(2)}` : "—"}
+                </span>
+                <span style={{ color: "var(--text-muted)", fontSize: 12 }}>→</span>
+                <span style={{ fontSize: 19, fontWeight: 800, color: "#f8fafc" }}>
+                  {primaryH.predicted_price_usd != null ? `$${primaryH.predicted_price_usd.toFixed(2)}` : "—"}
+                </span>
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color:
+                      primaryH.predicted_return_pct > 0.2
+                        ? "#34d399"
+                        : primaryH.predicted_return_pct < -0.2
+                          ? "#f87171"
+                          : "#94a3b8",
+                  }}
+                >
+                  ({primaryH.predicted_return_pct >= 0 ? "+" : ""}
+                  {primaryH.predicted_return_pct.toFixed(1)}%)
+                </span>
+              </div>
+              {primaryH.price_low_usd != null && primaryH.price_high_usd != null && (
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                  Likely range: ${primaryH.price_low_usd.toFixed(0)}–${primaryH.price_high_usd.toFixed(0)}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
+        {/* 3 Clear Gauges with Explicit Scales */}
         <div
           style={{
-            background: "var(--bg-card)",
-            border: "1px solid var(--border)",
-            borderRadius: 12,
-            padding: 16,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+            gap: 10,
           }}
         >
-          <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase" }}>
-            24h Net News Pressure
-          </div>
+          {/* Gauge 1: 24h News Pressure (-100 to +100) */}
           <div
             style={{
-              fontSize: 22,
-              fontWeight: 700,
-              marginTop: 4,
-              color:
-                (summary?.net_pressure_24h ?? 0) >= 0.4
-                  ? "#34d399"
-                  : (summary?.net_pressure_24h ?? 0) <= -0.4
-                    ? "#f87171"
-                    : "var(--text-primary)",
+              padding: "11px 13px",
+              borderRadius: 10,
+              background: "rgba(2, 6, 23, 0.5)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
             }}
           >
-            {summary?.pressure_label ?? "Loading…"}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+                24h News Pressure
+              </span>
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 800,
+                  color: pressureScore >= 10 ? "#34d399" : pressureScore <= -10 ? "#f87171" : "#cbd5e1",
+                }}
+              >
+                {pressureScore > 0 ? `+${pressureScore}` : pressureScore}{" "}
+                <span style={{ fontSize: 10.5, fontWeight: 500, color: "var(--text-muted)" }}>/ 100</span>
+              </span>
+            </div>
+            {/* Diverging -100..+100 Bar */}
+            <div
+              style={{
+                position: "relative",
+                height: 6,
+                borderRadius: 999,
+                background: "rgba(148, 163, 184, 0.18)",
+                overflow: "hidden",
+                marginBottom: 6,
+              }}
+            >
+              <div
+                style={{
+                  position: "absolute",
+                  left: "50%",
+                  top: 0,
+                  bottom: 0,
+                  width: 1,
+                  background: "rgba(255,255,255,0.3)",
+                }}
+              />
+              <div
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: pressureScore >= 0 ? "50%" : `${50 - Math.abs(pressureScore) / 2}%`,
+                  width: `${Math.abs(pressureScore) / 2}%`,
+                  background: pressureScore >= 0 ? "#34d399" : "#f87171",
+                  borderRadius: 999,
+                }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
+              <span>{summary?.pressure_label ?? "Loading…"}</span>
+              <span>
+                {summary?.events_24h ?? 0} news · {summary?.high_impact_events_24h ?? 0} high
+              </span>
+            </div>
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-            Weighted score:{" "}
-            {summary ? `${summary.net_pressure_24h >= 0 ? "+" : ""}${summary.net_pressure_24h.toFixed(2)}` : "—"}
-          </div>
-        </div>
 
-        <div
-          style={{
-            background: "var(--bg-card)",
-            border: "1px solid var(--border)",
-            borderRadius: 12,
-            padding: 16,
-          }}
-        >
-          <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase" }}>
-            Strongest Learned Driver (Brent)
-          </div>
-          <div style={{ fontSize: 15, fontWeight: 700, marginTop: 6, color: "var(--accent-cyan)" }}>
-            {summary?.strongest_learned_driver?.event_type_label ?? "Gathering event history…"}
-          </div>
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-            {summary?.strongest_learned_driver?.peak_horizon
-              ? `Peak ${HORIZON_LABELS[summary.strongest_learned_driver.peak_horizon] ?? summary.strongest_learned_driver.peak_horizon}: ${fmtPct(summary.strongest_learned_driver.peak_mean_ret_pct)} (${summary.strongest_learned_driver.peak_hit_rate_pct ?? "—"}% hit)`
-              : "Click Fetch & Recompute to populate"}
-          </div>
-        </div>
-
-        <div
-          style={{
-            background: "var(--bg-card)",
-            border: "1px solid var(--border)",
-            borderRadius: 12,
-            padding: 16,
-          }}
-        >
-          <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase" }}>
-            Scoring Engine
-          </div>
+          {/* Gauge 2: Big Swing Risk (0–100%) */}
           <div
             style={{
-              fontSize: 14,
-              fontWeight: 700,
-              marginTop: 6,
-              color: summary?.llm_enabled ? "#a78bfa" : "#38bdf8",
+              padding: "11px 13px",
+              borderRadius: 10,
+              background: "rgba(2, 6, 23, 0.5)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
             }}
           >
-            {summary?.llm_enabled ? `Hybrid + LLM (${summary.llm_provider})` : "Local Rules + Empirical Lag"}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+                Big Swing Risk ({primaryH?.horizon ?? "5d"})
+              </span>
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 800,
+                  color:
+                    volAlert?.alert_state === "High Volatility Alert"
+                      ? "#fbbf24"
+                      : volAlert?.alert_state === "Calm Regime"
+                        ? "#34d399"
+                        : "#38bdf8",
+                }}
+              >
+                {volAlert?.live_prob_pct != null ? `${Math.round(volAlert.live_prob_pct)}%` : "—"}
+              </span>
+            </div>
+            <div
+              style={{
+                height: 6,
+                borderRadius: 999,
+                background: "rgba(148, 163, 184, 0.18)",
+                overflow: "hidden",
+                marginBottom: 6,
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.min(100, Math.max(0, volAlert?.live_prob_pct ?? 0))}%`,
+                  height: "100%",
+                  background:
+                    volAlert?.alert_state === "High Volatility Alert"
+                      ? "#fbbf24"
+                      : volAlert?.alert_state === "Calm Regime"
+                        ? "#34d399"
+                        : "#38bdf8",
+                  borderRadius: 999,
+                }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
+              <span>{volAlert?.alert_state ?? "Checking regime…"}</span>
+              <span>{volAlert?.threshold_pct != null ? `±${volAlert.threshold_pct}% move` : "0–100% chance"}</span>
+            </div>
           </div>
-          <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 4 }}>
-            {summary?.llm_enabled
-              ? "Top clusters enriched with optional LLM"
-              : "Zero-cost mode · Optional LLM disabled"}
+
+          {/* Gauge 3: Upside Spike Risk (0–100%) */}
+          <div
+            style={{
+              padding: "11px 13px",
+              borderRadius: 10,
+              background: "rgba(2, 6, 23, 0.5)",
+              border: "1px solid rgba(148, 163, 184, 0.14)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+                Upside Spike Risk ({h3d?.horizon ?? "3d"})
+              </span>
+              <span
+                style={{
+                  fontSize: 14,
+                  fontWeight: 800,
+                  color: spikeRadar?.alert_state === "Spike Risk Elevated" ? "#f87171" : "#cbd5e1",
+                }}
+              >
+                {spikeRadar?.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : "—"}
+              </span>
+            </div>
+            <div
+              style={{
+                height: 6,
+                borderRadius: 999,
+                background: "rgba(148, 163, 184, 0.18)",
+                overflow: "hidden",
+                marginBottom: 6,
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.min(100, Math.max(0, spikeRadar?.live_spike_prob_pct ?? 0))}%`,
+                  height: "100%",
+                  background: spikeRadar?.alert_state === "Spike Risk Elevated" ? "#f87171" : "#64748b",
+                  borderRadius: 999,
+                }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
+              <span>{spikeRadar?.alert_state ?? "Normal"}</span>
+              <span>{spikeRadar?.threshold_pct != null ? `+${spikeRadar.threshold_pct}% jump` : "0–100% chance"}</span>
+            </div>
           </div>
+        </div>
+
+        <div
+          style={{
+            marginTop: 10,
+            fontSize: 10.5,
+            color: "var(--text-muted)",
+            display: "flex",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+          }}
+        >
+          <span>Scales: News Pressure (-100 Bearish to +100 Bullish) · Swing &amp; Spike Risk (0–100% probability).</span>
+          <span>Signal summary for research &amp; learning — not financial advice.</span>
         </div>
       </div>
 
-      {/* Latest AI Market Briefing (generated by GitHub Actions AI Analyst) */}
+      {/* 2. SHORT AI MARKET BRIEF ("What This Means Today") */}
       <div
         style={{
-          background: "linear-gradient(135deg, rgba(26, 35, 50, 0.96), rgba(17, 24, 39, 0.96))",
-          border: "1px solid rgba(56, 189, 248, 0.28)",
+          background: "var(--bg-card)",
+          border: "1px solid rgba(56, 189, 248, 0.24)",
           borderRadius: 12,
-          padding: 18,
-          marginBottom: 24,
+          padding: "16px 18px",
+          marginBottom: 20,
         }}
       >
         <div
@@ -437,26 +832,26 @@ export default function NewsIntelligencePage() {
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
-            gap: 10,
+            gap: 8,
             marginBottom: briefing ? 10 : 4,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <h2 style={{ fontSize: 16, fontWeight: 700 }}>🤖 AI Market Analyst Briefing</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h2 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>🤖 AI Market Brief — What This Means</h2>
             {briefing && (
               <span
                 style={{
-                  padding: "3px 9px",
+                  padding: "2px 8px",
                   borderRadius: 999,
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: 700,
                   textTransform: "uppercase",
                   background:
                     briefing.market_bias === "bullish"
-                      ? "rgba(16, 185, 129, 0.18)"
+                      ? "rgba(16, 185, 129, 0.16)"
                       : briefing.market_bias === "bearish"
-                        ? "rgba(239, 68, 68, 0.18)"
-                        : "rgba(148, 163, 184, 0.18)",
+                        ? "rgba(239, 68, 68, 0.16)"
+                        : "rgba(148, 163, 184, 0.16)",
                   color:
                     briefing.market_bias === "bullish"
                       ? "#34d399"
@@ -466,73 +861,127 @@ export default function NewsIntelligencePage() {
                 }}
               >
                 {briefing.market_bias}
-                {briefing.confidence !== null ? ` · ${Math.round(briefing.confidence * 100)}% conf` : ""}
+                {briefing.confidence !== null ? ` · ${Math.round(briefing.confidence * 100)}%` : ""}
               </span>
             )}
           </div>
           {briefing && (
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              {new Date(briefing.created_at).toLocaleString()}
-              {briefing.model_used ? ` · ${briefing.model_used}` : ""}
+              Updated {timeAgoShort(briefing.created_at)}
             </span>
           )}
         </div>
 
         {briefing ? (
           <div>
-            <p style={{ fontSize: 13, lineHeight: 1.55, color: "var(--text-primary)", marginBottom: 12 }}>
+            <p style={{ fontSize: 13.5, lineHeight: 1.55, color: "var(--text-primary)", marginBottom: 12 }}>
               {briefing.executive_summary}
             </p>
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
                 gap: 14,
               }}
             >
-              {briefing.key_points.length > 0 && (
+              {visibleKeyPoints.length > 0 && (
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-cyan)", textTransform: "uppercase", marginBottom: 6 }}>
-                    Key Points
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "var(--accent-cyan)",
+                      textTransform: "uppercase",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Key Takeaways
                   </div>
-                  <ul style={{ paddingLeft: 18, fontSize: 12, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
-                    {briefing.key_points.map((pt, idx) => (
+                  <ul
+                    style={{
+                      paddingLeft: 16,
+                      margin: 0,
+                      fontSize: 12.5,
+                      lineHeight: 1.45,
+                      color: "var(--text-secondary)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    {visibleKeyPoints.map((pt, idx) => (
                       <li key={idx}>{pt}</li>
                     ))}
                   </ul>
                 </div>
               )}
-              {briefing.watch_items.length > 0 && (
+              {visibleWatchItems.length > 0 && (
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: "#fbbf24", textTransform: "uppercase", marginBottom: 6 }}>
-                    What to Watch Next
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "#fbbf24",
+                      textTransform: "uppercase",
+                      marginBottom: 6,
+                    }}
+                  >
+                    What Would Change This View
                   </div>
-                  <ul style={{ paddingLeft: 18, fontSize: 12, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 5 }}>
-                    {briefing.watch_items.map((w, idx) => (
+                  <ul
+                    style={{
+                      paddingLeft: 16,
+                      margin: 0,
+                      fontSize: 12.5,
+                      lineHeight: 1.45,
+                      color: "var(--text-secondary)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    {visibleWatchItems.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
                   </ul>
                 </div>
               )}
             </div>
+
+            {hiddenBriefCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllBrief((v) => !v)}
+                style={{
+                  marginTop: 10,
+                  background: "transparent",
+                  border: "none",
+                  color: "#38bdf8",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              >
+                {showAllBrief ? "Show less ▲" : `Show ${hiddenBriefCount} more details ▼`}
+              </button>
+            )}
           </div>
         ) : (
-          <p style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            No AI briefing stored yet. Run the <strong>AI Market Briefing Agent</strong> GitHub Action
-            (scheduled twice daily at 07:00 &amp; 19:00 UTC, or trigger manually in GitHub Actions) to
-            analyze <code>/api/agent-intel/context</code> and publish the executive summary &amp; key points here.
+          <p style={{ fontSize: 12, color: "var(--text-secondary)", margin: 0 }}>
+            No AI briefing published yet. Briefings are generated twice daily (07:00 &amp; 19:00 UTC).
           </p>
         )}
       </div>
 
-      {/* Section 1: Category x Time-Interval Impact Heatmap Matrix */}
+      {/* 3. MARKET-MOVING NEWS FEED (Primary Learning Surface) */}
       <div
         style={{
           background: "var(--bg-card)",
           border: "1px solid var(--border)",
           borderRadius: 12,
-          padding: 18,
-          marginBottom: 24,
+          padding: "16px 18px",
+          marginBottom: 20,
         }}
       >
         <div
@@ -546,141 +995,13 @@ export default function NewsIntelligencePage() {
           }}
         >
           <div>
-            <h2 style={{ fontSize: 16, fontWeight: 700 }}>
-              ⏱️ Learned Price-Impact Matrix ({symbol === "BZ=F" ? "Brent" : "WTI"}) — Which News Moves Oil &amp; When
+            <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+              🔥 Top Market-Moving News ({events.length})
             </h2>
-            <p style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-              Each cell shows mean return (%) and volatility-normalized z-score across horizons. Green = bullish move, Red = bearish move.
-              Click any category row to filter the event feed below.
+            <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "2px 0 0" }}>
+              Impact scored 0–100 · Click any headline to inspect similar past events &amp; actual oil moves.
             </p>
           </div>
-          {matrix?.as_of_date && (
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Walk-forward priors as of {matrix.as_of_date}
-            </span>
-          )}
-        </div>
-
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "4px 4px", fontSize: 12 }}>
-            <thead>
-              <tr style={{ color: "var(--text-muted)", textAlign: "left" }}>
-                <th style={{ padding: "6px 8px" }}>Event Category</th>
-                <th style={{ padding: "6px 8px", textAlign: "center" }}>Peak Window</th>
-                <th style={{ padding: "6px 8px", textAlign: "center" }}>Behavior</th>
-                {(matrix?.horizon_order ?? ["pre_24h", "pre_4h", "1h", "4h", "24h", "3d", "7d", "14d"]).map((h) => (
-                  <th key={h} style={{ padding: "6px 8px", textAlign: "center", minWidth: 74 }}>
-                    {HORIZON_LABELS[h] ?? h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {(matrix?.rows ?? []).map((row) => {
-                const isSelected = categoryFilter === row.event_type;
-                return (
-                  <tr
-                    key={row.event_type}
-                    onClick={() =>
-                      setCategoryFilter(isSelected ? "all" : row.event_type)
-                    }
-                    style={{
-                      cursor: "pointer",
-                      background: isSelected ? "rgba(6, 182, 212, 0.12)" : "transparent",
-                    }}
-                  >
-                    <td style={{ padding: "8px 10px", fontWeight: 600 }}>
-                      <div>{row.event_type_label}</div>
-                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                        {row.total_events} event{row.total_events === 1 ? "" : "s"}
-                        {row.half_life_hours ? ` · t½ ~${Math.round(row.half_life_hours)}h` : ""}
-                      </div>
-                    </td>
-                    <td style={{ padding: "8px 8px", textAlign: "center" }}>
-                      {row.peak_horizon ? (
-                        <span
-                          style={{
-                            padding: "3px 8px",
-                            borderRadius: 999,
-                            background: "rgba(6, 182, 212, 0.18)",
-                            color: "#22d3ee",
-                            fontWeight: 700,
-                            fontSize: 11,
-                          }}
-                        >
-                          {HORIZON_LABELS[row.peak_horizon] ?? row.peak_horizon}
-                        </span>
-                      ) : (
-                        <span style={{ color: "var(--text-muted)" }}>—</span>
-                      )}
-                    </td>
-                    <td style={{ padding: "8px 8px", textAlign: "center", fontSize: 11, color: "var(--text-secondary)" }}>
-                      {row.persistence_label}
-                    </td>
-                    {(matrix?.horizon_order ?? []).map((h) => {
-                      const cell = row.horizons[h];
-                      const isPeak = row.peak_horizon === h;
-                      return (
-                        <td
-                          key={h}
-                          title={
-                            cell && cell.sample_count > 0
-                              ? `n=${cell.sample_count}, mean=${fmtPct(cell.mean_ret_pct)}, z=${cell.mean_z ?? "—"}, hit=${cell.hit_rate_pct ?? "—"}%, t=${cell.t_stat ?? "—"}`
-                              : "No matured observations yet"
-                          }
-                          style={{
-                            padding: "7px 6px",
-                            textAlign: "center",
-                            borderRadius: 6,
-                            background: cellBgForZ(cell),
-                            border: isPeak ? "1px solid #22d3ee" : "1px solid rgba(255,255,255,0.04)",
-                          }}
-                        >
-                          {cell && cell.sample_count > 0 ? (
-                            <>
-                              <div style={{ fontWeight: 700, color: "#f8fafc" }}>
-                                {fmtPct(cell.mean_ret_pct)}
-                              </div>
-                              <div style={{ fontSize: 10, color: "rgba(241,245,249,0.75)" }}>
-                                {cell.hit_rate_pct !== null ? `${Math.round(cell.hit_rate_pct)}%` : "—"} · n={cell.sample_count}
-                              </div>
-                            </>
-                          ) : (
-                            <span style={{ color: "var(--text-muted)", fontSize: 11 }}>—</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Section 2: Ranked News Event Feed */}
-      <div
-        style={{
-          background: "var(--bg-card)",
-          border: "1px solid var(--border)",
-          borderRadius: 12,
-          padding: 18,
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 12,
-            marginBottom: 16,
-          }}
-        >
-          <h2 style={{ fontSize: 16, fontWeight: 700 }}>
-            🔥 Ranked Maritime &amp; Oil Events ({events.length})
-          </h2>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <select
@@ -752,25 +1073,26 @@ export default function NewsIntelligencePage() {
                 fontSize: 12,
               }}
             >
-              <option value="rank">Sort: Prior Rank</option>
-              <option value="learned">Sort: Learned Impact</option>
+              <option value="rank">Sort: Highest Impact</option>
+              <option value="learned">Sort: Biggest Price Move</option>
               <option value="recent">Sort: Most Recent</option>
             </select>
           </div>
         </div>
 
         {loading ? (
-          <div style={{ padding: 32, textAlign: "center", color: "var(--text-muted)" }}>
-            Loading ranked news events…
+          <div style={{ padding: 28, textAlign: "center", color: "var(--text-muted)" }}>
+            Loading market-moving news…
           </div>
         ) : events.length === 0 ? (
-          <div style={{ padding: 32, textAlign: "center", color: "var(--text-muted)" }}>
-            No matching news events yet. Click <strong>↻ Fetch &amp; Recompute</strong> above to ingest live free feeds.
+          <div style={{ padding: 28, textAlign: "center", color: "var(--text-muted)" }}>
+            No matching news events yet. Click <strong>↻ Refresh</strong> above to pull the latest headlines.
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {events.map((ev) => {
               const dir = directionBadge(ev.effective_direction);
+              const tier = impactTier(ev.prior_rank_score);
               const isOpen = expandedId === ev.id;
               const activeImpact = symbol === "BZ=F" ? ev.brent_impact : ev.wti_impact;
               return (
@@ -780,337 +1102,488 @@ export default function NewsIntelligencePage() {
                     background: "var(--bg-secondary)",
                     border: "1px solid var(--border)",
                     borderRadius: 10,
-                    padding: 14,
+                    padding: "13px 15px",
                   }}
                 >
-                  <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
-                    {/* Rank Badge */}
+                  {/* Top Tag Row */}
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 7,
+                    }}
+                  >
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      <span
+                        title="Event importance score from 0 to 100"
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          background: tier.bg,
+                          color: tier.color,
+                          border: `1px solid ${tier.border}`,
+                          fontSize: 11,
+                          fontWeight: 700,
+                        }}
+                      >
+                        {tier.label} · {Math.round(ev.prior_rank_score)}/100
+                      </span>
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          background: dir.bg,
+                          color: dir.color,
+                          fontSize: 11,
+                          fontWeight: 700,
+                        }}
+                      >
+                        {dir.label}
+                      </span>
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          background: "rgba(59, 130, 246, 0.14)",
+                          color: "#93c5fd",
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {ev.event_type_label}
+                      </span>
+                      {ev.chokepoints.map((cp) => (
+                        <span
+                          key={cp}
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            background: "rgba(245, 158, 11, 0.14)",
+                            color: "#fbbf24",
+                            fontSize: 11,
+                          }}
+                        >
+                          ⚓ {cp}
+                        </span>
+                      ))}
+                    </div>
+
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {timeAgoShort(ev.first_seen_at)} · {ev.distinct_sources} source{ev.distinct_sources === 1 ? "" : "s"}
+                    </span>
+                  </div>
+
+                  {/* Headline */}
+                  <div
+                    onClick={() => setExpandedId(isOpen ? null : ev.id)}
+                    style={{
+                      fontSize: 15,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                      cursor: "pointer",
+                      lineHeight: 1.4,
+                      marginBottom: ev.prediction ? 9 : 4,
+                    }}
+                  >
+                    {ev.headline}
+                  </div>
+
+                  {/* Predicted Oil Impact Strip */}
+                  {ev.prediction ? (
                     <div
+                      data-testid="event-prediction-banner"
                       style={{
-                        minWidth: 50,
-                        height: 50,
-                        borderRadius: 10,
-                        background: "rgba(15, 23, 42, 0.9)",
-                        border: `2px solid ${rankColor(ev.prior_rank_score)}`,
+                        padding: "8px 11px",
+                        borderRadius: 8,
+                        background:
+                          ev.prediction.direction === "bullish"
+                            ? "rgba(16, 185, 129, 0.09)"
+                            : ev.prediction.direction === "bearish"
+                              ? "rgba(239, 68, 68, 0.09)"
+                              : "rgba(100, 116, 139, 0.11)",
+                        border:
+                          ev.prediction.direction === "bullish"
+                            ? "1px solid rgba(16, 185, 129, 0.25)"
+                            : ev.prediction.direction === "bearish"
+                              ? "1px solid rgba(239, 68, 68, 0.25)"
+                              : "1px solid rgba(148, 163, 184, 0.2)",
                         display: "flex",
-                        flexDirection: "column",
+                        justifyContent: "space-between",
                         alignItems: "center",
-                        justifyContent: "center",
+                        gap: 10,
+                        flexWrap: "wrap",
                       }}
                     >
-                      <span style={{ fontSize: 16, fontWeight: 800, color: rankColor(ev.prior_rank_score) }}>
-                        {Math.round(ev.prior_rank_score)}
-                      </span>
-                      <span style={{ fontSize: 9, color: "var(--text-muted)", textTransform: "uppercase" }}>
-                        rank
-                      </span>
-                    </div>
-
-                    {/* Main Content */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
-                        <span
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
+                        <span style={{ color: "var(--text-secondary)" }}>Historical analog outlook:</span>
+                        <strong
                           style={{
-                            padding: "2px 8px",
-                            borderRadius: 999,
-                            background: dir.bg,
-                            color: dir.color,
-                            fontSize: 11,
-                            fontWeight: 700,
+                            color:
+                              ev.prediction.direction === "bullish"
+                                ? "#34d399"
+                                : ev.prediction.direction === "bearish"
+                                  ? "#f87171"
+                                  : "#cbd5e1",
                           }}
                         >
-                          {dir.label}
+                          {symbolShort}{" "}
+                          {ev.prediction.expected_return_pct >= 0 ? "+" : ""}
+                          {ev.prediction.expected_return_pct.toFixed(2)}% ({ev.prediction.peak_horizon})
+                        </strong>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          · {ev.prediction.analog_count} analogs
                         </span>
-                        <span
-                          style={{
-                            padding: "2px 8px",
-                            borderRadius: 999,
-                            background: "rgba(59, 130, 246, 0.16)",
-                            color: "#93c5fd",
-                            fontSize: 11,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {ev.event_type_label}
-                        </span>
-                        {ev.chokepoints.map((cp) => (
-                          <span
-                            key={cp}
-                            style={{
-                              padding: "2px 8px",
-                              borderRadius: 999,
-                              background: "rgba(245, 158, 11, 0.15)",
-                              color: "#fbbf24",
-                              fontSize: 11,
-                            }}
-                          >
-                            ⚓ {cp}
-                          </span>
-                        ))}
-                        {ev.llm_enriched && (
-                          <span
-                            style={{
-                              padding: "2px 7px",
-                              borderRadius: 999,
-                              background: "rgba(139, 92, 246, 0.2)",
-                              color: "#c4b5fd",
-                              fontSize: 10,
-                              fontWeight: 600,
-                            }}
-                          >
-                            ✨ LLM Verified
-                          </span>
-                        )}
                       </div>
 
-                      <div
+                      <button
+                        type="button"
                         onClick={() => setExpandedId(isOpen ? null : ev.id)}
                         style={{
-                          fontSize: 15,
-                          fontWeight: 600,
-                          color: "var(--text-primary)",
+                          fontSize: 11.5,
+                          color: "#38bdf8",
+                          background: "transparent",
+                          border: "none",
                           cursor: "pointer",
-                          marginBottom: 6,
+                          padding: "2px 4px",
+                          fontWeight: 600,
                         }}
                       >
-                        {ev.headline}
-                      </div>
+                        {isOpen ? "Hide details ▲" : "View analogs ▼"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isOpen ? null : ev.id)}
+                      style={{
+                        fontSize: 11.5,
+                        color: "#38bdf8",
+                        background: "transparent",
+                        border: "none",
+                        cursor: "pointer",
+                        padding: 0,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {isOpen ? "Hide details ▲" : "View price reaction & sources ▼"}
+                    </button>
+                  )}
 
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: "var(--text-muted)",
-                          display: "flex",
-                          gap: 12,
-                          flexWrap: "wrap",
-                          marginBottom: 10,
-                        }}
-                      >
-                        <span>First seen: {new Date(ev.first_seen_at).toLocaleString()}</span>
-                        <span>
-                          {ev.distinct_sources} source{ev.distinct_sources === 1 ? "" : "s"} ({ev.article_count} article
-                          {ev.article_count === 1 ? "" : "s"})
-                        </span>
-                        <span>Tier {ev.max_source_tier}</span>
-                        {ev.learned_impact_score !== null && (
-                          <span style={{ color: "var(--accent-cyan)" }}>
-                            Learned score: {ev.learned_impact_score.toFixed(2)}σ
-                          </span>
-                        )}
-                      </div>
+                  {/* Expandable Learning Drawer: Past Analogs + Realized Reaction + Sources */}
+                  {isOpen && (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTop: "1px solid var(--border)",
+                        fontSize: 12,
+                        color: "var(--text-secondary)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 12,
+                      }}
+                    >
+                      {ev.prediction?.narrative && (
+                        <div style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.45 }}>
+                          <strong>Why:</strong> {ev.prediction.narrative}
+                        </div>
+                      )}
 
-                      {/* Similarity-Based Predicted Oil Impact Banner */}
-                      {ev.prediction && (
-                        <div
-                          data-testid="event-prediction-banner"
-                          style={{
-                            marginBottom: 10,
-                            padding: "8px 12px",
-                            borderRadius: 8,
-                            background:
-                              ev.prediction.direction === "bullish"
-                                ? "rgba(16, 185, 129, 0.10)"
-                                : ev.prediction.direction === "bearish"
-                                  ? "rgba(239, 68, 68, 0.10)"
-                                  : "rgba(100, 116, 139, 0.12)",
-                            border:
-                              ev.prediction.direction === "bullish"
-                                ? "1px solid rgba(16, 185, 129, 0.28)"
-                                : ev.prediction.direction === "bearish"
-                                  ? "1px solid rgba(239, 68, 68, 0.28)"
-                                  : "1px solid rgba(148, 163, 184, 0.22)",
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            gap: 12,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <div style={{ fontSize: 12, color: "var(--text-primary)", flex: 1, minWidth: 220 }}>
-                            <strong style={{ color: "#38bdf8" }}>🔮 Predicted Oil Impact:</strong>{" "}
-                            {ev.prediction.narrative}
+                      {ev.prediction && ev.prediction.analogs.length > 0 && (
+                        <div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              marginBottom: 6,
+                              color: "#38bdf8",
+                              textTransform: "uppercase",
+                              letterSpacing: 0.4,
+                            }}
+                          >
+                            🧠 Similar Past Events &amp; Actual {symbolShort} Moves
                           </div>
-                          <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0, flexWrap: "wrap" }}>
-                            <span
+                          <div style={{ overflowX: "auto" }}>
+                            <table
                               style={{
-                                fontSize: 13,
-                                fontWeight: 800,
-                                color:
-                                  ev.prediction.direction === "bullish"
-                                    ? "#34d399"
-                                    : ev.prediction.direction === "bearish"
-                                      ? "#f87171"
-                                      : "#cbd5e1",
-                              }}
-                            >
-                              {symbol === "BZ=F" ? "Brent" : "WTI"}{" "}
-                              {ev.prediction.expected_return_pct >= 0 ? "+" : ""}
-                              {ev.prediction.expected_return_pct.toFixed(2)}% ({ev.prediction.peak_horizon})
-                            </span>
-                            <span
-                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
                                 fontSize: 11,
-                                padding: "2px 7px",
-                                borderRadius: 999,
-                                background: "rgba(15, 23, 42, 0.7)",
-                                color: "var(--text-secondary)",
-                                border: "1px solid var(--border)",
+                                background: "rgba(15, 23, 42, 0.65)",
+                                borderRadius: 6,
                               }}
                             >
-                              {ev.prediction.confidence_pct.toFixed(0)}% conf · {ev.prediction.analog_count} analogs
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setExpandedId(isOpen ? null : ev.id)}
-                              style={{
-                                fontSize: 11,
-                                color: "#38bdf8",
-                                background: "transparent",
-                                border: "none",
-                                cursor: "pointer",
-                                padding: "2px 4px",
-                                fontWeight: 600,
-                              }}
-                            >
-                              {isOpen ? "Hide memory ▲" : "View analogs ▼"}
-                            </button>
+                              <thead>
+                                <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-muted)" }}>
+                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Match</th>
+                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Past Event</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>+4h</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>+24h</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>+3d</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>+7d</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {ev.prediction.analogs.map((an) => (
+                                  <tr
+                                    key={an.event_id}
+                                    style={{ borderBottom: "1px solid rgba(148, 163, 184, 0.1)" }}
+                                  >
+                                    <td style={{ padding: "6px 8px", fontWeight: 700, color: "#38bdf8" }}>
+                                      {Math.round(an.similarity * 100)}%
+                                    </td>
+                                    <td style={{ padding: "6px 8px", color: "var(--text-primary)" }}>
+                                      <div>{an.headline}</div>
+                                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                                        {new Date(an.first_seen_at).toLocaleDateString()} · {an.event_type_label}
+                                      </div>
+                                    </td>
+                                    {[an.ret_4h_pct, an.ret_24h_pct, an.ret_3d_pct, an.ret_7d_pct].map(
+                                      (val, i) => (
+                                        <td
+                                          key={i}
+                                          style={{
+                                            padding: "6px 8px",
+                                            textAlign: "right",
+                                            fontWeight: 600,
+                                            color:
+                                              val === null
+                                                ? "var(--text-muted)"
+                                                : val > 0.1
+                                                  ? "#34d399"
+                                                  : val < -0.1
+                                                    ? "#f87171"
+                                                    : "#cbd5e1",
+                                          }}
+                                        >
+                                          {val === null ? "—" : `${val >= 0 ? "+" : ""}${val.toFixed(2)}%`}
+                                        </td>
+                                      )
+                                    )}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
                         </div>
                       )}
 
-                      {/* Realized Price Reaction Strip */}
-                      <ReactionStrip
-                        impact={activeImpact}
-                        label={symbol === "BZ=F" ? "Brent:" : "WTI:"}
-                      />
+                      <div>
+                        <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, color: "var(--text-muted)" }}>
+                          Actual {symbolShort} Price Reaction Around This Event:
+                        </div>
+                        <ReactionStrip impact={activeImpact} label={`${symbolShort}:`} />
+                      </div>
 
-                      {/* Expandable Rationale, Matched Historical Analogs & Source Links */}
-                      {isOpen && (
-                        <div
-                          style={{
-                            marginTop: 12,
-                            paddingTop: 10,
-                            borderTop: "1px solid var(--border)",
-                            fontSize: 12,
-                            color: "var(--text-secondary)",
-                          }}
-                        >
-                          {ev.prediction && ev.prediction.analogs.length > 0 && (
-                            <div style={{ marginBottom: 12 }}>
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  fontWeight: 700,
-                                  marginBottom: 6,
-                                  color: "#38bdf8",
-                                  textTransform: "uppercase",
-                                  letterSpacing: 0.4,
-                                }}
-                              >
-                                🧠 Historical Memory — Similar Past News &amp; Actual{" "}
-                                {symbol === "BZ=F" ? "Brent" : "WTI"} Moves
-                              </div>
-                              <div style={{ overflowX: "auto" }}>
-                                <table
-                                  style={{
-                                    width: "100%",
-                                    borderCollapse: "collapse",
-                                    fontSize: 11,
-                                    background: "rgba(15, 23, 42, 0.65)",
-                                    borderRadius: 6,
-                                  }}
+                      {ev.llm_rationale && (
+                        <p style={{ margin: 0, color: "#ddd6fe" }}>
+                          <strong>Analyst Note:</strong> {ev.llm_rationale}
+                          {ev.llm_estimated_mbpd ? ` (~${ev.llm_estimated_mbpd} mb/d at risk)` : ""}
+                        </p>
+                      )}
+
+                      {ev.articles.length > 0 && (
+                        <div>
+                          <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 4, color: "var(--text-muted)" }}>
+                            Sources:
+                          </div>
+                          <ul style={{ paddingLeft: 16, margin: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                            {ev.articles.map((a) => (
+                              <li key={a.id}>
+                                <a
+                                  href={a.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ color: "#38bdf8", textDecoration: "none" }}
                                 >
-                                  <thead>
-                                    <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-muted)" }}>
-                                      <th style={{ textAlign: "left", padding: "6px 8px" }}>Match</th>
-                                      <th style={{ textAlign: "left", padding: "6px 8px" }}>Past Event</th>
-                                      <th style={{ textAlign: "right", padding: "6px 8px" }}>+4h</th>
-                                      <th style={{ textAlign: "right", padding: "6px 8px" }}>+24h</th>
-                                      <th style={{ textAlign: "right", padding: "6px 8px" }}>+3d</th>
-                                      <th style={{ textAlign: "right", padding: "6px 8px" }}>+7d</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {ev.prediction.analogs.map((an) => (
-                                      <tr
-                                        key={an.event_id}
-                                        style={{ borderBottom: "1px solid rgba(148, 163, 184, 0.1)" }}
-                                      >
-                                        <td style={{ padding: "6px 8px", fontWeight: 700, color: "#38bdf8" }}>
-                                          {Math.round(an.similarity * 100)}%
-                                        </td>
-                                        <td style={{ padding: "6px 8px", color: "var(--text-primary)" }}>
-                                          <div>{an.headline}</div>
-                                          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                                            {new Date(an.first_seen_at).toLocaleDateString()} · {an.event_type_label}
-                                          </div>
-                                        </td>
-                                        {[an.ret_4h_pct, an.ret_24h_pct, an.ret_3d_pct, an.ret_7d_pct].map(
-                                          (val, i) => (
-                                            <td
-                                              key={i}
-                                              style={{
-                                                padding: "6px 8px",
-                                                textAlign: "right",
-                                                fontWeight: 600,
-                                                color:
-                                                  val === null
-                                                    ? "var(--text-muted)"
-                                                    : val > 0.1
-                                                      ? "#34d399"
-                                                      : val < -0.1
-                                                        ? "#f87171"
-                                                        : "#cbd5e1",
-                                              }}
-                                            >
-                                              {val === null ? "—" : `${val >= 0 ? "+" : ""}${val.toFixed(2)}%`}
-                                            </td>
-                                          )
-                                        )}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                          )}
-                          {ev.llm_rationale && (
-                            <p style={{ marginBottom: 8, color: "#ddd6fe" }}>
-                              <strong>Analyst Rationale:</strong> {ev.llm_rationale}
-                              {ev.llm_estimated_mbpd ? ` (~${ev.llm_estimated_mbpd} mb/d at risk)` : ""}
-                            </p>
-                          )}
-                          {ev.summary && !ev.llm_rationale && (
-                            <p style={{ marginBottom: 8 }}>{ev.summary}</p>
-                          )}
-                          {ev.articles.length > 0 && (
-                            <div>
-                              <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 4, color: "var(--text-muted)" }}>
-                                Linked Source Reports:
-                              </div>
-                              <ul style={{ paddingLeft: 16, display: "flex", flexDirection: "column", gap: 4 }}>
-                                {ev.articles.map((a) => (
-                                  <li key={a.id}>
-                                    <a
-                                      href={a.url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      style={{ color: "#38bdf8", textDecoration: "none" }}
-                                    >
-                                      [{a.source}] {a.title}
-                                    </a>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
+                                  [{a.source}] {a.title}
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                     </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
+          </div>
+        )}
+      </div>
+
+      {/* 4. COLLAPSIBLE HISTORICAL PLAYBOOK (Learned Price-Impact Matrix) */}
+      <div
+        style={{
+          background: "var(--bg-card)",
+          border: "1px solid var(--border)",
+          borderRadius: 12,
+          padding: "14px 18px",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setShowPlaybook((v) => !v)}
+          style={{
+            width: "100%",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            background: "transparent",
+            border: "none",
+            cursor: "pointer",
+            textAlign: "left",
+            padding: 0,
+            color: "var(--text-primary)",
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 700 }}>
+              📊 Historical Playbook — Which News Categories Move {symbolShort} Most?
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+              {summary?.strongest_learned_driver?.peak_horizon
+                ? `Strongest historical mover: ${summary.strongest_learned_driver.event_type_label} (${fmtPct(summary.strongest_learned_driver.peak_mean_ret_pct)} typical peak at ${HORIZON_LABELS[summary.strongest_learned_driver.peak_horizon] ?? summary.strongest_learned_driver.peak_horizon})`
+                : "See average oil price moves from -24h to +14d after each type of headline."}
+            </div>
+          </div>
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: "#38bdf8",
+              flexShrink: 0,
+              padding: "5px 10px",
+              borderRadius: 8,
+              background: "rgba(56, 189, 248, 0.1)",
+              border: "1px solid rgba(56, 189, 248, 0.25)",
+            }}
+          >
+            {showPlaybook ? "Hide ▲" : "Explore ▼"}
+          </span>
+        </button>
+
+        {showPlaybook && (
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
+                marginBottom: 10,
+                fontSize: 12,
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>
+                Each cell shows average <strong>{symbolShort} % return</strong> and historical directional win rate. Click any row to filter the news feed above.
+              </span>
+              {matrix?.as_of_date && (
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  Data as of {matrix.as_of_date}
+                </span>
+              )}
+            </div>
+
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: "4px 4px", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ color: "var(--text-muted)", textAlign: "left" }}>
+                    <th style={{ padding: "6px 8px" }}>Event Category</th>
+                    <th style={{ padding: "6px 8px", textAlign: "center" }}>Peak Window</th>
+                    <th style={{ padding: "6px 8px", textAlign: "center" }}>Pattern</th>
+                    {(matrix?.horizon_order ?? ["pre_24h", "pre_4h", "1h", "4h", "24h", "3d", "7d", "14d"]).map((h) => (
+                      <th key={h} style={{ padding: "6px 8px", textAlign: "center", minWidth: 70 }}>
+                        {HORIZON_LABELS[h] ?? h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(matrix?.rows ?? []).map((row) => {
+                    const isSelected = categoryFilter === row.event_type;
+                    return (
+                      <tr
+                        key={row.event_type}
+                        onClick={() => setCategoryFilter(isSelected ? "all" : row.event_type)}
+                        style={{
+                          cursor: "pointer",
+                          background: isSelected ? "rgba(6, 182, 212, 0.12)" : "transparent",
+                        }}
+                      >
+                        <td style={{ padding: "8px 10px", fontWeight: 600 }}>
+                          <div>{row.event_type_label}</div>
+                          <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                            {row.total_events} event{row.total_events === 1 ? "" : "s"}
+                          </div>
+                        </td>
+                        <td style={{ padding: "8px 8px", textAlign: "center" }}>
+                          {row.peak_horizon ? (
+                            <span
+                              style={{
+                                padding: "3px 8px",
+                                borderRadius: 999,
+                                background: "rgba(6, 182, 212, 0.18)",
+                                color: "#22d3ee",
+                                fontWeight: 700,
+                                fontSize: 11,
+                              }}
+                            >
+                              {HORIZON_LABELS[row.peak_horizon] ?? row.peak_horizon}
+                            </span>
+                          ) : (
+                            <span style={{ color: "var(--text-muted)" }}>—</span>
+                          )}
+                        </td>
+                        <td style={{ padding: "8px 8px", textAlign: "center", fontSize: 11, color: "var(--text-secondary)" }}>
+                          {row.persistence_label}
+                        </td>
+                        {(matrix?.horizon_order ?? []).map((h) => {
+                          const cell = row.horizons[h];
+                          const isPeak = row.peak_horizon === h;
+                          return (
+                            <td
+                              key={h}
+                              title={
+                                cell && cell.sample_count > 0
+                                  ? `n=${cell.sample_count}, avg=${fmtPct(cell.mean_ret_pct)}, win rate=${cell.hit_rate_pct ?? "—"}%`
+                                  : "No matured observations yet"
+                              }
+                              style={{
+                                padding: "7px 6px",
+                                textAlign: "center",
+                                borderRadius: 6,
+                                background: cellBgForZ(cell),
+                                border: isPeak ? "1px solid #22d3ee" : "1px solid rgba(255,255,255,0.04)",
+                              }}
+                            >
+                              {cell && cell.sample_count > 0 ? (
+                                <>
+                                  <div style={{ fontWeight: 700, color: "#f8fafc" }}>
+                                    {fmtPct(cell.mean_ret_pct)}
+                                  </div>
+                                  <div style={{ fontSize: 10, color: "rgba(241,245,249,0.75)" }}>
+                                    {cell.hit_rate_pct !== null ? `${Math.round(cell.hit_rate_pct)}%` : "—"} · n={cell.sample_count}
+                                  </div>
+                                </>
+                              ) : (
+                                <span style={{ color: "var(--text-muted)", fontSize: 11 }}>—</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     NEWS_EMBEDDING_ENABLED: bool = False  # auto-activates if NEWS_LLM_ENABLED=true and key is set, or set true explicitly
     NEWS_EMBEDDING_PROVIDER: str = ""     # defaults to NEWS_LLM_PROVIDER ("openai" | "gemini")
     NEWS_EMBEDDING_API_KEY: str = ""      # defaults to NEWS_LLM_API_KEY
-    NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or text-embedding-004 (gemini)
+    NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or gemini-embedding-001 (gemini)
     NEWS_EMBEDDING_BASE_URL: str = ""     # defaults to NEWS_LLM_BASE_URL or https://api.openai.com/v1
     NEWS_EMBEDDING_DIM: int = 512         # compact L2-normalized vector size for fast Postgres JSONB storage
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings

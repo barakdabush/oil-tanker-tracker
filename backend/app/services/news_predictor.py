@@ -48,8 +48,9 @@ DEFAULT_DAILY_VOL_PCT = 2.0
 MIN_ANALOG_SIMILARITY = 0.22
 MIN_DENSE_ANALOG_SIMILARITY = 0.35
 MIN_ANALOG_GAP_DAYS = 7
-DENSE_COSINE_FLOOR = 0.42
-DENSE_COSINE_CEIL = 0.90
+DENSE_COSINE_FLOOR = 0.55
+DENSE_COSINE_CEIL = 0.96
+OPPOSITE_DIRECTION_PENALTY = 0.45
 ANALOG_SHRINKAGE_WEIGHT = 2.0
 MAX_ANALOGS = 12
 TOP_ANALOGS_RETURNED = 5
@@ -207,11 +208,11 @@ class NewsAnalogMemory:
             text_sim = _cosine_dense(t_dense, c_dense)
             mode = "dense_embedding"
             sim = (
-                0.65 * text_sim
+                0.60 * text_sim
                 + 0.15 * cp_sim
                 + 0.10 * ent_sim
                 + 0.05 * cat_sim
-                + 0.05 * dir_sim
+                + 0.10 * dir_sim
             )
         else:
             text_sim = _cosine_sparse(
@@ -220,12 +221,17 @@ class NewsAnalogMemory:
             )
             mode = "hybrid_tfidf_structured"
             sim = (
-                0.55 * text_sim
+                0.50 * text_sim
                 + 0.15 * cp_sim
                 + 0.15 * ent_sim
                 + 0.10 * cat_sim
-                + 0.05 * dir_sim
+                + 0.10 * dir_sim
             )
+
+        # Strongly penalize opposite-polarity pairs on the same topic (e.g. "reopen Hormuz" vs "blockade Hormuz")
+        if target.effective_direction * candidate.effective_direction <= -0.15:
+            sim *= OPPOSITE_DIRECTION_PENALTY
+
         return round(max(0.0, min(1.0, sim)), 4), mode
 
     def predict_for_event(
