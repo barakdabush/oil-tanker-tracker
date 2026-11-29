@@ -34,6 +34,14 @@ from app.schemas.satellite import (  # noqa: F401
     SatelliteSceneResponse,
     SatelliteSummaryResponse,
 )
+from app.schemas.schedule import (  # noqa: F401
+    VesselScheduleDetailResponse,
+    RegionalDelayStat,
+    GlobalScheduleSummaryResponse,
+    PortDelayStat,
+    DelayedVesselItem,
+    DelayedVesselListResponse,
+)
 
 __all__ = [
     "VesselBase",
@@ -60,5 +68,11 @@ __all__ = [
     "SatelliteDetectionListResponse",
     "SatelliteSceneResponse",
     "SatelliteSummaryResponse",
+    "VesselScheduleDetailResponse",
+    "RegionalDelayStat",
+    "GlobalScheduleSummaryResponse",
+    "PortDelayStat",
+    "DelayedVesselItem",
+    "DelayedVesselListResponse",
 ]
 

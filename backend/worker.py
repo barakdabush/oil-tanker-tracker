@@ -31,6 +31,7 @@ from app.services.news_llm_enricher import NewsLLMEnricher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer
 from app.services.sentinel1_sar_detector import Sentinel1SARDetector
 from app.services.gfw_sar_fetcher import GfwSarFetcher
+from app.services.schedule_evaluator import ScheduleEvaluator
 from app.services.db_log_handler import setup_db_logging
 from app.database import engine
 
@@ -59,6 +60,7 @@ async def run_workers():
     news_impact_analyzer = NewsImpactAnalyzer()
     sentinel1_sar_detector = Sentinel1SARDetector()
     gfw_sar_fetcher = GfwSarFetcher()
+    schedule_evaluator = ScheduleEvaluator()
 
     # Create background tasks for the heavy jobs
     detector_task = asyncio.create_task(cargo_detector.run_periodic())
@@ -79,6 +81,7 @@ async def run_workers():
     news_impact_task = asyncio.create_task(news_impact_analyzer.run_periodic())
     sentinel1_task = asyncio.create_task(sentinel1_sar_detector.run_periodic())
     gfw_sar_task = asyncio.create_task(gfw_sar_fetcher.run_periodic())
+    schedule_task = asyncio.create_task(schedule_evaluator.run_periodic())
 
     logger.info("🟢 All detection services started. Awaiting events...")
 
@@ -88,7 +91,7 @@ async def run_workers():
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
             feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, ofac_task, log_flush_task,
             state_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
-            sentinel1_task, gfw_sar_task,
+            sentinel1_task, gfw_sar_task, schedule_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")

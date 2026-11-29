@@ -693,6 +693,42 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         "update_ui_trail": update_ui_trail
     })
 
+def parse_ais_eta(eta_data: dict, now: Optional[datetime] = None) -> Optional[datetime]:
+    """Parse AIS ShipStaticData Eta dict into a UTC datetime using closest-year rollover.
+
+    AIS ETA omits the year and uses Month=0/Day=0 for 'not available',
+    Hour=24 for 'not available', and Minute=60 for 'not available'.
+    Picking the candidate year in {now.year - 1, now.year, now.year + 1} closest to ``now``
+    prevents slightly overdue ETAs across a month boundary from jumping +1 year ahead.
+    """
+    if not isinstance(eta_data, dict):
+        return None
+    try:
+        month = int(eta_data.get("Month") or 0)
+        day = int(eta_data.get("Day") or 0)
+        hour = int(eta_data.get("Hour") or 0)
+        minute = int(eta_data.get("Minute") or 0)
+    except (ValueError, TypeError):
+        return None
+
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+
+    hour = 0 if hour >= 24 else max(0, hour)
+    minute = 0 if minute >= 60 else max(0, minute)
+    ref = now or datetime.now(timezone.utc)
+
+    candidates: list[datetime] = []
+    for yr in (ref.year - 1, ref.year, ref.year + 1):
+        try:
+            candidates.append(datetime(yr, month, day, hour, minute, tzinfo=timezone.utc))
+        except ValueError:
+            continue
+    if not candidates:
+        return None
+    return min(candidates, key=lambda dt: abs((dt - ref).total_seconds()))
+
+
 async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData"):
     """Handle AIS static/voyage data — update vessel registry."""
     meta: Optional[AISMetaData] = msg.get("MetaData")
@@ -756,22 +792,9 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     raw_name = static.get("Name") or (report_a.get("Name") if isinstance(report_a, dict) else "") or meta.get("ShipName") or ""
     name = raw_name.strip() or None
 
-    eta_data = static.get("Eta", {})
-    eta = None
-    if eta_data:
-        try:
-            month = eta_data.get("Month", 0)
-            day = eta_data.get("Day", 0)
-            hour = eta_data.get("Hour", 0)
-            minute = eta_data.get("Minute", 0)
-            if month > 0 and day > 0:
-                now = datetime.now(timezone.utc)
-                year = now.year if month >= now.month else now.year + 1
-                eta = datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
-        except (ValueError, TypeError):
-            pass
-
     now = datetime.now(timezone.utc)
+    eta_data = static.get("Eta", {})
+    eta = parse_ais_eta(eta_data, now) if eta_data else None
 
     async with _batch_lock:
         v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})

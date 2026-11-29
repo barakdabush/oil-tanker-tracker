@@ -22,6 +22,7 @@ from app.models.news import (  # noqa: F401
     AIMarketBriefing,
 )
 from app.models.satellite import SatelliteScene, SatelliteDetection  # noqa: F401
+from app.models.schedule import UnlocodePort, VesselSchedule, VesselScheduleHistory  # noqa: F401
 
 __all__ = [
     "Vessel",
@@ -52,5 +53,8 @@ __all__ = [
     "AIMarketBriefing",
     "SatelliteScene",
     "SatelliteDetection",
+    "UnlocodePort",
+    "VesselSchedule",
+    "VesselScheduleHistory",
 ]
 

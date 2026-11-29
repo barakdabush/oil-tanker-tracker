@@ -18,8 +18,9 @@ import { SearchBar, MapControlsAndLegend } from "./map/MapUI";
 import { getCongestionColor, geojsonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, splitTrailSegments, haversineKm, TRAIL_BREAK_DISTANCE_KM } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
+import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
-import type { STSEvent, SatelliteDetection } from "@/lib/types";
+import type { STSEvent, SatelliteDetection, VesselScheduleDetail } from "@/lib/types";
 
 interface TrailPoint {
   time: string;
@@ -60,6 +61,9 @@ export default function MapView() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Vessel[]>([]);
   const [vesselTrails, setVesselTrails] = useState<Record<number, TrailPoint[]>>({});
+  const [vesselSchedules, setVesselSchedules] = useState<Record<number, VesselScheduleDetail>>({});
+  const [loadingSchedule, setLoadingSchedule] = useState(false);
+  const [showProjectedRoute, setShowProjectedRoute] = useState(true);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
   const [stsHighlightedMmsis, setStsHighlightedMmsis] = useState<number[] | null>(null);
   const [loadingTrail, setLoadingTrail] = useState(false);
@@ -85,6 +89,18 @@ export default function MapView() {
     vessels.forEach(v => allVesselsRef.current.set(v.mmsi, v));
   }, [vessels]);
 
+  const fetchSchedule = useCallback(async (vessel: Vessel) => {
+    setLoadingSchedule(true);
+    try {
+      const res = await fetch(`${API}/api/vessels/${vessel.mmsi}/schedule`);
+      if (res.ok) {
+        const data: VesselScheduleDetail = await res.json();
+        setVesselSchedules((prev) => ({ ...prev, [vessel.mmsi]: data }));
+      }
+    } catch (_) {}
+    setLoadingSchedule(false);
+  }, [API]);
+
   const fetchTrail = useCallback(async (vessel: Vessel, h?: number) => {
     setLoadingTrail(true);
     try {
@@ -103,6 +119,34 @@ export default function MapView() {
     } catch (_) {}
     setLoadingTrail(false);
   }, [API, trailHours]);
+
+  // Support deep-linking from /analytics via ?mmsi=<MMSI>
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const mmsiParam = params.get("mmsi");
+    if (!mmsiParam) return;
+    const mmsiNum = Number(mmsiParam);
+    if (!Number.isFinite(mmsiNum) || mmsiNum <= 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API}/api/vessels/${mmsiNum}`);
+        if (!res.ok || cancelled) return;
+        const v: Vessel = await res.json();
+        if (cancelled) return;
+        setVessels((prev) => (prev.find((e) => e.mmsi === v.mmsi) ? prev : [...prev, v]));
+        setSelectedVessel(v);
+        setActiveDetail("vessel");
+        fetchTrail(v, trailHours);
+        fetchSchedule(v);
+      } catch (_) {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [API]);
 
   const mergeVessels = useCallback((incoming: Vessel[]) => {
     setVessels((prev) => {
@@ -212,7 +256,8 @@ export default function MapView() {
     setSelectedVessel(v);
     setActiveDetail("vessel");
     fetchTrail(v, trailHours);
-  }, [fetchTrail, trailHours, measureEnabled, handleAddMeasurePoint]);
+    fetchSchedule(v);
+  }, [fetchTrail, fetchSchedule, trailHours, measureEnabled, handleAddMeasurePoint]);
 
   const handleSelectSts = useCallback((event: STSEvent | null) => {
     setSelectedStsEvent(event);
@@ -297,6 +342,7 @@ export default function MapView() {
             setActiveDetail("vessel");
             setVessels(prev => prev.find(e => e.mmsi === v.mmsi) ? prev : [...prev, v]);
             fetchTrail(v, trailHours);
+            fetchSchedule(v);
             setSearchQuery("");
           }}
         />
@@ -382,6 +428,9 @@ export default function MapView() {
           ))}
 
           {showTrails && selectedVessel && validTrailPoints.length > 1 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
+          {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (
+            <DestinationRouteLayer vessel={selectedVessel} schedule={vesselSchedules[selectedVessel.mmsi]} />
+          )}
           <STSLayer
             events={stsEvents}
             selectedStsEvent={selectedStsEvent}
@@ -438,7 +487,11 @@ export default function MapView() {
         <div className="bottom-detail-dock">
           {showVesselDock && selectedVessel ? (
             <VesselDetailPanel 
-              selectedVessel={selectedVessel} 
+              selectedVessel={selectedVessel}
+              selectedSchedule={vesselSchedules[selectedVessel.mmsi] || null}
+              loadingSchedule={loadingSchedule}
+              showProjectedRoute={showProjectedRoute}
+              setShowProjectedRoute={setShowProjectedRoute}
               onClose={() => {
                 setSelectedVessel(null);
                 setActiveDetail(selectedStsEvent ? "sts" : null);

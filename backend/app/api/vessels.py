@@ -4,14 +4,30 @@ from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func, and_, desc, or_, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Vessel, VesselPosition, CargoEvent, OfacSanctionedVessel
-from app.schemas import VesselResponse, VesselListResponse, PositionResponse, TrailResponse, CargoEventResponse
+from app.models import (
+    Vessel,
+    VesselPosition,
+    CargoEvent,
+    OfacSanctionedVessel,
+    UnlocodePort,
+    VesselSchedule,
+)
+from app.schemas import (
+    VesselResponse,
+    VesselListResponse,
+    PositionResponse,
+    TrailResponse,
+    CargoEventResponse,
+    VesselScheduleDetailResponse,
+)
+from app.services.destination_resolver import get_destination_resolver
 from app.services.position_cleanup import cleanup_corrupted_positions
+from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 
 router = APIRouter()
@@ -46,12 +62,60 @@ async def _get_sanction_maps(db: AsyncSession, vessels: list[Vessel]) -> tuple[d
     return by_imo, by_mmsi
 
 
-def _to_vessel_response(v: Vessel, by_imo: dict[int, str], by_mmsi: dict[int, str]) -> VesselResponse:
+async def _get_schedule_summary_map(db: AsyncSession, vessels: list[Vessel]) -> dict[int, dict]:
+    """Return lightweight {mmsi: summary_dict} map (excluding route_geojson) for a batch of vessels."""
+    mmsis = [v.mmsi for v in vessels if v.mmsi]
+    if not mmsis:
+        return {}
+
+    rows = (
+        await db.execute(
+            select(
+                VesselSchedule.mmsi,
+                VesselSchedule.resolved_locode,
+                UnlocodePort.name.label("dest_name"),
+                VesselSchedule.schedule_status,
+                VesselSchedule.delay_hours,
+                VesselSchedule.calculated_eta,
+                VesselSchedule.remaining_distance_nm,
+            )
+            .outerjoin(UnlocodePort, UnlocodePort.locode == VesselSchedule.resolved_locode)
+            .where(VesselSchedule.mmsi.in_(mmsis))
+        )
+    ).all()
+
+    return {
+        row.mmsi: {
+            "resolved_locode": row.resolved_locode,
+            "resolved_destination_name": row.dest_name,
+            "schedule_status": row.schedule_status,
+            "delay_hours": row.delay_hours,
+            "calculated_eta": row.calculated_eta,
+            "remaining_distance_nm": row.remaining_distance_nm,
+        }
+        for row in rows
+    }
+
+
+def _to_vessel_response(
+    v: Vessel,
+    by_imo: dict[int, str],
+    by_mmsi: dict[int, str],
+    sched_map: Optional[dict[int, dict]] = None,
+) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
     program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
     if program:
         resp.is_sanctioned = True
         resp.sanctions_program = program
+    if sched_map and v.mmsi in sched_map:
+        s = sched_map[v.mmsi]
+        resp.resolved_locode = s["resolved_locode"]
+        resp.resolved_destination_name = s["resolved_destination_name"]
+        resp.schedule_status = s["schedule_status"]
+        resp.delay_hours = s["delay_hours"]
+        resp.calculated_eta = s["calculated_eta"]
+        resp.remaining_distance_nm = s["remaining_distance_nm"]
     return resp
 
 
@@ -61,6 +125,7 @@ async def list_vessels(
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(None),
     status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark"),
+    schedule_status: Optional[str] = Query(None, description="Comma-separated schedule statuses (e.g. delayed,overdue)"),
     seen_within_hours: Optional[float] = Query(6, ge=0, description="Only show vessels seen within this many hours. 0 = no filter."),
     lat_min: Optional[float] = Query(None, description="Viewport south bound"),
     lon_min: Optional[float] = Query(None, description="Viewport west bound"),
@@ -71,7 +136,7 @@ async def list_vessels(
     """List tracked tankers with latest positions. Supports spatial bbox filtering."""
     query = select(Vessel).where(Vessel.last_lat.isnot(None), Vessel.last_lon.isnot(None))
 
-    # Filter by recency (default: last 1 hour)
+    # Filter by recency (default: last 6 hours)
     if seen_within_hours and seen_within_hours > 0:
         recency_cutoff = datetime.now(timezone.utc) - timedelta(hours=seen_within_hours)
         query = query.where(Vessel.last_seen >= recency_cutoff)
@@ -95,6 +160,13 @@ async def list_vessels(
         cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
         query = query.where(Vessel.last_seen < cutoff)
 
+    if schedule_status:
+        statuses = [s.strip() for s in schedule_status.split(",") if s.strip()]
+        if statuses:
+            query = query.join(VesselSchedule, VesselSchedule.mmsi == Vessel.mmsi).where(
+                VesselSchedule.schedule_status.in_(statuses)
+            )
+
     # Count total
     count_q = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_q)).scalar() or 0
@@ -104,9 +176,10 @@ async def list_vessels(
     result = await db.execute(query)
     vessels = list(result.scalars().all())
     by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
+    sched_map = await _get_schedule_summary_map(db, vessels)
 
     return VesselListResponse(
-        vessels=[_to_vessel_response(v, by_imo, by_mmsi) for v in vessels],
+        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map) for v in vessels],
         total=total,
     )
 
@@ -133,10 +206,87 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Vessel).where(Vessel.mmsi == mmsi))
     vessel = result.scalar_one_or_none()
     if not vessel:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Vessel not found")
     by_imo, by_mmsi = await _get_sanction_maps(db, [vessel])
-    return _to_vessel_response(vessel, by_imo, by_mmsi)
+    sched_map = await _get_schedule_summary_map(db, [vessel])
+    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map)
+
+
+@router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)
+async def get_vessel_schedule(mmsi: int, db: AsyncSession = Depends(get_db)):
+    """Return full evaluated schedule and projected sea-route polyline for a vessel.
+
+    Uses the cached ``vessel_schedules`` row when available and falls back to live
+    on-the-fly evaluation if the periodic worker has not yet evaluated this vessel.
+    """
+    vessel = (await db.execute(select(Vessel).where(Vessel.mmsi == mmsi))).scalar_one_or_none()
+    if not vessel:
+        raise HTTPException(status_code=404, detail="Vessel not found")
+
+    row = (
+        await db.execute(
+            select(VesselSchedule, UnlocodePort)
+            .outerjoin(UnlocodePort, UnlocodePort.locode == VesselSchedule.resolved_locode)
+            .where(VesselSchedule.mmsi == mmsi)
+        )
+    ).first()
+
+    if row is not None:
+        sched, port = row
+        return VesselScheduleDetailResponse(
+            mmsi=vessel.mmsi,
+            vessel_name=vessel.name,
+            raw_destination=sched.raw_destination or vessel.destination,
+            resolved_locode=sched.resolved_locode,
+            resolved_destination_name=port.name if port else None,
+            resolved_country_code=port.country_code if port else None,
+            resolved_region=port.region if port else None,
+            destination_lat=port.latitude if port else None,
+            destination_lon=port.longitude if port else None,
+            match_method=sched.match_method,
+            match_confidence=sched.match_confidence,
+            reported_eta=sched.reported_eta,
+            original_eta=sched.original_eta,
+            calculated_eta=sched.calculated_eta,
+            remaining_distance_nm=sched.remaining_distance_nm,
+            assumed_speed_knots=sched.assumed_speed_knots,
+            delay_hours=sched.delay_hours,
+            eta_slippage_hours=sched.eta_slippage_hours,
+            schedule_status=sched.schedule_status,
+            route_type=sched.route_type,
+            route_geojson=sched.route_geojson,
+            evaluated_at=sched.evaluated_at,
+        )
+
+    # On-the-fly fallback when the vessel hasn't been evaluated by the worker yet
+    now = datetime.now(timezone.utc)
+    resolver = get_destination_resolver()
+    ev = evaluate_vessel_schedule(vessel=vessel, existing=None, resolver=resolver, now=now)
+    port = ev.resolved_port
+    return VesselScheduleDetailResponse(
+        mmsi=vessel.mmsi,
+        vessel_name=vessel.name,
+        raw_destination=vessel.destination,
+        resolved_locode=ev.resolved_locode,
+        resolved_destination_name=port.name if port else None,
+        resolved_country_code=port.country_code if port else None,
+        resolved_region=port.region if port else None,
+        destination_lat=port.latitude if port else None,
+        destination_lon=port.longitude if port else None,
+        match_method=ev.match_method,
+        match_confidence=ev.match_confidence,
+        reported_eta=ev.reported_eta,
+        original_eta=ev.original_eta,
+        calculated_eta=ev.calculated_eta,
+        remaining_distance_nm=ev.remaining_distance_nm,
+        assumed_speed_knots=ev.assumed_speed_knots,
+        delay_hours=ev.delay_hours,
+        eta_slippage_hours=ev.eta_slippage_hours,
+        schedule_status=ev.schedule_status,
+        route_type=ev.route_type,
+        route_geojson=ev.route_geojson,
+        evaluated_at=now,
+    )
 
 
 @router.get("/{mmsi}/trail", response_model=TrailResponse)

@@ -1,6 +1,7 @@
 import React from "react";
-import type { Vessel } from "@/lib/types";
+import type { Vessel, VesselScheduleDetail } from "@/lib/types";
 import { getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
+import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
 
 function timeAgo(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime();
@@ -12,13 +13,25 @@ function timeAgo(dateStr: string): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-interface TrailPoint {
-  latitude: number;
-  longitude: number;
+function formatEta(dateStr?: string | null): string {
+  if (!dateStr) return "—";
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 interface VesselDetailPanelProps {
   selectedVessel: Vessel;
+  selectedSchedule?: VesselScheduleDetail | null;
+  loadingSchedule?: boolean;
+  showProjectedRoute?: boolean;
+  setShowProjectedRoute?: (v: boolean) => void;
   onClose: () => void;
   trailHours: number;
   setTrailHours: (h: number) => void;
@@ -29,6 +42,10 @@ interface VesselDetailPanelProps {
 
 export function VesselDetailPanel({
   selectedVessel,
+  selectedSchedule,
+  loadingSchedule,
+  showProjectedRoute = true,
+  setShowProjectedRoute,
   onClose,
   trailHours,
   setTrailHours,
@@ -38,7 +55,15 @@ export function VesselDetailPanel({
 }: VesselDetailPanelProps) {
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
-  
+  const schedStatus = selectedSchedule?.schedule_status ?? selectedVessel.schedule_status;
+  const schedDelay = selectedSchedule?.delay_hours ?? selectedVessel.delay_hours;
+  const schedColor = getScheduleStatusColor(schedStatus);
+  const schedLabel = getScheduleStatusLabel(schedStatus, schedDelay);
+  const hasScheduleBadge = Boolean(schedStatus && schedStatus !== "unmapped");
+  const hasRoute = Boolean(
+    selectedSchedule?.destination_lat != null && selectedSchedule?.destination_lon != null
+  );
+
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
       <div
@@ -54,7 +79,7 @@ export function VesselDetailPanel({
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
           <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             🚢 {selectedVessel.name || `MMSI ${selectedVessel.mmsi}`}
           </h3>
@@ -68,6 +93,18 @@ export function VesselDetailPanel({
           >
             {status}
           </span>
+          {hasScheduleBadge && (
+            <span
+              className="badge"
+              style={{
+                background: `${schedColor}22`,
+                color: schedColor,
+                border: `1px solid ${schedColor}66`,
+              }}
+            >
+              {schedLabel}
+            </span>
+          )}
           {selectedVessel.is_sanctioned && (
             <span
               title={`OFAC SDN List (${selectedVessel.sanctions_program || "Sanctioned"})`}
@@ -130,7 +167,23 @@ export function VesselDetailPanel({
           </div>
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Destination</div>
-            <div style={{ fontWeight: 600 }}>{selectedVessel.destination || "—"}</div>
+            <div
+              style={{ fontWeight: 600 }}
+              title={selectedVessel.destination ? `Raw AIS: ${selectedVessel.destination}` : undefined}
+            >
+              {selectedSchedule?.resolved_destination_name ? (
+                <>
+                  {selectedSchedule.resolved_destination_name}
+                  {selectedSchedule.resolved_locode && (
+                    <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}>
+                      {" "}({selectedSchedule.resolved_locode})
+                    </span>
+                  )}
+                </>
+              ) : (
+                selectedVessel.destination || "—"
+              )}
+            </div>
           </div>
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Last Position</div>
@@ -151,6 +204,80 @@ export function VesselDetailPanel({
             </div>
           </div>
         </div>
+
+        {/* Voyage Schedule & Projected Route Card */}
+        {(loadingSchedule || selectedSchedule || selectedVessel.eta) && (
+          <div
+            style={{
+              padding: "8px 12px",
+              background: `${schedColor}10`,
+              borderRadius: 8,
+              border: `1px solid ${schedColor}33`,
+              fontSize: 12,
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16 }}>
+              <div>
+                <div style={{ color: "var(--text-muted)", fontSize: 10 }}>Reported ETA (AIS)</div>
+                <div style={{ fontWeight: 600 }}>
+                  {formatEta(selectedSchedule?.reported_eta ?? selectedVessel.eta)}
+                </div>
+              </div>
+              <div>
+                <div style={{ color: "var(--text-muted)", fontSize: 10 }}>Projected ETA</div>
+                <div style={{ fontWeight: 600, color: schedColor }}>
+                  {loadingSchedule ? "Calculating..." : formatEta(selectedSchedule?.calculated_eta)}
+                </div>
+              </div>
+              {selectedSchedule?.remaining_distance_nm != null && (
+                <div>
+                  <div style={{ color: "var(--text-muted)", fontSize: 10 }}>Sea Distance</div>
+                  <div style={{ fontWeight: 600 }}>
+                    {Math.round(selectedSchedule.remaining_distance_nm).toLocaleString()} nm
+                    {selectedSchedule.assumed_speed_knots ? (
+                      <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
+                        {" "}@ {selectedSchedule.assumed_speed_knots.toFixed(1)} kn
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+              {selectedSchedule?.eta_slippage_hours != null && Math.abs(selectedSchedule.eta_slippage_hours) >= 2 && (
+                <div>
+                  <div style={{ color: "var(--text-muted)", fontSize: 10 }}>ETA Slippage</div>
+                  <div style={{ fontWeight: 600, color: selectedSchedule.eta_slippage_hours > 0 ? "#f59e0b" : "#10b981" }}>
+                    {selectedSchedule.eta_slippage_hours > 0 ? "+" : ""}
+                    {selectedSchedule.eta_slippage_hours.toFixed(0)}h vs orig
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {hasRoute && setShowProjectedRoute && (
+              <button
+                onClick={() => setShowProjectedRoute(!showProjectedRoute)}
+                style={{
+                  padding: "4px 10px",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  border: `1px solid ${schedColor}66`,
+                  background: showProjectedRoute ? `${schedColor}26` : "transparent",
+                  color: showProjectedRoute ? schedColor : "var(--text-muted)",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {showProjectedRoute ? "🎯 Projected Route: ON" : "🎯 Projected Route: OFF"}
+              </button>
+            )}
+          </div>
+        )}
 
         <div style={{ padding: "8px 12px", background: "rgba(6, 182, 212, 0.08)", borderRadius: 8, border: "1px solid rgba(6, 182, 212, 0.2)", fontSize: 12, display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <div style={{ color: "var(--accent-cyan)", fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
