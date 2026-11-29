@@ -811,6 +811,39 @@ export default function NewsIntelligencePage() {
               <span>{volAlert?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
               <span>{volAlert?.threshold_pct != null ? `±${volAlert.threshold_pct}% move` : "0–100% chance"}</span>
             </div>
+            {volAlert && (volAlert.tier1_accuracy_pct != null || volAlert.indep_accuracy_pct != null || volAlert.roc_auc != null) && (
+              <div
+                title={volAlert.explanation || "Out-of-sample walk-forward model performance"}
+                style={{
+                  marginTop: 5,
+                  paddingTop: 5,
+                  borderTop: "1px solid rgba(148, 163, 184, 0.12)",
+                  fontSize: 10.5,
+                  color: "var(--text-secondary)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  Model quality:{" "}
+                  <strong style={{ color: "#34d399" }}>
+                    {volAlert.tier1_accuracy_pct != null
+                      ? `${Math.round(volAlert.tier1_accuracy_pct)}% acc`
+                      : volAlert.indep_accuracy_pct != null
+                        ? `${Math.round(volAlert.indep_accuracy_pct)}% acc`
+                        : "—"}
+                  </strong>
+                  {volAlert.roc_auc != null ? ` · AUC ${volAlert.roc_auc.toFixed(2)}` : ""}
+                </span>
+                {volAlert.trained_at && (
+                  <span style={{ color: "var(--text-muted)" }}>
+                    Trained {timeAgoShort(volAlert.trained_at)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Gauge 3: Upside Spike Risk (0–100%) */}
@@ -858,6 +891,39 @@ export default function NewsIntelligencePage() {
               <span>{spikeRadar?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
               <span>{spikeRadar?.threshold_pct != null ? `+${spikeRadar.threshold_pct}% jump` : "0–100% chance"}</span>
             </div>
+            {spikeRadar && (spikeRadar.lift_x != null || spikeRadar.alert_precision_pct != null || spikeRadar.roc_auc != null) && (
+              <div
+                title={spikeRadar.explanation || "Out-of-sample supply-shock spike detector performance"}
+                style={{
+                  marginTop: 5,
+                  paddingTop: 5,
+                  borderTop: "1px solid rgba(148, 163, 184, 0.12)",
+                  fontSize: 10.5,
+                  color: "var(--text-secondary)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  Model quality:{" "}
+                  <strong style={{ color: "#38bdf8" }}>
+                    {spikeRadar.lift_x != null
+                      ? `${spikeRadar.lift_x.toFixed(2)}× lift`
+                      : spikeRadar.roc_auc != null
+                        ? `AUC ${spikeRadar.roc_auc.toFixed(2)}`
+                        : "—"}
+                  </strong>
+                  {spikeRadar.alert_precision_pct != null ? ` · ${Math.round(spikeRadar.alert_precision_pct)}% prec` : ""}
+                </span>
+                {spikeRadar.trained_at && (
+                  <span style={{ color: "var(--text-muted)" }}>
+                    Trained {timeAgoShort(spikeRadar.trained_at)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

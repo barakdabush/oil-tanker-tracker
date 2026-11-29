@@ -38,6 +38,7 @@ class VolatilityAlertSignal(BaseModel):
     tier1_samples: int = 0
     tier1_p_value: Optional[float] = None
     roc_auc: Optional[float] = None
+    trained_at: Optional[datetime] = None
     explanation: str = ""
 
 
@@ -51,6 +52,7 @@ class SupplyShockSpikeSignal(BaseModel):
     lift_x: Optional[float] = None
     indep_p_value: Optional[float] = None
     roc_auc: Optional[float] = None
+    trained_at: Optional[datetime] = None
     explanation: str = ""
 
 

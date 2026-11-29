@@ -23,6 +23,7 @@ from app.models.news import (  # noqa: F401
 )
 from app.models.satellite import SatelliteScene, SatelliteDetection  # noqa: F401
 from app.models.schedule import UnlocodePort, VesselSchedule, VesselScheduleHistory  # noqa: F401
+from app.models.ml_artifact import MLModelArtifact  # noqa: F401
 
 __all__ = [
     "Vessel",
@@ -56,5 +57,6 @@ __all__ = [
     "UnlocodePort",
     "VesselSchedule",
     "VesselScheduleHistory",
+    "MLModelArtifact",
 ]
 

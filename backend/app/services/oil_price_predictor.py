@@ -785,7 +785,14 @@ async def build_bottom_line_forecast(
         news_records=memory.records,
     )
 
-    # 7. Multi-day Forecasts (3d / 5d / 7d): 4-Pillar Fundamentals + Verified HAR-OVX-ML Volatility + Supply-Shock Spike Radar
+    # 7. Multi-day Forecasts (3d / 5d / 7d): 4-Pillar Fundamentals + Persisted HAR-OVX-ML Volatility + Spike Radar
+    from app.services.gbt_oil_model import (
+        predict_har_volatility_from_artifact,
+        predict_spike_from_artifact,
+    )
+    from app.services.ml_model_trainer import load_latest_artifacts
+
+    saved_artifacts = await load_latest_artifacts(db, symbol=symbol)
     news_ret_map = {"3d": news_ret_3d, "5d": (news_ret_3d + news_ret_7d) / 2.0, "7d": news_ret_7d}
     horizons_out: dict[str, HorizonForecast] = {}
 
@@ -802,18 +809,41 @@ async def build_bottom_line_forecast(
             2,
         )
 
-        # Verified ML #1: HAR-OVX-ML Volatility Regime Ensemble (~81-84% Tier-1 OOS, p=0.0000)
-        har_vol = run_har_volatility_ensemble(
-            daily_rows=gbt_daily_rows,
-            price_key=price_key,
-            horizon_days=h_days,
-        )
-        # Verified ML #2: Non-Linear Supply-Shock Upward Spike Detector (1.79x-1.94x lift)
-        spike_det = run_walkforward_spike_detector(
-            daily_rows=gbt_daily_rows,
-            price_key=price_key,
-            horizon_days=h_days,
-        )
+        # Verified ML #1: HAR-OVX-ML Volatility Regime Ensemble (fast inference from persisted weights)
+        vol_art = saved_artifacts.get(("har_volatility", h_label))
+        if vol_art is not None:
+            har_vol = predict_har_volatility_from_artifact(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                trained_pair=vol_art["model"],
+                saved_metrics=vol_art["metrics"],
+            )
+            vol_trained_at = vol_art["trained_at"]
+        else:
+            har_vol = run_har_volatility_ensemble(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                horizon_days=h_days,
+            )
+            vol_trained_at = now
+
+        # Verified ML #2: Non-Linear Supply-Shock Upward Spike Detector (fast inference from persisted weights)
+        sp_art = saved_artifacts.get(("spike_radar", h_label))
+        if sp_art is not None:
+            spike_det = predict_spike_from_artifact(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                trained_clf=sp_art["model"],
+                saved_metrics=sp_art["metrics"],
+            )
+            sp_trained_at = sp_art["trained_at"]
+        else:
+            spike_det = run_walkforward_spike_detector(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                horizon_days=h_days,
+            )
+            sp_trained_at = now
 
         vol_prob = har_vol.get("live_prob_pct")
         vol_th = har_vol.get("threshold_pct")
@@ -836,6 +866,7 @@ async def build_bottom_line_forecast(
             tier1_samples=har_vol.get("tier1_samples", 0),
             tier1_p_value=har_vol.get("tier1_p_value"),
             roc_auc=har_vol.get("roc_auc"),
+            trained_at=vol_trained_at,
             explanation=vol_exp,
         )
 
@@ -856,6 +887,7 @@ async def build_bottom_line_forecast(
             lift_x=sp_lift,
             indep_p_value=spike_det.get("indep_p_value"),
             roc_auc=spike_det.get("roc_auc"),
+            trained_at=sp_trained_at,
             explanation=sp_exp,
         )
 

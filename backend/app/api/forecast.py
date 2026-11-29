@@ -46,6 +46,16 @@ async def get_forecast_replay(
     )
 
 
+@router.post("/retrain")
+async def trigger_ml_retrain(
+    db: AsyncSession = Depends(get_db),
+):
+    """Trigger immediate retraining & persistence of all 12 ML risk models (Brent + WTI x 3d/5d/7d)."""
+    from app.services.ml_model_trainer import train_all_models
+
+    return await train_all_models(db)
+
+
 @router.get("/feature-importance")
 async def get_feature_importance(
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),

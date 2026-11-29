@@ -578,6 +578,7 @@ export interface VolatilityAlertSignal {
   tier1_samples: number;
   tier1_p_value: number | null;
   roc_auc: number | null;
+  trained_at?: string | null;
   explanation: string;
 }
 
@@ -591,6 +592,7 @@ export interface SupplyShockSpikeSignal {
   lift_x: number | null;
   indep_p_value: number | null;
   roc_auc: number | null;
+  trained_at?: string | null;
   explanation: string;
 }
 

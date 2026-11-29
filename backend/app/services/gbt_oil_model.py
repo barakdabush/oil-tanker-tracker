@@ -992,27 +992,11 @@ def _binomial_p_value_vs_rate(hits: int, n: int, base_p: float) -> Optional[floa
     return round(min(1.0, max(0.0, prob)), 4)
 
 
-def run_walkforward_spike_detector(
+def _build_spike_features(
     daily_rows: list[dict[str, Any]],
     price_key: str,
-    horizon_days: int = 5,
-    min_train_rows: int = 240,
-    refit_every: int = 25,
-    max_eval_days: int = 1000,
-) -> dict[str, Any]:
-    """Non-linear Supply-Shock & Oversold-Bounce Upward Spike Detector.
-
-    Engineered directly from historical spike forensics:
-    1. ``abs_hormuz_anomaly``: ``|pw_hormuz_7d_vs_30d|`` (catches BOTH pre-war front-loading surges AND blockade collapses)
-    2. ``abs_hormuz_cap_anomaly``: ``|pw_hormuz_cap_7d_vs_30d|``
-    3. ``disruption_news_7d``: 7-day rolling share of chokepoint_attack_blockade + refinery_pipeline_outage headlines
-    4. ``crack_321_chg_5d`` & ``crack_321_chg_20d``: exploding refining margins
-    5. ``fro_ret_20d`` & ``stng_ret_5d``: tanker freight equity surges
-    6. ``oversold_high_vol``: ``max(0, -ret_3d) * vol_20d`` (war-regime rubber-band rebound)
-    7. ``curve_chg_5d``: backwardation tightening
-    """
-    from sklearn.metrics import roc_auc_score
-
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble the 9 non-linear forensic features for the Supply-Shock Spike Radar."""
     base_feats = (
         "pw_hormuz_7d_vs_30d",
         "pw_hormuz_cap_7d_vs_30d",
@@ -1031,21 +1015,9 @@ def run_walkforward_spike_detector(
     )
     priced = [r for r in daily_rows if r.get(price_key) is not None and float(r[price_key]) > 0]
     n = len(prices)
-    if n < min_train_rows + horizon_days + 25:
-        return {
-            "threshold_pct": None,
-            "live_spike_prob_pct": None,
-            "alert_state": "Normal",
-            "base_rate_pct": None,
-            "alert_precision_pct": None,
-            "alert_samples": 0,
-            "lift_x": None,
-            "indep_samples": 0,
-            "indep_p_value": None,
-            "roc_auc": None,
-        }
+    if n == 0:
+        return np.empty((0, 9), dtype=np.float64), prices
 
-    # Build 7d rolling disruption-news share (volume-invariant ratio in [0, 1])
     disr_raw = np.array(
         [float(r["disruption_news_1d"]) if r.get("disruption_news_1d") is not None else np.nan for r in priced],
         dtype=np.float64,
@@ -1056,7 +1028,6 @@ def run_walkforward_spike_detector(
         v = sl[np.isfinite(sl)]
         disr_7d[i] = float(np.mean(v)) if len(v) > 0 else 0.0
 
-    # Assemble non-linear forensic feature matrix (9 features)
     abs_hormuz = np.abs(X_base[:, 0])
     abs_hormuz_cap = np.abs(X_base[:, 1])
     crack_5d = X_base[:, 2]
@@ -1082,6 +1053,54 @@ def run_walkforward_spike_detector(
         oversold_hv,
         curve_5d,
     ])
+    return X, prices
+
+
+def predict_spike_from_artifact(
+    daily_rows: list[dict[str, Any]],
+    price_key: str,
+    trained_clf: Any,
+    saved_metrics: dict[str, Any],
+) -> dict[str, Any]:
+    """Fast (<5ms) live inference for the Supply-Shock Spike Radar using persisted model weights."""
+    X, prices = _build_spike_features(daily_rows, price_key=price_key)
+    out = dict(saved_metrics)
+    if len(prices) == 0 or trained_clf is None:
+        return out
+    live_prob = round(float(trained_clf.predict_proba(X[-1:])[0][1]) * 100.0, 1)
+    out["live_spike_prob_pct"] = live_prob
+    out["alert_state"] = "Spike Risk Elevated" if live_prob >= 58.0 else "Normal"
+    return out
+
+
+def run_walkforward_spike_detector(
+    daily_rows: list[dict[str, Any]],
+    price_key: str,
+    horizon_days: int = 5,
+    min_train_rows: int = 240,
+    refit_every: int = 25,
+    max_eval_days: int = 1000,
+    return_model: bool = False,
+) -> Any:
+    """Non-linear Supply-Shock & Oversold-Bounce Upward Spike Detector."""
+    from sklearn.metrics import roc_auc_score
+
+    X, prices = _build_spike_features(daily_rows, price_key=price_key)
+    n = len(prices)
+    if n < min_train_rows + horizon_days + 25:
+        empty = {
+            "threshold_pct": None,
+            "live_spike_prob_pct": None,
+            "alert_state": "Normal",
+            "base_rate_pct": None,
+            "alert_precision_pct": None,
+            "alert_samples": 0,
+            "lift_x": None,
+            "indep_samples": 0,
+            "indep_p_value": None,
+            "roc_auc": None,
+        }
+        return (empty, None, 0) if return_model else empty
 
     spike_th = 0.030 if horizon_days <= 3 else (0.040 if horizon_days <= 5 else 0.050)
     y_bin = np.full(n, -1, dtype=np.int64)
@@ -1139,7 +1158,9 @@ def run_walkforward_spike_detector(
     y_full = y_bin[:eval_end]
     fm = y_full >= 0
     live_prob: Optional[float] = None
-    if int(fm.sum()) >= min_train_rows and len(set(y_full[fm].tolist())) >= 2:
+    final_clf: Any = None
+    train_count = int(fm.sum())
+    if train_count >= min_train_rows and len(set(y_full[fm].tolist())) >= 2:
         final_clf = _make_spike_clf()
         final_clf.fit(X[:eval_end][fm], y_full[fm])
         live_prob = round(float(final_clf.predict_proba(X[n - 1 : n])[0][1]) * 100.0, 1)
@@ -1155,7 +1176,7 @@ def run_walkforward_spike_detector(
     )
     auc = round(float(roc_auc_score(y_true_indep, y_prob_indep)), 3) if len(set(y_true_indep)) >= 2 else None
 
-    return {
+    result = {
         "threshold_pct": round(spike_th * 100.0, 1),
         "live_spike_prob_pct": live_prob,
         "alert_state": "Spike Risk Elevated" if (live_prob is not None and live_prob >= 58.0) else "Normal",
@@ -1167,29 +1188,14 @@ def run_walkforward_spike_detector(
         "indep_p_value": pval,
         "roc_auc": auc,
     }
+    return (result, final_clf, train_count) if return_model else result
 
 
-def run_har_volatility_ensemble(
+def _build_har_volatility_features(
     daily_rows: list[dict[str, Any]],
     price_key: str,
-    horizon_days: int = 5,
-    min_train_rows: int = 240,
-    refit_every: int = 25,
-    max_eval_days: int = 1000,
-) -> dict[str, Any]:
-    """Institutional HAR-ML Volatility / Big-Move Regime Ensemble (Corsi 2009 HAR-RV + Leverage + Physical Stress).
-
-    Features (strictly backward-looking, log-transformed for Gaussianity):
-    - Log-HAR cascade: ``log(|ret_1d|+eps)``, ``log(vol_5d)``, ``log(vol_20d)``, ``log(vol_60d)``
-    - Asymmetric GJR-GARCH leverage: ``max(0, -ret_5d)`` (downside selloffs amplify volatility)
-    - Macro & Physical stress: ``log(vix)``, ``vix_chg_5d``, ``|dist_ma50|``, ``|pw_hormuz_7d_vs_30d|``,
-      ``|crack_321_chg_5d|``, ``disruption_news_7d``
-
-    Blends ``0.5 * Robust LogisticRegression`` + ``0.5 * Shallow HistGradientBoostingClassifier(max_depth=2)``
-    and reports both overall non-overlapping accuracy + ROC-AUC AND high-conviction (``p >= 65%`` or ``<= 35%``) accuracy.
-    """
-    from sklearn.metrics import roc_auc_score
-
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble the 14 backward-looking HAR-OVX-ML features for Volatility Regime prediction."""
     base_feats = (
         "ret_1d",
         "ret_5d",
@@ -1208,21 +1214,9 @@ def run_har_volatility_ensemble(
     )
     priced = [r for r in daily_rows if r.get(price_key) is not None and float(r[price_key]) > 0]
     n = len(prices)
-    if n < min_train_rows + horizon_days + 25:
-        return {
-            "threshold_pct": None,
-            "live_prob_pct": None,
-            "alert_state": "Normal",
-            "indep_accuracy_pct": None,
-            "indep_samples": 0,
-            "indep_p_value": None,
-            "hc_accuracy_pct": None,
-            "hc_samples": 0,
-            "hc_p_value": None,
-            "roc_auc": None,
-        }
+    if n == 0:
+        return np.empty((0, 14), dtype=np.float64), prices
 
-    # Compute 60-day realized volatility for the HAR monthly component
     daily_rets = np.full(n, np.nan, dtype=np.float64)
     for i in range(1, n):
         if prices[i] > 0 and prices[i - 1] > 0:
@@ -1244,7 +1238,6 @@ def run_har_volatility_ensemble(
         v = sl[np.isfinite(sl)]
         disr_7d[i] = float(np.mean(v)) if len(v) > 0 else 0.0
 
-    # Extract CBOE ^OVX (30d implied oil volatility) + 5d change + Volatility Risk Premium (OVX - RV20_ann)
     ovx_arr = np.array(
         [float(r["ovx_close"]) if r.get("ovx_close") is not None else np.nan for r in priced],
         dtype=np.float64,
@@ -1284,6 +1277,65 @@ def run_har_volatility_ensemble(
         abs_crack_5d,
         disr_7d,
     ])
+    return X, prices
+
+
+def predict_har_volatility_from_artifact(
+    daily_rows: list[dict[str, Any]],
+    price_key: str,
+    trained_pair: Any,
+    saved_metrics: dict[str, Any],
+) -> dict[str, Any]:
+    """Fast (<5ms) live inference for HAR-OVX-ML Volatility Regime using persisted model weights."""
+    X, prices = _build_har_volatility_features(daily_rows, price_key=price_key)
+    out = dict(saved_metrics)
+    if len(prices) == 0 or not trained_pair or len(trained_pair) != 2:
+        return out
+    flr, fgbt = trained_pair
+    live_prob = round(
+        (0.5 * float(flr.predict_proba(X[-1:])[0][1]) + 0.5 * float(fgbt.predict_proba(X[-1:])[0][1])) * 100.0,
+        1,
+    )
+    out["live_prob_pct"] = live_prob
+    out["alert_state"] = (
+        "High Volatility Alert"
+        if live_prob >= 65.0
+        else ("Calm Regime" if live_prob <= 35.0 else "Moderate")
+    )
+    return out
+
+
+def run_har_volatility_ensemble(
+    daily_rows: list[dict[str, Any]],
+    price_key: str,
+    horizon_days: int = 5,
+    min_train_rows: int = 240,
+    refit_every: int = 25,
+    max_eval_days: int = 1000,
+    return_model: bool = False,
+) -> Any:
+    """Institutional HAR-ML Volatility / Big-Move Regime Ensemble (Corsi 2009 HAR-RV + Leverage + Physical Stress)."""
+    from sklearn.metrics import roc_auc_score
+
+    X, prices = _build_har_volatility_features(daily_rows, price_key=price_key)
+    n = len(prices)
+    if n < min_train_rows + horizon_days + 25:
+        empty = {
+            "threshold_pct": None,
+            "live_prob_pct": None,
+            "alert_state": "Normal",
+            "indep_accuracy_pct": None,
+            "indep_samples": 0,
+            "indep_p_value": None,
+            "hc_accuracy_pct": None,
+            "hc_samples": 0,
+            "hc_p_value": None,
+            "tier1_accuracy_pct": None,
+            "tier1_samples": 0,
+            "tier1_p_value": None,
+            "roc_auc": None,
+        }
+        return (empty, None, 0) if return_model else empty
 
     move_th = 0.025 if horizon_days <= 3 else (0.032 if horizon_days <= 5 else 0.038)
     y_bin = np.full(n, -1, dtype=np.int64)
@@ -1367,8 +1419,11 @@ def run_har_volatility_ensemble(
     y_full = y_bin[:eval_end]
     fm = y_full >= 0
     live_prob: Optional[float] = None
-    if int(fm.sum()) >= min_train_rows and len(set(y_full[fm].tolist())) >= 2:
+    trained_pair: Any = None
+    train_count = int(fm.sum())
+    if train_count >= min_train_rows and len(set(y_full[fm].tolist())) >= 2:
         flr, fgbt = _fit_pair(X[:eval_end][fm], y_full[fm])
+        trained_pair = (flr, fgbt)
         live_prob = round(
             (0.5 * float(flr.predict_proba(X[n - 1 : n])[0][1]) + 0.5 * float(fgbt.predict_proba(X[n - 1 : n])[0][1]))
             * 100.0,
@@ -1382,7 +1437,7 @@ def run_har_volatility_ensemble(
         else ("Calm Regime" if (live_prob is not None and live_prob <= 35.0) else "Moderate")
     )
 
-    return {
+    result = {
         "threshold_pct": round(move_th * 100.0, 1),
         "live_prob_pct": live_prob,
         "alert_state": state,
@@ -1397,6 +1452,7 @@ def run_har_volatility_ensemble(
         "tier1_p_value": _binomial_p_value_gt_half(t1_hits, t1_total) if t1_total >= 8 else None,
         "roc_auc": auc,
     }
+    return (result, trained_pair, train_count) if return_model else result
 
 
 def run_economic_directional_meta(
