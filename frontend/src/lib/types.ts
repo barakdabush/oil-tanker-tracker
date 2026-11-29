@@ -46,6 +46,7 @@ export interface VesselScheduleDetail {
   match_method: string | null;
   match_confidence: number | null;
   reported_eta: string | null;
+  eta_updated_at?: string | null;
   original_eta: string | null;
   calculated_eta: string | null;
   remaining_distance_nm: number | null;

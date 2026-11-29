@@ -35,6 +35,7 @@ class Vessel(Base):
     dwt = Column(Float, nullable=True)  # Deadweight tonnage
     destination = Column(String(255), nullable=True)
     eta = Column(DateTime(timezone=True), nullable=True)
+    eta_updated_at = Column(DateTime(timezone=True), nullable=True)
     last_seen = Column(DateTime(timezone=True), nullable=True)
     last_lat = Column(Float, nullable=True)
     last_lon = Column(Float, nullable=True)

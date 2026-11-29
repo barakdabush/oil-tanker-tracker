@@ -51,6 +51,9 @@ SLIGHT_DELAY_MAX_HOURS = 24.0
 STALE_ETA_PAST_HOURS = 72.0
 STALE_ETA_MAX_PAST_HOURS = 14 * 24.0  # Unconditional stale cutoff (14 days past ETA)
 STALE_ETA_MIN_DIST_NM = 300.0
+STALE_ETA_FAR_PAST_DIST_NM = 1500.0  # Past ETA while still >1500 nm away -> stale previous-leg ETA
+STALE_ETA_UNREFRESHED_HOURS = 5 * 24.0  # Past ETA not refreshed by AIS Type 5 in >5 days -> stale
+STALE_ETA_NO_ETA_SOURCE_PAST_HOURS = 48.0  # Non-ETA feeds (e.g. hormuz_now) with >48h past ETA & no eta_updated_at
 ETA_SLIPPAGE_LOG_THRESHOLD_HOURS = 2.0
 EVAL_CHUNK_SIZE = 150
 
@@ -111,6 +114,9 @@ def classify_schedule_status(
     reported_eta: Optional[datetime],
     original_eta: Optional[datetime],
     calculated_eta: Optional[datetime],
+    eta_updated_at: Optional[datetime] = None,
+    voyage_started_at: Optional[datetime] = None,
+    last_source: Optional[str] = None,
 ) -> tuple[str, Optional[float], Optional[float]]:
     """Return ``(schedule_status, delay_hours, eta_slippage_hours)``."""
     if match_method == "for_orders":
@@ -145,6 +151,26 @@ def classify_schedule_status(
     # Unconditional stale cutoff: ETAs >14 days in the past are un-cleared previous voyages
     if hours_past_eta > STALE_ETA_MAX_PAST_HOURS:
         return "stale_eta", None, slippage_hours
+
+    # Past ETA while still >1,500 nm away (crew updated destination before updating ETA)
+    if (
+        hours_past_eta > ON_TIME_TOLERANCE_HOURS
+        and remaining_distance_nm is not None
+        and remaining_distance_nm > STALE_ETA_FAR_PAST_DIST_NM
+    ):
+        return "stale_eta", None, slippage_hours
+
+    # Past ETA not refreshed by an AIS Type 5 packet in >5 days, or predating the current voyage
+    if hours_past_eta > ON_TIME_TOLERANCE_HOURS:
+        if eta_updated_at is not None:
+            eta_age_hours = (now - eta_updated_at).total_seconds() / 3600.0
+            if eta_age_hours > STALE_ETA_UNREFRESHED_HOURS:
+                return "stale_eta", None, slippage_hours
+            if voyage_started_at is not None and eta_updated_at < voyage_started_at - timedelta(hours=1):
+                return "stale_eta", None, slippage_hours
+        elif last_source == "hormuz_now" and hours_past_eta > STALE_ETA_NO_ETA_SOURCE_PAST_HOURS:
+            # hormuz_now does not transmit ETA; a >48h past ETA without eta_updated_at is stale
+            return "stale_eta", None, slippage_hours
 
     # Detect stale ETA left over from a previous voyage when far from destination
     if (
@@ -261,6 +287,10 @@ def evaluate_vessel_schedule(
             hours_remaining = remaining_nm / assumed_speed
             calculated_eta = now + timedelta(hours=hours_remaining)
 
+    eta_updated_at = _ensure_utc(getattr(vessel, "eta_updated_at", None))
+    voyage_started_at = now if is_new_voyage else _ensure_utc(existing.voyage_started_at if existing else None)
+    last_source = getattr(vessel, "last_source", None)
+
     status, delay_hours, slippage_hours = classify_schedule_status(
         now=now,
         operational_state=vessel.operational_state,
@@ -271,6 +301,9 @@ def evaluate_vessel_schedule(
         reported_eta=reported_eta,
         original_eta=original_eta,
         calculated_eta=calculated_eta,
+        eta_updated_at=eta_updated_at,
+        voyage_started_at=voyage_started_at,
+        last_source=last_source,
     )
 
     return EvaluationResult(
