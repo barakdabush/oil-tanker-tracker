@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import threading
 from collections import deque
 from datetime import datetime, timezone
@@ -21,6 +22,25 @@ _IGNORED_LOGGERS = (
     "app.services.db_log_handler",
     "uvicorn.access",
 )
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Query string secrets: ?key=..., &api_key=..., &token=..., &access_token=...
+    (re.compile(r"([?&](?:api_?key|key|token|access_token|secret|auth)=)[^&\s'\"`<>]+", re.IGNORECASE), r"\1[REDACTED]"),
+    # Authorization headers
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-~+/=]{8,}", re.IGNORECASE), r"\1[REDACTED]"),
+    # Common provider key prefixes (Google AI/Cloud, OpenAI, GitHub)
+    (re.compile(r"\b(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z_\-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b"), "[REDACTED_KEY]"),
+)
+
+
+def redact_secrets(text_val: str) -> str:
+    """Scrub API keys, bearer tokens, and sensitive query params from log/issue text."""
+    if not text_val:
+        return text_val
+    out = text_val
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 
 class BufferedDBLogHandler(logging.Handler):
@@ -43,6 +63,7 @@ class BufferedDBLogHandler(logging.Handler):
             if record.levelno < logging.WARNING and "Flushed " in msg and "positions to DB" in msg:
                 return
 
+            msg = redact_secrets(msg)
             entry = {
                 "created_at": datetime.fromtimestamp(record.created, tz=timezone.utc),
                 "service": self.service_name[:32],
