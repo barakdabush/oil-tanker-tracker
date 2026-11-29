@@ -283,6 +283,7 @@ export default function NewsIntelligencePage() {
   const [showPlaybook, setShowPlaybook] = useState<boolean>(false);
   const [showAdminMenu, setShowAdminMenu] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+  const [forecastLoading, setForecastLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [recomputing, setRecomputing] = useState<boolean>(false);
 
@@ -299,9 +300,8 @@ export default function NewsIntelligencePage() {
       if (categoryFilter !== "all") evParams.set("event_type", categoryFilter);
       if (chokepointFilter !== "All Chokepoints") evParams.set("chokepoint", chokepointFilter);
 
-      const [sumRes, forecastRes, matRes, evRes, briefRes] = await Promise.allSettled([
+      const [sumRes, matRes, evRes, briefRes] = await Promise.allSettled([
         fetch(`${API}/api/news/summary`),
-        fetch(`${API}/api/forecast/bottom-line?symbol=${encodeURIComponent(symbol)}`, { cache: "no-store" }),
         fetch(`${API}/api/news/impact-matrix?symbol=${encodeURIComponent(symbol)}`),
         fetch(`${API}/api/news/events?${evParams.toString()}`),
         fetch(`${API}/api/agent-intel/briefings/latest`),
@@ -309,9 +309,6 @@ export default function NewsIntelligencePage() {
 
       if (sumRes.status === "fulfilled" && sumRes.value.ok) {
         setSummary(await sumRes.value.json());
-      }
-      if (forecastRes.status === "fulfilled" && forecastRes.value.ok) {
-        setForecast(await forecastRes.value.json());
       }
       if (matRes.status === "fulfilled" && matRes.value.ok) {
         setMatrix(await matRes.value.json());
@@ -332,6 +329,34 @@ export default function NewsIntelligencePage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Load bottom-line ML forecast independently so it never blocks fast news/summary rendering
+  useEffect(() => {
+    const controller = new AbortController();
+    const API = getApiUrl();
+    setForecastLoading(true);
+    fetch(`${API}/api/forecast/bottom-line?symbol=${encodeURIComponent(symbol)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: BottomLineForecastResponse | null) => {
+        if (!controller.signal.aborted && data) {
+          setForecast(data);
+        }
+      })
+      .catch((err) => {
+        if ((err as Error)?.name !== "AbortError") {
+          console.error("Failed to load bottom-line forecast:", err);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setForecastLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [symbol]);
 
   const handleRefresh = async () => {
     const API = getApiUrl();
@@ -783,7 +808,7 @@ export default function NewsIntelligencePage() {
               />
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
-              <span>{volAlert?.alert_state ?? "Checking regime…"}</span>
+              <span>{volAlert?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
               <span>{volAlert?.threshold_pct != null ? `±${volAlert.threshold_pct}% move` : "0–100% chance"}</span>
             </div>
           </div>
@@ -830,7 +855,7 @@ export default function NewsIntelligencePage() {
               />
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
-              <span>{spikeRadar?.alert_state ?? "Normal"}</span>
+              <span>{spikeRadar?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
               <span>{spikeRadar?.threshold_pct != null ? `+${spikeRadar.threshold_pct}% jump` : "0–100% chance"}</span>
             </div>
           </div>

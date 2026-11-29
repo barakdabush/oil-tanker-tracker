@@ -265,11 +265,20 @@ def run_walkforward_ridge(
     )
 
 
+_BOTTOM_LINE_CACHE: dict[str, tuple[float, BottomLineForecastResponse]] = {}
+_BOTTOM_LINE_CACHE_TTL_SEC = 600.0
+
+
 async def build_bottom_line_forecast(
     db: AsyncSession,
     symbol: str = "BZ=F",
 ) -> BottomLineForecastResponse:
     """Build the unified Bottom-Line Oil Price Forecast for Brent (BZ=F) or WTI (CL=F)."""
+    now_mono = time.monotonic()
+    cached = _BOTTOM_LINE_CACHE.get(symbol)
+    if cached and (now_mono - cached[0]) < _BOTTOM_LINE_CACHE_TTL_SEC:
+        return cached[1]
+
     now = datetime.now(timezone.utc)
     sym_label = "Brent Crude" if symbol == "BZ=F" else "WTI Crude"
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
@@ -934,7 +943,7 @@ async def build_bottom_line_forecast(
 
     top_drivers = (news_drivers + physical_drivers)[:5]
 
-    return BottomLineForecastResponse(
+    result = BottomLineForecastResponse(
         symbol=symbol,
         symbol_label=sym_label,
         as_of=now,
@@ -954,6 +963,8 @@ async def build_bottom_line_forecast(
         latest_briefing_bias=latest_briefing.market_bias if latest_briefing else None,
         latest_briefing_summary=latest_briefing.executive_summary if latest_briefing else None,
     )
+    _BOTTOM_LINE_CACHE[symbol] = (now_mono, result)
+    return result
 
 
 def _assemble_gbt_daily_rows(
