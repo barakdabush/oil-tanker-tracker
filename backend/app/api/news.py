@@ -9,6 +9,7 @@ Provides:
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -339,6 +340,7 @@ async def get_news_summary(db: AsyncSession = Depends(get_db)):
     high_impact_24h = sum(1 for e in evs_24h if e.prior_rank_score >= 55.0)
     net_pressure = sum((e.effective_direction or 0.0) * (e.prior_rank_score / 100.0) for e in evs_24h)
     net_pressure = round(net_pressure, 2)
+    net_pressure_score = max(-100, min(100, int(round(math.tanh(net_pressure / 4.0) * 100.0))))
     if net_pressure >= 0.4:
         pressure_label = "Bullish Supply Risk"
     elif net_pressure <= -0.4:
@@ -357,6 +359,7 @@ async def get_news_summary(db: AsyncSession = Depends(get_db)):
         high_impact_events_24h=high_impact_24h,
         total_events_30d=int(total_30d),
         net_pressure_24h=net_pressure,
+        net_pressure_score=net_pressure_score,
         pressure_label=pressure_label,
         top_event_24h=top_ev_resp,
         strongest_learned_driver=strongest,
