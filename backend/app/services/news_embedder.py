@@ -111,6 +111,7 @@ class NewsEmbedder:
 
     def __init__(self):
         self._logged_disabled = False
+        self.last_error: Optional[str] = None
 
     async def run_periodic(self):
         await asyncio.sleep(35)
@@ -145,6 +146,7 @@ class NewsEmbedder:
         client: Optional[httpx.AsyncClient] = None,
     ) -> list[Optional[list[float]]]:
         """Embed a batch of texts using the configured provider. Returns list aligned with ``texts``."""
+        self.last_error = None
         if not texts or not is_embedding_configured():
             return [None] * len(texts)
 
@@ -157,8 +159,14 @@ class NewsEmbedder:
             if provider == "gemini":
                 return await self._embed_gemini(client, texts)
             return await self._embed_openai(client, texts)
+        except httpx.HTTPStatusError as e:
+            body = (e.response.text or "")[:240].replace("\n", " ")
+            self.last_error = f"HTTP {e.response.status_code} ({_effective_provider()}): {body}"
+            logger.warning(f"NewsEmbedder API batch failed (non-fatal): {self.last_error}")
+            return [None] * len(texts)
         except Exception as e:
-            logger.warning(f"NewsEmbedder API batch failed (non-fatal): {type(e).__name__}: {e}")
+            self.last_error = f"{type(e).__name__}: {e}"
+            logger.warning(f"NewsEmbedder API batch failed (non-fatal): {self.last_error}")
             return [None] * len(texts)
         finally:
             if own_client:
@@ -215,7 +223,7 @@ class NewsEmbedder:
         texts: list[str],
     ) -> list[Optional[list[float]]]:
         api_key = _effective_api_key()
-        model = (settings.NEWS_EMBEDDING_MODEL or "text-embedding-004").strip()
+        model = (settings.NEWS_EMBEDDING_MODEL or "gemini-embedding-001").strip()
         model_path = model if model.startswith("models/") else f"models/{model}"
         dim = int(settings.NEWS_EMBEDDING_DIM or 512)
 
@@ -231,7 +239,7 @@ class NewsEmbedder:
         ]
         resp = await client.post(
             url,
-            params={"key": api_key},
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json={"requests": requests_payload},
         )
         resp.raise_for_status()
@@ -248,13 +256,14 @@ class NewsEmbedder:
         self,
         batch_size: int = DEFAULT_BATCH_SIZE,
         max_events: int = MAX_EVENTS_PER_RUN,
-    ) -> dict[str, int]:
+    ) -> dict:
         """Populate ``NewsEvent.embedding`` for recent & historical events where it is NULL."""
         if not is_embedding_configured():
             return {"checked": 0, "embedded": 0}
 
         checked = 0
         embedded = 0
+        self.last_error = None
 
         async with async_session() as session:
             rows = list(
@@ -296,4 +305,7 @@ class NewsEmbedder:
                         break
             await session.commit()
 
-        return {"checked": checked, "embedded": embedded}
+        result: dict = {"checked": checked, "embedded": embedded}
+        if self.last_error:
+            result["error"] = self.last_error
+        return result
