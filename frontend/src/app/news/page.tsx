@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import ForecastReplayChart from "@/components/ForecastReplayChart";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
@@ -117,6 +118,19 @@ function timeAgoShort(iso: string): string {
   return `${days}d ago`;
 }
 
+function fmtTargetDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
 interface ActionableStance {
   badge: string;
   color: string;
@@ -219,7 +233,7 @@ function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; l
       </span>
       {horizons.map(({ key, tag }) => {
         const raw = impact ? (impact[key] as number | null) : null;
-        const pct = raw !== null && raw !== undefined ? raw * 100 : null;
+        const pct = raw !== null && raw !== undefined ? (Math.exp(raw) - 1) * 100 : null;
         const color =
           pct === null
             ? "var(--text-muted)"
@@ -380,6 +394,28 @@ export default function NewsIntelligencePage() {
   const hiddenBriefCount = briefing
     ? Math.max(0, briefing.key_points.length - 3) + Math.max(0, briefing.watch_items.length - 3)
     : 0;
+
+  const trackRecord = useMemo(() => {
+    let graded = 0;
+    let hits = 0;
+    let errSum = 0;
+    for (const ev of events) {
+      const pred = ev.prediction;
+      if (!pred) continue;
+      const peakHp = pred.horizons[pred.peak_horizon];
+      if (peakHp && peakHp.actual_return_pct != null && peakHp.abs_error_pct != null) {
+        graded += 1;
+        errSum += peakHp.abs_error_pct;
+        if (peakHp.direction_correct) hits += 1;
+      }
+    }
+    if (graded === 0) return null;
+    return {
+      graded,
+      hitRatePct: Math.round((hits / graded) * 100),
+      avgErrPct: (errSum / graded).toFixed(2),
+    };
+  }, [events]);
 
   return (
     <div style={{ padding: "20px 22px", overflowY: "auto", height: "100%", maxWidth: 1200, margin: "0 auto" }}>
@@ -816,6 +852,9 @@ export default function NewsIntelligencePage() {
         </div>
       </div>
 
+      {/* 1.5 INTERACTIVE PRICE vs. FORECAST TIME-MACHINE & PER-FEATURE SANDBOX */}
+      <ForecastReplayChart symbol={symbol} />
+
       {/* 2. SHORT AI MARKET BRIEF ("What This Means Today") */}
       <div
         style={{
@@ -995,11 +1034,28 @@ export default function NewsIntelligencePage() {
           }}
         >
           <div>
-            <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
-              🔥 Top Market-Moving News ({events.length})
-            </h2>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+                🔥 Top Market-Moving News ({events.length})
+              </h2>
+              {trackRecord && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: "rgba(56, 189, 248, 0.12)",
+                    color: "#7dd3fc",
+                    border: "1px solid rgba(56, 189, 248, 0.28)",
+                  }}
+                >
+                  Past {days}d Accuracy: {trackRecord.hitRatePct}% right · avg {trackRecord.avgErrPct}% off (n={trackRecord.graded})
+                </span>
+              )}
+            </div>
             <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "2px 0 0" }}>
-              Impact scored 0–100 · Click any headline to inspect similar past events &amp; actual oil moves.
+              Impact scored 0–100 · Live forecasts show exact target dates; past horizons grade themselves against real prices.
             </p>
           </div>
 
@@ -1191,70 +1247,136 @@ export default function NewsIntelligencePage() {
                     {ev.headline}
                   </div>
 
-                  {/* Predicted Oil Impact Strip */}
-                  {ev.prediction ? (
-                    <div
-                      data-testid="event-prediction-banner"
-                      style={{
-                        padding: "8px 11px",
-                        borderRadius: 8,
-                        background:
-                          ev.prediction.direction === "bullish"
-                            ? "rgba(16, 185, 129, 0.09)"
-                            : ev.prediction.direction === "bearish"
-                              ? "rgba(239, 68, 68, 0.09)"
-                              : "rgba(100, 116, 139, 0.11)",
-                        border:
-                          ev.prediction.direction === "bullish"
-                            ? "1px solid rgba(16, 185, 129, 0.25)"
-                            : ev.prediction.direction === "bearish"
-                              ? "1px solid rgba(239, 68, 68, 0.25)"
-                              : "1px solid rgba(148, 163, 184, 0.2)",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
-                        <span style={{ color: "var(--text-secondary)" }}>Historical analog outlook:</span>
-                        <strong
-                          style={{
-                            color:
-                              ev.prediction.direction === "bullish"
-                                ? "#34d399"
-                                : ev.prediction.direction === "bearish"
-                                  ? "#f87171"
-                                  : "#cbd5e1",
-                          }}
-                        >
-                          {symbolShort}{" "}
-                          {ev.prediction.expected_return_pct >= 0 ? "+" : ""}
-                          {ev.prediction.expected_return_pct.toFixed(2)}% ({ev.prediction.peak_horizon})
-                        </strong>
-                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          · {ev.prediction.analog_count} analogs
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setExpandedId(isOpen ? null : ev.id)}
+                  {/* Predicted Oil Impact Strip (Live Forecast vs. Retroactive Check) */}
+                  {ev.prediction ? (() => {
+                    const pred = ev.prediction;
+                    const displayHorizonKey = pred.active_horizon || pred.peak_horizon;
+                    const activeHp = pred.horizons[displayHorizonKey] ?? pred.horizons[pred.peak_horizon];
+                    const hasActual = activeHp && activeHp.actual_return_pct != null;
+                    const isLiveBanner = pred.is_live !== false && !hasActual;
+                    const targetLabel = fmtTargetDateTime(activeHp?.target_at);
+                    const predRet = activeHp ? activeHp.expected_return_pct : pred.expected_return_pct;
+                    const predHorizon = activeHp ? activeHp.horizon : pred.peak_horizon;
+                    const predDir =
+                      predRet >= 0.25 ? "bullish" : predRet <= -0.25 ? "bearish" : "neutral";
+                    return (
+                      <div
+                        data-testid="event-prediction-banner"
                         style={{
-                          fontSize: 11.5,
-                          color: "#38bdf8",
-                          background: "transparent",
-                          border: "none",
-                          cursor: "pointer",
-                          padding: "2px 4px",
-                          fontWeight: 600,
+                          padding: "8px 11px",
+                          borderRadius: 8,
+                          background: hasActual
+                            ? activeHp.direction_correct
+                              ? "rgba(16, 185, 129, 0.09)"
+                              : "rgba(239, 68, 68, 0.09)"
+                            : predDir === "bullish"
+                              ? "rgba(16, 185, 129, 0.09)"
+                              : predDir === "bearish"
+                                ? "rgba(239, 68, 68, 0.09)"
+                                : "rgba(100, 116, 139, 0.11)",
+                          border: hasActual
+                            ? activeHp.direction_correct
+                              ? "1px solid rgba(16, 185, 129, 0.28)"
+                              : "1px solid rgba(239, 68, 68, 0.28)"
+                            : predDir === "bullish"
+                              ? "1px solid rgba(16, 185, 129, 0.25)"
+                              : predDir === "bearish"
+                                ? "1px solid rgba(239, 68, 68, 0.25)"
+                                : "1px solid rgba(148, 163, 184, 0.2)",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 10,
+                          flexWrap: "wrap",
                         }}
                       >
-                        {isOpen ? "Hide details ▲" : "View analogs ▼"}
-                      </button>
-                    </div>
-                  ) : (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
+                          {hasActual ? (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                                background: activeHp.direction_correct
+                                  ? "rgba(16, 185, 129, 0.18)"
+                                  : "rgba(239, 68, 68, 0.18)",
+                                color: activeHp.direction_correct ? "#34d399" : "#f87171",
+                              }}
+                            >
+                              {activeHp.direction_correct ? "✅ Right" : "❌ Missed"}
+                            </span>
+                          ) : (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                                background: "rgba(56, 189, 248, 0.14)",
+                                color: "#38bdf8",
+                              }}
+                            >
+                              {isLiveBanner ? "⏳ Live" : "⏱ Checked"}
+                            </span>
+                          )}
+
+                          <strong
+                            style={{
+                              color:
+                                predDir === "bullish"
+                                  ? "#34d399"
+                                  : predDir === "bearish"
+                                    ? "#f87171"
+                                    : "#cbd5e1",
+                            }}
+                          >
+                            {symbolShort}{" "}
+                            {predRet >= 0 ? "+" : ""}
+                            {predRet.toFixed(2)}% ({predHorizon})
+                          </strong>
+
+                          {hasActual && activeHp.actual_return_pct != null && (
+                            <span style={{ fontSize: 12, color: "var(--text-primary)", fontWeight: 600 }}>
+                              → Actual {activeHp.actual_return_pct >= 0 ? "+" : ""}
+                              {activeHp.actual_return_pct.toFixed(2)}%
+                              {activeHp.abs_error_pct != null ? (
+                                <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
+                                  {" "}({activeHp.abs_error_pct.toFixed(2)}% diff)
+                                </span>
+                              ) : null}
+                            </span>
+                          )}
+
+                          {targetLabel && (
+                            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                              · {hasActual || activeHp?.is_matured ? targetLabel : `by ${targetLabel}`}
+                            </span>
+                          )}
+
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                            · {activeHp?.analog_count ?? pred.analog_count} analogs
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setExpandedId(isOpen ? null : ev.id)}
+                          style={{
+                            fontSize: 11.5,
+                            color: "#38bdf8",
+                            background: "transparent",
+                            border: "none",
+                            cursor: "pointer",
+                            padding: "2px 4px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {isOpen ? "Hide details ▲" : "View analogs ▼"}
+                        </button>
+                      </div>
+                    );
+                  })() : (
                     <button
                       type="button"
                       onClick={() => setExpandedId(isOpen ? null : ev.id)}
@@ -1272,7 +1394,7 @@ export default function NewsIntelligencePage() {
                     </button>
                   )}
 
-                  {/* Expandable Learning Drawer: Past Analogs + Realized Reaction + Sources */}
+                  {/* Expandable Learning Drawer: Predicted vs Actual Scorecard + Past Analogs + Sources */}
                   {isOpen && (
                     <div
                       style={{
@@ -1289,6 +1411,136 @@ export default function NewsIntelligencePage() {
                       {ev.prediction?.narrative && (
                         <div style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.45 }}>
                           <strong>Why:</strong> {ev.prediction.narrative}
+                          {ev.prediction.anchored_at && (
+                            <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 6 }}>
+                              (Anchored {fmtTargetDateTime(ev.prediction.anchored_at)}
+                              {ev.prediction.price_t0 != null ? ` at $${ev.prediction.price_t0.toFixed(2)}` : ""})
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 4-Horizon Predicted vs. Actual Scorecard */}
+                      {ev.prediction && Object.keys(ev.prediction.horizons).length > 0 && (
+                        <div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              marginBottom: 6,
+                              color: "#fbbf24",
+                              textTransform: "uppercase",
+                              letterSpacing: 0.4,
+                            }}
+                          >
+                            🎯 Predicted vs. Actual Scorecard ({symbolShort})
+                          </div>
+                          <div style={{ overflowX: "auto" }}>
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                fontSize: 11,
+                                background: "rgba(15, 23, 42, 0.65)",
+                                borderRadius: 6,
+                              }}
+                            >
+                              <thead>
+                                <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-muted)" }}>
+                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Window</th>
+                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Target Date</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Predicted</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Actual</th>
+                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Distance</th>
+                                  <th style={{ textAlign: "center", padding: "6px 8px" }}>Result</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(["4h", "24h", "3d", "7d"] as const).map((hKey) => {
+                                  const hp = ev.prediction?.horizons[hKey];
+                                  if (!hp) return null;
+                                  const hasAct = hp.actual_return_pct != null;
+                                  return (
+                                    <tr key={hKey} style={{ borderBottom: "1px solid rgba(148, 163, 184, 0.1)" }}>
+                                      <td style={{ padding: "6px 8px", fontWeight: 700, color: "var(--text-primary)" }}>
+                                        +{hKey}
+                                      </td>
+                                      <td style={{ padding: "6px 8px", color: "var(--text-secondary)" }}>
+                                        {fmtTargetDateTime(hp.target_at) || "—"}
+                                      </td>
+                                      <td
+                                        style={{
+                                          padding: "6px 8px",
+                                          textAlign: "right",
+                                          fontWeight: 600,
+                                          color:
+                                            hp.expected_return_pct > 0.1
+                                              ? "#34d399"
+                                              : hp.expected_return_pct < -0.1
+                                                ? "#f87171"
+                                                : "#cbd5e1",
+                                        }}
+                                      >
+                                        {hp.expected_return_pct >= 0 ? "+" : ""}
+                                        {hp.expected_return_pct.toFixed(2)}%
+                                        {hp.predicted_price_usd != null ? (
+                                          <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
+                                            {" "}(${hp.predicted_price_usd.toFixed(2)})
+                                          </span>
+                                        ) : null}
+                                      </td>
+                                      <td
+                                        style={{
+                                          padding: "6px 8px",
+                                          textAlign: "right",
+                                          fontWeight: 600,
+                                          color: !hasAct
+                                            ? "var(--text-muted)"
+                                            : (hp.actual_return_pct ?? 0) > 0.1
+                                              ? "#34d399"
+                                              : (hp.actual_return_pct ?? 0) < -0.1
+                                                ? "#f87171"
+                                                : "#cbd5e1",
+                                        }}
+                                      >
+                                        {hasAct && hp.actual_return_pct != null ? (
+                                          <>
+                                            {hp.actual_return_pct >= 0 ? "+" : ""}
+                                            {hp.actual_return_pct.toFixed(2)}%
+                                            {hp.actual_price_usd != null ? (
+                                              <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
+                                                {" "}(${hp.actual_price_usd.toFixed(2)})
+                                              </span>
+                                            ) : null}
+                                          </>
+                                        ) : hp.is_matured ? (
+                                          "No price"
+                                        ) : (
+                                          "⏳ Pending"
+                                        )}
+                                      </td>
+                                      <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-secondary)" }}>
+                                        {hp.abs_error_pct != null ? `${hp.abs_error_pct.toFixed(2)}%` : "—"}
+                                      </td>
+                                      <td style={{ padding: "6px 8px", textAlign: "center", fontWeight: 700 }}>
+                                        {hasAct ? (
+                                          hp.direction_correct ? (
+                                            <span style={{ color: "#34d399" }}>✅ Right</span>
+                                          ) : (
+                                            <span style={{ color: "#f87171" }}>❌ Missed</span>
+                                          )
+                                        ) : hp.is_matured ? (
+                                          <span style={{ color: "var(--text-muted)" }}>—</span>
+                                        ) : (
+                                          <span style={{ color: "#38bdf8" }}>⏳ Live</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
                       )}
 

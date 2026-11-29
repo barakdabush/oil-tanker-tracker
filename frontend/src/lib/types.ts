@@ -434,6 +434,14 @@ export interface HorizonPrediction {
   confidence_pct: number;
   directional_agreement_pct: number | null;
   analog_count: number;
+  target_at?: string | null;
+  is_matured?: boolean;
+  predicted_price_usd?: number | null;
+  actual_return_pct?: number | null;
+  actual_price_usd?: number | null;
+  error_pct?: number | null;
+  abs_error_pct?: number | null;
+  direction_correct?: boolean | null;
 }
 
 export interface EventPricePrediction {
@@ -448,8 +456,58 @@ export interface EventPricePrediction {
   avg_similarity: number;
   similarity_mode: string;
   narrative: string;
+  anchored_at?: string | null;
+  price_t0?: number | null;
+  active_horizon?: string | null;
+  is_live?: boolean;
   horizons: Record<string, HorizonPrediction>;
   analogs: SimilarNewsAnalog[];
+}
+
+export interface ReplayPricePoint {
+  date: string;
+  price_usd: number;
+}
+
+export interface ReplayFeatureHorizonPoint {
+  horizon: string;
+  days: number;
+  target_date: string;
+  predicted_return_pct: number;
+  predicted_price_usd: number;
+  actual_price_usd: number | null;
+  actual_return_pct: number | null;
+  abs_error_pct: number | null;
+  abs_error_usd: number | null;
+  direction_correct: boolean | null;
+}
+
+export interface ReplayFeatureSeries {
+  key: string;
+  label: string;
+  score: number;
+  weight: number;
+  points: ReplayFeatureHorizonPoint[];
+  matured_horizons: number;
+  direction_hits: number;
+  avg_abs_error_pct: number | null;
+  avg_abs_error_usd: number | null;
+  is_winner: boolean;
+}
+
+export interface ForecastReplayResponse {
+  symbol: string;
+  symbol_label: string;
+  anchor_date: string;
+  anchor_price_usd: number;
+  latest_actual_date: string;
+  is_live: boolean;
+  daily_vol_pct: number;
+  actual_prices: ReplayPricePoint[];
+  selectable_dates: string[];
+  features: ReplayFeatureSeries[];
+  winner_key: string | null;
+  winner_label: string | null;
 }
 
 export interface NewsEventResponse {

@@ -20,7 +20,8 @@ using pure ``numpy`` (zero heavy ML dependencies, zero future leakage).
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 import numpy as np
@@ -40,7 +41,11 @@ from app.schemas.forecast import (
     BottomLineForecastResponse,
     ForecastDriver,
     ForecastPillar,
+    ForecastReplayResponse,
     HorizonForecast,
+    ReplayFeatureHorizonPoint,
+    ReplayFeatureSeries,
+    ReplayPricePoint,
     SupplyShockSpikeSignal,
     VolatilityAlertSignal,
 )
@@ -1238,5 +1243,359 @@ async def build_model_benchmark_report(db: AsyncSession) -> dict[str, Any]:
         "horizons": [h for h, _ in FORECAST_HORIZONS],
         "benchmarks": results,
     }
+
+
+_REPLAY_CACHE: dict[tuple[str, str, int], tuple[float, ForecastReplayResponse]] = {}
+_REPLAY_CACHE_TTL_SEC = 300.0
+_REPLAY_CACHE_MAX_ENTRIES = 64
+
+
+async def build_forecast_replay(
+    db: AsyncSession,
+    symbol: str = "BZ=F",
+    as_of_date: Optional[date] = None,
+    window_days: int = 30,
+) -> ForecastReplayResponse:
+    """Compute a strictly leak-free per-feature & combined forecast as of any date (today or past).
+
+    Returns the solid actual price curve around ``anchor_date`` alongside dashed forecast points
+    (+3d, +5d, +7d) for each individual pillar (News, Chokepoints, Dark Fleet, Macro) and Combined,
+    plus automatic error grading and winner selection whenever real outcomes have matured.
+    """
+    cache_key = (symbol, as_of_date.isoformat() if as_of_date else "live", window_days)
+    now_mono = time.monotonic()
+    cached = _REPLAY_CACHE.get(cache_key)
+    if cached and (now_mono - cached[0]) < _REPLAY_CACHE_TTL_SEC:
+        return cached[1]
+
+    sym_label = "Brent Crude" if symbol == "BZ=F" else "WTI Crude"
+    price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
+
+    # Load recent price history (clamp future as_of_date to today so price query never returns empty)
+    today_utc = datetime.now(timezone.utc).date()
+    ref_cutoff_base = min(as_of_date, today_utc) if as_of_date else today_utc
+    price_cutoff = ref_cutoff_base - timedelta(days=max(90, window_days + 45))
+    price_rows = list(
+        (
+            await db.execute(
+                select(OilPrice)
+                .where(OilPrice.price_date >= price_cutoff)
+                .order_by(OilPrice.price_date.asc())
+            )
+        ).scalars().all()
+    )
+    valid_prices: list[tuple[date, float]] = [
+        (p.price_date, round(float(getattr(p, price_key)), 2))
+        for p in price_rows
+        if getattr(p, price_key, None) is not None and float(getattr(p, price_key)) > 0
+    ]
+    if not valid_prices:
+        return ForecastReplayResponse(
+            symbol=symbol,
+            symbol_label=sym_label,
+            anchor_date=as_of_date or today_utc,
+            anchor_price_usd=0.0,
+            latest_actual_date=today_utc,
+            is_live=True,
+            daily_vol_pct=2.0,
+            actual_prices=[],
+            selectable_dates=[],
+            features=[],
+        )
+
+    latest_actual_date = valid_prices[-1][0]
+    requested_date = as_of_date or latest_actual_date
+    # Snap anchor to the latest trading day <= requested_date
+    prior_prices = [(d, px) for d, px in valid_prices if d <= requested_date]
+    if not prior_prices:
+        prior_prices = [valid_prices[0]]
+    anchor_date, anchor_price = prior_prices[-1]
+    is_live = (as_of_date is None) or (requested_date >= latest_actual_date)
+
+    daily_vol_pct = compute_realized_daily_vol_pct([px for _, px in prior_prices[-60:]])
+    now_utc = datetime.now(timezone.utc)
+    # In live mode, match build_bottom_line_forecast exactly (include breaking weekend/intraday news & latest snapshots);
+    # in historical replay mode, enforce strict <= anchor_date / anchor_dt_utc anti-leakage.
+    anchor_dt_utc = (
+        now_utc
+        if is_live
+        else datetime(anchor_date.year, anchor_date.month, anchor_date.day, 23, 59, 59, tzinfo=timezone.utc)
+    )
+
+    snap_cutoff = anchor_date - timedelta(days=60)
+    snap_q = select(OilMarketSnapshot).where(OilMarketSnapshot.snapshot_date >= snap_cutoff)
+    risk_q = select(StraitRiskDaily).where(StraitRiskDaily.date >= snap_cutoff)
+    macro_q = select(OilMacroDaily).where(OilMacroDaily.date >= snap_cutoff)
+    fund_q = select(OilFundamentalsWeekly).where(OilFundamentalsWeekly.report_date >= snap_cutoff)
+    if not is_live:
+        snap_q = snap_q.where(OilMarketSnapshot.snapshot_date <= anchor_date)
+        risk_q = risk_q.where(StraitRiskDaily.date <= anchor_date)
+        macro_q = macro_q.where(OilMacroDaily.date <= anchor_date)
+        fund_q = fund_q.where(OilFundamentalsWeekly.report_date <= anchor_date)
+
+    snaps = list((await db.execute(snap_q.order_by(OilMarketSnapshot.snapshot_date.asc()))).scalars().all())
+    risk_rows = list((await db.execute(risk_q.order_by(StraitRiskDaily.date.asc()))).scalars().all())
+    macro_rows = list((await db.execute(macro_q.order_by(OilMacroDaily.date.asc()))).scalars().all())
+    fundamentals_rows = list(
+        (await db.execute(fund_q.order_by(OilFundamentalsWeekly.report_date.asc()))).scalars().all()
+    )
+
+    # 1. Pillar 1: News Analog Memory (active 48h events as of anchor_dt_utc, strictly leak-free on past replays)
+    memory = await build_news_analog_memory(
+        db, symbol=symbol, as_of_date=None if is_live else anchor_dt_utc
+    )
+    cutoff_48h = anchor_dt_utc - timedelta(hours=48)
+    active_events = [
+        r for r in memory.records
+        if cutoff_48h <= r.first_seen_at <= anchor_dt_utc
+    ]
+    active_events.sort(key=lambda r: r.prior_rank_score, reverse=True)
+
+    news_horizon_weighted: dict[str, list[tuple[float, float]]] = {"24h": [], "3d": [], "7d": []}
+    for rec in active_events[:25]:
+        pred = memory.predict_for_event(rec, symbol=symbol, reference_time=anchor_dt_utc)
+        age_hours = max(0.0, (anchor_dt_utc - rec.first_seen_at).total_seconds() / 3600.0)
+        decay = math.exp(-age_hours / 36.0)
+        rank_w = max(0.2, rec.prior_rank_score / 100.0)
+        conf_w = max(0.15, pred.confidence_pct / 100.0)
+        w = decay * rank_w * conf_w
+        for h_key in ("24h", "3d", "7d"):
+            hp = pred.horizons.get(h_key)
+            if hp is not None:
+                news_horizon_weighted[h_key].append((w, hp.expected_return_pct))
+
+    def _agg_news_ret(h_key: str) -> float:
+        pairs = news_horizon_weighted.get(h_key, [])
+        if not pairs:
+            return 0.0
+        w_sum = sum(w for w, _ in pairs)
+        if w_sum <= 1e-6:
+            return 0.0
+        return _clamp(sum(w * r for w, r in pairs) / w_sum, -6.0, 6.0)
+
+    news_ret_24h = _agg_news_ret("24h")
+    news_ret_3d = _agg_news_ret("3d")
+    news_ret_7d = _agg_news_ret("7d")
+    news_score = round(_clamp((news_ret_24h / max(1.0, daily_vol_pct)) * 55.0, -100.0, 100.0), 1)
+    news_ret_map = {"3d": news_ret_3d, "5d": (news_ret_3d + news_ret_7d) / 2.0, "7d": news_ret_7d}
+
+    # 2. Pillar 2: Chokepoints & Tanker Flow
+    recent_30 = snaps[-30:]
+    latest_snap = snaps[-1] if snaps else None
+    latest_risk = risk_rows[-1] if risk_rows else None
+    cp_signals: list[float] = []
+    if latest_snap is not None:
+        hormuz_hist = [s.strait_of_hormuz_transits for s in recent_30[:-1] if s.strait_of_hormuz_transits is not None]
+        z_h = _trailing_z(hormuz_hist, latest_snap.strait_of_hormuz_transits)
+        if z_h is not None:
+            cp_signals.append(-z_h * 40.0)
+        cape_hist = [s.cape_of_good_hope_transits for s in recent_30[:-1] if s.cape_of_good_hope_transits is not None]
+        z_c = _trailing_z(cape_hist, latest_snap.cape_of_good_hope_transits)
+        if z_c is not None:
+            cp_signals.append(z_c * 25.0)
+    if latest_risk and latest_risk.hormuz_crisis_pressure is not None:
+        cp_signals.append(_clamp((float(latest_risk.hormuz_crisis_pressure) - 50.0) * 1.4, -50.0, 75.0))
+    cp_score = round(_clamp(sum(cp_signals) / max(1, len(cp_signals)), -100.0, 100.0), 1)
+
+    # 3. Pillar 3: Dark Fleet & Supply Chain
+    df_signals: list[float] = []
+    if latest_snap is not None:
+        dark_hist = [s.dark_vessels_count for s in recent_30[:-1] if s.dark_vessels_count is not None]
+        z_d = _trailing_z(dark_hist, latest_snap.dark_vessels_count)
+        if z_d is not None:
+            df_signals.append(z_d * 35.0)
+        sts_hist = [s.sts_events_24h for s in recent_30[:-1] if s.sts_events_24h is not None]
+        z_s = _trailing_z(sts_hist, latest_snap.sts_events_24h)
+        if z_s is not None:
+            df_signals.append(z_s * 25.0)
+        float_hist = [s.floating_storage_count for s in recent_30[:-1] if s.floating_storage_count is not None]
+        z_f = _trailing_z(float_hist, latest_snap.floating_storage_count)
+        if z_f is not None:
+            df_signals.append(-z_f * 30.0)
+    df_score = round(_clamp(sum(df_signals) / max(1, len(df_signals)), -100.0, 100.0), 1)
+
+    # 4. Pillar 4: Macro, Crack & Momentum
+    prior_px_vals = [px for _, px in prior_prices]
+    mom_3d = ((prior_px_vals[-1] - prior_px_vals[-4]) / prior_px_vals[-4]) * 100.0 if len(prior_px_vals) >= 4 else 0.0
+    mom_7d = ((prior_px_vals[-1] - prior_px_vals[-8]) / prior_px_vals[-8]) * 100.0 if len(prior_px_vals) >= 8 else mom_3d
+    mom_signals: list[float] = [_clamp((0.6 * mom_3d + 0.4 * mom_7d) * 14.0, -100.0, 100.0)]
+    latest_macro = macro_rows[-1] if macro_rows else None
+    prev_macro_5d = macro_rows[-6] if len(macro_rows) >= 6 else None
+    if latest_macro and latest_macro.crack_spread_321_usd is not None and prev_macro_5d and prev_macro_5d.crack_spread_321_usd is not None:
+        mom_signals.append(_clamp((float(latest_macro.crack_spread_321_usd) - float(prev_macro_5d.crack_spread_321_usd)) * 14.0, -70.0, 70.0))
+    if latest_macro and latest_macro.tanker_etf_close and prev_macro_5d and prev_macro_5d.tanker_etf_close:
+        fro_5d = ((latest_macro.tanker_etf_close - prev_macro_5d.tanker_etf_close) / prev_macro_5d.tanker_etf_close) * 100.0
+        mom_signals.append(_clamp(fro_5d * 8.0, -50.0, 50.0))
+    if latest_macro and latest_macro.curve_backwardation_proxy and prev_macro_5d and prev_macro_5d.curve_backwardation_proxy:
+        curve_5d = ((latest_macro.curve_backwardation_proxy / prev_macro_5d.curve_backwardation_proxy) - 1.0) * 100.0
+        mom_signals.append(_clamp(curve_5d * 18.0, -55.0, 55.0))
+    if latest_macro and latest_macro.gulf_hurricane_risk and latest_macro.gulf_hurricane_risk >= 25.0:
+        mom_signals.append(_clamp(float(latest_macro.gulf_hurricane_risk) * 0.65, 0.0, 65.0))
+    latest_eia = next((f for f in reversed(fundamentals_rows) if f.eia_crude_stocks_chg_kbbl is not None), None)
+    if latest_eia and latest_eia.eia_crude_stocks_chg_kbbl is not None:
+        mom_signals.append(_clamp(-(latest_eia.eia_crude_stocks_chg_kbbl / 1000.0) * 12.0, -55.0, 55.0))
+    mom_score = round(_clamp(sum(mom_signals) / max(1, len(mom_signals)), -100.0, 100.0), 1)
+
+    composite_score = round(
+        news_score * PILLAR_WEIGHTS["news_analogs"]
+        + cp_score * PILLAR_WEIGHTS["chokepoint_flow"]
+        + df_score * PILLAR_WEIGHTS["dark_fleet_supply"]
+        + mom_score * PILLAR_WEIGHTS["market_momentum"],
+        1,
+    )
+
+    # Helper to match a target_date to the target close or next trading close (roll forward on weekends/holidays)
+    price_map = {d: px for d, px in valid_prices}
+
+    def _find_actual_price(target_d: date) -> Optional[float]:
+        if target_d > latest_actual_date:
+            return None
+        for offset in (0, 1, 2, 3, -1):
+            cand = target_d + timedelta(days=offset)
+            if cand in price_map and cand <= latest_actual_date:
+                return price_map[cand]
+        return None
+
+    def _build_series(key: str, label: str, score: float, weight: float, ret_fn) -> ReplayFeatureSeries:
+        pts: list[ReplayFeatureHorizonPoint] = []
+        abs_errs_pct: list[float] = []
+        abs_errs_usd: list[float] = []
+        dir_hits = 0
+        for h_label, h_days in FORECAST_HORIZONS:
+            pred_ret = round(_clamp(ret_fn(h_label, h_days), -12.0, 12.0), 2)
+            pred_px = round(anchor_price * (1.0 + pred_ret / 100.0), 2)
+            t_date = anchor_date + timedelta(days=h_days)
+            act_px = _find_actual_price(t_date)
+            act_ret: Optional[float] = None
+            err_pct: Optional[float] = None
+            err_usd: Optional[float] = None
+            dir_ok: Optional[bool] = None
+            if act_px is not None and anchor_price > 0:
+                act_ret = round(((act_px - anchor_price) / anchor_price) * 100.0, 2)
+                err_pct = round(abs(act_ret - pred_ret), 2)
+                err_usd = round(abs(act_px - pred_px), 2)
+                abs_errs_pct.append(err_pct)
+                abs_errs_usd.append(err_usd)
+                if abs(pred_ret) < 0.25:
+                    dir_ok = abs(act_ret) < 0.75
+                else:
+                    dir_ok = (pred_ret > 0 and act_ret > 0) or (pred_ret < 0 and act_ret < 0)
+                if dir_ok:
+                    dir_hits += 1
+            pts.append(
+                ReplayFeatureHorizonPoint(
+                    horizon=h_label,
+                    days=h_days,
+                    target_date=t_date,
+                    predicted_return_pct=pred_ret,
+                    predicted_price_usd=pred_px,
+                    actual_price_usd=act_px,
+                    actual_return_pct=act_ret,
+                    abs_error_pct=err_pct,
+                    abs_error_usd=err_usd,
+                    direction_correct=dir_ok,
+                )
+            )
+        return ReplayFeatureSeries(
+            key=key,
+            label=label,
+            score=score,
+            weight=weight,
+            points=pts,
+            matured_horizons=len(abs_errs_pct),
+            direction_hits=dir_hits,
+            avg_abs_error_pct=round(sum(abs_errs_pct) / len(abs_errs_pct), 2) if abs_errs_pct else None,
+            avg_abs_error_usd=round(sum(abs_errs_usd) / len(abs_errs_usd), 2) if abs_errs_usd else None,
+        )
+
+    non_news_score = (
+        cp_score * PILLAR_WEIGHTS["chokepoint_flow"]
+        + df_score * PILLAR_WEIGHTS["dark_fleet_supply"]
+        + mom_score * PILLAR_WEIGHTS["market_momentum"]
+    ) / (1.0 - PILLAR_WEIGHTS["news_analogs"])
+
+    features = [
+        _build_series(
+            "combined",
+            "Combined (All 4)",
+            composite_score,
+            1.0,
+            lambda h_l, h_d: PILLAR_WEIGHTS["news_analogs"] * news_ret_map[h_l]
+            + (1.0 - PILLAR_WEIGHTS["news_analogs"]) * (non_news_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+        ),
+        _build_series(
+            "news_analogs",
+            "News Analogs",
+            news_score,
+            PILLAR_WEIGHTS["news_analogs"],
+            lambda h_l, _h_d: news_ret_map[h_l],
+        ),
+        _build_series(
+            "chokepoint_flow",
+            "Chokepoints & Tankers",
+            cp_score,
+            PILLAR_WEIGHTS["chokepoint_flow"],
+            lambda _h_l, h_d: (cp_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+        ),
+        _build_series(
+            "dark_fleet_supply",
+            "Dark Fleet & AIS",
+            df_score,
+            PILLAR_WEIGHTS["dark_fleet_supply"],
+            lambda _h_l, h_d: (df_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+        ),
+        _build_series(
+            "market_macro",
+            "Macro & Storage",
+            mom_score,
+            PILLAR_WEIGHTS["market_momentum"],
+            lambda _h_l, h_d: (mom_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+        ),
+    ]
+
+    # Mark closest feature when real outcomes exist
+    winner_key: Optional[str] = None
+    winner_label: Optional[str] = None
+    matured_feats = [f for f in features if f.matured_horizons > 0 and f.avg_abs_error_pct is not None]
+    if matured_feats:
+        best_f = min(matured_feats, key=lambda f: f.avg_abs_error_pct if f.avg_abs_error_pct is not None else 999.0)
+        best_f.is_winner = True
+        winner_key = best_f.key
+        winner_label = best_f.label
+
+    # Actual price window for charting: recent window_days for live/recent dates, or +-14d around deep past anchors
+    if anchor_date >= latest_actual_date - timedelta(days=window_days):
+        chart_start = latest_actual_date - timedelta(days=window_days)
+        chart_end = latest_actual_date
+    else:
+        chart_start = anchor_date - timedelta(days=14)
+        chart_end = min(latest_actual_date, anchor_date + timedelta(days=14))
+    actual_prices = [
+        ReplayPricePoint(date=d, price_usd=px)
+        for d, px in valid_prices
+        if chart_start <= d <= chart_end
+    ]
+    selectable_dates = [pt.date for pt in actual_prices]
+
+    result = ForecastReplayResponse(
+        symbol=symbol,
+        symbol_label=sym_label,
+        anchor_date=anchor_date,
+        anchor_price_usd=anchor_price,
+        latest_actual_date=latest_actual_date,
+        is_live=is_live,
+        daily_vol_pct=round(daily_vol_pct, 2),
+        actual_prices=actual_prices,
+        selectable_dates=selectable_dates,
+        features=features,
+        winner_key=winner_key,
+        winner_label=winner_label,
+    )
+
+    if len(_REPLAY_CACHE) >= _REPLAY_CACHE_MAX_ENTRIES:
+        _REPLAY_CACHE.clear()
+    _REPLAY_CACHE[cache_key] = (now_mono, result)
+    return result
+
 
 

@@ -1,13 +1,17 @@
 """Unified Bottom-Line Oil Price Predictor REST API."""
 
+from datetime import date
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.schemas.forecast import BottomLineForecastResponse
+from app.schemas.forecast import BottomLineForecastResponse, ForecastReplayResponse
 from app.services.oil_price_predictor import (
     build_bottom_line_forecast,
     build_feature_importance_report,
+    build_forecast_replay,
     build_model_benchmark_report,
 )
 
@@ -21,6 +25,25 @@ async def get_bottom_line_forecast(
 ):
     """Return the unified Bottom-Line oil price forecast (3d, 5d, 7d) for Brent (BZ=F) or WTI (CL=F)."""
     return await build_bottom_line_forecast(db, symbol=symbol)
+
+
+@router.get("/replay", response_model=ForecastReplayResponse)
+async def get_forecast_replay(
+    symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
+    as_of_date: Optional[date] = Query(
+        None,
+        description="Optional past date (YYYY-MM-DD) to replay the forecast from without future leakage. Omit for Today (live).",
+    ),
+    window_days: int = Query(30, ge=14, le=90),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return actual prices + per-feature & combined dashed forecast lines (+3d, +5d, +7d) as of today or any past date."""
+    return await build_forecast_replay(
+        db,
+        symbol=symbol,
+        as_of_date=as_of_date,
+        window_days=window_days,
+    )
 
 
 @router.get("/feature-importance")

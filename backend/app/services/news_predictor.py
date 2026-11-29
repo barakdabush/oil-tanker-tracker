@@ -84,6 +84,7 @@ class HistoricalEventRecord:
     # Horizon -> raw log-return (e.g., 0.015 for ~+1.5%)
     returns: dict[str, float] = field(default_factory=dict)
     vol_20d: Optional[float] = None
+    price_t0: Optional[float] = None
 
 
 def _label_for_category(code: str) -> str:
@@ -281,6 +282,9 @@ class NewsAnalogMemory:
         horizons_out: dict[str, HorizonPrediction] = {}
         best_horizon = "24h"
         best_score = -1.0
+        best_live_horizon: Optional[str] = None
+        best_live_score = -1.0
+        base_price = event.price_t0 if (event.price_t0 is not None and event.price_t0 > 0) else None
 
         for h_code, h_hours, _ in PREDICTION_HORIZONS:
             # Eligible analogs whose horizon matured before ref_t (and before event for backtest)
@@ -348,6 +352,28 @@ class NewsAnalogMemory:
             low_pct = round(max(-20.0, expected_pct - spread), 2)
             high_pct = round(min(20.0, expected_pct + spread), 2)
 
+            target_at = event.market_aligned_at + timedelta(hours=h_hours)
+            actual_log = event.returns.get(h_code)
+            actual_pct = _to_pct(actual_log) if (actual_log is not None and target_at <= ref_t) else None
+            is_matured = (target_at <= ref_t) or (actual_pct is not None)
+
+            pred_price = round(base_price * (1.0 + expected_pct / 100.0), 2) if base_price is not None else None
+            actual_price = (
+                round(base_price * (1.0 + actual_pct / 100.0), 2)
+                if (base_price is not None and actual_pct is not None)
+                else None
+            )
+            error_pct = round(actual_pct - expected_pct, 2) if actual_pct is not None else None
+            abs_error_pct = round(abs(error_pct), 2) if error_pct is not None else None
+            direction_correct: Optional[bool] = None
+            if actual_pct is not None:
+                if abs(expected_pct) < 0.25:
+                    direction_correct = abs(actual_pct) < 0.75
+                else:
+                    direction_correct = (expected_pct > 0 and actual_pct > 0) or (
+                        expected_pct < 0 and actual_pct < 0
+                    )
+
             hp = HorizonPrediction(
                 horizon=h_code,
                 expected_return_pct=expected_pct,
@@ -356,6 +382,14 @@ class NewsAnalogMemory:
                 confidence_pct=confidence_pct,
                 directional_agreement_pct=agreement_pct,
                 analog_count=n_analogs,
+                target_at=target_at,
+                is_matured=is_matured,
+                predicted_price_usd=pred_price,
+                actual_return_pct=actual_pct,
+                actual_price_usd=actual_price,
+                error_pct=error_pct,
+                abs_error_pct=abs_error_pct,
+                direction_correct=direction_correct,
             )
             horizons_out[h_code] = hp
 
@@ -364,6 +398,9 @@ class NewsAnalogMemory:
             if h_score > best_score:
                 best_score = h_score
                 best_horizon = h_code
+            if not is_matured and h_score > best_live_score:
+                best_live_score = h_score
+                best_live_horizon = h_code
 
         peak = horizons_out[best_horizon]
         if peak.expected_return_pct >= 0.25:
@@ -427,6 +464,10 @@ class NewsAnalogMemory:
             avg_similarity=avg_sim,
             similarity_mode="dense_embedding" if used_dense else "hybrid_tfidf_structured",
             narrative=narrative,
+            anchored_at=event.market_aligned_at,
+            price_t0=round(base_price, 2) if base_price is not None else None,
+            active_horizon=best_live_horizon or best_horizon,
+            is_live=best_live_horizon is not None,
             horizons=horizons_out,
             analogs=top_analog_items,
         )
@@ -496,17 +537,24 @@ async def build_news_analog_memory(
     db: AsyncSession,
     symbol: str = "BZ=F",
     lookback_days: int = 1825,
+    as_of_date: Optional[datetime] = None,
 ) -> NewsAnalogMemory:
-    """Load historical NewsEvents, price impacts, and latest category priors into a NewsAnalogMemory."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
+    """Load historical NewsEvents, price impacts, and latest category priors into a NewsAnalogMemory.
+
+    When ``as_of_date`` is provided, strictly filters both ``NewsEvent`` rows and ``NewsImpactPrior``
+    priors to ``<= as_of_date`` so TF-IDF IDF weights and Empirical Bayes priors have zero future leakage.
+    """
+    ref_dt = as_of_date or datetime.now(timezone.utc)
+    cutoff = ref_dt - timedelta(days=lookback_days)
+
+    ev_query = select(NewsEvent).where(NewsEvent.first_seen_at >= cutoff)
+    if as_of_date is not None:
+        ev_query = ev_query.where(NewsEvent.first_seen_at <= as_of_date)
 
     events = list(
         (
             await db.execute(
-                select(NewsEvent)
-                .where(NewsEvent.first_seen_at >= cutoff)
-                .order_by(NewsEvent.first_seen_at.desc())
-                .limit(10000)
+                ev_query.order_by(NewsEvent.first_seen_at.desc()).limit(10000)
             )
         ).scalars().all()
     )
@@ -524,12 +572,14 @@ async def build_news_analog_memory(
         ).scalars().all()
         impacts_by_id = {imp.event_id: imp for imp in imp_rows}
 
-    # Latest category priors for Empirical Bayes shrinkage
-    latest_prior_date = (
-        await db.execute(
-            select(func.max(NewsImpactPrior.as_of_date)).where(NewsImpactPrior.symbol == symbol)
-        )
-    ).scalar()
+    # Latest category priors (<= as_of_date when replaying) for Empirical Bayes shrinkage
+    prior_date_q = select(func.max(NewsImpactPrior.as_of_date)).where(
+        NewsImpactPrior.symbol == symbol,
+        NewsImpactPrior.region_scope == "global",
+    )
+    if as_of_date is not None:
+        prior_date_q = prior_date_q.where(NewsImpactPrior.as_of_date <= as_of_date.date())
+    latest_prior_date = (await db.execute(prior_date_q)).scalar()
     priors_by_cat: dict[str, dict[str, float]] = defaultdict(dict)
     if latest_prior_date is not None:
         pr_rows = (
@@ -550,8 +600,10 @@ async def build_news_analog_memory(
         imp = impacts_by_id.get(e.id)
         returns: dict[str, float] = {}
         vol_20d = None
+        price_t0 = None
         if imp is not None:
             vol_20d = imp.vol_20d_t0
+            price_t0 = float(imp.price_t0) if imp.price_t0 is not None else None
             for h_code, _, ret_col in PREDICTION_HORIZONS:
                 val = getattr(imp, ret_col, None)
                 if val is not None:
@@ -572,6 +624,7 @@ async def build_news_analog_memory(
                 embedding=e.embedding if isinstance(e.embedding, list) else None,
                 returns=returns,
                 vol_20d=vol_20d,
+                price_t0=price_t0,
             )
         )
 

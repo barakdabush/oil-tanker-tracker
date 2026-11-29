@@ -228,6 +228,45 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await page.route("**/api/forecast/bottom-line*", async (route) => {
       await route.fulfill({ json: MOCK_FORECAST });
     });
+    await page.route("**/api/forecast/replay*", async (route) => {
+      await route.fulfill({
+        json: {
+          symbol: "BZ=F",
+          symbol_label: "Brent Crude",
+          anchor_date: "2026-11-24",
+          anchor_price_usd: 87.2,
+          latest_actual_date: "2026-11-24",
+          is_live: true,
+          daily_vol_pct: 1.9,
+          actual_prices: [
+            { date: "2026-11-18", price_usd: 85.4 },
+            { date: "2026-11-21", price_usd: 86.1 },
+            { date: "2026-11-24", price_usd: 87.2 },
+          ],
+          selectable_dates: ["2026-11-18", "2026-11-21", "2026-11-24"],
+          features: [
+            {
+              key: "combined",
+              label: "Combined (All 4)",
+              score: 38.0,
+              weight: 1.0,
+              points: [
+                { horizon: "3d", days: 3, target_date: "2026-11-27", predicted_return_pct: 1.65, predicted_price_usd: 88.64, actual_price_usd: null, actual_return_pct: null, abs_error_pct: null, abs_error_usd: null, direction_correct: null },
+                { horizon: "5d", days: 5, target_date: "2026-11-29", predicted_return_pct: 2.1, predicted_price_usd: 89.03, actual_price_usd: null, actual_return_pct: null, abs_error_pct: null, abs_error_usd: null, direction_correct: null },
+                { horizon: "7d", days: 7, target_date: "2026-12-01", predicted_return_pct: 2.4, predicted_price_usd: 89.29, actual_price_usd: null, actual_return_pct: null, abs_error_pct: null, abs_error_usd: null, direction_correct: null },
+              ],
+              matured_horizons: 0,
+              direction_hits: 0,
+              avg_abs_error_pct: null,
+              avg_abs_error_usd: null,
+              is_winner: false,
+            },
+          ],
+          winner_key: null,
+          winner_label: null,
+        },
+      });
+    });
     await page.route("**/api/news/impact-matrix*", async (route) => {
       await route.fulfill({ json: { symbol: "BZ=F", as_of_date: "2026-11-24", horizon_order: [], rows: [] } });
     });
@@ -244,6 +283,7 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await expect(verdictCard).toContainText("BUY BIAS");
     await expect(verdictCard).toContainText("+78");
     await expect(verdictCard).toContainText("/ 100");
+    await expect(page.getByTestId("forecast-replay-chart")).toBeVisible();
 
     const banner = page.getByTestId("event-prediction-banner").first();
     await expect(banner).toBeVisible();

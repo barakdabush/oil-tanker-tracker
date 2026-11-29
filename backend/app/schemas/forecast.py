@@ -102,3 +102,49 @@ class BottomLineForecastResponse(BaseModel):
     analog_memory_size: int = 0
     latest_briefing_bias: Optional[str] = None
     latest_briefing_summary: Optional[str] = None
+
+
+class ReplayPricePoint(BaseModel):
+    date: date
+    price_usd: float
+
+
+class ReplayFeatureHorizonPoint(BaseModel):
+    horizon: str  # "3d" | "5d" | "7d"
+    days: int
+    target_date: date
+    predicted_return_pct: float
+    predicted_price_usd: float
+    actual_price_usd: Optional[float] = None
+    actual_return_pct: Optional[float] = None
+    abs_error_pct: Optional[float] = None
+    abs_error_usd: Optional[float] = None
+    direction_correct: Optional[bool] = None
+
+
+class ReplayFeatureSeries(BaseModel):
+    key: str  # "combined" | "news_analogs" | "chokepoint_flow" | "dark_fleet_supply" | "market_macro"
+    label: str
+    score: float  # -100..+100
+    weight: float
+    points: list[ReplayFeatureHorizonPoint]
+    matured_horizons: int = 0
+    direction_hits: int = 0
+    avg_abs_error_pct: Optional[float] = None
+    avg_abs_error_usd: Optional[float] = None
+    is_winner: bool = False
+
+
+class ForecastReplayResponse(BaseModel):
+    symbol: str
+    symbol_label: str
+    anchor_date: date
+    anchor_price_usd: float
+    latest_actual_date: date
+    is_live: bool
+    daily_vol_pct: float
+    actual_prices: list[ReplayPricePoint]
+    selectable_dates: list[date]
+    features: list[ReplayFeatureSeries]
+    winner_key: Optional[str] = None
+    winner_label: Optional[str] = None

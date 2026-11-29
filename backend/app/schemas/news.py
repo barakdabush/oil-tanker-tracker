@@ -61,6 +61,14 @@ class HorizonPrediction(BaseModel):
     confidence_pct: float
     directional_agreement_pct: Optional[float] = None
     analog_count: int = 0
+    target_at: Optional[datetime] = None
+    is_matured: bool = False
+    predicted_price_usd: Optional[float] = None
+    actual_return_pct: Optional[float] = None
+    actual_price_usd: Optional[float] = None
+    error_pct: Optional[float] = None
+    abs_error_pct: Optional[float] = None
+    direction_correct: Optional[bool] = None
 
 
 class EventPricePrediction(BaseModel):
@@ -75,6 +83,10 @@ class EventPricePrediction(BaseModel):
     avg_similarity: float = 0.0
     similarity_mode: str = "hybrid_tfidf_structured"
     narrative: str
+    anchored_at: Optional[datetime] = None
+    price_t0: Optional[float] = None
+    active_horizon: Optional[str] = None
+    is_live: bool = True
     horizons: dict[str, HorizonPrediction] = {}
     analogs: list[SimilarNewsAnalog] = []
 
