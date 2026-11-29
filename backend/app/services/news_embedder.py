@@ -18,7 +18,7 @@ import math
 from typing import Iterable, Optional
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from app.config import settings
 from app.database import async_session
@@ -270,7 +270,12 @@ class NewsEmbedder:
                 (
                     await session.execute(
                         select(NewsEvent)
-                        .where(NewsEvent.embedding.is_(None))
+                        .where(
+                            or_(
+                                NewsEvent.embedding.is_(None),
+                                func.jsonb_typeof(NewsEvent.embedding) != "array",
+                            )
+                        )
                         .order_by(NewsEvent.first_seen_at.desc())
                         .limit(max_events)
                     )
