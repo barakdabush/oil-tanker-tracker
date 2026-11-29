@@ -49,8 +49,10 @@ MAX_ASSUMED_SPEED_KNOTS = 18.0
 ON_TIME_TOLERANCE_HOURS = 6.0
 SLIGHT_DELAY_MAX_HOURS = 24.0
 STALE_ETA_PAST_HOURS = 72.0
+STALE_ETA_MAX_PAST_HOURS = 14 * 24.0  # Unconditional stale cutoff (14 days past ETA)
 STALE_ETA_MIN_DIST_NM = 300.0
 ETA_SLIPPAGE_LOG_THRESHOLD_HOURS = 2.0
+EVAL_CHUNK_SIZE = 150
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,14 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _shift_year_back_safely(dt: datetime) -> datetime:
+    """Shift a datetime back by 1 year without crashing on leap day (Feb 29)."""
+    try:
+        return dt.replace(year=dt.year - 1)
+    except ValueError:
+        return dt.replace(year=dt.year - 1, day=28)
 
 
 def estimate_speed_knots(last_speed: Optional[float]) -> float:
@@ -132,11 +142,14 @@ def classify_schedule_status(
 
     hours_past_eta = (now - reported_eta).total_seconds() / 3600.0
 
-    # Detect stale ETA left over from a previous voyage
+    # Unconditional stale cutoff: ETAs >14 days in the past are un-cleared previous voyages
+    if hours_past_eta > STALE_ETA_MAX_PAST_HOURS:
+        return "stale_eta", None, slippage_hours
+
+    # Detect stale ETA left over from a previous voyage when far from destination
     if (
         hours_past_eta > STALE_ETA_PAST_HOURS
         and (remaining_distance_nm is None or remaining_distance_nm > STALE_ETA_MIN_DIST_NM)
-        and (slippage_hours is None or abs(slippage_hours) < 1.0)
     ):
         return "stale_eta", None, slippage_hours
 
@@ -151,12 +164,13 @@ def classify_schedule_status(
 
     effective_delay = delay_hours if delay_hours is not None else 0.0
     effective_slippage = slippage_hours if slippage_hours is not None else 0.0
+    combined_delay = round(max(effective_delay, effective_slippage), 1)
 
     if effective_delay > SLIGHT_DELAY_MAX_HOURS or effective_slippage > SLIGHT_DELAY_MAX_HOURS:
-        return "delayed", delay_hours, slippage_hours
+        return "delayed", combined_delay, slippage_hours
 
     if effective_delay > ON_TIME_TOLERANCE_HOURS or effective_slippage > ON_TIME_TOLERANCE_HOURS:
-        return "slight_delay", delay_hours, slippage_hours
+        return "slight_delay", combined_delay, slippage_hours
 
     return "on_time", delay_hours, slippage_hours
 
@@ -179,9 +193,9 @@ def evaluate_vessel_schedule(
     resolved_locode = dest_port.locode if dest_port else None
     reported_eta = _ensure_utc(vessel.eta)
 
-    # Ignore obviously corrupted ETAs > 180 days in the future
+    # Ignore obviously corrupted ETAs > 180 days in the future (leap-year safe)
     if reported_eta is not None and (reported_eta - now).total_seconds() > 180 * 86400:
-        reported_eta = reported_eta.replace(year=reported_eta.year - 1)
+        reported_eta = _shift_year_back_safely(reported_eta)
 
     prev_locode = existing.resolved_locode if existing else None
     is_new_voyage = bool(resolved_locode and resolved_locode != prev_locode)
@@ -298,153 +312,191 @@ class ScheduleEvaluator:
             await asyncio.sleep(EVALUATE_INTERVAL_SECONDS)
 
     async def evaluate_all(self) -> dict[str, int]:
-        """Evaluate all vessels seen in the last 24h and update ``vessel_schedules``."""
+        """Evaluate all vessels seen in the last 24h in chunks and update ``vessel_schedules``."""
         t0 = time.time()
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(hours=ACTIVE_WINDOW_HOURS)
-        resolver = get_destination_resolver()
+        resolver = await asyncio.to_thread(get_destination_resolver)
         counts: dict[str, int] = {}
+        errors = 0
 
-        async with async_session() as session:
-            if not self._seeded:
-                await ensure_unlocode_ports_seeded(session)
+        if not self._seeded:
+            async with async_session() as seed_session:
+                await ensure_unlocode_ports_seeded(seed_session)
                 self._seeded = True
 
-            vessels = list(
+        # Fetch active vessel MMSIs first in a short read-only session
+        async with async_session() as read_session:
+            all_mmsis = list(
                 (
-                    await session.execute(
-                        select(Vessel).where(
+                    await read_session.execute(
+                        select(Vessel.mmsi)
+                        .where(
                             Vessel.last_seen >= cutoff,
                             Vessel.last_lat.isnot(None),
                             Vessel.last_lon.isnot(None),
                         )
+                        .order_by(Vessel.mmsi)
                     )
                 )
                 .scalars()
                 .all()
             )
-            if not vessels:
-                return counts
 
-            mmsis = [v.mmsi for v in vessels]
-            existing_rows = list(
-                (
-                    await session.execute(
-                        select(VesselSchedule).where(VesselSchedule.mmsi.in_(mmsis))
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            existing_by_mmsi = {row.mmsi: row for row in existing_rows}
+        if not all_mmsis:
+            return counts
 
-            # Load open history rows for active vessels
-            open_hist_rows = list(
-                (
-                    await session.execute(
-                        select(VesselScheduleHistory)
-                        .where(
-                            VesselScheduleHistory.mmsi.in_(mmsis),
-                            VesselScheduleHistory.outcome == "in_progress",
+        # Process in chunks so CPU-bound searoute runs off the event loop and DB transactions stay short
+        for i in range(0, len(all_mmsis), EVAL_CHUNK_SIZE):
+            chunk_mmsis = all_mmsis[i : i + EVAL_CHUNK_SIZE]
+            async with async_session() as session:
+                vessels = list(
+                    (
+                        await session.execute(
+                            select(Vessel).where(Vessel.mmsi.in_(chunk_mmsis))
                         )
-                        .order_by(desc(VesselScheduleHistory.voyage_started_at))
                     )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
-            )
-            open_hist_by_mmsi: dict[int, VesselScheduleHistory] = {}
-            for h in open_hist_rows:
-                open_hist_by_mmsi.setdefault(h.mmsi, h)
-
-            for vessel in vessels:
-                existing = existing_by_mmsi.get(vessel.mmsi)
-                ev = evaluate_vessel_schedule(
-                    vessel=vessel,
-                    existing=existing,
-                    resolver=resolver,
-                    now=now,
-                )
-                counts[ev.schedule_status] = counts.get(ev.schedule_status, 0) + 1
-
-                if existing is None:
-                    sched = VesselSchedule(
-                        mmsi=vessel.mmsi,
-                        raw_destination=vessel.destination,
-                        resolved_locode=ev.resolved_locode,
-                        match_method=ev.match_method,
-                        match_confidence=ev.match_confidence,
-                        reported_eta=ev.reported_eta,
-                        original_eta=ev.original_eta,
-                        calculated_eta=ev.calculated_eta,
-                        remaining_distance_nm=ev.remaining_distance_nm,
-                        assumed_speed_knots=ev.assumed_speed_knots,
-                        delay_hours=ev.delay_hours,
-                        eta_slippage_hours=ev.eta_slippage_hours,
-                        schedule_status=ev.schedule_status,
-                        route_type=ev.route_type,
-                        route_geojson=ev.route_geojson,
-                        last_routed_lat=ev.routed_lat,
-                        last_routed_lon=ev.routed_lon,
-                        voyage_started_at=now if ev.resolved_locode else None,
-                        evaluated_at=now,
-                    )
-                    session.add(sched)
-                else:
-                    prev_reported = _ensure_utc(existing.reported_eta)
-                    existing.raw_destination = vessel.destination
-                    existing.resolved_locode = ev.resolved_locode
-                    existing.match_method = ev.match_method
-                    existing.match_confidence = ev.match_confidence
-                    existing.reported_eta = ev.reported_eta
-                    existing.original_eta = ev.original_eta
-                    existing.calculated_eta = ev.calculated_eta
-                    existing.remaining_distance_nm = ev.remaining_distance_nm
-                    existing.assumed_speed_knots = ev.assumed_speed_knots
-                    existing.delay_hours = ev.delay_hours
-                    existing.eta_slippage_hours = ev.eta_slippage_hours
-                    existing.schedule_status = ev.schedule_status
-                    existing.route_type = ev.route_type
-                    existing.route_geojson = ev.route_geojson
-                    existing.last_routed_lat = ev.routed_lat
-                    existing.last_routed_lon = ev.routed_lon
-                    if ev.is_new_voyage:
-                        existing.voyage_started_at = now
-                    existing.evaluated_at = now
-
-                    # Track ETA-creep / arrivals in VesselScheduleHistory
-                    self._update_history(
-                        session=session,
-                        vessel=vessel,
-                        ev=ev,
-                        open_hist=open_hist_by_mmsi.get(vessel.mmsi),
-                        prev_reported_eta=prev_reported,
-                        now=now,
-                    )
+                if not vessels:
                     continue
 
-                # Brand-new schedule row: open history if destination resolved
-                if ev.resolved_locode and ev.schedule_status != "arrived":
-                    session.add(
-                        VesselScheduleHistory(
-                            id=uuid.uuid4(),
-                            mmsi=vessel.mmsi,
-                            resolved_locode=ev.resolved_locode,
-                            raw_destination=vessel.destination,
-                            voyage_started_at=now,
-                            original_eta=ev.original_eta,
-                            final_reported_eta=ev.reported_eta,
-                            outcome="in_progress",
+                existing_rows = list(
+                    (
+                        await session.execute(
+                            select(VesselSchedule).where(VesselSchedule.mmsi.in_(chunk_mmsis))
                         )
                     )
+                    .scalars()
+                    .all()
+                )
+                existing_by_mmsi = {row.mmsi: row for row in existing_rows}
 
-            await session.commit()
+                open_hist_rows = list(
+                    (
+                        await session.execute(
+                            select(VesselScheduleHistory)
+                            .where(
+                                VesselScheduleHistory.mmsi.in_(chunk_mmsis),
+                                VesselScheduleHistory.outcome == "in_progress",
+                            )
+                            .order_by(desc(VesselScheduleHistory.voyage_started_at))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                open_hist_by_mmsi: dict[int, VesselScheduleHistory] = {}
+                for h in open_hist_rows:
+                    open_hist_by_mmsi.setdefault(h.mmsi, h)
+
+                # Run synchronous destination resolution + searoute off the asyncio event loop
+                def _eval_chunk() -> list[tuple[Vessel, Optional[VesselSchedule], Optional[EvaluationResult], Optional[Exception]]]:
+                    out = []
+                    for v in vessels:
+                        ex = existing_by_mmsi.get(v.mmsi)
+                        try:
+                            ev = evaluate_vessel_schedule(
+                                vessel=v,
+                                existing=ex,
+                                resolver=resolver,
+                                now=now,
+                            )
+                            out.append((v, ex, ev, None))
+                        except Exception as exc:
+                            out.append((v, ex, None, exc))
+                    return out
+
+                chunk_results = await asyncio.to_thread(_eval_chunk)
+
+                for vessel, existing, ev, exc in chunk_results:
+                    if exc is not None or ev is None:
+                        errors += 1
+                        logger.warning(
+                            "Schedule evaluation failed for MMSI %s: %s",
+                            vessel.mmsi,
+                            exc,
+                        )
+                        continue
+
+                    counts[ev.schedule_status] = counts.get(ev.schedule_status, 0) + 1
+
+                    if existing is None:
+                        sched = VesselSchedule(
+                            mmsi=vessel.mmsi,
+                            raw_destination=vessel.destination,
+                            resolved_locode=ev.resolved_locode,
+                            match_method=ev.match_method,
+                            match_confidence=ev.match_confidence,
+                            reported_eta=ev.reported_eta,
+                            original_eta=ev.original_eta,
+                            calculated_eta=ev.calculated_eta,
+                            remaining_distance_nm=ev.remaining_distance_nm,
+                            assumed_speed_knots=ev.assumed_speed_knots,
+                            delay_hours=ev.delay_hours,
+                            eta_slippage_hours=ev.eta_slippage_hours,
+                            schedule_status=ev.schedule_status,
+                            route_type=ev.route_type,
+                            route_geojson=ev.route_geojson,
+                            last_routed_lat=ev.routed_lat,
+                            last_routed_lon=ev.routed_lon,
+                            voyage_started_at=now if ev.resolved_locode else None,
+                            evaluated_at=now,
+                        )
+                        session.add(sched)
+                        if ev.resolved_locode and ev.schedule_status != "arrived":
+                            session.add(
+                                VesselScheduleHistory(
+                                    id=uuid.uuid4(),
+                                    mmsi=vessel.mmsi,
+                                    resolved_locode=ev.resolved_locode,
+                                    raw_destination=vessel.destination,
+                                    voyage_started_at=now,
+                                    original_eta=ev.original_eta,
+                                    final_reported_eta=ev.reported_eta,
+                                    outcome="in_progress",
+                                )
+                            )
+                    else:
+                        prev_reported = _ensure_utc(existing.reported_eta)
+                        existing.raw_destination = vessel.destination
+                        existing.resolved_locode = ev.resolved_locode
+                        existing.match_method = ev.match_method
+                        existing.match_confidence = ev.match_confidence
+                        existing.reported_eta = ev.reported_eta
+                        existing.original_eta = ev.original_eta
+                        existing.calculated_eta = ev.calculated_eta
+                        existing.remaining_distance_nm = ev.remaining_distance_nm
+                        existing.assumed_speed_knots = ev.assumed_speed_knots
+                        existing.delay_hours = ev.delay_hours
+                        existing.eta_slippage_hours = ev.eta_slippage_hours
+                        existing.schedule_status = ev.schedule_status
+                        existing.route_type = ev.route_type
+                        existing.route_geojson = ev.route_geojson
+                        existing.last_routed_lat = ev.routed_lat
+                        existing.last_routed_lon = ev.routed_lon
+                        if ev.is_new_voyage:
+                            existing.voyage_started_at = now
+                        existing.evaluated_at = now
+
+                        self._update_history(
+                            session=session,
+                            vessel=vessel,
+                            ev=ev,
+                            open_hist=open_hist_by_mmsi.get(vessel.mmsi),
+                            prev_reported_eta=prev_reported,
+                            now=now,
+                        )
+
+                await session.commit()
 
         elapsed = time.time() - t0
         logger.info(
-            "Schedule evaluation complete in %.1fs (%d vessels): %s",
+            "Schedule evaluation complete in %.1fs (%d vessels, %d errors): %s",
             elapsed,
-            len(vessels),
+            len(all_mmsis),
+            errors,
             counts,
         )
         return counts

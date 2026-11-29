@@ -89,35 +89,62 @@ export default function MapView() {
     vessels.forEach(v => allVesselsRef.current.set(v.mmsi, v));
   }, [vessels]);
 
+  const scheduleAbortRef = useRef<AbortController | null>(null);
+  const trailAbortRef = useRef<AbortController | null>(null);
+
   const fetchSchedule = useCallback(async (vessel: Vessel) => {
+    scheduleAbortRef.current?.abort();
+    const controller = new AbortController();
+    scheduleAbortRef.current = controller;
     setLoadingSchedule(true);
     try {
-      const res = await fetch(`${API}/api/vessels/${vessel.mmsi}/schedule`);
-      if (res.ok) {
+      const res = await fetch(`${API}/api/vessels/${vessel.mmsi}/schedule`, {
+        signal: controller.signal,
+      });
+      if (res.ok && !controller.signal.aborted) {
         const data: VesselScheduleDetail = await res.json();
-        setVesselSchedules((prev) => ({ ...prev, [vessel.mmsi]: data }));
+        if (!controller.signal.aborted) {
+          setVesselSchedules((prev) => ({ ...prev, [vessel.mmsi]: data }));
+        }
       }
-    } catch (_) {}
-    setLoadingSchedule(false);
+    } catch (_) {
+      // Ignore abort / network errors
+    } finally {
+      if (scheduleAbortRef.current === controller) {
+        setLoadingSchedule(false);
+      }
+    }
   }, [API]);
 
   const fetchTrail = useCallback(async (vessel: Vessel, h?: number) => {
+    trailAbortRef.current?.abort();
+    const controller = new AbortController();
+    trailAbortRef.current = controller;
     setLoadingTrail(true);
     try {
       const hours = h !== undefined ? h : trailHours;
-      const res = await fetch(`${API}/api/vessels/${vessel.mmsi}/trail?hours=${hours}&max_points=500`);
-      if (res.ok) {
+      const res = await fetch(`${API}/api/vessels/${vessel.mmsi}/trail?hours=${hours}&max_points=500`, {
+        signal: controller.signal,
+      });
+      if (res.ok && !controller.signal.aborted) {
         const data = await res.json();
-        const pts: TrailPoint[] = (data.positions || []).map((p: any) => ({
-          time: p.time,
-          latitude: p.latitude,
-          longitude: p.longitude,
-          speed: p.speed,
-        }));
-        setVesselTrails((prev) => ({ ...prev, [vessel.mmsi]: pts }));
+        if (!controller.signal.aborted) {
+          const pts: TrailPoint[] = (data.positions || []).map((p: any) => ({
+            time: p.time,
+            latitude: p.latitude,
+            longitude: p.longitude,
+            speed: p.speed,
+          }));
+          setVesselTrails((prev) => ({ ...prev, [vessel.mmsi]: pts }));
+        }
       }
-    } catch (_) {}
-    setLoadingTrail(false);
+    } catch (_) {
+      // Ignore abort / network errors
+    } finally {
+      if (trailAbortRef.current === controller) {
+        setLoadingTrail(false);
+      }
+    }
   }, [API, trailHours]);
 
   // Support deep-linking from /analytics via ?mmsi=<MMSI>
@@ -429,7 +456,11 @@ export default function MapView() {
 
           {showTrails && selectedVessel && validTrailPoints.length > 1 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
           {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (
-            <DestinationRouteLayer vessel={selectedVessel} schedule={vesselSchedules[selectedVessel.mmsi]} />
+            <DestinationRouteLayer
+              key={`dest-route-${selectedVessel.mmsi}-${vesselSchedules[selectedVessel.mmsi].resolved_locode ?? ""}`}
+              vessel={selectedVessel}
+              schedule={vesselSchedules[selectedVessel.mmsi]}
+            />
           )}
           <STSLayer
             events={stsEvents}

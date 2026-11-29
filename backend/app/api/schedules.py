@@ -49,7 +49,10 @@ async def get_global_schedule_summary(
                 func.avg(
                     case(
                         (
-                            VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                            and_(
+                                VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                                VesselSchedule.delay_hours > 0,
+                            ),
                             VesselSchedule.delay_hours,
                         ),
                         else_=None,
@@ -111,7 +114,10 @@ async def get_global_schedule_summary(
                 func.avg(
                     case(
                         (
-                            VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                            and_(
+                                VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                                VesselSchedule.delay_hours > 0,
+                            ),
                             VesselSchedule.delay_hours,
                         ),
                         else_=None,
@@ -203,7 +209,10 @@ async def get_delayed_ports(
                 func.avg(
                     case(
                         (
-                            VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                            and_(
+                                VesselSchedule.schedule_status.in_(DELAYED_STATUSES),
+                                VesselSchedule.delay_hours > 0,
+                            ),
                             VesselSchedule.delay_hours,
                         ),
                         else_=None,

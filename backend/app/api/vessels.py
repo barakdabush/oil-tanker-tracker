@@ -258,10 +258,17 @@ async def get_vessel_schedule(mmsi: int, db: AsyncSession = Depends(get_db)):
             evaluated_at=sched.evaluated_at,
         )
 
-    # On-the-fly fallback when the vessel hasn't been evaluated by the worker yet
+    # On-the-fly fallback when the vessel hasn't been evaluated by the worker yet.
+    # Run in a worker thread so synchronous searoute / dataset loading never blocks uvicorn's event loop.
+    import asyncio
+
     now = datetime.now(timezone.utc)
-    resolver = get_destination_resolver()
-    ev = evaluate_vessel_schedule(vessel=vessel, existing=None, resolver=resolver, now=now)
+
+    def _compute_fallback():
+        resolver = get_destination_resolver()
+        return evaluate_vessel_schedule(vessel=vessel, existing=None, resolver=resolver, now=now)
+
+    ev = await asyncio.to_thread(_compute_fallback)
     port = ev.resolved_port
     return VesselScheduleDetailResponse(
         mmsi=vessel.mmsi,

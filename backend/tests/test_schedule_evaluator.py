@@ -131,3 +131,75 @@ def test_classify_arrived():
     )
     assert status == "arrived"
     assert delay == 3.0
+
+
+def test_leap_year_feb_29_does_not_crash():
+    """Regression: Feb 29 ETA >180d in the future must not raise ValueError on year shift."""
+    resolver = get_destination_resolver()
+    now = datetime(2027, 6, 1, 12, 0, tzinfo=timezone.utc)
+    vessel = SimpleNamespace(
+        mmsi=123456789,
+        name="LEAP TANKER",
+        destination="NLRTM",
+        eta=datetime(2028, 2, 29, 12, 0, tzinfo=timezone.utc),
+        last_lat=51.5,
+        last_lon=3.0,
+        last_speed=12.0,
+        operational_state="in_transit_laden",
+    )
+    ev = evaluate_vessel_schedule(vessel=vessel, existing=None, resolver=resolver, now=now)
+    assert ev.reported_eta == datetime(2027, 2, 28, 12, 0, tzinfo=timezone.utc)
+    assert ev.schedule_status == "stale_eta"
+
+
+def test_trans_pacific_route_wraps_longitudes_to_180():
+    """Regression: searoute trans-Pacific routes must wrap longitudes into [-180, 180]."""
+    # Tokyo (35.0, 140.0) -> San Francisco (37.8, -122.4)
+    route = compute_sea_route(35.0, 140.0, 37.8, -122.4)
+    assert route.route_type == "searoute"
+    assert len(route.coordinates_latlon) >= 4
+    for lat, lon in route.coordinates_latlon:
+        assert -90.0 <= lat <= 90.0
+        assert -180.0 <= lon <= 180.0, f"Unwrapped longitude leaked: {lon}"
+    # End point must match San Francisco (-122.4), not +237.6
+    assert abs(route.coordinates_latlon[-1][1] - (-122.4)) < 0.05
+
+
+def test_slippage_delayed_never_reports_negative_delay_hours():
+    """Regression: a vessel delayed via ETA slippage must report positive delay_hours."""
+    now = datetime(2026, 11, 29, 19, 0, tzinfo=timezone.utc)
+    port = get_destination_resolver().get_by_locode("NLRTM")
+    # Captain pushed ETA back by +30h so calc_eta is now 5h earlier than new reported_eta
+    status, delay, slippage = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_laden",
+        match_method="unlocode",
+        dest_port=port,
+        direct_dist_km=500.0,
+        remaining_distance_nm=270.0,
+        reported_eta=now + timedelta(hours=40),
+        original_eta=now + timedelta(hours=10),
+        calculated_eta=now + timedelta(hours=35),
+    )
+    assert status == "delayed"
+    assert slippage == 30.0
+    assert delay == 30.0  # Positive, never -5.0!
+
+
+def test_unconditional_stale_eta_cutoff_over_14_days():
+    """Regression: ETAs >14 days old must be classified stale_eta even when <300nm from port."""
+    now = datetime(2026, 11, 29, 19, 0, tzinfo=timezone.utc)
+    port = get_destination_resolver().get_by_locode("BEANR")
+    status, delay, _ = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_ballast",
+        match_method="unlocode",
+        dest_port=port,
+        direct_dist_km=120.0,
+        remaining_distance_nm=65.0,
+        reported_eta=now - timedelta(days=30),
+        original_eta=now - timedelta(days=31),
+        calculated_eta=now + timedelta(hours=6),
+    )
+    assert status == "stale_eta"
+    assert delay is None

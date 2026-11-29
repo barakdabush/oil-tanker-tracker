@@ -68,6 +68,23 @@ def simplify_polyline(points: list[list[float]], tolerance: float = 0.05, max_po
     return [[round(p[0], 4), round(p[1], 4)] for p in simplified]
 
 
+def _wrap_lon(lon: float) -> float:
+    """Normalize longitude into [-180.0, 180.0]."""
+    wrapped = ((lon + 180.0) % 360.0) - 180.0
+    if wrapped == -180.0 and lon > 0:
+        return 180.0
+    return wrapped
+
+
+def _unwrap_near(lon: float, ref_lon: float) -> float:
+    """Shift *lon* by a multiple of 360 so it is within 180 deg of *ref_lon*."""
+    while lon - ref_lon > 180.0:
+        lon -= 360.0
+    while lon - ref_lon < -180.0:
+        lon += 360.0
+    return lon
+
+
 def compute_sea_route(
     origin_lat: float,
     origin_lon: float,
@@ -80,8 +97,8 @@ def compute_sea_route(
         return SeaRouteResult(
             distance_nm=round(direct_km / KM_PER_NM, 1),
             coordinates_latlon=[
-                [round(origin_lat, 4), round(origin_lon, 4)],
-                [round(dest_lat, 4), round(dest_lon, 4)],
+                [round(origin_lat, 4), round(_wrap_lon(origin_lon), 4)],
+                [round(dest_lat, 4), round(_wrap_lon(dest_lon), 4)],
             ],
             route_type="searoute",
         )
@@ -100,15 +117,21 @@ def compute_sea_route(
         length_nm = float(props.get("length") or 0.0)
 
         if raw_coords and length_nm > 0:
-            # searoute returns [lon, lat]; convert to [lat, lon] for Leaflet
-            latlon = [[round(origin_lat, 4), round(origin_lon, 4)]]
+            # searoute may emit unwrapped continuous longitudes (>180 or <-180) across the Pacific.
+            # Unwrap origin/dest to match searoute's continuous branch for distortion-free simplification,
+            # then wrap all resulting longitudes back into [-180, 180] for Leaflet.
+            first_lon = float(raw_coords[0][0])
+            last_lon = float(raw_coords[-1][0])
+            latlon_unwrapped = [[origin_lat, _unwrap_near(origin_lon, first_lon)]]
             for lon, lat in raw_coords:
-                latlon.append([float(lat), float(lon)])
-            latlon.append([round(dest_lat, 4), round(dest_lon, 4)])
-            simplified = simplify_polyline(latlon, tolerance=0.04, max_points=90)
+                latlon_unwrapped.append([float(lat), float(lon)])
+            latlon_unwrapped.append([dest_lat, _unwrap_near(dest_lon, last_lon)])
+
+            simplified = simplify_polyline(latlon_unwrapped, tolerance=0.04, max_points=90)
+            wrapped = [[round(lat, 4), round(_wrap_lon(lon), 4)] for lat, lon in simplified]
             return SeaRouteResult(
                 distance_nm=round(length_nm, 1),
-                coordinates_latlon=simplified,
+                coordinates_latlon=wrapped,
                 route_type="searoute",
             )
     except Exception as exc:
@@ -118,8 +141,8 @@ def compute_sea_route(
     return SeaRouteResult(
         distance_nm=fallback_nm,
         coordinates_latlon=[
-            [round(origin_lat, 4), round(origin_lon, 4)],
-            [round(dest_lat, 4), round(dest_lon, 4)],
+            [round(origin_lat, 4), round(_wrap_lon(origin_lon), 4)],
+            [round(dest_lat, 4), round(_wrap_lon(dest_lon), 4)],
         ],
         route_type="direct_fallback",
     )
