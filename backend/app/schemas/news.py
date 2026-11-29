@@ -144,6 +144,7 @@ class NewsSummaryResponse(BaseModel):
     high_impact_events_24h: int
     total_events_30d: int
     net_pressure_24h: float
+    net_pressure_score: int = 0
     pressure_label: str
     top_event_24h: Optional[NewsEventResponse] = None
     strongest_learned_driver: Optional[ImpactMatrixRow] = None

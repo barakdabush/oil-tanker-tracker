@@ -702,4 +702,21 @@ async def test_news_embedder_noops_safely_when_unconfigured_and_normalizes():
     assert vec == [0.6, 0.8]
 
 
+def test_redact_secrets_scrubs_keys_and_tokens():
+    from app.services.db_log_handler import redact_secrets
+
+    sample = (
+        "HTTP 404 for url 'https://generativelanguage.googleapis.com/v1beta/models/x:batchEmbedContents"
+        "?key=AQ.FakeDummyKeyForRedactionUnitTest1234567890&foo=1' "
+        "Authorization: Bearer super_secret_token_1234567890"
+    )
+    scrubbed = redact_secrets(sample)
+    assert "FakeDummyKey" not in scrubbed
+    assert "super_secret_token" not in scrubbed
+    assert "key=[REDACTED]" in scrubbed
+    assert "Bearer [REDACTED]" in scrubbed
+    assert "foo=1" in scrubbed
+
+
+
 

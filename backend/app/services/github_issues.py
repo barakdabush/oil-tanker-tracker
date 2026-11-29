@@ -10,6 +10,8 @@ from typing import Optional
 
 import httpx
 
+from app.services.db_log_handler import redact_secrets
+
 logger = logging.getLogger(__name__)
 
 GITHUB_API = "https://api.github.com"
@@ -27,10 +29,12 @@ class GitHubIssuesClient:
         self._timeout = timeout
 
     async def create_issue(self, title: str, body: str, labels: list[str]) -> Optional[int]:
+        safe_title = redact_secrets(title)[:250]
+        safe_body = redact_secrets(body)
         async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as client:
             resp = await client.post(
                 f"{GITHUB_API}/repos/{self.repo}/issues",
-                json={"title": title[:250], "body": body, "labels": labels},
+                json={"title": safe_title, "body": safe_body, "labels": labels},
             )
             if resp.status_code >= 300:
                 logger.warning(f"GitHub create_issue failed: HTTP {resp.status_code}")
@@ -55,10 +59,11 @@ class GitHubIssuesClient:
             return data.get("state"), closed_at
 
     async def add_comment(self, number: int, body: str) -> bool:
+        safe_body = redact_secrets(body)
         async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as client:
             resp = await client.post(
                 f"{GITHUB_API}/repos/{self.repo}/issues/{number}/comments",
-                json={"body": body},
+                json={"body": safe_body},
             )
             if resp.status_code >= 300:
                 logger.warning(f"GitHub add_comment failed: HTTP {resp.status_code}")

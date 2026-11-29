@@ -638,6 +638,7 @@ export interface NewsSummaryResponse {
   high_impact_events_24h: number;
   total_events_30d: number;
   net_pressure_24h: number;
+  net_pressure_score?: number;
   pressure_label: string;
   top_event_24h: NewsEventResponse | null;
   strongest_learned_driver: ImpactMatrixRow | null;

@@ -207,7 +207,7 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await expect(page.getByText("Three tankers explode in Strait of Hormuz").first()).toBeVisible();
   });
 
-  test("News page displays Predicted Oil Impact banner and expands Historical Memory analogs", async ({ page }) => {
+  test("News page displays Bottom-Line verdict, Predicted Oil Impact banner, and expands Historical Memory analogs", async ({ page }) => {
     await page.route("**/api/news/summary*", async (route) => {
       await route.fulfill({
         json: {
@@ -215,6 +215,7 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
           high_impact_events_24h: 3,
           total_events_30d: 240,
           net_pressure_24h: 4.2,
+          net_pressure_score: 78,
           pressure_label: "Bullish Supply Risk",
           top_event_24h: MOCK_NEWS_EVENTS[0],
           strongest_learned_driver: null,
@@ -223,6 +224,9 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
           scoring_mode: "Local Rules + Empirical Lag (LLM Off)",
         },
       });
+    });
+    await page.route("**/api/forecast/bottom-line*", async (route) => {
+      await route.fulfill({ json: MOCK_FORECAST });
     });
     await page.route("**/api/news/impact-matrix*", async (route) => {
       await route.fulfill({ json: { symbol: "BZ=F", as_of_date: "2026-11-24", horizon_order: [], rows: [] } });
@@ -235,6 +239,12 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     });
 
     await page.goto("/news");
+    const verdictCard = page.getByTestId("news-bottom-line-card");
+    await expect(verdictCard).toBeVisible();
+    await expect(verdictCard).toContainText("BUY BIAS");
+    await expect(verdictCard).toContainText("+78");
+    await expect(verdictCard).toContainText("/ 100");
+
     const banner = page.getByTestId("event-prediction-banner").first();
     await expect(banner).toBeVisible();
     await expect(banner).toContainText("Brent +1.42% (24h)");

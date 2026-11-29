@@ -255,6 +255,75 @@ def test_news_analog_memory_cooldown_commentary_and_squared_weighting():
     assert "&nbsp;" not in pred.analogs[0].headline
     assert "Hindustan Times" not in pred.analogs[0].headline
 
+    # Verify opposite-direction penalty: bearish "reopen Hormuz" must rank same-direction
+    # deal analog strictly above bullish "blockade Hormuz", and exclude "5 Essential Things to Know"
+    reopen_target = HistoricalEventRecord(
+        id=201,
+        headline="Trump: US and China want Strait of Hormuz reopened",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Trump", "Iran"),
+        first_seen_at=t0 + timedelta(days=40),
+        market_aligned_at=t0 + timedelta(days=40),
+        effective_direction=-0.75,
+        effective_severity=0.7,
+        prior_rank_score=70.0,
+        embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={},
+    )
+    bullish_blockade = HistoricalEventRecord(
+        id=202,
+        headline="Trump announces Strait of Hormuz blockade after Iran talks collapse",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Trump", "Iran"),
+        first_seen_at=t0,
+        market_aligned_at=t0,
+        effective_direction=0.85,
+        effective_severity=0.85,
+        prior_rank_score=80.0,
+        embedding=[0.99, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": 0.05},
+    )
+    bearish_reopen = HistoricalEventRecord(
+        id=203,
+        headline="US and Iran discuss phased deal to reopen Hormuz",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Iran",),
+        first_seen_at=t0 + timedelta(days=5),
+        market_aligned_at=t0 + timedelta(days=5),
+        effective_direction=-0.70,
+        effective_severity=0.7,
+        prior_rank_score=75.0,
+        embedding=[0.95, 0.31, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": -0.03},
+    )
+    listicle = HistoricalEventRecord(
+        id=204,
+        headline="Strait of Hormuz: 5 Essential Things to Know",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=(),
+        first_seen_at=t0 + timedelta(days=10),
+        market_aligned_at=t0 + timedelta(days=10),
+        effective_direction=-0.5,
+        effective_severity=0.5,
+        prior_rank_score=50.0,
+        embedding=[0.99, 0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": 0.02},
+    )
+    mem2 = NewsAnalogMemory(records=[bullish_blockade, bearish_reopen, listicle, reopen_target])
+    pred2 = mem2.predict_for_event(reopen_target, symbol="BZ=F", reference_time=t0 + timedelta(days=41))
+    ids2 = [a.event_id for a in pred2.analogs]
+    assert 204 not in ids2  # listicle excluded
+    assert ids2[0] == 203   # same-direction reopen analog ranks #1 above opposite-direction blockade
+    assert pred2.expected_return_pct < 0
+
 
 def test_walkforward_ridge_and_vol_and_routes():
     # Synthetic 45-day series where rising hormuz_crisis_pressure predicts positive Brent return

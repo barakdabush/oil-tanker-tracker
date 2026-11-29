@@ -322,6 +322,7 @@ _DOMAIN_SYNONYMS: dict[str, str] = {
 _COMMENTARY_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bexperts?\s+explain\b", re.IGNORECASE),
     re.compile(r"\bwhat\s+you\s+need\s+to\s+know\b", re.IGNORECASE),
+    re.compile(r"\b\d+\s+(?:essential\s+|key\s+)?things\s+to\s+know\b", re.IGNORECASE),
     re.compile(r"\b(?:opinion|editorial|commentary|podcast|explainer|q&a)\s*:", re.IGNORECASE),
     re.compile(r"\bwatch\s*:", re.IGNORECASE),
     re.compile(r"\bprofiting\s+from\b", re.IGNORECASE),
