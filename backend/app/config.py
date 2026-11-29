@@ -73,6 +73,12 @@ class Settings(BaseSettings):
     NEWS_LLM_BASE_URL: str = ""  # optional custom OpenAI-compatible endpoint
     NEWS_LLM_MIN_RANK: float = 45.0
     NEWS_LLM_MAX_EVENTS_PER_DAY: int = 30
+    NEWS_EMBEDDING_ENABLED: bool = False  # auto-activates if NEWS_LLM_ENABLED=true and key is set, or set true explicitly
+    NEWS_EMBEDDING_PROVIDER: str = ""     # defaults to NEWS_LLM_PROVIDER ("openai" | "gemini")
+    NEWS_EMBEDDING_API_KEY: str = ""      # defaults to NEWS_LLM_API_KEY
+    NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or text-embedding-004 (gemini)
+    NEWS_EMBEDDING_BASE_URL: str = ""     # defaults to NEWS_LLM_BASE_URL or https://api.openai.com/v1
+    NEWS_EMBEDDING_DIM: int = 512         # compact L2-normalized vector size for fast Postgres JSONB storage
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings
     ADMIN_DEBUG_TOKEN: str = ""     # required bearer token to enable /api/debug/* diagnostic endpoints
 

@@ -30,7 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.news import NewsEvent, NewsEventPriceImpact, NewsImpactPrior
 from app.schemas.news import EventPricePrediction, HorizonPrediction, SimilarNewsAnalog
-from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.news_clusterer import (
+    EVENT_CATEGORIES,
+    clean_news_text,
+    is_commentary_headline,
+    normalize_domain_token,
+)
 
 PREDICTION_HORIZONS: tuple[tuple[str, int, str], ...] = (
     ("4h", 4, "ret_4h"),
@@ -40,8 +45,12 @@ PREDICTION_HORIZONS: tuple[tuple[str, int, str], ...] = (
 )
 
 DEFAULT_DAILY_VOL_PCT = 2.0
-MIN_ANALOG_SIMILARITY = 0.18
-ANALOG_SHRINKAGE_WEIGHT = 2.5
+MIN_ANALOG_SIMILARITY = 0.22
+MIN_DENSE_ANALOG_SIMILARITY = 0.35
+MIN_ANALOG_GAP_DAYS = 7
+DENSE_COSINE_FLOOR = 0.42
+DENSE_COSINE_CEIL = 0.90
+ANALOG_SHRINKAGE_WEIGHT = 2.0
 MAX_ANALOGS = 12
 TOP_ANALOGS_RETURNED = 5
 
@@ -82,9 +91,11 @@ def _label_for_category(code: str) -> str:
 
 
 def _extract_ngrams(text: str) -> list[str]:
-    """Extract normalized unigrams + bigrams for TF-IDF similarity."""
+    """Extract cleaned, synonym-normalized unigrams + bigrams for TF-IDF similarity."""
+    cleaned = clean_news_text(text or "").lower()
     raw_tokens = [
-        t for t in _RE_TOKEN.findall((text or "").lower())
+        normalize_domain_token(t)
+        for t in _RE_TOKEN.findall(cleaned)
         if len(t) >= 3 and t not in _STOPWORDS and not t.isdigit()
     ]
     if not raw_tokens:
@@ -110,12 +121,15 @@ def _cosine_sparse(vec_a: dict[str, float], vec_b: dict[str, float]) -> float:
 
 
 def _cosine_dense(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
+    """Compute calibrated [0, 1] semantic similarity from dense embedding cosine."""
     na = float(np.linalg.norm(vec_a))
     nb = float(np.linalg.norm(vec_b))
     if na <= 1e-9 or nb <= 1e-9:
         return 0.0
     cos = float(np.dot(vec_a, vec_b) / (na * nb))
-    return max(0.0, min(1.0, (cos + 1.0) / 2.0 if cos < 0 else cos))
+    # News embedding cosines typically cluster in [0.42, 0.90]; rescale to [0, 1]
+    calibrated = (cos - DENSE_COSINE_FLOOR) / (DENSE_COSINE_CEIL - DENSE_COSINE_FLOOR)
+    return max(0.0, min(1.0, calibrated))
 
 
 def _to_pct(log_ret: Optional[float]) -> Optional[float]:
@@ -140,7 +154,10 @@ class NewsAnalogMemory:
         # Build corpus IDF + L2-normalized TF-IDF vectors
         doc_freq: Counter[str] = Counter()
         term_counts: dict[int, Counter[str]] = {}
+        self.commentary_ids: set[int] = set()
         for r in records:
+            if is_commentary_headline(r.headline, r.summary):
+                self.commentary_ids.add(r.id)
             grams = _extract_ngrams(f"{r.headline} {r.summary}")
             counts = Counter(grams)
             term_counts[r.id] = counts
@@ -181,28 +198,34 @@ class NewsAnalogMemory:
         """Compute hybrid [0, 1] similarity between target and historical candidate."""
         t_dense = self.dense_vecs.get(target.id)
         c_dense = self.dense_vecs.get(candidate.id)
+        cp_sim = _jaccard(target.chokepoints, candidate.chokepoints)
+        ent_sim = _jaccard(target.entities, candidate.entities)
+        cat_sim = 1.0 if target.event_type == candidate.event_type else 0.0
+        dir_sim = max(0.0, (1.0 + target.effective_direction * candidate.effective_direction) / 2.0)
+
         if t_dense is not None and c_dense is not None and t_dense.shape == c_dense.shape:
             text_sim = _cosine_dense(t_dense, c_dense)
             mode = "dense_embedding"
+            sim = (
+                0.65 * text_sim
+                + 0.15 * cp_sim
+                + 0.10 * ent_sim
+                + 0.05 * cat_sim
+                + 0.05 * dir_sim
+            )
         else:
             text_sim = _cosine_sparse(
                 self.tfidf_vecs.get(target.id, {}),
                 self.tfidf_vecs.get(candidate.id, {}),
             )
             mode = "hybrid_tfidf_structured"
-
-        cp_sim = _jaccard(target.chokepoints, candidate.chokepoints)
-        ent_sim = _jaccard(target.entities, candidate.entities)
-        cat_sim = 1.0 if target.event_type == candidate.event_type else 0.0
-        dir_sim = max(0.0, (1.0 + target.effective_direction * candidate.effective_direction) / 2.0)
-
-        sim = (
-            0.55 * text_sim
-            + 0.15 * cp_sim
-            + 0.15 * ent_sim
-            + 0.10 * cat_sim
-            + 0.05 * dir_sim
-        )
+            sim = (
+                0.55 * text_sim
+                + 0.15 * cp_sim
+                + 0.15 * ent_sim
+                + 0.10 * cat_sim
+                + 0.05 * dir_sim
+            )
         return round(max(0.0, min(1.0, sim)), 4), mode
 
     def predict_for_event(
@@ -214,19 +237,24 @@ class NewsAnalogMemory:
         """Predict oil price reaction for ``event`` using strictly prior matured analogs."""
         ref_t = reference_time or datetime.now(timezone.utc)
         sym_label = "Brent" if symbol == "BZ=F" else "WTI"
+        analog_cutoff = event.market_aligned_at - timedelta(days=MIN_ANALOG_GAP_DAYS)
 
-        # Strict anti-leakage: only events seen earlier than the target event with matured outcomes
+        # Strict anti-leakage + temporal cooldown:
+        # Only independent historical events at least MIN_ANALOG_GAP_DAYS older, non-commentary, with matured outcomes
         scored: list[tuple[float, HistoricalEventRecord, str]] = []
         used_dense = False
         for cand in self.records:
             if cand.id == event.id:
                 continue
-            if cand.market_aligned_at >= event.market_aligned_at:
+            if cand.market_aligned_at > analog_cutoff:
+                continue
+            if cand.id in self.commentary_ids:
                 continue
             if not cand.returns:
                 continue
             sim, mode = self._similarity(event, cand)
-            if sim >= MIN_ANALOG_SIMILARITY:
+            min_thresh = MIN_DENSE_ANALOG_SIMILARITY if mode == "dense_embedding" else MIN_ANALOG_SIMILARITY
+            if sim >= min_thresh:
                 if mode == "dense_embedding":
                     used_dense = True
                 scored.append((sim, cand, mode))
@@ -278,10 +306,12 @@ class NewsAnalogMemory:
             n_analogs = len(eligible)
             if n_analogs > 0 and sim_sum > 1e-6:
                 pct_rets = [(math.exp(r) - 1.0) * 100.0 for _, r in eligible]
-                weights = [s for s, _ in eligible]
-                analog_mean = sum(w * r for w, r in zip(weights, pct_rets)) / sim_sum
+                # Sharper sim^2 weighting so high-similarity matches dominate weak ones
+                weights = [s * s for s, _ in eligible]
+                w_sum = sum(weights)
+                analog_mean = sum(w * r for w, r in zip(weights, pct_rets)) / w_sum
                 # Weighted std dev
-                var = sum(w * ((r - analog_mean) ** 2) for w, r in zip(weights, pct_rets)) / sim_sum
+                var = sum(w * ((r - analog_mean) ** 2) for w, r in zip(weights, pct_rets)) / w_sum
                 analog_std = math.sqrt(max(0.0, var))
 
                 # Empirical Bayes shrinkage toward category prior
@@ -340,7 +370,7 @@ class NewsAnalogMemory:
         top_analog_items: list[SimilarNewsAnalog] = [
             SimilarNewsAnalog(
                 event_id=cand.id,
-                headline=cand.headline,
+                headline=clean_news_text(cand.headline) or cand.headline,
                 event_type=cand.event_type,
                 event_type_label=_label_for_category(cand.event_type),
                 first_seen_at=cand.first_seen_at,

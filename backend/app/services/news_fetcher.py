@@ -33,6 +33,7 @@ from app.models.news import NewsArticle, NewsEvent
 from app.services.news_clusterer import (
     align_to_market_time,
     classify_article,
+    clean_news_text,
     compute_cluster_similarity,
     compute_prior_rank,
     make_cluster_key,
@@ -40,15 +41,75 @@ from app.services.news_clusterer import (
     tokenize_for_clustering,
     url_hash,
 )
+from app.services.news_embedder import (
+    NewsEmbedder,
+    build_embedding_text,
+    cosine_similarity_vectors,
+    is_embedding_configured,
+)
 
 logger = logging.getLogger(__name__)
 
-CLUSTER_WINDOW_HOURS = 36
+CLUSTER_WINDOW_HOURS = 72
 CLUSTER_SIMILARITY_THRESHOLD = 0.36
+DENSE_MERGE_THRESHOLD = 0.84
+DENSE_MERGE_SAME_CONTEXT_THRESHOLD = 0.78
 NOVELTY_LOOKBACK_HOURS = 72
 GDELT_MIN_INTERVAL_SECONDS = 60 * 60
 RATE_LIMIT_COOLDOWN_SECONDS = 60 * 5
 HTTP_BLOCKED_COOLDOWN_SECONDS = 6 * 3600
+
+
+def should_merge_into_event(
+    *,
+    delta_hours: float,
+    art_tokens: set[str],
+    ev_tokens: set[str],
+    art_chokepoints: list[str],
+    ev_chokepoints: list[str],
+    art_entities: list[str],
+    ev_entities: list[str],
+    art_event_type: str,
+    ev_event_type: str,
+    art_embedding: Optional[list[float]] = None,
+    ev_embedding: Optional[list[float]] = None,
+) -> tuple[bool, float]:
+    """Decide whether an incoming article should merge into an existing recent NewsEvent.
+
+    Returns ``(should_merge, score)``.
+    - Never merges outside ``CLUSTER_WINDOW_HOURS`` (72h).
+    - When dense embeddings are available for both items, uses semantic cosine similarity:
+      merges at ``>= 0.84`` unconditionally, or ``>= 0.78`` when ``event_type`` matches and
+      chokepoints or entities overlap. Distinct escalations (different ``event_type`` and
+      cosine ``< 0.84``) remain separate events with their own ``t0``.
+    - Falls back to cleaned/synonym-normalized Jaccard + structured boost when embeddings
+      are unavailable.
+    """
+    if delta_hours > CLUSTER_WINDOW_HOURS:
+        return False, 0.0
+
+    dense_cos = cosine_similarity_vectors(art_embedding, ev_embedding)
+    if dense_cos is not None:
+        same_type = art_event_type == ev_event_type
+        context_overlap = bool(
+            (set(art_chokepoints) & set(ev_chokepoints))
+            or (set(art_entities) & set(ev_entities))
+        )
+        if dense_cos >= DENSE_MERGE_THRESHOLD:
+            return True, round(dense_cos, 4)
+        if same_type and context_overlap and dense_cos >= DENSE_MERGE_SAME_CONTEXT_THRESHOLD:
+            return True, round(dense_cos, 4)
+        return False, round(dense_cos, 4)
+
+    lex_sim = compute_cluster_similarity(
+        art_tokens,
+        ev_tokens,
+        art_chokepoints,
+        ev_chokepoints,
+        art_event_type,
+        ev_event_type,
+    )
+    return lex_sim >= CLUSTER_SIMILARITY_THRESHOLD, lex_sim
 
 STRAITS_EVENTS_URL = "https://straits.live/api/v1/events?limit=200"
 GDELT_DOC_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -597,10 +658,33 @@ class NewsFetcher:
 
             now = datetime.now(timezone.utc)
 
-            for h, item in batch_by_hash.items():
-                if h in existing_hashes:
-                    continue
+            # Optional real-time batch embedding for new relevant articles (zero-cost no-op if unconfigured)
+            new_items_list = [(h, item) for h, item in batch_by_hash.items() if h not in existing_hashes]
+            item_embeddings: dict[str, Optional[list[float]]] = {}
+            if new_items_list and is_embedding_configured():
+                embed_hashes: list[str] = []
+                embed_texts: list[str] = []
+                for h, item in new_items_list:
+                    cls_preview = classify_article(item.title, item.summary or "", gdelt_tone=item.gdelt_tone)
+                    if cls_preview.relevant:
+                        embed_hashes.append(h)
+                        embed_texts.append(
+                            build_embedding_text(
+                                headline=item.title,
+                                summary=item.summary,
+                                event_type=cls_preview.event_type,
+                                chokepoints=cls_preview.chokepoints,
+                                entities=cls_preview.entities,
+                            )
+                        )
+                if embed_texts:
+                    embedder = NewsEmbedder()
+                    for start in range(0, len(embed_texts), 40):
+                        vecs = await embedder.embed_texts(embed_texts[start : start + 40])
+                        for eh, vec in zip(embed_hashes[start : start + 40], vecs):
+                            item_embeddings[eh] = vec
 
+            for h, item in new_items_list:
                 target_event, created, updated = await self._assign_to_event(
                     session=session,
                     title=item.title,
@@ -613,6 +697,7 @@ class NewsFetcher:
                     event_tokens=event_tokens,
                     event_sources=event_sources,
                     now=now,
+                    article_embedding=item_embeddings.get(h),
                 )
                 if created:
                     new_events += 1
@@ -656,6 +741,8 @@ class NewsFetcher:
         event_sources: dict[int, set[str]],
         now: datetime,
         preserved_llm: Optional[dict[str, dict]] = None,
+        article_embedding: Optional[list[float]] = None,
+        preserved_embeddings: Optional[dict[str, list[float]]] = None,
     ) -> tuple[Optional[NewsEvent], bool, bool]:
         """Classify and assign a single raw article into a canonical NewsEvent cluster.
 
@@ -665,7 +752,9 @@ class NewsFetcher:
         if not cls.relevant:
             return None, False, False
 
-        art_tokens = tokenize_for_clustering(f"{title} {summary or ''}")
+        clean_title = (clean_news_text(title) or title)[:500]
+        clean_summary = clean_news_text(summary or "") or None
+        art_tokens = tokenize_for_clustering(f"{clean_title} {clean_summary or ''}")
         best_ev: Optional[NewsEvent] = None
         best_sim = 0.0
         same_cat_recent = 0
@@ -676,24 +765,37 @@ class NewsFetcher:
                 same_cat_recent += 1
             if delta_h > CLUSTER_WINDOW_HOURS:
                 continue
-            sim = compute_cluster_similarity(
-                art_tokens,
-                event_tokens.get(ev.id, set()),
-                cls.chokepoints,
-                ev.chokepoints or [],
-                cls.event_type,
-                ev.event_type,
+            ev_emb = ev.embedding if isinstance(ev.embedding, list) else None
+            matched, sim = should_merge_into_event(
+                delta_hours=delta_h,
+                art_tokens=art_tokens,
+                ev_tokens=event_tokens.get(ev.id, set()),
+                art_chokepoints=cls.chokepoints,
+                ev_chokepoints=ev.chokepoints or [],
+                art_entities=cls.entities,
+                ev_entities=ev.entities or [],
+                art_event_type=cls.event_type,
+                ev_event_type=ev.event_type,
+                art_embedding=article_embedding,
+                ev_embedding=ev_emb,
             )
-            if sim > best_sim:
+            if matched and sim > best_sim:
                 best_sim = sim
                 best_ev = ev
 
-        if best_ev is not None and best_sim >= CLUSTER_SIMILARITY_THRESHOLD:
+        if best_ev is not None:
             best_ev.article_count = (best_ev.article_count or 1) + 1
             srcs = event_sources.setdefault(best_ev.id, set())
             srcs.add(source)
             best_ev.distinct_sources = max(best_ev.distinct_sources or 1, len(srcs))
-            best_ev.max_source_tier = min(best_ev.max_source_tier or 3, source_tier)
+            # Upgrade display headline when a strictly higher-tier source (lower tier number) arrives,
+            # while keeping first_seen_at & market_aligned_at anchored to the earliest break.
+            prev_tier = best_ev.max_source_tier or 3
+            if source_tier < prev_tier and clean_title:
+                best_ev.headline = clean_title
+                if clean_summary and (not best_ev.summary or len(clean_summary) > len(best_ev.summary)):
+                    best_ev.summary = clean_summary
+            best_ev.max_source_tier = min(prev_tier, source_tier)
             if published_at < best_ev.first_seen_at:
                 best_ev.first_seen_at = published_at
                 best_ev.market_aligned_at = align_to_market_time(published_at)
@@ -702,6 +804,8 @@ class NewsFetcher:
             merged_ents = sorted(set(best_ev.entities or []) | set(cls.entities))
             best_ev.chokepoints = merged_cps
             best_ev.entities = merged_ents
+            if best_ev.embedding is None and article_embedding is not None:
+                best_ev.embedding = article_embedding
             best_ev.prior_rank_score = compute_prior_rank(
                 max_source_tier=best_ev.max_source_tier,
                 distinct_sources=best_ev.distinct_sources,
@@ -728,6 +832,12 @@ class NewsFetcher:
                 eff_dir = round(w * llm_fields["llm_direction"] + (1.0 - w) * cls.direction, 3)
                 eff_sev = round(w * llm_fields["llm_severity"] + (1.0 - w) * cls.severity, 3)
 
+        restored_emb = (
+            article_embedding
+            if article_embedding is not None
+            else (preserved_embeddings.get(ckey) if preserved_embeddings else None)
+        )
+
         prior_rank = compute_prior_rank(
             max_source_tier=source_tier,
             distinct_sources=1,
@@ -738,8 +848,8 @@ class NewsFetcher:
         )
         target_event = NewsEvent(
             cluster_key=ckey,
-            headline=title[:500],
-            summary=(summary or None),
+            headline=clean_title,
+            summary=clean_summary,
             event_type=llm_fields.get("event_type") or cls.event_type,
             chokepoints=cls.chokepoints,
             entities=cls.entities,
@@ -762,6 +872,7 @@ class NewsFetcher:
             effective_direction=eff_dir,
             effective_severity=eff_sev,
             prior_rank_score=prior_rank,
+            embedding=restored_emb,
         )
         session.add(target_event)
         await session.flush()
@@ -773,18 +884,18 @@ class NewsFetcher:
     async def rebuild_events_from_raw(self, days: Optional[int] = None) -> dict[str, int]:
         """Lossless Bronze -> Silver replay: rebuild news_events from raw news_articles.
 
-        Preserves any existing optional LLM enrichments keyed by ``cluster_key`` so
-        re-running rule/clustering logic never wastes LLM calls.
+        Preserves any existing optional LLM enrichments and embeddings keyed by ``cluster_key``
+        so re-running rule/clustering logic never wastes LLM or embedding API calls.
         """
         now = datetime.now(timezone.utc)
         cutoff = (now - timedelta(days=days)) if days is not None else None
 
         async with async_session() as session:
-            # 1. Preserve existing LLM enrichments by cluster_key
-            llm_q = select(NewsEvent).where(NewsEvent.llm_enriched_at.is_not(None))
+            # 1. Preserve existing LLM enrichments and embeddings by cluster_key
+            existing_q = select(NewsEvent)
             if cutoff is not None:
-                llm_q = llm_q.where(NewsEvent.first_seen_at >= cutoff)
-            existing_llm_events = (await session.execute(llm_q)).scalars().all()
+                existing_q = existing_q.where(NewsEvent.first_seen_at >= cutoff)
+            existing_events = (await session.execute(existing_q)).scalars().all()
             preserved_llm: dict[str, dict] = {
                 ev.cluster_key: {
                     "event_type": ev.event_type,
@@ -795,7 +906,13 @@ class NewsFetcher:
                     "llm_rationale": ev.llm_rationale,
                     "llm_enriched_at": ev.llm_enriched_at,
                 }
-                for ev in existing_llm_events
+                for ev in existing_events
+                if ev.llm_enriched_at is not None
+            }
+            preserved_embeddings: dict[str, list[float]] = {
+                ev.cluster_key: ev.embedding
+                for ev in existing_events
+                if isinstance(ev.embedding, list) and len(ev.embedding) >= 8
             }
 
             # 2. Load raw Bronze articles chronologically
@@ -825,6 +942,7 @@ class NewsFetcher:
             event_sources: dict[int, set[str]] = {}
             unmatched = 0
             llm_restored = 0
+            embeddings_restored = 0
 
             for art in articles:
                 # Prune sliding window list to keep replay fast on large archives
@@ -844,6 +962,7 @@ class NewsFetcher:
                     event_sources=event_sources,
                     now=now,
                     preserved_llm=preserved_llm,
+                    preserved_embeddings=preserved_embeddings,
                 )
                 if target_event is not None:
                     art.event_id = target_event.id
@@ -851,6 +970,8 @@ class NewsFetcher:
                         rebuilt_events.append(target_event)
                         if target_event.llm_enriched_at is not None:
                             llm_restored += 1
+                        if target_event.embedding is not None:
+                            embeddings_restored += 1
                 else:
                     art.event_id = None
                     unmatched += 1
@@ -862,6 +983,7 @@ class NewsFetcher:
             "events_rebuilt": len(rebuilt_events),
             "articles_unmatched": unmatched,
             "llm_preserved": llm_restored,
+            "embeddings_preserved": embeddings_restored,
         }
         logger.info(f"NewsFetcher Bronze->Silver rebuild complete: {stats}")
         return stats

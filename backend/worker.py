@@ -26,6 +26,7 @@ from app.services.ofac_fetcher import OfacSanctionsFetcher
 from app.services.vessel_state_classifier import VesselStateClassifier
 from app.services.strait_risk_fetcher import StraitRiskFetcher
 from app.services.news_fetcher import NewsFetcher
+from app.services.news_embedder import NewsEmbedder
 from app.services.news_llm_enricher import NewsLLMEnricher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer
 from app.services.sentinel1_sar_detector import Sentinel1SARDetector
@@ -53,6 +54,7 @@ async def run_workers():
     vessel_state_classifier = VesselStateClassifier()
     strait_risk_fetcher = StraitRiskFetcher()
     news_fetcher = NewsFetcher()
+    news_embedder = NewsEmbedder()
     news_llm_enricher = NewsLLMEnricher()
     news_impact_analyzer = NewsImpactAnalyzer()
     sentinel1_sar_detector = Sentinel1SARDetector()
@@ -72,6 +74,7 @@ async def run_workers():
     state_task = asyncio.create_task(vessel_state_classifier.run_periodic())
     strait_risk_task = asyncio.create_task(strait_risk_fetcher.run_periodic())
     news_fetch_task = asyncio.create_task(news_fetcher.run_periodic())
+    news_embed_task = asyncio.create_task(news_embedder.run_periodic())
     news_llm_task = asyncio.create_task(news_llm_enricher.run_periodic())
     news_impact_task = asyncio.create_task(news_impact_analyzer.run_periodic())
     sentinel1_task = asyncio.create_task(sentinel1_sar_detector.run_periodic())
@@ -84,7 +87,7 @@ async def run_workers():
         await asyncio.gather(
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
             feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, ofac_task, log_flush_task,
-            state_task, strait_risk_task, news_fetch_task, news_llm_task, news_impact_task,
+            state_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task,
         )
     except asyncio.CancelledError:

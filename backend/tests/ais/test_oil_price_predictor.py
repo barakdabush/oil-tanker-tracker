@@ -159,8 +159,8 @@ def test_news_analog_memory_dense_embedding_mode():
         event_type="geopolitical_escalation",
         chokepoints=(),
         entities=(),
-        first_seen_at=t0 + timedelta(days=5),
-        market_aligned_at=t0 + timedelta(days=5),
+        first_seen_at=t0 + timedelta(days=10),
+        market_aligned_at=t0 + timedelta(days=10),
         effective_direction=0.5,
         effective_severity=0.6,
         prior_rank_score=60.0,
@@ -168,10 +168,92 @@ def test_news_analog_memory_dense_embedding_mode():
         returns={},
     )
     memory = NewsAnalogMemory(records=[past, target])
-    pred = memory.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=6))
+    pred = memory.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=11))
     assert pred.similarity_mode == "dense_embedding"
     assert pred.analog_count == 1
+    assert pred.avg_similarity >= 0.70
     assert pred.expected_return_pct > 0
+
+
+def test_news_analog_memory_cooldown_commentary_and_squared_weighting():
+    t0 = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
+    # 1. Valid distant high-match analog (30 days earlier, +4.0% move, dirty headline)
+    strong_past = HistoricalEventRecord(
+        id=101,
+        headline="Iran threatens to close Strait of Hormuz &nbsp; | Videos - Hindustan Times",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Iran",),
+        first_seen_at=t0,
+        market_aligned_at=t0,
+        effective_direction=0.8,
+        effective_severity=0.8,
+        prior_rank_score=70.0,
+        embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": 0.04},
+    )
+    # 2. Commentary/explainer piece (20 days earlier) — MUST be excluded from analogs
+    commentary_past = HistoricalEventRecord(
+        id=102,
+        headline="Are oil companies profiting from the Iran war? Experts explain - ABC News",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Iran",),
+        first_seen_at=t0 + timedelta(days=10),
+        market_aligned_at=t0 + timedelta(days=10),
+        effective_direction=0.8,
+        effective_severity=0.6,
+        prior_rank_score=55.0,
+        embedding=[0.99, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": -0.05},
+    )
+    # 3. Recent follow-up only 3 days before target — MUST be excluded by 7-day cooldown
+    recent_followup = HistoricalEventRecord(
+        id=103,
+        headline="Tehran repeats warning to shut Strait of Hormuz",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Iran",),
+        first_seen_at=t0 + timedelta(days=27),
+        market_aligned_at=t0 + timedelta(days=27),
+        effective_direction=0.8,
+        effective_severity=0.8,
+        prior_rank_score=72.0,
+        embedding=[0.99, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={"24h": -0.06},
+    )
+    # Target event at day 30
+    target = HistoricalEventRecord(
+        id=104,
+        headline="Iran threatens to shut Hormuz forever if US launches new attack",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=("Strait of Hormuz",),
+        entities=("Iran",),
+        first_seen_at=t0 + timedelta(days=30),
+        market_aligned_at=t0 + timedelta(days=30),
+        effective_direction=0.8,
+        effective_severity=0.8,
+        prior_rank_score=75.0,
+        embedding=[0.99, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        returns={},
+    )
+
+    memory = NewsAnalogMemory(records=[strong_past, commentary_past, recent_followup, target])
+    pred = memory.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=31))
+
+    matched_ids = [a.event_id for a in pred.analogs]
+    assert matched_ids == [101]
+    assert 102 not in matched_ids  # commentary excluded
+    assert 103 not in matched_ids  # 3-day-old follow-up blocked by 7-day cooldown
+    assert pred.similarity_mode == "dense_embedding"
+    assert pred.expected_return_pct > 1.0
+    # Display headline should be cleaned of &nbsp; and "| Videos - Hindustan Times"
+    assert "&nbsp;" not in pred.analogs[0].headline
+    assert "Hindustan Times" not in pred.analogs[0].headline
 
 
 def test_walkforward_ridge_and_vol_and_routes():

@@ -513,3 +513,193 @@ async def test_shared_gdelt_cooldown_and_google_news_rss():
     gdelt.reset_gdelt_state()
 
 
+def test_clean_news_text_commentary_filter_and_synonym_normalization():
+    from app.services.news_clusterer import (
+        clean_news_text,
+        is_commentary_headline,
+        tokenize_for_clustering,
+    )
+
+    dirty = "Iran threatens to shut Hormuz forever &nbsp;&nbsp;| Videos - Hindustan Times"
+    cleaned = clean_news_text(dirty)
+    assert "&nbsp;" not in cleaned
+    assert "Hindustan Times" not in cleaned
+    assert "Iran threatens to shut Hormuz forever" in cleaned
+
+    assert is_commentary_headline("Are oil companies profiting from the Iran war? Experts explain - ABC News")
+    assert is_commentary_headline("Opinion: Why Brent crude could surge above $100")
+    assert not is_commentary_headline("Iran threatens to close Strait of Hormuz after US strike")
+    assert not is_commentary_headline("OPEC+ agrees to cut crude output by 1.2 million bpd")
+
+    # Domain synonym normalization aligns "shut/Tehran" with "closure/Iran"
+    t1 = tokenize_for_clustering("Tehran warns it will shut Strait of Hormuz")
+    t2 = tokenize_for_clustering("Iran threatens closure of Strait of Hormuz")
+    assert "iran" in t1 and "iran" in t2
+    assert "close" in t1 and "close" in t2
+    assert "threaten" in t1 and "threaten" in t2
+
+
+def test_should_merge_into_event_semantic_multiday_and_escalation_split():
+    from app.services.news_fetcher import should_merge_into_event
+
+    # 1. Same story 48h later (within 72h window) with different phrasing -> merges via dense cosine >= 0.78
+    merged, score = should_merge_into_event(
+        delta_hours=48.0,
+        art_tokens={"tehran", "warn"},
+        ev_tokens={"iran", "close"},
+        art_chokepoints=["Strait of Hormuz"],
+        ev_chokepoints=["Strait of Hormuz"],
+        art_entities=["Iran"],
+        ev_entities=["Iran"],
+        art_event_type="geopolitical_escalation",
+        ev_event_type="geopolitical_escalation",
+        art_embedding=[0.90, 0.43, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ev_embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    assert merged is True
+    assert score >= 0.84
+
+    # 2. Genuine escalation (different event_type, moderate cosine 0.80 < 0.84) -> stays a NEW event
+    merged_esc, _ = should_merge_into_event(
+        delta_hours=24.0,
+        art_tokens={"tanker", "missile", "hormuz"},
+        ev_tokens={"iran", "threaten", "hormuz"},
+        art_chokepoints=["Strait of Hormuz"],
+        ev_chokepoints=["Strait of Hormuz"],
+        art_entities=["Iran"],
+        ev_entities=["Iran"],
+        art_event_type="chokepoint_attack_blockade",
+        ev_event_type="geopolitical_escalation",
+        art_embedding=[0.80, 0.60, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ev_embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    assert merged_esc is False
+
+    # 3. Outside 72h window -> never merges even with identical vectors
+    merged_old, _ = should_merge_into_event(
+        delta_hours=80.0,
+        art_tokens={"iran", "hormuz"},
+        ev_tokens={"iran", "hormuz"},
+        art_chokepoints=["Strait of Hormuz"],
+        ev_chokepoints=["Strait of Hormuz"],
+        art_entities=["Iran"],
+        ev_entities=["Iran"],
+        art_event_type="geopolitical_escalation",
+        ev_event_type="geopolitical_escalation",
+        art_embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ev_embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    assert merged_old is False
+
+
+@pytest.mark.asyncio
+async def test_merge_upgrades_headline_for_higher_tier_source_and_keeps_earliest_t0():
+    from datetime import timedelta
+    from unittest.mock import AsyncMock, MagicMock
+    from app.models.news import NewsEvent
+    from app.services.news_fetcher import NewsFetcher
+
+    fetcher = NewsFetcher()
+    mock_session = MagicMock()
+    added = []
+    next_id = 1
+
+    def add_side(obj):
+        added.append(obj)
+
+    async def flush_side():
+        nonlocal next_id
+        for obj in added:
+            if isinstance(obj, NewsEvent) and obj.id is None:
+                obj.id = next_id
+                next_id += 1
+
+    mock_session.add = MagicMock(side_effect=add_side)
+    mock_session.flush = AsyncMock(side_effect=flush_side)
+
+    recent_events: list[NewsEvent] = []
+    event_tokens: dict[int, set[str]] = {}
+    event_sources: dict[int, set[str]] = {}
+    t0 = datetime(2026, 11, 28, 6, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=20)
+    now = t1 + timedelta(minutes=5)
+
+    # First report: Tier 3 noisy snippet
+    ev1, created1, updated1 = await fetcher._assign_to_event(
+        session=mock_session,
+        title="Iran threatens to shut Strait of Hormuz &nbsp; | Videos - Hindustan Times",
+        summary="",
+        source="Google News",
+        source_tier=3,
+        published_at=t0,
+        gdelt_tone=None,
+        recent_events=recent_events,
+        event_tokens=event_tokens,
+        event_sources=event_sources,
+        now=now,
+        article_embedding=[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    assert created1 is True and updated1 is False
+    assert ev1 is not None
+    assert ev1.first_seen_at == t0
+    assert ev1.max_source_tier == 3
+
+    # Second report 20h later: Tier 1 clean report of the same story -> merges, upgrades headline, keeps t0!
+    ev2, created2, updated2 = await fetcher._assign_to_event(
+        session=mock_session,
+        title="Iran warns it could close Strait of Hormuz after US strike",
+        summary="Official statement warns shipping through the Strait of Hormuz faces closure.",
+        source="Reuters",
+        source_tier=1,
+        published_at=t1,
+        gdelt_tone=None,
+        recent_events=recent_events,
+        event_tokens=event_tokens,
+        event_sources=event_sources,
+        now=now,
+        article_embedding=[0.97, 0.24, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    assert created2 is False and updated2 is True
+    assert ev2 is ev1
+    assert ev1.distinct_sources == 2
+    assert ev1.article_count == 2
+    assert ev1.max_source_tier == 1
+    assert ev1.first_seen_at == t0  # anchored to earliest break!
+    assert ev1.headline == "Iran warns it could close Strait of Hormuz after US strike"
+
+
+@pytest.mark.asyncio
+async def test_news_embedder_noops_safely_when_unconfigured_and_normalizes():
+    from app.services.news_embedder import (
+        NewsEmbedder,
+        build_embedding_text,
+        is_embedding_configured,
+        normalize_embedding,
+    )
+
+    with (
+        patch("app.services.news_embedder.settings.NEWS_EMBEDDING_ENABLED", False),
+        patch("app.services.news_embedder.settings.NEWS_LLM_ENABLED", False),
+        patch("app.services.news_embedder.settings.NEWS_EMBEDDING_API_KEY", ""),
+        patch("app.services.news_embedder.settings.NEWS_LLM_API_KEY", ""),
+    ):
+        assert is_embedding_configured() is False
+        embedder = NewsEmbedder()
+        assert await embedder.embed_texts(["test headline"]) == [None]
+        assert await embedder.backfill_missing_embeddings() == {"checked": 0, "embedded": 0}
+
+    txt = build_embedding_text(
+        headline="Iran threatens to shut Hormuz | Videos - Hindustan Times",
+        summary="",
+        event_type="geopolitical_escalation",
+        chokepoints=["Strait of Hormuz"],
+        entities=["Iran"],
+    )
+    assert "Strait of Hormuz" in txt
+    assert "Hindustan Times" not in txt
+
+    vec = normalize_embedding([3.0, 4.0, 0.0, 0.0], target_dim=2)
+    assert vec == [0.6, 0.8]
+
+
+

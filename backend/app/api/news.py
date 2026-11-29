@@ -36,6 +36,7 @@ from app.schemas.news import (
     NewsSummaryResponse,
 )
 from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.news_embedder import NewsEmbedder, is_embedding_configured
 from app.services.news_fetcher import NewsFetcher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer, POST_HORIZONS
 from app.services.news_llm_enricher import NewsLLMEnricher, is_llm_configured
@@ -508,6 +509,27 @@ async def score_historical_impacts(
     }
 
 
+@router.post("/embed-backfill")
+async def trigger_embedding_backfill(
+    max_events: int = Query(500, ge=1, le=5000, description="Maximum number of unembedded news_events to embed in this pass."),
+    batch_size: int = Query(40, ge=5, le=100, description="Events per embedding API batch request."),
+):
+    """On-demand backfill of dense semantic embeddings for NewsEvent.embedding."""
+    if not is_embedding_configured():
+        return {
+            "embedding_enabled": False,
+            "checked": 0,
+            "embedded": 0,
+            "message": "Set NEWS_EMBEDDING_ENABLED=true (or NEWS_LLM_ENABLED=true) and an API key to enable dense embeddings.",
+        }
+    embedder = NewsEmbedder()
+    stats = await embedder.backfill_missing_embeddings(batch_size=batch_size, max_events=max_events)
+    return {
+        "embedding_enabled": True,
+        **stats,
+    }
+
+
 @router.get("/backtest")
 async def get_news_analog_backtest(
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
@@ -521,6 +543,7 @@ async def get_news_analog_backtest(
         "symbol": symbol,
         "analog_memory_size": len(memory.records),
         "matured_events": sum(1 for r in memory.records if r.returns),
+        "embeddings_populated": len(memory.dense_vecs),
         "horizons": results,
     }
 

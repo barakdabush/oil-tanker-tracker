@@ -7,6 +7,7 @@ before any optional LLM enrichment.
 from __future__ import annotations
 
 import hashlib
+import html
 import math
 import re
 from dataclasses import dataclass, field
@@ -248,11 +249,127 @@ _STOPWORDS = frozenset({
 
 _RE_NON_ALNUM = re.compile(r"[^a-z0-9\s]+")
 _RE_WS = re.compile(r"\s+")
+_RE_HTML_TAG = re.compile(r"<[^>]+>")
+# Strip trailing publisher/section suffixes common in Google News RSS titles:
+# e.g. "... | Videos - Hindustan Times", "... - ABC News - Breaking News, Latest News and Videos"
+_RE_PUBLISHER_TAIL = re.compile(
+    r"(?:\s*\|\s*(?:videos?|opinion|analysis|world|business|markets?|energy|reuters|bloomberg|cnbc|bbc|cnn)[^\-]*)*"
+    r"(?:\s+[-–—]\s+(?:[A-Z][A-Za-z0-9'.&\s]{1,50}(?:\s+[-–—]\s+[A-Za-z0-9,.\s]{2,60})?))$"
+)
+_RE_PIPE_VIDEO_TAIL = re.compile(r"\s*\|\s*(?:videos?|watch|live|podcast)\b.*$", re.IGNORECASE)
+
+# Domain synonym canonicalization for lexical clustering & TF-IDF fallback
+_DOMAIN_SYNONYMS: dict[str, str] = {
+    "shut": "close",
+    "shuts": "close",
+    "shutting": "close",
+    "shutdown": "close",
+    "closed": "close",
+    "closes": "close",
+    "closing": "close",
+    "closure": "close",
+    "block": "blockade",
+    "blocks": "blockade",
+    "blocked": "blockade",
+    "blocking": "blockade",
+    "tehran": "iran",
+    "iranian": "iran",
+    "irgc": "iran",
+    "houthis": "houthi",
+    "yemeni": "houthi",
+    "tankers": "tanker",
+    "vessel": "tanker",
+    "vessels": "tanker",
+    "ship": "tanker",
+    "ships": "tanker",
+    "strikes": "attack",
+    "strike": "attack",
+    "struck": "attack",
+    "attacks": "attack",
+    "attacked": "attack",
+    "attacking": "attack",
+    "threatens": "threaten",
+    "threatened": "threaten",
+    "threatening": "threaten",
+    "warns": "threaten",
+    "warned": "threaten",
+    "warning": "threaten",
+    "seizes": "seize",
+    "seized": "seize",
+    "seizing": "seize",
+    "seizure": "seize",
+    "hijacks": "seize",
+    "hijacked": "seize",
+    "exports": "export",
+    "exporting": "export",
+    "imports": "import",
+    "importing": "import",
+    "sanctioned": "sanctions",
+    "sanction": "sanctions",
+    "refineries": "refinery",
+    "pipelines": "pipeline",
+    "barrels": "barrel",
+    "cuts": "cut",
+    "cutting": "cut",
+    "slashed": "cut",
+    "curbs": "cut",
+    "hikes": "hike",
+    "boosting": "hike",
+    "increases": "hike",
+    "increased": "hike",
+}
+
+_COMMENTARY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bexperts?\s+explain\b", re.IGNORECASE),
+    re.compile(r"\bwhat\s+you\s+need\s+to\s+know\b", re.IGNORECASE),
+    re.compile(r"\b(?:opinion|editorial|commentary|podcast|explainer|q&a)\s*:", re.IGNORECASE),
+    re.compile(r"\bwatch\s*:", re.IGNORECASE),
+    re.compile(r"\bprofiting\s+from\b", re.IGNORECASE),
+    re.compile(r"\bhow\s+(?:high|much|will|could|do|does)\b.+\?", re.IGNORECASE),
+    re.compile(r"\bwhat\s+(?:happens|it\s+means|does\s+it\s+mean)\b", re.IGNORECASE),
+    re.compile(r"\bis\s+[a-z\s]{2,25}\s+walking\s+into\s+a\s+trap\b", re.IGNORECASE),
+)
 
 
 # ---------------------------------------------------------------------------
 # URL & Text Normalization
 # ---------------------------------------------------------------------------
+
+def clean_news_text(text: str) -> str:
+    """Unescape HTML entities, strip tags/publisher tails, and normalize whitespace."""
+    if not text:
+        return ""
+    cleaned = html.unescape(text)
+    cleaned = _RE_HTML_TAG.sub(" ", cleaned)
+    cleaned = cleaned.replace("\xa0", " ")
+    cleaned = _RE_WS.sub(" ", cleaned).strip()
+    # Strip trailing "| Videos - Outlet" / " - ABC News" only if substantial headline remains
+    candidate = _RE_PUBLISHER_TAIL.sub("", cleaned).strip()
+    if len(candidate) >= 20:
+        cleaned = candidate
+    candidate = _RE_PIPE_VIDEO_TAIL.sub("", cleaned).strip()
+    if len(candidate) >= 20:
+        cleaned = candidate
+    return cleaned
+
+
+def is_commentary_headline(headline: str, summary: str = "") -> bool:
+    """Return True if an article reads like opinion/explainer/video commentary rather than a primary catalyst."""
+    raw_h = html.unescape(headline or "")
+    # Pure question headlines starting with "Are ...", "Why ...", "How ..." are almost always commentary
+    stripped = raw_h.strip()
+    if stripped.endswith("?") and re.match(r"^(?:are|why|how|should|could|what|is|who)\b", stripped, re.IGNORECASE):
+        return True
+    for pat in _COMMENTARY_PATTERNS:
+        if pat.search(raw_h):
+            return True
+    return False
+
+
+def normalize_domain_token(token: str) -> str:
+    """Map common oil/maritime morphological variants and synonyms to a canonical token."""
+    return _DOMAIN_SYNONYMS.get(token, token)
+
 
 def normalize_url(url: str) -> str:
     """Strip tracking query params (utm_*, fbclid, etc.) and fragments for deduplication."""
@@ -280,8 +397,12 @@ def url_hash(url: str) -> str:
 
 def tokenize_for_clustering(text: str) -> set[str]:
     """Return normalized meaningful word tokens for fast headline/summary similarity."""
-    cleaned = _RE_NON_ALNUM.sub(" ", (text or "").lower())
-    tokens = [t for t in _RE_WS.split(cleaned.strip()) if len(t) >= 3 and t not in _STOPWORDS]
+    cleaned = _RE_NON_ALNUM.sub(" ", clean_news_text(text).lower())
+    tokens = [
+        normalize_domain_token(t)
+        for t in _RE_WS.split(cleaned.strip())
+        if len(t) >= 3 and t not in _STOPWORDS
+    ]
     return set(tokens)
 
 
