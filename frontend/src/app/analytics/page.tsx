@@ -7,6 +7,7 @@ import IngestionChart from "@/components/IngestionChart";
 import PositionSourcesChart from "@/components/PositionSourcesChart";
 import PortWatchChart from "@/components/PortWatchChart";
 import SanctionedVesselsCard from "@/components/SanctionedVesselsCard";
+import GlobalScheduleDelaysSection from "@/components/GlobalScheduleDelaysSection";
 import { getApiUrl } from "@/lib/config";
 
 // Dynamically import Recharts components (they don't support SSR well)
@@ -104,6 +105,9 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="page-body">
+        {/* Global Vessel Schedule & Delay Intelligence */}
+        <GlobalScheduleDelaysSection />
+
         {/* Data Ingestion Monitor */}
         <IngestionChart />
 

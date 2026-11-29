@@ -34,6 +34,12 @@ class VesselResponse(VesselBase):
     cargo_status: Optional[str] = None
     is_sanctioned: bool = False
     sanctions_program: Optional[str] = None
+    resolved_locode: Optional[str] = None
+    resolved_destination_name: Optional[str] = None
+    schedule_status: Optional[str] = None
+    delay_hours: Optional[float] = None
+    calculated_eta: Optional[datetime] = None
+    remaining_distance_nm: Optional[float] = None
 
     class Config:
         from_attributes = True

@@ -25,6 +25,110 @@ export interface Vessel {
   cargo_status?: string | null;
   is_sanctioned?: boolean;
   sanctions_program?: string | null;
+  resolved_locode?: string | null;
+  resolved_destination_name?: string | null;
+  schedule_status?: string | null;
+  delay_hours?: number | null;
+  calculated_eta?: string | null;
+  remaining_distance_nm?: number | null;
+}
+
+export interface VesselScheduleDetail {
+  mmsi: number;
+  vessel_name: string | null;
+  raw_destination: string | null;
+  resolved_locode: string | null;
+  resolved_destination_name: string | null;
+  resolved_country_code: string | null;
+  resolved_region: string | null;
+  destination_lat: number | null;
+  destination_lon: number | null;
+  match_method: string | null;
+  match_confidence: number | null;
+  reported_eta: string | null;
+  original_eta: string | null;
+  calculated_eta: string | null;
+  remaining_distance_nm: number | null;
+  assumed_speed_knots: number | null;
+  delay_hours: number | null;
+  eta_slippage_hours: number | null;
+  schedule_status: string;
+  route_type: string | null;
+  route_geojson: [number, number][] | null;
+  evaluated_at: string | null;
+}
+
+export interface RegionalDelayStat {
+  region: string;
+  total_vessels: number;
+  on_time_count: number;
+  slight_delay_count: number;
+  delayed_count: number;
+  overdue_count: number;
+  on_time_pct: number;
+  avg_delay_hours: number | null;
+  delayed_dwt: number;
+}
+
+export interface GlobalScheduleSummary {
+  total_active_vessels: number;
+  evaluated_vessels: number;
+  on_time_count: number;
+  slight_delay_count: number;
+  delayed_count: number;
+  overdue_count: number;
+  arrived_count: number;
+  for_orders_count: number;
+  stale_eta_count: number;
+  unmapped_count: number;
+  on_time_pct: number;
+  delayed_pct: number;
+  avg_delay_hours: number | null;
+  delayed_dwt_total: number;
+  by_region: RegionalDelayStat[];
+}
+
+export interface PortDelayStat {
+  locode: string;
+  port_name: string;
+  country_code: string;
+  region: string;
+  latitude: number;
+  longitude: number;
+  inbound_vessels: number;
+  on_time_count: number;
+  delayed_count: number;
+  delayed_pct: number;
+  avg_delay_hours: number | null;
+  total_dwt: number;
+}
+
+export interface DelayedVesselItem {
+  mmsi: number;
+  name: string | null;
+  flag: string | null;
+  dwt: number | null;
+  cargo_status: string | null;
+  operational_state: string | null;
+  last_lat: number | null;
+  last_lon: number | null;
+  last_speed: number | null;
+  raw_destination: string | null;
+  resolved_locode: string | null;
+  resolved_destination_name: string | null;
+  resolved_region: string | null;
+  schedule_status: string;
+  reported_eta: string | null;
+  original_eta: string | null;
+  calculated_eta: string | null;
+  remaining_distance_nm: number | null;
+  delay_hours: number | null;
+  eta_slippage_hours: number | null;
+}
+
+export interface DelayedVesselListResponse {
+  vessels: DelayedVesselItem[];
+  total: number;
 }
 
 export interface VesselListResponse {

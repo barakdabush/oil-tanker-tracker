@@ -15,6 +15,10 @@ import type {
   TopRoute,
   FleetStatus,
   IngestionDataPoint,
+  VesselScheduleDetail,
+  GlobalScheduleSummary,
+  PortDelayStat,
+  DelayedVesselListResponse,
 } from "./types";
 
 import { getApiUrl } from "./config";
@@ -32,12 +36,14 @@ export const getVessels = (params?: {
   offset?: number;
   search?: string;
   status?: string;
+  schedule_status?: string;
 }) => {
   const q = new URLSearchParams();
   if (params?.limit) q.set("limit", String(params.limit));
   if (params?.offset) q.set("offset", String(params.offset));
   if (params?.search) q.set("search", params.search);
   if (params?.status) q.set("status", params.status);
+  if (params?.schedule_status) q.set("schedule_status", params.schedule_status);
   return fetchJSON<VesselListResponse>(`/api/vessels?${q}`);
 };
 
@@ -47,8 +53,48 @@ export const getVessel = (mmsi: number) =>
 export const getVesselTrail = (mmsi: number, hours = 24) =>
   fetchJSON<TrailResponse>(`/api/vessels/${mmsi}/trail?hours=${hours}`);
 
+export const getVesselSchedule = (mmsi: number) =>
+  fetchJSON<VesselScheduleDetail>(`/api/vessels/${mmsi}/schedule`);
+
 export const getVesselCargoEvents = (mmsi: number) =>
   fetchJSON<CargoEvent[]>(`/api/vessels/${mmsi}/cargo-events`);
+
+// ─── Schedules & Global Delays ──────────────────────────────────────────────
+
+export const getGlobalScheduleSummary = (params?: { hours?: number; cargo_status?: string }) => {
+  const q = new URLSearchParams();
+  if (params?.hours) q.set("hours", String(params.hours));
+  if (params?.cargo_status) q.set("cargo_status", params.cargo_status);
+  return fetchJSON<GlobalScheduleSummary>(`/api/schedules/summary?${q}`);
+};
+
+export const getDelayedPorts = (params?: { hours?: number; region?: string; limit?: number }) => {
+  const q = new URLSearchParams();
+  if (params?.hours) q.set("hours", String(params.hours));
+  if (params?.region) q.set("region", params.region);
+  if (params?.limit) q.set("limit", String(params.limit));
+  return fetchJSON<PortDelayStat[]>(`/api/schedules/ports?${q}`);
+};
+
+export const getScheduledVessels = (params?: {
+  hours?: number;
+  status?: string;
+  region?: string;
+  locode?: string;
+  cargo_status?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.hours) q.set("hours", String(params.hours));
+  if (params?.status) q.set("status", params.status);
+  if (params?.region) q.set("region", params.region);
+  if (params?.locode) q.set("locode", params.locode);
+  if (params?.cargo_status) q.set("cargo_status", params.cargo_status);
+  if (params?.limit) q.set("limit", String(params.limit));
+  if (params?.offset) q.set("offset", String(params.offset));
+  return fetchJSON<DelayedVesselListResponse>(`/api/schedules/vessels?${q}`);
+};
 
 // ─── Ports ──────────────────────────────────────────────────────────────────
 
