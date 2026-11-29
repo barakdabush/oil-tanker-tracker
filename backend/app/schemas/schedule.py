@@ -20,6 +20,7 @@ class VesselScheduleDetailResponse(BaseModel):
     match_confidence: Optional[float] = None
 
     reported_eta: Optional[datetime] = None
+    eta_updated_at: Optional[datetime] = None
     original_eta: Optional[datetime] = None
     calculated_eta: Optional[datetime] = None
     remaining_distance_nm: Optional[float] = None

@@ -815,7 +815,9 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft
         if destination: v_data["destination"] = destination
-        if eta is not None: v_data["eta"] = eta
+        if eta is not None:
+            v_data["eta"] = eta
+            v_data["eta_updated_at"] = now
 
     if newly_confirmed_tanker:
         pending = _pending_positions.pop(mmsi, None)

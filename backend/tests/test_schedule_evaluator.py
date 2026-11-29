@@ -203,3 +203,78 @@ def test_unconditional_stale_eta_cutoff_over_14_days():
     )
     assert status == "stale_eta"
     assert delay is None
+
+
+def test_far_past_eta_over_1500nm_marked_stale():
+    """Vessel >1500 nm from destination with yesterday's ETA is stale_eta, not +800h overdue."""
+    now = datetime(2026, 11, 29, 19, 0, tzinfo=timezone.utc)
+    port = get_destination_resolver().get_by_locode("CNTXG")
+    status, delay, _ = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_laden",
+        match_method="unlocode",
+        dest_port=port,
+        direct_dist_km=12000.0,
+        remaining_distance_nm=8500.0,
+        reported_eta=now - timedelta(hours=18),
+        original_eta=now - timedelta(hours=18),
+        calculated_eta=now + timedelta(days=30),
+    )
+    assert status == "stale_eta"
+    assert delay is None
+
+
+def test_hormuz_now_and_unrefreshed_eta_marked_stale():
+    """ASPROUDA-style hormuz_now vessel or >5d unrefreshed AIS ETA must be stale_eta, not overdue."""
+    now = datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc)
+    port = get_destination_resolver().get_by_locode("AEJEA")
+
+    # Case 1: hormuz_now vessel with no eta_updated_at and 7-day-old ETA
+    status1, delay1, _ = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_ballast",
+        match_method="alias",
+        dest_port=port,
+        direct_dist_km=95.0,
+        remaining_distance_nm=52.0,
+        reported_eta=now - timedelta(days=7),
+        original_eta=now - timedelta(days=7),
+        calculated_eta=now + timedelta(hours=6),
+        eta_updated_at=None,
+        last_source="hormuz_now",
+    )
+    assert status1 == "stale_eta"
+    assert delay1 is None
+
+    # Case 2: eta_updated_at was 8 days ago -> stale_eta
+    status2, _, _ = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_ballast",
+        match_method="alias",
+        dest_port=port,
+        direct_dist_km=95.0,
+        remaining_distance_nm=52.0,
+        reported_eta=now - timedelta(days=2),
+        original_eta=now - timedelta(days=2),
+        calculated_eta=now + timedelta(hours=6),
+        eta_updated_at=now - timedelta(days=8),
+        last_source="aisstream",
+    )
+    assert status2 == "stale_eta"
+
+    # Case 3: Fresh eta_updated_at (2h ago) on a genuinely overdue vessel near port -> stays overdue
+    status3, delay3, _ = classify_schedule_status(
+        now=now,
+        operational_state="in_transit_laden",
+        match_method="alias",
+        dest_port=port,
+        direct_dist_km=95.0,
+        remaining_distance_nm=52.0,
+        reported_eta=now - timedelta(hours=18),
+        original_eta=now - timedelta(hours=18),
+        calculated_eta=now + timedelta(hours=5),
+        eta_updated_at=now - timedelta(hours=2),
+        last_source="aisstream",
+    )
+    assert status3 == "overdue"
+    assert delay3 is not None and delay3 >= 23.0

@@ -226,6 +226,11 @@ export function VesselDetailPanel({
                 <div style={{ color: "var(--text-muted)", fontSize: 10 }}>Reported ETA (AIS)</div>
                 <div style={{ fontWeight: 600 }}>
                   {formatEta(selectedSchedule?.reported_eta ?? selectedVessel.eta)}
+                  {selectedSchedule?.eta_updated_at && (
+                    <span style={{ color: "var(--text-muted)", fontWeight: 400, fontSize: 10 }}>
+                      {" "}({timeAgo(selectedSchedule.eta_updated_at)})
+                    </span>
+                  )}
                 </div>
               </div>
               <div>
