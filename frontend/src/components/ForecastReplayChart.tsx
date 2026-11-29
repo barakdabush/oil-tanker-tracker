@@ -85,16 +85,25 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
   };
 
   const allFeatureKeys = useMemo(
-    () => (replay?.features ?? []).map((f) => f.key),
+    () => (replay?.features ?? []).filter((f) => f.has_data !== false).map((f) => f.key),
     [replay]
   );
 
-  const allSelected = allFeatureKeys.length > 0 && activeKeys.length === allFeatureKeys.length;
+  const allSelected = allFeatureKeys.length > 0 && allFeatureKeys.every((k) => activeKeys.includes(k));
 
   const activeFeatures: ReplayFeatureSeries[] = useMemo(() => {
     if (!replay) return [];
-    return replay.features.filter((f) => activeKeys.includes(f.key));
+    const matched = replay.features.filter((f) => activeKeys.includes(f.key) && f.has_data !== false);
+    if (matched.length > 0) return matched;
+    const fallback = replay.features.find((f) => f.has_data !== false);
+    return fallback ? [fallback] : [];
   }, [replay, activeKeys]);
+
+  // Show shaded +-1 sigma volatility cone around Combined (if active) or the first active feature
+  const coneFeature: ReplayFeatureSeries | null = useMemo(() => {
+    if (activeFeatures.length === 0) return null;
+    return activeFeatures.find((f) => f.key === "combined") ?? activeFeatures[0];
+  }, [activeFeatures]);
 
   // Compute SVG geometry
   const chart = useMemo(() => {
@@ -117,14 +126,23 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
     const maxDay = Math.max(...dayNums);
     const daySpan = Math.max(1, maxDay - minDay);
 
+    const conePrices: number[] = coneFeature
+      ? coneFeature.points.flatMap((pt) =>
+          pt.band_low_usd != null && pt.band_high_usd != null
+            ? [pt.band_low_usd, pt.band_high_usd]
+            : []
+        )
+      : [];
+
     const allPrices: number[] = [
       ...replay.actual_prices.map((p) => p.price_usd),
       replay.anchor_price_usd,
       ...activeFeatures.flatMap((f) => f.points.map((pt) => pt.predicted_price_usd)),
+      ...conePrices,
     ];
     const rawMinP = Math.min(...allPrices);
     const rawMaxP = Math.max(...allPrices);
-    const padP = Math.max(0.8, (rawMaxP - rawMinP) * 0.16);
+    const padP = Math.max(0.8, (rawMaxP - rawMinP) * 0.12);
     const minP = rawMinP - padP;
     const maxP = rawMaxP + padP;
     const priceSpan = Math.max(0.1, maxP - minP);
@@ -135,6 +153,18 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
     const actualPath = replay.actual_prices
       .map((p, idx) => `${idx === 0 ? "M" : "L"} ${xOf(p.date).toFixed(1)} ${yOf(p.price_usd).toFixed(1)}`)
       .join(" ");
+
+    let conePath: string | null = null;
+    if (coneFeature && coneFeature.points.every((pt) => pt.band_low_usd != null && pt.band_high_usd != null)) {
+      const upper = [
+        `${xOf(replay.anchor_date).toFixed(1)},${yOf(replay.anchor_price_usd).toFixed(1)}`,
+        ...coneFeature.points.map((pt) => `${xOf(pt.target_date).toFixed(1)},${yOf(pt.band_high_usd as number).toFixed(1)}`),
+      ];
+      const lower = [...coneFeature.points]
+        .reverse()
+        .map((pt) => `${xOf(pt.target_date).toFixed(1)},${yOf(pt.band_low_usd as number).toFixed(1)}`);
+      conePath = `M ${upper.join(" L ")} L ${lower.join(" L ")} Z`;
+    }
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
       const val = minP + t * priceSpan;
@@ -168,10 +198,11 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
       xOf,
       yOf,
       actualPath,
+      conePath,
       yTicks,
       xTicks,
     };
-  }, [replay, activeFeatures]);
+  }, [replay, activeFeatures, coneFeature]);
 
   const rankedActiveMatured = useMemo(() => {
     if (!replay) return [];
@@ -242,7 +273,7 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
             )}
           </div>
           <p style={{ fontSize: 11.5, color: "var(--text-muted)", margin: "3px 0 0" }}>
-            Solid line = real price · Dashed lines = +3d / +5d / +7d forecast · Click any past point on the line to test accuracy.
+            Solid line = real price · Dashed = +3d/+5d/+7d forecast · Shaded cone = expected ±1σ swing range.
           </p>
         </div>
 
@@ -312,12 +343,15 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
         >
           {replay.features.map((f) => {
             const meta = FEATURE_META[f.key] ?? { color: "#94a3b8", shortLabel: f.label, icon: "•" };
-            const enabled = activeKeys.includes(f.key);
+            const hasData = f.has_data !== false;
+            const enabled = hasData && activeKeys.includes(f.key);
             return (
               <button
                 key={f.key}
                 type="button"
-                onClick={() => toggleFeature(f.key)}
+                disabled={!hasData}
+                title={f.data_note || `${f.label} (score ${f.score})`}
+                onClick={() => hasData && toggleFeature(f.key)}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -327,9 +361,10 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
                   border: enabled ? `1px solid ${meta.color}` : "1px solid var(--border)",
                   background: enabled ? `${meta.color}22` : "rgba(15, 23, 42, 0.55)",
                   color: enabled ? "#f8fafc" : "var(--text-muted)",
+                  opacity: hasData ? 1 : 0.45,
                   fontSize: 11.5,
                   fontWeight: 600,
-                  cursor: "pointer",
+                  cursor: hasData ? "pointer" : "not-allowed",
                 }}
               >
                 <span
@@ -338,14 +373,14 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
                     height: 0,
                     borderTop: `2px dashed ${meta.color}`,
                     display: "inline-block",
-                    opacity: enabled ? 1 : 0.4,
+                    opacity: enabled ? 1 : 0.35,
                   }}
                 />
                 <span>
                   {meta.icon} {meta.shortLabel}
                 </span>
                 <span style={{ fontSize: 10, opacity: 0.8 }}>
-                  ({f.score > 0 ? `+${Math.round(f.score)}` : Math.round(f.score)})
+                  {hasData ? `(${f.score > 0 ? `+${Math.round(f.score)}` : Math.round(f.score)})` : "(no data)"}
                 </span>
               </button>
             );
@@ -366,7 +401,7 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
               marginLeft: "auto",
             }}
           >
-            {allSelected ? "Only Combined" : "Compare All 5"}
+            {allSelected ? "Only Combined" : `Compare All (${allFeatureKeys.length})`}
           </button>
         </div>
       )}
@@ -429,6 +464,19 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
               strokeWidth={1.25}
               strokeDasharray="4 4"
             />
+
+            {/* Shaded +-1 sigma volatility cone around primary active forecast */}
+            {chart.conePath && coneFeature && (
+              <path
+                d={chart.conePath}
+                fill={FEATURE_META[coneFeature.key]?.color ?? "#38bdf8"}
+                fillOpacity={0.13}
+                stroke={FEATURE_META[coneFeature.key]?.color ?? "#38bdf8"}
+                strokeOpacity={0.28}
+                strokeWidth={1}
+                strokeDasharray="3 3"
+              />
+            )}
 
             {/* Solid actual price line */}
             <path

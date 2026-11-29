@@ -115,6 +115,8 @@ class ReplayFeatureHorizonPoint(BaseModel):
     target_date: date
     predicted_return_pct: float
     predicted_price_usd: float
+    band_low_usd: Optional[float] = None
+    band_high_usd: Optional[float] = None
     actual_price_usd: Optional[float] = None
     actual_return_pct: Optional[float] = None
     abs_error_pct: Optional[float] = None
@@ -127,6 +129,8 @@ class ReplayFeatureSeries(BaseModel):
     label: str
     score: float  # -100..+100
     weight: float
+    has_data: bool = True
+    data_note: Optional[str] = None
     points: list[ReplayFeatureHorizonPoint]
     matured_horizons: int = 0
     direction_hits: int = 0

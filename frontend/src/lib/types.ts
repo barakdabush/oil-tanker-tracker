@@ -475,6 +475,8 @@ export interface ReplayFeatureHorizonPoint {
   target_date: string;
   predicted_return_pct: number;
   predicted_price_usd: number;
+  band_low_usd?: number | null;
+  band_high_usd?: number | null;
   actual_price_usd: number | null;
   actual_return_pct: number | null;
   abs_error_pct: number | null;
@@ -487,6 +489,8 @@ export interface ReplayFeatureSeries {
   label: string;
   score: number;
   weight: number;
+  has_data?: boolean;
+  data_note?: string | null;
   points: ReplayFeatureHorizonPoint[];
   matured_horizons: number;
   direction_hits: number;

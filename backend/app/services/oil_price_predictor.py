@@ -521,10 +521,24 @@ async def build_bottom_line_forecast(
         cp_metrics.append(f"Cape rerouting transits: {cape_now} (z={z_cape:+.1f})")
 
     if latest_risk and latest_risk.hormuz_crisis_pressure is not None:
-        # Pressure index 0..100; >60 signals elevated geopolitical risk premium
+        # Weight change vs trailing 7d average (escalating = bullish, easing = bearish)
+        # alongside a gentle capped level term so steady multi-week crises don't stay stuck bullish.
         pressure = float(latest_risk.hormuz_crisis_pressure)
-        cp_signals.append(_clamp((pressure - 50.0) * 1.4, -50.0, 75.0))
-        cp_metrics.append(f"Hormuz Crisis Pressure: {pressure:.0f}/100")
+        prior_pressures = [
+            float(r.hormuz_crisis_pressure)
+            for r in risk_rows[-8:-1]
+            if r.hormuz_crisis_pressure is not None
+        ]
+        level_sig = _clamp((pressure - 55.0) * 0.35, -15.0, 20.0)
+        if prior_pressures:
+            avg_7d_p = sum(prior_pressures) / len(prior_pressures)
+            delta_p = pressure - avg_7d_p
+            delta_sig = _clamp(delta_p * 3.5, -60.0, 65.0)
+            cp_signals.append(0.75 * delta_sig + 0.25 * level_sig)
+            cp_metrics.append(f"Hormuz Crisis Pressure: {pressure:.0f}/100 ({delta_p:+.1f} vs 7d avg)")
+        else:
+            cp_signals.append(level_sig)
+            cp_metrics.append(f"Hormuz Crisis Pressure: {pressure:.0f}/100")
         if pressure >= 70.0:
             physical_drivers.append(
                 ForecastDriver(
@@ -1376,15 +1390,19 @@ async def build_forecast_replay(
     news_ret_24h = _agg_news_ret("24h")
     news_ret_3d = _agg_news_ret("3d")
     news_ret_7d = _agg_news_ret("7d")
-    news_score = round(_clamp((news_ret_24h / max(1.0, daily_vol_pct)) * 55.0, -100.0, 100.0), 1)
+    news_has_data = len(active_events) > 0
+    news_score = round(_clamp((news_ret_24h / max(1.0, daily_vol_pct)) * 55.0, -100.0, 100.0), 1) if news_has_data else 0.0
     news_ret_map = {"3d": news_ret_3d, "5d": (news_ret_3d + news_ret_7d) / 2.0, "7d": news_ret_7d}
 
-    # 2. Pillar 2: Chokepoints & Tanker Flow
+    # 2. Pillar 2: Chokepoints & Tanker Flow (guard against stale snapshots > 3d old)
     recent_30 = snaps[-30:]
     latest_snap = snaps[-1] if snaps else None
     latest_risk = risk_rows[-1] if risk_rows else None
+    snap_is_fresh = latest_snap is not None and (anchor_date - latest_snap.snapshot_date).days <= 3
+    risk_is_fresh = latest_risk is not None and (anchor_date - latest_risk.date).days <= 3
+
     cp_signals: list[float] = []
-    if latest_snap is not None:
+    if snap_is_fresh and latest_snap is not None:
         hormuz_hist = [s.strait_of_hormuz_transits for s in recent_30[:-1] if s.strait_of_hormuz_transits is not None]
         z_h = _trailing_z(hormuz_hist, latest_snap.strait_of_hormuz_transits)
         if z_h is not None:
@@ -1393,13 +1411,26 @@ async def build_forecast_replay(
         z_c = _trailing_z(cape_hist, latest_snap.cape_of_good_hope_transits)
         if z_c is not None:
             cp_signals.append(z_c * 25.0)
-    if latest_risk and latest_risk.hormuz_crisis_pressure is not None:
-        cp_signals.append(_clamp((float(latest_risk.hormuz_crisis_pressure) - 50.0) * 1.4, -50.0, 75.0))
-    cp_score = round(_clamp(sum(cp_signals) / max(1, len(cp_signals)), -100.0, 100.0), 1)
+    if risk_is_fresh and latest_risk is not None and latest_risk.hormuz_crisis_pressure is not None:
+        pressure = float(latest_risk.hormuz_crisis_pressure)
+        prior_pressures = [
+            float(r.hormuz_crisis_pressure)
+            for r in risk_rows[-8:-1]
+            if r.hormuz_crisis_pressure is not None
+        ]
+        level_sig = _clamp((pressure - 55.0) * 0.35, -15.0, 20.0)
+        if prior_pressures:
+            delta_p = pressure - (sum(prior_pressures) / len(prior_pressures))
+            delta_sig = _clamp(delta_p * 3.5, -60.0, 65.0)
+            cp_signals.append(0.75 * delta_sig + 0.25 * level_sig)
+        else:
+            cp_signals.append(level_sig)
+    cp_has_data = len(cp_signals) > 0
+    cp_score = round(_clamp(sum(cp_signals) / max(1, len(cp_signals)), -100.0, 100.0), 1) if cp_has_data else 0.0
 
-    # 3. Pillar 3: Dark Fleet & Supply Chain
+    # 3. Pillar 3: Dark Fleet & Supply Chain (guard against stale snapshots > 3d old)
     df_signals: list[float] = []
-    if latest_snap is not None:
+    if snap_is_fresh and latest_snap is not None:
         dark_hist = [s.dark_vessels_count for s in recent_30[:-1] if s.dark_vessels_count is not None]
         z_d = _trailing_z(dark_hist, latest_snap.dark_vessels_count)
         if z_d is not None:
@@ -1412,7 +1443,8 @@ async def build_forecast_replay(
         z_f = _trailing_z(float_hist, latest_snap.floating_storage_count)
         if z_f is not None:
             df_signals.append(-z_f * 30.0)
-    df_score = round(_clamp(sum(df_signals) / max(1, len(df_signals)), -100.0, 100.0), 1)
+    df_has_data = len(df_signals) > 0
+    df_score = round(_clamp(sum(df_signals) / max(1, len(df_signals)), -100.0, 100.0), 1) if df_has_data else 0.0
 
     # 4. Pillar 4: Macro, Crack & Momentum
     prior_px_vals = [px for _, px in prior_prices]
@@ -1436,11 +1468,21 @@ async def build_forecast_replay(
         mom_signals.append(_clamp(-(latest_eia.eia_crude_stocks_chg_kbbl / 1000.0) * 12.0, -55.0, 55.0))
     mom_score = round(_clamp(sum(mom_signals) / max(1, len(mom_signals)), -100.0, 100.0), 1)
 
+    # Dynamically re-normalize Combined weights across pillars that actually have fresh data on anchor_date
+    active_weights = {
+        "news_analogs": PILLAR_WEIGHTS["news_analogs"] if news_has_data else 0.0,
+        "chokepoint_flow": PILLAR_WEIGHTS["chokepoint_flow"] if cp_has_data else 0.0,
+        "dark_fleet_supply": PILLAR_WEIGHTS["dark_fleet_supply"] if df_has_data else 0.0,
+        "market_momentum": PILLAR_WEIGHTS["market_momentum"],
+    }
+    total_active_w = sum(active_weights.values()) or 1.0
+    norm_w = {k: v / total_active_w for k, v in active_weights.items()}
+
     composite_score = round(
-        news_score * PILLAR_WEIGHTS["news_analogs"]
-        + cp_score * PILLAR_WEIGHTS["chokepoint_flow"]
-        + df_score * PILLAR_WEIGHTS["dark_fleet_supply"]
-        + mom_score * PILLAR_WEIGHTS["market_momentum"],
+        news_score * norm_w["news_analogs"]
+        + cp_score * norm_w["chokepoint_flow"]
+        + df_score * norm_w["dark_fleet_supply"]
+        + mom_score * norm_w["market_momentum"],
         1,
     )
 
@@ -1456,21 +1498,32 @@ async def build_forecast_replay(
                 return price_map[cand]
         return None
 
-    def _build_series(key: str, label: str, score: float, weight: float, ret_fn) -> ReplayFeatureSeries:
+    def _build_series(
+        key: str,
+        label: str,
+        score: float,
+        weight: float,
+        ret_fn,
+        has_data: bool = True,
+        data_note: Optional[str] = None,
+    ) -> ReplayFeatureSeries:
         pts: list[ReplayFeatureHorizonPoint] = []
         abs_errs_pct: list[float] = []
         abs_errs_usd: list[float] = []
         dir_hits = 0
         for h_label, h_days in FORECAST_HORIZONS:
-            pred_ret = round(_clamp(ret_fn(h_label, h_days), -12.0, 12.0), 2)
+            pred_ret = round(_clamp(ret_fn(h_label, h_days), -12.0, 12.0), 2) if has_data else 0.0
             pred_px = round(anchor_price * (1.0 + pred_ret / 100.0), 2)
+            band_pct = daily_vol_pct * math.sqrt(h_days)
+            band_low = round(anchor_price * (1.0 + (pred_ret - band_pct) / 100.0), 2)
+            band_high = round(anchor_price * (1.0 + (pred_ret + band_pct) / 100.0), 2)
             t_date = anchor_date + timedelta(days=h_days)
             act_px = _find_actual_price(t_date)
             act_ret: Optional[float] = None
             err_pct: Optional[float] = None
             err_usd: Optional[float] = None
             dir_ok: Optional[bool] = None
-            if act_px is not None and anchor_price > 0:
+            if has_data and act_px is not None and anchor_price > 0:
                 act_ret = round(((act_px - anchor_price) / anchor_price) * 100.0, 2)
                 err_pct = round(abs(act_ret - pred_ret), 2)
                 err_usd = round(abs(act_px - pred_px), 2)
@@ -1489,6 +1542,8 @@ async def build_forecast_replay(
                     target_date=t_date,
                     predicted_return_pct=pred_ret,
                     predicted_price_usd=pred_px,
+                    band_low_usd=band_low,
+                    band_high_usd=band_high,
                     actual_price_usd=act_px,
                     actual_return_pct=act_ret,
                     abs_error_pct=err_pct,
@@ -1501,6 +1556,8 @@ async def build_forecast_replay(
             label=label,
             score=score,
             weight=weight,
+            has_data=has_data,
+            data_note=data_note,
             points=pts,
             matured_horizons=len(abs_errs_pct),
             direction_hits=dir_hits,
@@ -1508,20 +1565,23 @@ async def build_forecast_replay(
             avg_abs_error_usd=round(sum(abs_errs_usd) / len(abs_errs_usd), 2) if abs_errs_usd else None,
         )
 
-    non_news_score = (
-        cp_score * PILLAR_WEIGHTS["chokepoint_flow"]
-        + df_score * PILLAR_WEIGHTS["dark_fleet_supply"]
-        + mom_score * PILLAR_WEIGHTS["market_momentum"]
-    ) / (1.0 - PILLAR_WEIGHTS["news_analogs"])
+    def _combined_ret(h_l: str, h_d: int) -> float:
+        h_scale = math.sqrt(h_d) * daily_vol_pct * 0.85
+        return (
+            norm_w["news_analogs"] * news_ret_map[h_l]
+            + norm_w["chokepoint_flow"] * (cp_score / 100.0) * h_scale
+            + norm_w["dark_fleet_supply"] * (df_score / 100.0) * h_scale
+            + norm_w["market_momentum"] * (mom_score / 100.0) * h_scale
+        )
 
     features = [
         _build_series(
             "combined",
-            "Combined (All 4)",
+            "Combined (All Active)",
             composite_score,
             1.0,
-            lambda h_l, h_d: PILLAR_WEIGHTS["news_analogs"] * news_ret_map[h_l]
-            + (1.0 - PILLAR_WEIGHTS["news_analogs"]) * (non_news_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+            _combined_ret,
+            has_data=True,
         ),
         _build_series(
             "news_analogs",
@@ -1529,6 +1589,8 @@ async def build_forecast_replay(
             news_score,
             PILLAR_WEIGHTS["news_analogs"],
             lambda h_l, _h_d: news_ret_map[h_l],
+            has_data=news_has_data,
+            data_note=None if news_has_data else "No news events in prior 48h",
         ),
         _build_series(
             "chokepoint_flow",
@@ -1536,6 +1598,8 @@ async def build_forecast_replay(
             cp_score,
             PILLAR_WEIGHTS["chokepoint_flow"],
             lambda _h_l, h_d: (cp_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+            has_data=cp_has_data,
+            data_note=None if cp_has_data else "No fresh chokepoint data on this date",
         ),
         _build_series(
             "dark_fleet_supply",
@@ -1543,6 +1607,8 @@ async def build_forecast_replay(
             df_score,
             PILLAR_WEIGHTS["dark_fleet_supply"],
             lambda _h_l, h_d: (df_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+            has_data=df_has_data,
+            data_note=None if df_has_data else "No fresh AIS snapshot on this date",
         ),
         _build_series(
             "market_macro",
@@ -1550,13 +1616,17 @@ async def build_forecast_replay(
             mom_score,
             PILLAR_WEIGHTS["market_momentum"],
             lambda _h_l, h_d: (mom_score / 100.0) * daily_vol_pct * math.sqrt(h_d) * 0.85,
+            has_data=True,
         ),
     ]
 
-    # Mark closest feature when real outcomes exist
+    # Mark closest feature among features that actually had fresh data on anchor_date
     winner_key: Optional[str] = None
     winner_label: Optional[str] = None
-    matured_feats = [f for f in features if f.matured_horizons > 0 and f.avg_abs_error_pct is not None]
+    matured_feats = [
+        f for f in features
+        if f.has_data and f.matured_horizons > 0 and f.avg_abs_error_pct is not None
+    ]
     if matured_feats:
         best_f = min(matured_feats, key=lambda f: f.avg_abs_error_pct if f.avg_abs_error_pct is not None else 999.0)
         best_f.is_winner = True
