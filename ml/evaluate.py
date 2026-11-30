@@ -74,3 +74,22 @@ def per_date_loss(pred_q: np.ndarray, y: np.ndarray, dates: np.ndarray, j: int) 
     """Mean pinball per date (averaged across assets) for horizon index ``j`` - input to DM tests."""
     pb = pinball_per_row(pred_q, y)[:, j]
     return pd.Series(pb).groupby(dates).mean().sort_index()
+
+
+def fit_band_scale(pred_q: np.ndarray, y: np.ndarray, lo_idx: int = 1, hi_idx: int = 5, target: float = 0.70) -> np.ndarray:
+    """Per-horizon scale s so that median + s*(q-median) covers `target` in the 15-85% band on held-out data
+    (split-conformal style recalibration). pred_q: (N,H,Q), y: (N,H). Returns (H,) scales."""
+    med = pred_q[:, :, MEDIAN_IDX]
+    scales = np.ones(pred_q.shape[1])
+    for j in range(pred_q.shape[1]):
+        lo, hi = pred_q[:, j, lo_idx] - med[:, j], pred_q[:, j, hi_idx] - med[:, j]
+        d = y[:, j] - med[:, j]
+        half = np.where(d >= 0, np.maximum(hi, 1e-9), np.maximum(-lo, 1e-9))
+        ratio = np.abs(d) / half
+        scales[j] = float(np.quantile(ratio, target))
+    return np.clip(scales, 0.5, 3.0)
+
+
+def apply_band_scale(pred_q: np.ndarray, scales: np.ndarray) -> np.ndarray:
+    med = pred_q[:, :, MEDIAN_IDX : MEDIAN_IDX + 1]
+    return med + (pred_q - med) * scales[None, :, None]

@@ -32,5 +32,5 @@ RELEASE_LAG_DAYS = {
 BARRIER_K = 1.0
 
 # Multi-task loss weights (tuned on validation folds only).
-LOSS_W_RV = 0.5
+LOSS_W_RV = 1.0
 LOSS_W_TB = 0.3

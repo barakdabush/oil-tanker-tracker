@@ -27,7 +27,7 @@ from ml.config import HORIZONS, MEDIAN_IDX
 from ml.cv import walk_forward_folds
 from ml.data_sources import download_bars, load_bars_from_db, load_extras_from_db
 from ml.dataset import Panel, build_panel
-from ml.evaluate import dm_test, horizon_metrics, per_date_loss
+from ml.evaluate import apply_band_scale, dm_test, fit_band_scale, horizon_metrics, per_date_loss
 from ml.tft_model import DeepOilForecaster, TFTConfig, multitask_loss
 
 logger = logging.getLogger("ml.train")
@@ -142,7 +142,7 @@ def run_leaderboard(args) -> dict:
     logger.info("panel rows=%d labeled=%d channels=%d folds=%s", len(panel.X), len(L), panel.n_channels,
                 [f.test_year for f in folds])
 
-    names = [b.name for b in default_baselines(not args.no_lgbm)] + ["tft"]
+    names = [b.name for b in default_baselines(not args.no_lgbm)] + ["tft", "tft_cal"]
     store = {n: {"q": [], "rv": []} for n in names}
     y_all, rv_all, dates_all, fold_all = [], [], [], []
     per_fold: list[dict] = []
@@ -155,7 +155,7 @@ def run_leaderboard(args) -> dict:
             b.fit(panel, np.concatenate([tr, va]))
             fold_preds[b.name] = b.predict(panel, te)
             logger.info("  baseline %-14s fit+predict %.1fs", b.name, time.time() - t0)
-        seed_q, seed_rv = [], []
+        seed_q, seed_rv, seed_vq = [], [], []
         for s in range(args.seeds):
             t0 = time.time()
             m = fit_tft(panel, tr, va, cfg, seed=s, device=device, epochs=args.epochs,
@@ -163,8 +163,13 @@ def run_leaderboard(args) -> dict:
             q, rv, _ = predict_tft(m, panel, te, device)
             seed_q.append(q)
             seed_rv.append(rv)
+            seed_vq.append(predict_tft(m, panel, va, device)[0])
             logger.info("  tft seed %d done in %.1fs", s, time.time() - t0)
         fold_preds["tft"] = (np.mean(seed_q, 0), np.mean(seed_rv, 0))
+        # conformal-style band recalibration fitted on the validation window only
+        scales = fit_band_scale(np.mean(seed_vq, 0), panel.y_ret[va])
+        fold_preds["tft_cal"] = (apply_band_scale(fold_preds["tft"][0], scales), fold_preds["tft"][1])
+        logger.info("  band scales per horizon: %s", np.round(scales, 3).tolist())
         y, yrv = panel.y_ret[te], panel.y_rv[te]
         row = {"test_year": f.test_year, "n_test": int(len(te))}
         for n in names:
@@ -187,13 +192,13 @@ def run_leaderboard(args) -> dict:
     for j, h in enumerate(panel.horizons):
         lt = per_date_loss(store["tft"]["Q"], y, dates, j)
         for n in names:
-            if n == "tft":
+            if n in ("tft", "tft_cal"):
                 continue
             ln = per_date_loss(store[n]["Q"], y, dates, j)
             stat, p = dm_test(ln.to_numpy(), lt.reindex(ln.index).to_numpy(), h)
             result["dm_vs_tft"].setdefault(n, {})[f"h{h}"] = {"stat": stat, "p": p}
     result["wins_by_fold_h5"] = {
-        n: int(sum(1 for r in per_fold if r["tft"]["h5"] < r[n]["h5"])) for n in names if n != "tft"
+        n: int(sum(1 for r in per_fold if r["tft"]["h5"] < r[n]["h5"])) for n in names if n not in ("tft", "tft_cal")
     }
     out = Path(args.out or f"ml/runs/{time.strftime('%Y%m%d_%H%M%S')}")
     out.mkdir(parents=True, exist_ok=True)
