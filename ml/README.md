@@ -18,3 +18,6 @@ pytest ml/tests -q
 - Horizons: 1/3/5/7/10 days. Labels: vol-normalised quantile returns, forward log-RV, triple-barrier.
 - **Ship gate:** beat random-walk and HAR on CRPS in >=8/11 folds with Diebold-Mariano p<0.05 and calibrated bands.
   Not met yet (only a 3-fold smoke run so far). Live forecasts are unchanged.
+
+## Colab
+Open `ml/colab_train.ipynb` in Google Colab (https://colab.research.google.com/github/barakdabush/oil-tanker-tracker/blob/feat/deep-oil-forecaster/ml/colab_train.ipynb), pick a T4 GPU runtime and Run all. Results land in Drive `oil_tanker_ml/`.
