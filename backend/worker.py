@@ -22,6 +22,7 @@ from app.services.oil_price_fetcher import OilPriceFetcher
 from app.services.macro_market_fetcher import MacroMarketFetcher
 from app.services.oil_fundamentals_fetcher import OilFundamentalsFetcher
 from app.services.portwatch_fetcher import PortWatchFetcher
+from app.services.market_bars_fetcher import MarketBarsFetcher
 from app.services.ofac_fetcher import OfacSanctionsFetcher
 from app.services.vessel_state_classifier import VesselStateClassifier
 from app.services.strait_risk_fetcher import StraitRiskFetcher
@@ -52,6 +53,7 @@ async def run_workers():
     macro_market_fetcher = MacroMarketFetcher()
     oil_fundamentals_fetcher = OilFundamentalsFetcher()
     portwatch_fetcher = PortWatchFetcher()
+    market_bars_fetcher = MarketBarsFetcher()
     ofac_fetcher = OfacSanctionsFetcher()
     vessel_state_classifier = VesselStateClassifier()
     strait_risk_fetcher = StraitRiskFetcher()
@@ -74,6 +76,7 @@ async def run_workers():
     macro_market_task = asyncio.create_task(macro_market_fetcher.run_periodic())
     fundamentals_task = asyncio.create_task(oil_fundamentals_fetcher.run_periodic())
     portwatch_task = asyncio.create_task(portwatch_fetcher.run_periodic())
+    market_bars_task = asyncio.create_task(market_bars_fetcher.run_periodic())
     ofac_task = asyncio.create_task(ofac_fetcher.run_periodic())
     state_task = asyncio.create_task(vessel_state_classifier.run_periodic())
     strait_risk_task = asyncio.create_task(strait_risk_fetcher.run_periodic())
@@ -92,7 +95,7 @@ async def run_workers():
         # Wait for all tasks to complete (they loop forever)
         await asyncio.gather(
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
-            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, ofac_task, log_flush_task,
+            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, market_bars_task, ofac_task, log_flush_task,
             state_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, schedule_task, ml_trainer_task,
         )
