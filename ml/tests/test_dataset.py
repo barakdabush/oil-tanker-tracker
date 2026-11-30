@@ -51,3 +51,31 @@ def test_labeled_rows_have_full_labels_and_history():
     assert (p.row_t[L] >= 59).all()
     assert np.isfinite(p.y_ret[L]).all() and (p.y_tb[L] >= 0).all()
     assert len(p.live_rows) == 2
+
+
+def test_interleaved_cftc_eia_extras_no_nan_wipe():
+    from ml.data_sources import _format_extras
+    from ml.dataset import _extra_channels
+
+    rows = []
+    start = pd.Timestamp("2022-01-04")  # Tuesday
+    for w in range(30):
+        tue = start + pd.Timedelta(days=7 * w)
+        fri = tue + pd.Timedelta(days=3)
+        rows.append({"report_date": tue, "cftc_mm_long": 200000 + w * 100, "cftc_mm_short": 100000,
+                     "cftc_mm_net": 100000 + w * 100, "cftc_open_interest": 1800000,
+                     "eia_crude_stocks_kbbl": np.nan, "eia_cushing_stocks_kbbl": np.nan,
+                     "eia_spr_stocks_kbbl": np.nan, "eia_refinery_util_pct": np.nan})
+        rows.append({"report_date": fri, "cftc_mm_long": np.nan, "cftc_mm_short": np.nan,
+                     "cftc_mm_net": np.nan, "cftc_open_interest": np.nan,
+                     "eia_crude_stocks_kbbl": 420000 + w * 50, "eia_cushing_stocks_kbbl": 30000,
+                     "eia_spr_stocks_kbbl": 400000, "eia_refinery_util_pct": 90.0})
+    fw = pd.DataFrame(rows)
+    extras = _format_extras(fw, pd.DataFrame())
+    assert len(extras["cftc"]) == 30 and len(extras["eia"]) == 30
+    idx = pd.bdate_range("2022-06-01", "2022-07-29")
+    vals, obs = _extra_channels(extras, idx)
+    # After 20+ weekly warm-up observations, every business day should be observed (no alternating NaN wipes)
+    assert obs["x_cftc_cftc_mm_net"].mean() == 1.0
+    assert obs["x_eia_eia_crude_stocks_kbbl"].mean() == 1.0
+

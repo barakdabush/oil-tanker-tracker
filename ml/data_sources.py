@@ -119,6 +119,34 @@ def _shift_to_release(df: pd.DataFrame, date_col: str, lag_days: int) -> pd.Data
     return out.drop(columns=date_col).set_index("avail").sort_index()
 
 
+def _format_extras(fw: pd.DataFrame, pw: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Shift raw fundamentals (EIA/CFTC) and PortWatch frames to public release dates.
+
+    CFTC (Tuesdays) and EIA (Fridays) sit on separate report_date rows in ``oil_fundamentals_weekly``,
+    so each source must drop all-NaN rows before re-indexing/forward-filling.
+    """
+    extras: dict[str, pd.DataFrame] = {}
+    if len(fw):
+        cftc_cols = ["cftc_mm_long", "cftc_mm_short", "cftc_mm_net", "cftc_open_interest"]
+        eia_cols = [
+            "eia_crude_stocks_kbbl", "eia_cushing_stocks_kbbl", "eia_spr_stocks_kbbl", "eia_refinery_util_pct",
+        ]
+        cftc_df = fw[["report_date"] + cftc_cols].dropna(how="all", subset=cftc_cols)
+        eia_df = fw[["report_date"] + eia_cols].dropna(how="all", subset=eia_cols)
+        if len(cftc_df):
+            extras["cftc"] = _shift_to_release(cftc_df, "report_date", RELEASE_LAG_DAYS["cftc"])
+        if len(eia_df):
+            extras["eia"] = _shift_to_release(eia_df, "report_date", RELEASE_LAG_DAYS["eia"])
+    if len(pw):
+        pw = pw.copy()
+        pw["key"] = pw["portname"].str.lower().map(_chokepoint_key)
+        pw = pw.dropna(subset=["key"])
+        wide = pw.pivot_table(index="date", columns="key", values="n_tanker", aggfunc="sum").add_prefix("pw_")
+        wide.index = pd.to_datetime(wide.index) + pd.Timedelta(days=RELEASE_LAG_DAYS["portwatch"])
+        extras["portwatch"] = wide.sort_index()
+    return extras
+
+
 def load_extras_from_db(dsn: str) -> dict[str, pd.DataFrame]:
     """Weekly fundamentals (EIA/CFTC) and PortWatch chokepoint counts, shifted to release dates.
 
@@ -126,26 +154,56 @@ def load_extras_from_db(dsn: str) -> dict[str, pd.DataFrame]:
     """
     import psycopg2
 
-    extras: dict[str, pd.DataFrame] = {}
     with psycopg2.connect(dsn) as conn:
         fw = pd.read_sql("SELECT * FROM oil_fundamentals_weekly ORDER BY report_date", conn)
         pw = pd.read_sql(
             "SELECT date, portname, n_tanker, capacity_tanker FROM portwatch_chokepoint_daily ORDER BY date", conn
         )
-    if len(fw):
-        cftc_cols = ["cftc_mm_long", "cftc_mm_short", "cftc_mm_net", "cftc_open_interest"]
-        eia_cols = [
-            "eia_crude_stocks_kbbl", "eia_cushing_stocks_kbbl", "eia_spr_stocks_kbbl", "eia_refinery_util_pct",
-        ]
-        extras["cftc"] = _shift_to_release(fw[["report_date"] + cftc_cols], "report_date", RELEASE_LAG_DAYS["cftc"])
-        extras["eia"] = _shift_to_release(fw[["report_date"] + eia_cols], "report_date", RELEASE_LAG_DAYS["eia"])
-    if len(pw):
-        pw["key"] = pw["portname"].str.lower().map(_chokepoint_key)
-        pw = pw.dropna(subset=["key"])
-        wide = pw.pivot_table(index="date", columns="key", values="n_tanker", aggfunc="sum").add_prefix("pw_")
-        wide.index = pd.to_datetime(wide.index) + pd.Timedelta(days=RELEASE_LAG_DAYS["portwatch"])
-        extras["portwatch"] = wide.sort_index()
-    return extras
+    return _format_extras(fw, pw)
+
+
+def load_extras_from_debug_api(base_url: str, token: str, cache: bool = True) -> dict[str, pd.DataFrame]:
+    """Paginate ``oil_fundamentals_weekly`` and ``portwatch_chokepoint_daily`` via read-only /api/debug/query."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    fw_path, pw_path = CACHE_DIR / "extras_fw.parquet", CACHE_DIR / "extras_pw.parquet"
+    if cache and fw_path.exists() and pw_path.exists() and (time.time() - fw_path.stat().st_mtime) < 12 * 3600:
+        return _format_extras(pd.read_parquet(fw_path), pd.read_parquet(pw_path))
+
+    url = base_url.rstrip("/") + "/api/debug/query"
+    hdr = {"Authorization": f"Bearer {token}"}
+
+    def _fetch_all(sql_tpl: str, page_size: int = 500) -> pd.DataFrame:
+        rows: list[dict] = []
+        offset = 0
+        with httpx.Client(timeout=20.0) as client:
+            while True:
+                r = client.post(url, headers=hdr, json={"sql": sql_tpl.format(offset=offset), "limit": page_size})
+                r.raise_for_status()
+                batch = r.json().get("rows", [])
+                rows.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+        return pd.DataFrame(rows)
+
+    fw = _fetch_all(
+        "SELECT report_date, cftc_mm_long, cftc_mm_short, cftc_mm_net, cftc_open_interest, "
+        "eia_crude_stocks_kbbl, eia_cushing_stocks_kbbl, eia_spr_stocks_kbbl, eia_refinery_util_pct "
+        "FROM oil_fundamentals_weekly ORDER BY report_date OFFSET {offset}"
+    )
+    pw = _fetch_all(
+        "SELECT date, portname, n_tanker, capacity_tanker "
+        "FROM portwatch_chokepoint_daily "
+        "WHERE portname IN ('Strait of Hormuz','Bab el-Mandeb Strait','Suez Canal',"
+        "'Cape of Good Hope','Malacca Strait','Panama Canal') "
+        "ORDER BY date, portname OFFSET {offset}"
+    )
+    if cache and len(fw) and len(pw):
+        fw.to_parquet(fw_path, index=False)
+        pw.to_parquet(pw_path, index=False)
+    logger.info("loaded extras from debug API: fw=%d rows, pw=%d rows", len(fw), len(pw))
+    return _format_extras(fw, pw)
+
 
 
 def _chokepoint_key(name: str) -> Optional[str]:

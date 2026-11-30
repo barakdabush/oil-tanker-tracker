@@ -25,7 +25,7 @@ import torch
 from ml.baselines import default_baselines
 from ml.config import HORIZONS, MEDIAN_IDX
 from ml.cv import walk_forward_folds
-from ml.data_sources import download_bars, load_bars_from_db, load_extras_from_db
+from ml.data_sources import download_bars, load_bars_from_db, load_extras_from_db, load_extras_from_debug_api
 from ml.dataset import Panel, build_panel
 from ml.evaluate import apply_band_scale, dm_test, fit_band_scale, horizon_metrics, per_date_loss
 from ml.tft_model import DeepOilForecaster, TFTConfig, multitask_loss
@@ -116,11 +116,20 @@ def fit_tft(panel: Panel, train_rows: np.ndarray, val_rows: np.ndarray, cfg: TFT
 def build_data(args) -> Panel:
     extras = None
     if args.db_dsn:
-        bars = load_bars_from_db(args.db_dsn)
+        try:
+            bars = load_bars_from_db(args.db_dsn)
+        except Exception as exc:
+            logger.warning("load_bars_from_db failed (%s); falling back to Yahoo bars", exc)
+            bars = {}
+        if not bars:
+            bars = download_bars(range_str="max")
         extras = load_extras_from_db(args.db_dsn)
         logger.info("loaded bars+extras from DB (extras: %s)", list(extras))
     else:
         bars = download_bars(range_str="max")
+        if args.debug_url and args.debug_token:
+            extras = load_extras_from_debug_api(args.debug_url, args.debug_token)
+            logger.info("loaded extras from debug API (extras: %s)", list(extras))
     return build_panel(bars, extras=extras, lookback=args.lookback)
 
 
@@ -267,6 +276,8 @@ def main() -> None:
     ap.add_argument("--lookback", type=int, default=120)
     ap.add_argument("--no-lgbm", action="store_true")
     ap.add_argument("--db-dsn", default=os.environ.get("ML_DB_DSN"))
+    ap.add_argument("--debug-url", default=os.environ.get("ML_DEBUG_URL"))
+    ap.add_argument("--debug-token", default=os.environ.get("ADMIN_DEBUG_TOKEN"))
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     if args.fast:
