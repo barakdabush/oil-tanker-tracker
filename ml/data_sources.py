@@ -170,7 +170,11 @@ def load_extras_from_debug_api(base_url: str, token: str, cache: bool = True) ->
         return _format_extras(pd.read_parquet(fw_path), pd.read_parquet(pw_path))
 
     url = base_url.rstrip("/") + "/api/debug/query"
-    hdr = {"Authorization": f"Bearer {token}"}
+    tok = token.strip().strip('"').strip("'")
+    for prefix in ("ADMIN_DEBUG_TOKEN=", "Bearer "):
+        if tok.startswith(prefix):
+            tok = tok[len(prefix):].strip()
+    hdr = {"Authorization": f"Bearer {tok}"}
 
     def _fetch_all(sql_tpl: str, page_size: int = 500) -> pd.DataFrame:
         rows: list[dict] = []
