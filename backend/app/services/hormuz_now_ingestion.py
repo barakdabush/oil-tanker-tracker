@@ -161,18 +161,35 @@ async def poll_hormuz_now_forever(
             if etag:
                 headers["If-None-Match"] = etag
 
-            resp = await client.get(url, headers=headers)
-            if resp.status_code == 304:
-                await asyncio.sleep(interval)
-                continue
+            try:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 304:
+                    await asyncio.sleep(interval)
+                    continue
 
-            resp.raise_for_status()
-            if resp.headers.get("etag"):
-                etag = resp.headers["etag"]
+                resp.raise_for_status()
+                if resp.headers.get("etag"):
+                    etag = resp.headers["etag"]
 
-            payload = resp.json()
-            tankers = parse_hormuz_snapshot(payload)
-            if tankers:
-                await on_snapshot(tankers)
+                payload = resp.json()
+                tankers = parse_hormuz_snapshot(payload)
+                if tankers:
+                    await on_snapshot(tankers)
+            except httpx.HTTPStatusError as e:
+                if e.response is not None and e.response.status_code in (401, 403):
+                    raise
+                reason = f" ({e.response.reason_phrase})" if e.response is not None and e.response.reason_phrase else ""
+                status = e.response.status_code if e.response is not None else "unknown"
+                logger.warning(
+                    f"hormuz.now snapshot returned HTTP {status}{reason}. Retrying in {interval}s..."
+                )
+            except httpx.RequestError as e:
+                logger.warning(
+                    f"hormuz.now request failed ({e.__class__.__name__}: {e}). Retrying in {interval}s..."
+                )
+            except (ValueError, TypeError) as e:
+                logger.warning(
+                    f"hormuz.now response parsing failed ({e.__class__.__name__}: {e}). Retrying in {interval}s..."
+                )
 
             await asyncio.sleep(interval)
