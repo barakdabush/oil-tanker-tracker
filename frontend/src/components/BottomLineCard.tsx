@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { getApiUrl } from "@/lib/config";
+import DeepModelCard from "@/components/DeepModelCard";
 import type {
   BottomLineForecastResponse,
   FeatureImportanceResponse,
@@ -867,6 +868,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
           )}
         </div>
       )}
+      <DeepModelCard deepModel={forecast?.deep_model} compact={compact} />
     </div>
   );
 }
