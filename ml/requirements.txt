@@ -1,0 +1,16 @@
+numpy>=1.26
+pandas>=2.2
+pyarrow>=15
+scipy>=1.11
+scikit-learn>=1.4
+lightgbm>=4.3
+httpx>=0.27
+psycopg2-binary>=2.9
+# CPU wheels by default; for a GPU box install the CUDA build of torch instead:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+torch>=2.3
+onnx>=1.16
+onnxruntime>=1.18
+pytest>=8
+# Challenger (optional): pretrained foundation model
+# chronos-forecasting>=2.0

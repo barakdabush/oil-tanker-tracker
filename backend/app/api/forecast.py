@@ -108,6 +108,16 @@ async def get_spike_forensics(
     )
 
 
+@router.post("/backfill-bars")
+async def backfill_market_bars(
+    range_str: str = Query("max", pattern="^(1mo|1y|5y|10y|max)$", alias="range"),
+):
+    """Backfill full daily OHLCV (up to ~20y) for the energy complex + covariates into market_bars_daily."""
+    from app.services.market_bars_fetcher import MarketBarsFetcher
+
+    return await MarketBarsFetcher().fetch_and_store(range_str=range_str)
+
+
 @router.post("/backfill-macro")
 async def backfill_macro_features(
     days: int = Query(1825, ge=30, le=3650, description="Days of macro, CFTC/EIA fundamentals, and IMF PortWatch data to backfill."),
