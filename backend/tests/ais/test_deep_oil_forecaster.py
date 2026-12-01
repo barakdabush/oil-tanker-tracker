@@ -43,9 +43,32 @@ def _synth_bars(seed: int, n: int = 220, base: float = 75.0) -> list[dict]:
     return out
 
 
+def test_build_live_window_pure_numpy():
+    """Verify pure-NumPy feature builder runs with zero pandas/torch dependencies."""
+    all_syms = (
+        "BZ=F", "CL=F", "RB=F", "HO=F", "NG=F",
+        "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX", "USO", "USL",
+    )
+    bars_list = {s: _synth_bars(i + 1, n=200, base=20.0 + i * 5.0) for i, s in enumerate(all_syms)}
+    channels = [
+        "own_har_1d", "own_har_5d", "own_har_22d",
+        "own_ret", "own_gap", "own_intraday", "own_hi", "own_lo", "own_range", "own_vol_z",
+        "en_BZ=F_ret", "en_CL=F_ret", "^VIX_lvl", "^TNX_dchg",
+        "spd_curve_z", "spd_crack_rb_z", "spd_brent_wti_z", "spd_ovx_vix_z",
+        "cal_dow_sin", "cal_mon_cos",
+    ]
+    x, m, as_of, last_close, sigma = build_live_window(bars_list, "BZ=F", channels, lookback=120)
+    assert x.shape == (1, 120, len(channels))
+    assert m.shape == (1, 120, len(channels))
+    assert as_of == bars_list["BZ=F"][-1]["bar_date"]
+    assert abs(last_close - bars_list["BZ=F"][-1]["close"]) < 1e-6
+    assert sigma > 0 and np.isfinite(x).all()
+    assert m.mean() > 0.9
+
+
 def test_build_live_window_matches_ml_dataset():
     """Verify pure-NumPy backend feature builder matches ml/dataset.py to within 1e-4."""
-    import pandas as pd
+    pd = pytest.importorskip("pandas")
     import sys
 
     repo_root = str(Path(__file__).resolve().parents[3])
