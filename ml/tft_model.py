@@ -104,15 +104,16 @@ class DeepOilForecaster(nn.Module):
         self.ff = GRN(d, d, d, cfg.dropout)
         self.q_head = nn.Linear(d, cfg.n_horizons * cfg.n_quantiles)
         self.rv_head = nn.Linear(d, cfg.n_horizons)
+        self.har_rv = nn.Linear(3, cfg.n_horizons)
         self.tb_head = nn.Linear(d, cfg.n_horizons * 3)
 
-    def _monotone_quantiles(self, raw: torch.Tensor) -> torch.Tensor:
-        """Non-crossing quantiles: median free, others = median +/- cumulative softplus increments."""
+    def _monotone_quantiles(self, raw: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        """Non-crossing quantiles: median free, others = median +/- scale * cumulative softplus increments."""
         nq, mid = self.cfg.n_quantiles, MEDIAN_IDX
         med = raw[..., mid : mid + 1]
-        up = torch.cumsum(F.softplus(raw[..., mid + 1 :]), dim=-1) + med
+        up = torch.cumsum(F.softplus(raw[..., mid + 1 :]), dim=-1) * scale + med
         dn_inc = F.softplus(raw[..., :mid]).flip(-1)                  # nearest-to-median first
-        dn = (med - torch.cumsum(dn_inc, dim=-1)).flip(-1)
+        dn = (med - torch.cumsum(dn_inc, dim=-1) * scale).flip(-1)
         return torch.cat([dn, med, up], dim=-1)
 
     def forward(self, x, m, asset, return_weights: bool = False):
@@ -129,8 +130,10 @@ class DeepOilForecaster(nn.Module):
         z = self.post_attn_norm(q_last + self.post_attn(att))
         z = self.ff(z).squeeze(1)                                     # (B, d)
         nH, nq = self.cfg.n_horizons, self.cfg.n_quantiles
-        quant = self._monotone_quantiles(self.q_head(z).view(B, nH, nq))
-        rv = self.rv_head(z)
+        har = x[:, -1, :3] * m[:, -1, :3]                             # (B, 3) causal HAR ratios
+        rv = self.rv_head(z) + self.har_rv(har)                       # (B, nH)
+        scale = torch.exp(0.5 * rv.clamp(-3.0, 3.0)).unsqueeze(-1)    # (B, nH, 1)
+        quant = self._monotone_quantiles(self.q_head(z).view(B, nH, nq), scale)
         tb = self.tb_head(z).view(B, nH, 3)
         if return_weights:
             return quant, rv, tb, w, att_w

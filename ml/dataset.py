@@ -139,7 +139,18 @@ def build_panel(
         idx = df.index
         labels = make_labels(df, horizons)
 
-        cols: dict[str, pd.Series] = {}
+        gk = garman_klass_var(df["open"], df["high"], df["low"], df["close"])
+        ls = np.log(labels["sigma"] ** 2)
+        har_1 = (np.log(gk) - ls).clip(-5.0, 5.0)
+        har_5 = (np.log(gk.rolling(5).mean()) - ls).clip(-5.0, 5.0)
+        har_22 = (np.log(gk.rolling(22).mean()) - ls).clip(-5.0, 5.0)
+        har_f = np.column_stack([har_1, har_5, har_22])
+
+        cols: dict[str, pd.Series] = {
+            "own_har_1d": har_1,
+            "own_har_5d": har_5,
+            "own_har_22d": har_22,
+        }
         cols.update(_own_channels(df))
         for e, r in ret_by_energy.items():
             cols[f"en_{e}_ret"] = r.reindex(idx)
@@ -167,14 +178,6 @@ def build_panel(
         mask = mask.reindex(columns=channels).fillna(0.0)
         vals = vals.replace([np.inf, -np.inf], np.nan)
         mask = mask.where(vals.notna(), 0.0)
-
-        gk = garman_klass_var(df["open"], df["high"], df["low"], df["close"])
-        ls = np.log(labels["sigma"] ** 2)
-        har_f = np.column_stack([
-            np.log(gk) - ls,
-            np.log(gk.rolling(5).mean()) - ls,
-            np.log(gk.rolling(22).mean()) - ls,
-        ])
 
         n = len(df)
         xs.append(vals.fillna(0.0).to_numpy(np.float32))
