@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import ForecastReplayChart from "@/components/ForecastReplayChart";
+import DeepModelCard from "@/components/DeepModelCard";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
@@ -944,6 +945,7 @@ export default function NewsIntelligencePage() {
       </div>
 
       {/* 1.5 INTERACTIVE PRICE vs. FORECAST TIME-MACHINE & PER-FEATURE SANDBOX */}
+      <DeepModelCard deepModel={forecast?.deep_model} compact />
       <ForecastReplayChart symbol={symbol} />
 
       {/* 2. SHORT AI MARKET BRIEF ("What This Means Today") */}

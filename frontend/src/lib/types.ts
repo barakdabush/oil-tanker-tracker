@@ -625,6 +625,37 @@ export interface HorizonForecast {
   spike_radar?: SupplyShockSpikeSignal | null;
 }
 
+export interface DeepHorizonForecast {
+  horizon: string;
+  days: number;
+  direction: "bullish" | "bearish" | "neutral";
+  conviction: "High" | "Medium" | "Low";
+  predicted_return_pct: number;
+  predicted_price_usd: number;
+  band70_low_usd: number;
+  band70_high_usd: number;
+  band90_low_usd: number;
+  band90_high_usd: number;
+  band70_low_pct: number;
+  band70_high_pct: number;
+  expected_vol_pct: number;
+  prob_up_pct: number;
+  prob_range_pct: number;
+  prob_down_pct: number;
+}
+
+export interface DeepModelForecast {
+  model_name: string;
+  symbol: string;
+  as_of_date: string;
+  current_price_usd: number;
+  daily_vol_pct: number;
+  n_models: number;
+  data_cutoff?: string | null;
+  horizons: Record<string, DeepHorizonForecast>;
+  backtest_summary?: Record<string, number>;
+}
+
 export interface BottomLineForecastResponse {
   symbol: string;
   symbol_label: string;
@@ -644,6 +675,7 @@ export interface BottomLineForecastResponse {
   analog_memory_size: number;
   latest_briefing_bias: string | null;
   latest_briefing_summary: string | null;
+  deep_model?: DeepModelForecast | null;
 }
 
 export interface FeatureImportanceItem {

@@ -1,0 +1,122 @@
+"""Tests for pure-NumPy + onnxruntime deep oil forecaster serving."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+import time
+
+import numpy as np
+import pytest
+
+from app.services.deep_oil_forecaster import (
+    build_live_window,
+    load_bundle_bytes,
+    predict_deep_model_from_bars,
+)
+
+
+def _synth_bars(seed: int, n: int = 220, base: float = 75.0) -> list[dict]:
+    rng = np.random.default_rng(seed)
+    d0 = date(2025, 1, 2)
+    out = []
+    px = base
+    cur = d0
+    for _ in range(n):
+        while cur.weekday() >= 5:
+            cur += timedelta(days=1)
+        ret = rng.normal(0.0, 0.015)
+        o = px * np.exp(rng.normal(0.0, 0.004))
+        c = px * np.exp(ret)
+        h = max(o, c) * np.exp(abs(rng.normal(0.0, 0.008)))
+        l = min(o, c) * np.exp(-abs(rng.normal(0.0, 0.008)))
+        out.append({
+            "bar_date": cur,
+            "open": float(o),
+            "high": float(h),
+            "low": float(l),
+            "close": float(c),
+            "volume": float(rng.integers(50_000, 200_000)),
+        })
+        px = c
+        cur += timedelta(days=1)
+    return out
+
+
+def test_build_live_window_pure_numpy():
+    """Verify pure-NumPy feature builder runs with zero pandas/torch dependencies."""
+    all_syms = (
+        "BZ=F", "CL=F", "RB=F", "HO=F", "NG=F",
+        "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX", "USO", "USL",
+    )
+    bars_list = {s: _synth_bars(i + 1, n=200, base=20.0 + i * 5.0) for i, s in enumerate(all_syms)}
+    channels = [
+        "own_har_1d", "own_har_5d", "own_har_22d",
+        "own_ret", "own_gap", "own_intraday", "own_hi", "own_lo", "own_range", "own_vol_z",
+        "en_BZ=F_ret", "en_CL=F_ret", "^VIX_lvl", "^TNX_dchg",
+        "spd_curve_z", "spd_crack_rb_z", "spd_brent_wti_z", "spd_ovx_vix_z",
+        "cal_dow_sin", "cal_mon_cos",
+    ]
+    x, m, as_of, last_close, sigma = build_live_window(bars_list, "BZ=F", channels, lookback=120)
+    assert x.shape == (1, 120, len(channels))
+    assert m.shape == (1, 120, len(channels))
+    assert as_of == bars_list["BZ=F"][-1]["bar_date"]
+    assert abs(last_close - bars_list["BZ=F"][-1]["close"]) < 1e-6
+    assert sigma > 0 and np.isfinite(x).all()
+    assert m.mean() > 0.9
+
+
+def test_build_live_window_matches_ml_dataset():
+    """Verify pure-NumPy backend feature builder matches ml/dataset.py to within 1e-4."""
+    pd = pytest.importorskip("pandas")
+    import sys
+
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from ml.config import ASSETS, COVARIATES
+    from ml.dataset import build_panel
+
+    all_syms = ASSETS + COVARIATES
+    bars_list = {s: _synth_bars(i + 1, n=260, base=20.0 + i * 5.0) for i, s in enumerate(all_syms)}
+    bars_df = {
+        s: pd.DataFrame(rows).assign(date=lambda d: pd.to_datetime(d["bar_date"])).set_index("date").drop(columns="bar_date")
+        for s, rows in bars_list.items()
+    }
+    panel = build_panel(bars_df, start="2025-01-01", lookback=120)
+    brent_live = panel.live_rows[0]
+    x_ml, m_ml, _ = panel.batch(np.array([brent_live]))
+
+    x_be, m_be, as_of, last_close, sigma = build_live_window(bars_list, "BZ=F", panel.channels, lookback=120)
+    assert as_of == bars_list["BZ=F"][-1]["bar_date"]
+    assert abs(last_close - bars_list["BZ=F"][-1]["close"]) < 1e-6
+    assert abs(sigma - float(panel.sigma[brent_live])) < 1e-5
+    assert np.array_equal(m_be, m_ml)
+    assert np.allclose(x_be, x_ml, atol=1e-4)
+
+
+def test_real_v2_onnx_bundle_inference_if_present():
+    """Smoke-test real exported 10-model ONNX bundle if present locally."""
+    bundle_path = Path(__file__).resolve().parents[3] / "ml" / "runs" / "final_v2_ens" / "deep_quantile_bundle.pkl.gz"
+    if not bundle_path.is_file():
+        pytest.skip("local ONNX bundle not present")
+
+    bundle = load_bundle_bytes(bundle_path.read_bytes(), cache_key="test")
+    assert len(bundle.sessions) == 10
+
+    all_syms = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F",
+                "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX", "USO", "USL")
+    bars_list = {s: _synth_bars(i + 10, n=260, base=70.0) for i, s in enumerate(all_syms)}
+
+    t0 = time.perf_counter()
+    fc = predict_deep_model_from_bars(bars_list, "BZ=F", bundle)
+    ms = (time.perf_counter() - t0) * 1000.0
+
+    assert fc.symbol == "BZ=F"
+    assert fc.n_models == 10
+    assert set(fc.horizons.keys()) == {"1d", "3d", "5d", "7d", "10d"}
+    for h_key, h in fc.horizons.items():
+        assert h.band90_low_usd <= h.band70_low_usd <= h.predicted_price_usd <= h.band70_high_usd <= h.band90_high_usd
+        assert abs((h.prob_up_pct + h.prob_range_pct + h.prob_down_pct) - 100.0) <= 0.3
+        assert h.expected_vol_pct > 0
+    assert ms < 2000.0

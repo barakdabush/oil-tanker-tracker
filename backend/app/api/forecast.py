@@ -1,9 +1,11 @@
 """Unified Bottom-Line Oil Price Predictor REST API."""
 
+import hmac
+import os
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -24,7 +26,11 @@ async def get_bottom_line_forecast(
     db: AsyncSession = Depends(get_db),
 ):
     """Return the unified Bottom-Line oil price forecast (3d, 5d, 7d) for Brent (BZ=F) or WTI (CL=F)."""
-    return await build_bottom_line_forecast(db, symbol=symbol)
+    resp = await build_bottom_line_forecast(db, symbol=symbol)
+    from app.services.deep_oil_forecaster import get_deep_model_forecast
+
+    resp.deep_model = await get_deep_model_forecast(db, symbol=symbol)
+    return resp
 
 
 @router.get("/replay", response_model=ForecastReplayResponse)
@@ -140,3 +146,26 @@ async def backfill_macro_features(
         "fundamentals": fundamentals_stats,
         "portwatch_rows_upserted": portwatch_rows,
     }
+
+
+@router.post("/upload-deep-model")
+async def upload_deep_model_bundle(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload a gzipped ONNX ensemble bundle (deep_quantile_bundle.pkl.gz) into ml_model_artifacts.
+
+    Requires Authorization: Bearer <ADMIN_DEBUG_TOKEN> or X-Debug-Token header.
+    """
+    expected = (os.environ.get("ADMIN_DEBUG_TOKEN") or "").strip()
+    auth = (request.headers.get("authorization") or "").strip()
+    tok = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.headers.get("x-debug-token") or "").strip()
+    if not expected or not tok or not hmac.compare_digest(tok, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing debug token.")
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty bundle body.")
+    from app.services.deep_oil_forecaster import store_deep_model_bundle
+
+    return await store_deep_model_bundle(db, raw)
+
