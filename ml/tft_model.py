@@ -102,6 +102,7 @@ class DeepOilForecaster(nn.Module):
         self.post_attn = GLU(d, d)
         self.post_attn_norm = nn.LayerNorm(d)
         self.ff = GRN(d, d, d, cfg.dropout)
+        self.channel_dropout = 0.12
         self.q_head = nn.Linear(d, cfg.n_horizons * cfg.n_quantiles)
         self.rv_head = nn.Linear(d, cfg.n_horizons)
         self.har_rv = nn.Linear(3, cfg.n_horizons)
@@ -118,6 +119,10 @@ class DeepOilForecaster(nn.Module):
 
     def forward(self, x, m, asset, return_weights: bool = False):
         B = x.shape[0]
+        if self.training and self.channel_dropout > 0.0 and x.shape[-1] > 3:
+            keep = (torch.rand(B, 1, x.shape[-1] - 3, device=x.device) >= self.channel_dropout).to(x.dtype)
+            x = torch.cat([x[:, :, :3], x[:, :, 3:] * keep], dim=-1)
+            m = torch.cat([m[:, :, :3], m[:, :, 3:] * keep], dim=-1)
         d, nl = self.cfg.d_model, self.cfg.n_layers
         static = self.asset_emb(asset)                                # (B, d)
         h, w = self.vsn(x, m, static.unsqueeze(1))                    # (B, L, d)

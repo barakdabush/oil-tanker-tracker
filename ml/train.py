@@ -28,6 +28,7 @@ from ml.cv import walk_forward_folds
 from ml.data_sources import download_bars, load_bars_from_db, load_extras_from_db, load_extras_from_debug_api
 from ml.dataset import Panel, build_panel
 from ml.evaluate import apply_band_scale, dm_test, fit_band_scale, horizon_metrics, per_date_loss
+from ml.tcn_model import DilatedTCNForecaster
 from ml.tft_model import DeepOilForecaster, TFTConfig, multitask_loss
 
 logger = logging.getLogger("ml.train")
@@ -63,11 +64,13 @@ def predict_tft(model: DeepOilForecaster, panel: Panel, rows: np.ndarray, device
 
 
 def fit_tft(panel: Panel, train_rows: np.ndarray, val_rows: np.ndarray, cfg: TFTConfig, seed: int,
-            device, epochs: int, batch_size: int, lr: float, patience: int = 4) -> DeepOilForecaster:
+            device, epochs: int, batch_size: int, lr: float, patience: int = 5,
+            model_cls=DeepOilForecaster, ema_decay: float = 0.99):
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    model = DeepOilForecaster(cfg).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
+    model = model_cls(cfg).to(device)
+    ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-2)
     steps_per_epoch = max(1, len(train_rows) // batch_size)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * steps_per_epoch, pct_start=0.15)
     use_amp = device.type == "cuda"
@@ -89,7 +92,15 @@ def fit_tft(panel: Panel, train_rows: np.ndarray, val_rows: np.ndarray, cfg: TFT
             opt.step()
             sched.step()
             tot += loss.item()
-        # validation
+            with torch.no_grad():
+                for k, v in model.state_dict().items():
+                    if v.is_floating_point():
+                        ema[k].mul_(ema_decay).add_(v.detach(), alpha=1.0 - ema_decay)
+                    else:
+                        ema[k].copy_(v)
+        # validate on EMA weights
+        raw_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        model.load_state_dict(ema)
         model.eval()
         with torch.no_grad():
             vl, vn = 0.0, 0
@@ -100,14 +111,15 @@ def fit_tft(panel: Panel, train_rows: np.ndarray, val_rows: np.ndarray, cfg: TFT
                 vl += l.item() * len(r)
                 vn += len(r)
             vl /= max(vn, 1)
-        logger.info("  ep %02d train %.4f val %.4f (%.1fs)", ep + 1, tot / steps_per_epoch, vl, time.time() - t0)
+        logger.info("  ep %02d train %.4f val_ema %.4f (%.1fs)", ep + 1, tot / steps_per_epoch, vl, time.time() - t0)
         if vl < best - 1e-4:
             best, bad = vl, 0
-            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            best_state = {k: v.detach().clone() for k, v in ema.items()}
         else:
             bad += 1
-            if bad >= patience:
-                break
+        model.load_state_dict(raw_state)
+        if bad >= patience:
+            break
     if best_state is not None:
         model.load_state_dict(best_state)
     return model
@@ -151,7 +163,10 @@ def run_leaderboard(args) -> dict:
     logger.info("panel rows=%d labeled=%d channels=%d folds=%s", len(panel.X), len(L), panel.n_channels,
                 [f.test_year for f in folds])
 
-    names = [b.name for b in default_baselines(not args.no_lgbm)] + ["tft", "tft_cal"]
+    use_tcn = not args.no_tcn
+    primary = "ens" if use_tcn else "tft"
+    deep_names = ["tft", "tcn", "ens"] if use_tcn else ["tft", "tft_cal"]
+    names = [b.name for b in default_baselines(not args.no_lgbm)] + deep_names
     store = {n: {"q": [], "rv": []} for n in names}
     y_all, rv_all, dates_all, fold_all = [], [], [], []
     per_fold: list[dict] = []
@@ -168,17 +183,30 @@ def run_leaderboard(args) -> dict:
         for s in range(args.seeds):
             t0 = time.time()
             m = fit_tft(panel, tr, va, cfg, seed=s, device=device, epochs=args.epochs,
-                        batch_size=args.batch_size, lr=args.lr)
+                        batch_size=args.batch_size, lr=args.lr, model_cls=DeepOilForecaster)
             q, rv, _ = predict_tft(m, panel, te, device)
-            seed_q.append(q)
-            seed_rv.append(rv)
-            seed_vq.append(predict_tft(m, panel, va, device)[0])
+            seed_q.append(q); seed_rv.append(rv)
+            if not use_tcn:
+                seed_vq.append(predict_tft(m, panel, va, device)[0])
             logger.info("  tft seed %d done in %.1fs", s, time.time() - t0)
         fold_preds["tft"] = (np.mean(seed_q, 0), np.mean(seed_rv, 0))
-        # conformal-style band recalibration fitted on the validation window only
-        scales = fit_band_scale(np.mean(seed_vq, 0), panel.y_ret[va])
-        fold_preds["tft_cal"] = (apply_band_scale(fold_preds["tft"][0], scales), fold_preds["tft"][1])
-        logger.info("  band scales per horizon: %s", np.round(scales, 3).tolist())
+        if use_tcn:
+            tcn_q, tcn_rv = [], []
+            for s in range(args.seeds):
+                t0 = time.time()
+                m = fit_tft(panel, tr, va, cfg, seed=100 + s, device=device, epochs=args.epochs,
+                            batch_size=args.batch_size, lr=args.lr, model_cls=DilatedTCNForecaster)
+                q, rv, _ = predict_tft(m, panel, te, device)
+                tcn_q.append(q); tcn_rv.append(rv)
+                logger.info("  tcn seed %d done in %.1fs", s, time.time() - t0)
+            fold_preds["tcn"] = (np.mean(tcn_q, 0), np.mean(tcn_rv, 0))
+            fold_preds["ens"] = (
+                0.5 * (fold_preds["tft"][0] + fold_preds["tcn"][0]),
+                0.5 * (fold_preds["tft"][1] + fold_preds["tcn"][1]),
+            )
+        else:
+            scales = fit_band_scale(np.mean(seed_vq, 0), panel.y_ret[va])
+            fold_preds["tft_cal"] = (apply_band_scale(fold_preds["tft"][0], scales), fold_preds["tft"][1])
         y, yrv = panel.y_ret[te], panel.y_rv[te]
         row = {"test_year": f.test_year, "n_test": int(len(te))}
         for n in names:
@@ -192,22 +220,23 @@ def run_leaderboard(args) -> dict:
         logger.info("  fold CRPS h5: %s", {n: round(row[n]["h5"], 4) for n in names})
 
     y, yrv, dates = np.concatenate(y_all), np.concatenate(rv_all), np.concatenate(dates_all)
-    result: dict = {"config": cfg.to_dict(), "device": str(device), "folds": [f.test_year for f in folds],
-                    "horizons": list(panel.horizons), "pooled": {}, "per_fold_crps": per_fold, "dm_vs_tft": {}}
+    result: dict = {"config": cfg.to_dict(), "device": str(device), "primary": primary,
+                    "folds": [f.test_year for f in folds], "horizons": list(panel.horizons),
+                    "pooled": {}, "per_fold_crps": per_fold, "dm_vs_tft": {}}
     for n in names:
         q, rv = np.concatenate(store[n]["q"]), np.concatenate(store[n]["rv"])
         store[n]["Q"], store[n]["RV"] = q, rv
         result["pooled"][n] = horizon_metrics(q, y, rv, yrv, panel.horizons)
     for j, h in enumerate(panel.horizons):
-        lt = per_date_loss(store["tft"]["Q"], y, dates, j)
+        lt = per_date_loss(store[primary]["Q"], y, dates, j)
         for n in names:
-            if n in ("tft", "tft_cal"):
+            if n == primary:
                 continue
             ln = per_date_loss(store[n]["Q"], y, dates, j)
             stat, p = dm_test(ln.to_numpy(), lt.reindex(ln.index).to_numpy(), h)
             result["dm_vs_tft"].setdefault(n, {})[f"h{h}"] = {"stat": stat, "p": p}
     result["wins_by_fold_h5"] = {
-        n: int(sum(1 for r in per_fold if r["tft"]["h5"] < r[n]["h5"])) for n in names if n not in ("tft", "tft_cal")
+        n: int(sum(1 for r in per_fold if r[primary]["h5"] < r[n]["h5"])) for n in names if n != primary
     }
     out = Path(args.out or f"ml/runs/{time.strftime('%Y%m%d_%H%M%S')}")
     out.mkdir(parents=True, exist_ok=True)
@@ -219,20 +248,21 @@ def run_leaderboard(args) -> dict:
 
 
 def render_md(res: dict, names: list[str]) -> str:
-    lines = [f"# Leaderboard (device={res['device']}, folds={res['folds']})", ""]
+    prim = res.get("primary", "tft")
+    lines = [f"# Leaderboard (device={res['device']}, primary={prim}, folds={res['folds']})", ""]
     for h in res["horizons"]:
         key = f"h{h}"
         lines += [f"## Horizon {h}d (pooled out-of-sample)", "",
-                  "| model | CRPS | cov70 | hit | hit top20% | rankIC | QLIKE | DM p vs tft |",
+                  f"| model | CRPS | cov70 | hit | hit top20% | rankIC | QLIKE | DM p vs {prim} |",
                   "|---|---|---|---|---|---|---|---|"]
         for n in sorted(names, key=lambda n: res["pooled"][n][key]["crps"]):
             m = res["pooled"][n][key]
             dm = res["dm_vs_tft"].get(n, {}).get(key, {})
-            dmp = "-" if not dm else f"{dm['p']:.3f} ({'tft better' if dm['stat'] > 0 else 'tft worse'})"
+            dmp = "-" if not dm else f"{dm['p']:.3f} ({prim} {'better' if dm['stat'] > 0 else 'worse'})"
             lines.append(f"| {n} | {m['crps']:.4f} | {m['coverage70']:.3f} | {m['hit_rate']:.3f} | "
                          f"{m['hit_rate_top20_conviction']:.3f} | {m['rank_ic']:.3f} | {m['qlike']:.3f} | {dmp} |")
         lines.append("")
-    lines += ["## TFT fold wins at h5 (lower CRPS)", "", json.dumps(res["wins_by_fold_h5"]), ""]
+    lines += [f"## {prim.upper()} fold wins at h5 (lower CRPS)", "", json.dumps(res["wins_by_fold_h5"]), ""]
     return "\n".join(lines)
 
 
@@ -250,13 +280,15 @@ def run_final(args) -> None:
     cfg = make_cfg(panel, args)
     out = Path(args.out or "ml/runs/final")
     out.mkdir(parents=True, exist_ok=True)
-    for s in range(args.seeds):
-        m = fit_tft(panel, tr, va, cfg, seed=s, device=device, epochs=args.epochs,
-                    batch_size=args.batch_size, lr=args.lr)
-        torch.save({"state": m.state_dict(), "cfg": cfg.to_dict(), "channels": panel.channels,
-                    "assets": list(panel.assets), "horizons": list(panel.horizons),
-                    "lookback": panel.lookback, "data_cutoff": str(uniq[-1])}, out / f"tft_seed{s}.pt")
-        logger.info("saved seed %d", s)
+    archs = [("tft", DeepOilForecaster, 0)] + ([] if args.no_tcn else [("tcn", DilatedTCNForecaster, 100)])
+    for arch, cls, offset in archs:
+        for s in range(args.seeds):
+            m = fit_tft(panel, tr, va, cfg, seed=offset + s, device=device, epochs=args.epochs,
+                        batch_size=args.batch_size, lr=args.lr, model_cls=cls)
+            torch.save({"arch": arch, "state": m.state_dict(), "cfg": cfg.to_dict(), "channels": panel.channels,
+                        "assets": list(panel.assets), "horizons": list(panel.horizons),
+                        "lookback": panel.lookback, "data_cutoff": str(uniq[-1])}, out / f"{arch}_seed{s}.pt")
+            logger.info("saved %s seed %d", arch, s)
 
 
 def main() -> None:
@@ -275,6 +307,7 @@ def main() -> None:
     ap.add_argument("--dropout", type=float, default=0.2)
     ap.add_argument("--lookback", type=int, default=120)
     ap.add_argument("--no-lgbm", action="store_true")
+    ap.add_argument("--no-tcn", action="store_true")
     ap.add_argument("--db-dsn", default=os.environ.get("ML_DB_DSN"))
     ap.add_argument("--debug-url", default=os.environ.get("ML_DEBUG_URL"))
     ap.add_argument("--debug-token", default=os.environ.get("ADMIN_DEBUG_TOKEN"))

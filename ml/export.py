@@ -51,17 +51,21 @@ def model_to_onnx_bytes(model: DeepOilForecaster, lookback: int, opset: int = 17
     return buf.getvalue()
 
 
-def load_seed(path: Path) -> tuple[DeepOilForecaster, dict]:
+def load_seed(path: Path) -> tuple[torch.nn.Module, dict]:
+    from ml.tcn_model import DilatedTCNForecaster
+
     ck = torch.load(path, map_location="cpu", weights_only=False)
-    model = DeepOilForecaster(TFTConfig(**ck["cfg"]))
+    arch = ck.get("arch") or ("tcn" if path.name.startswith("tcn_") else "tft")
+    cls = DilatedTCNForecaster if arch == "tcn" else DeepOilForecaster
+    model = cls(TFTConfig(**ck["cfg"]))
     model.load_state_dict(ck["state"])
     return model.eval(), ck
 
 
 def build_bundle(run_dir: Path, metrics: dict | None = None) -> tuple[bytes, dict]:
-    seeds = sorted(run_dir.glob("tft_seed*.pt"))
+    seeds = sorted(run_dir.glob("tft_seed*.pt")) + sorted(run_dir.glob("tcn_seed*.pt"))
     if not seeds:
-        raise SystemExit(f"no tft_seed*.pt in {run_dir}")
+        raise SystemExit(f"no tft_seed*.pt or tcn_seed*.pt in {run_dir}")
     onnx_blobs, meta = [], {}
     for p in seeds:
         model, ck = load_seed(p)
@@ -101,7 +105,10 @@ def main() -> None:
     ap.add_argument("--to-db", action="store_true")
     ap.add_argument("--db-dsn", default=None)
     args = ap.parse_args()
-    metrics = json.loads(Path(args.leaderboard).read_text()).get("pooled", {}).get("tft") if args.leaderboard else None
+    metrics = None
+    if args.leaderboard:
+        lb = json.loads(Path(args.leaderboard).read_text())
+        metrics = lb.get("pooled", {}).get(lb.get("primary", "tft"))
     blob, meta = build_bundle(Path(args.run_dir), metrics)
     out = Path(args.out or Path(args.run_dir) / "deep_quantile_bundle.pkl.gz")
     out.write_bytes(blob)

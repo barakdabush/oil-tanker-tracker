@@ -113,6 +113,26 @@ class Panel:
         return self.X[idx], self.M[idx], self.asset[rows]
 
 
+def _spread_channels(bars: dict[str, pd.DataFrame]) -> dict[str, pd.Series]:
+    """Causal 60d-z-scored physical oil spreads: futures curve, crack spreads, Brent-WTI, OVX/VIX."""
+    pairs = (
+        ("spd_curve_z", "USO", "USL"),        # front-month vs 12m roll yield (backwardation/contango)
+        ("spd_crack_rb_z", "RB=F", "CL=F"),   # gasoline crack spread
+        ("spd_crack_ho_z", "HO=F", "CL=F"),   # diesel / heating oil crack spread
+        ("spd_brent_wti_z", "BZ=F", "CL=F"),  # seaborne Brent vs US WTI spread
+        ("spd_ovx_vix_z", "^OVX", "^VIX"),    # oil-specific fear vs equity fear
+    )
+    out: dict[str, pd.Series] = {}
+    for name, a, b in pairs:
+        if a in bars and b in bars and len(bars[a]) and len(bars[b]):
+            ca, cb = bars[a]["close"], bars[b]["close"]
+            joined = pd.concat([ca.rename("a"), cb.rename("b")], axis=1).dropna()
+            if len(joined) >= 30:
+                ratio = np.log(joined["a"].clip(lower=1e-6) / joined["b"].clip(lower=1e-6))
+                out[name] = _causal_z(ratio, 60, 20) / 2.0
+    return out
+
+
 def build_panel(
     bars: dict[str, pd.DataFrame],
     assets: tuple[str, ...] = ASSETS,
@@ -130,6 +150,7 @@ def build_panel(
     for s in covariates:
         if s in bars and len(bars[s]):
             cov_frames.update(_cov_channels(s, bars[s]))
+    cov_frames.update(_spread_channels(bars))
 
     xs, ms, assets_i, dates, row_t, sig, close = [], [], [], [], [], [], []
     yr, yv, yt, har = [], [], [], []
