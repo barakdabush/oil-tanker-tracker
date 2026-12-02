@@ -375,10 +375,18 @@ def test_upstream_transient_errors_are_filtered_from_log_signals():
     assert is_upstream_transient_error("AIS (aisstream.io) connection timeout/refused. Reconnecting in 5s...")
     assert is_upstream_transient_error("IMF PortWatch ArcGIS error: {'code': 429, 'message': 'Too many requests.'}")
     assert is_upstream_transient_error("HTTP 503 Service Unavailable")
+    assert is_upstream_transient_error(
+        "AIS (hormuz.now) disrupted (HTTPStatusError: Server error '503 Service Unavailable' "
+        "for url 'https://hormuz.now/api/snapshot?format=compact')"
+    )
+    assert is_upstream_transient_error("Client error '429 Too Many Requests' for url 'https://example.com'")
+    assert is_upstream_transient_error("hormuz.now request failed (ConnectError: [Errno -2] Name or service not known)")
 
     # Our own bugs / config errors must NOT be filtered
     assert not is_upstream_transient_error("IMF PortWatch ArcGIS error: {'code': 400, 'message': 'Invalid URL'}")
     assert not is_upstream_transient_error("IMF PortWatch ArcGIS error: {'code': 499, 'message': 'Token Required'}")
+    assert not is_upstream_transient_error("Client error '404 Not Found' for url 'https://example.com'")
+    assert not is_upstream_transient_error("hormuz.now snapshot returned HTTP 403 (Forbidden)")
     assert not is_upstream_transient_error("AttributeError: 'NoneType' object has no attribute 'id'")
 
     rows = [

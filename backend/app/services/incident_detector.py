@@ -108,9 +108,10 @@ _RE_UPSTREAM_TRANSIENT = re.compile(
     r"connection\s+timeout/refused"
     r"|too\s+many\s+requests"
     r"|api\s+calls\s+quota\s+exceeded"
-    r"|http\s*(?:429|502|503|504)\b"
+    r"|http\s*(?:429|502|503|504|52[0-6])\b"
+    r"|(?:server|client)\s+error\s+['\"]?(?:429|502|503|504|52[0-6])\b"
     r"|(?:'code'|\"code\")\s*:\s*429\b"
-    r"|\b(?:ReadTimeout|ConnectTimeout|PoolTimeout|RemoteProtocolError|NameResolutionError)\b"
+    r"|\b(?:ReadTimeout|ConnectTimeout|WriteTimeout|PoolTimeout|ConnectError|ReadError|WriteError|NetworkError|RemoteProtocolError|NameResolutionError)\b"
     r"|temporary\s+failure\s+in\s+name\s+resolution"
     r"|nodename\s+nor\s+servname\s+provided"
     r")",
@@ -129,6 +130,7 @@ DEFAULT_QUIET_CADENCE_SECONDS = 6 * 3600
 # Known periodic cadences (seconds) for background services/loggers.
 _LOGGER_CADENCE_SECONDS: dict[str, int] = {
     "app.services.ais_ingestion": 60,
+    "app.services.hormuz_now_ingestion": 60,
     "app.services.chokepoint_monitor": 120,
     "app.services.cargo_detector": 300,
     "app.services.sts_detector": 600,
