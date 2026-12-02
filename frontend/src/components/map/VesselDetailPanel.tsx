@@ -1,4 +1,5 @@
 import React from "react";
+import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
 import { getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
 import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
@@ -12,6 +13,21 @@ function timeAgo(dateStr: string): string {
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
 }
+
+function formatDurationSince(dateStr?: string | null): string | null {
+  if (!dateStr) return null;
+  const ms = Date.now() - new Date(dateStr).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  const totalMins = Math.floor(ms / 60000);
+  if (totalMins < 60) return `${Math.max(1, totalMins)}m`;
+  const totalHours = totalMins / 60;
+  if (totalHours < 48) return `${totalHours.toFixed(1)}h`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = Math.round(totalHours % 24);
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+const STATIONARY_STATES = new Set(["anchored_waiting", "at_port", "idle_drifting", "floating_storage"]);
 
 function formatEta(dateStr?: string | null): string {
   if (!dateStr) return "—";
@@ -55,6 +71,10 @@ export function VesselDetailPanel({
 }: VesselDetailPanelProps) {
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
+  const stateDuration = formatDurationSince(selectedVessel.state_since);
+  const isStationary = Boolean(
+    selectedVessel.operational_state && STATIONARY_STATES.has(selectedVessel.operational_state)
+  );
   const schedStatus = selectedSchedule?.schedule_status ?? selectedVessel.schedule_status;
   const schedDelay = selectedSchedule?.delay_hours ?? selectedVessel.delay_hours;
   const schedColor = getScheduleStatusColor(schedStatus);
@@ -91,7 +111,7 @@ export function VesselDetailPanel({
               border: `1px solid ${statusColor}66`,
             }}
           >
-            {status}
+            {status}{stateDuration ? ` · ${stateDuration}` : ""}
           </span>
           {hasScheduleBadge && (
             <span
@@ -165,6 +185,31 @@ export function VesselDetailPanel({
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>DWT</div>
             <div style={{ fontWeight: 600 }}>{selectedVessel.dwt ? `${(selectedVessel.dwt / 1000).toFixed(0)}K t` : "—"}</div>
           </div>
+          {(isStationary || selectedVessel.current_port_name) && (
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                {selectedVessel.operational_state === "anchored_waiting"
+                  ? "Waiting Time"
+                  : selectedVessel.operational_state === "at_port"
+                  ? "Time at Port"
+                  : "Stationary Time"}
+              </div>
+              <div style={{ fontWeight: 600, color: "#f59e0b" }}>
+                {stateDuration || "—"}
+                {selectedVessel.current_port_id && selectedVessel.current_port_name && (
+                  <>
+                    {" · "}
+                    <Link
+                      href={`/ports?port_id=${selectedVessel.current_port_id}`}
+                      style={{ color: "var(--accent-cyan)", textDecoration: "underline" }}
+                    >
+                      {selectedVessel.current_port_name}
+                    </Link>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Destination</div>
             <div

@@ -48,6 +48,10 @@ export default function RootLayout({
                 <span className="nav-icon">🗺️</span>
                 <span>Live Map</span>
               </Link>
+              <Link href="/ports" className="nav-link" id="nav-ports">
+                <span className="nav-icon">⚓</span>
+                <span>Ports</span>
+              </Link>
               <Link href="/analytics" className="nav-link" id="nav-analytics">
                 <span className="nav-icon">📈</span>
                 <span>Analytics</span>

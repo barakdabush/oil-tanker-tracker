@@ -19,6 +19,9 @@ import type {
   GlobalScheduleSummary,
   PortDelayStat,
   DelayedVesselListResponse,
+  PortCongestionItem,
+  PortHistoryResponse,
+  PortVesselsResponse,
 } from "./types";
 
 import { getApiUrl } from "./config";
@@ -111,6 +114,21 @@ export const getPort = (id: number) =>
 
 export const getPortActivity = (id: number, days = 7) =>
   fetchJSON<CargoEvent[]>(`/api/ports/${id}/activity?days=${days}`);
+
+export const getPortCongestion = (params?: { limit?: number; region?: string; search?: string }) => {
+  const q = new URLSearchParams();
+  if (params?.limit) q.set("limit", String(params.limit));
+  if (params?.region) q.set("region", params.region);
+  if (params?.search) q.set("search", params.search);
+  const qs = q.toString();
+  return fetchJSON<PortCongestionItem[]>(`/api/ports/congestion${qs ? `?${qs}` : ""}`);
+};
+
+export const getPortHistory = (id: number, days = 30) =>
+  fetchJSON<PortHistoryResponse>(`/api/ports/${id}/history?days=${days}`);
+
+export const getPortVessels = (id: number, limit = 100) =>
+  fetchJSON<PortVesselsResponse>(`/api/ports/${id}/vessels?limit=${limit}`);
 
 // ─── Alerts ─────────────────────────────────────────────────────────────────
 

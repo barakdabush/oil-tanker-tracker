@@ -14,6 +14,7 @@ from app.models import (
     VesselPosition,
     CargoEvent,
     OfacSanctionedVessel,
+    Port,
     UnlocodePort,
     VesselSchedule,
 )
@@ -97,17 +98,31 @@ async def _get_schedule_summary_map(db: AsyncSession, vessels: list[Vessel]) -> 
     }
 
 
+async def _get_port_name_map(db: AsyncSession, vessels: list[Vessel]) -> dict[int, str]:
+    """Return {port_id: port_name} map for vessels currently associated with a port."""
+    port_ids = list({v.current_port_id for v in vessels if v.current_port_id is not None})
+    if not port_ids:
+        return {}
+    rows = (
+        await db.execute(select(Port.id, Port.name).where(Port.id.in_(port_ids)))
+    ).all()
+    return {r.id: r.name for r in rows}
+
+
 def _to_vessel_response(
     v: Vessel,
     by_imo: dict[int, str],
     by_mmsi: dict[int, str],
     sched_map: Optional[dict[int, dict]] = None,
+    port_name_map: Optional[dict[int, str]] = None,
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
     program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
     if program:
         resp.is_sanctioned = True
         resp.sanctions_program = program
+    if port_name_map and v.current_port_id is not None:
+        resp.current_port_name = port_name_map.get(v.current_port_id)
     if sched_map and v.mmsi in sched_map:
         s = sched_map[v.mmsi]
         resp.resolved_locode = s["resolved_locode"]
@@ -177,9 +192,10 @@ async def list_vessels(
     vessels = list(result.scalars().all())
     by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
     sched_map = await _get_schedule_summary_map(db, vessels)
+    port_name_map = await _get_port_name_map(db, vessels)
 
     return VesselListResponse(
-        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map) for v in vessels],
+        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map) for v in vessels],
         total=total,
     )
 
@@ -209,7 +225,8 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Vessel not found")
     by_imo, by_mmsi = await _get_sanction_maps(db, [vessel])
     sched_map = await _get_schedule_summary_map(db, [vessel])
-    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map)
+    port_name_map = await _get_port_name_map(db, [vessel])
+    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map, port_name_map)
 
 
 @router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)
