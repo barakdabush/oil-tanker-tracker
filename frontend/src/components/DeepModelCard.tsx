@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { getApiUrl } from "@/lib/config";
 import type { DeepModelForecast } from "@/lib/types";
 
 interface DeepModelCardProps {
@@ -8,10 +9,89 @@ interface DeepModelCardProps {
   compact?: boolean;
 }
 
+interface FuturesCurvePoint {
+  contract: string;
+  label: string;
+  months_out: number;
+  price_usd: number;
+}
+
+interface FuturesCurveResponse {
+  symbol: string;
+  as_of_date: string;
+  structure: string;
+  m1_price_usd: number | null;
+  m6_price_usd: number | null;
+  m12_price_usd: number | null;
+  m1_m6_spread_usd: number | null;
+  m1_m6_spread_pct: number | null;
+  m1_m12_spread_usd: number | null;
+  m1_m12_spread_pct: number | null;
+  points: FuturesCurvePoint[];
+}
+
+interface ScorecardHorizon {
+  n_scored: number;
+  band70_coverage_pct: number;
+  band90_coverage_pct: number;
+  direction_hit_pct: number | null;
+  high_conviction_hit_pct: number | null;
+  mae_pct: number;
+}
+
+interface ScorecardRow {
+  as_of_date: string;
+  target_date: string | null;
+  horizon: string;
+  spot_price_usd: number;
+  predicted_price_usd: number;
+  predicted_return_pct: number;
+  actual_price_usd: number | null;
+  actual_return_pct: number | null;
+  band70_low_usd: number;
+  band70_high_usd: number;
+  direction: string;
+  conviction: string;
+  hit_direction: boolean | null;
+  in_band70: boolean | null;
+  abs_err_pct: number | null;
+}
+
+interface ScorecardResponse {
+  symbol: string;
+  window_days: number;
+  total_scored: number;
+  total_pending: number;
+  horizons: Record<string, ScorecardHorizon>;
+  recent: ScorecardRow[];
+}
+
 const HORIZON_ORDER = ["1d", "3d", "5d", "7d", "10d"];
 
 export default function DeepModelCard({ deepModel, compact = false }: DeepModelCardProps) {
   const [selected, setSelected] = useState<string>("5d");
+  const [curve, setCurve] = useState<FuturesCurveResponse | null>(null);
+  const [scorecard, setScorecard] = useState<ScorecardResponse | null>(null);
+  const [showTable, setShowTable] = useState<boolean>(false);
+
+  const sym = deepModel?.symbol;
+
+  useEffect(() => {
+    setCurve(null);
+    setScorecard(null);
+    if (!sym) return;
+    const API = getApiUrl();
+    const ctrl = new AbortController();
+    fetch(`${API}/api/forecast/futures-curve?symbol=${encodeURIComponent(sym)}`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: FuturesCurveResponse | null) => setCurve(d))
+      .catch(() => {});
+    fetch(`${API}/api/forecast/deep-scorecard?symbol=${encodeURIComponent(sym)}&days=90`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: ScorecardResponse | null) => setScorecard(d))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [sym]);
 
   if (!deepModel || !deepModel.horizons) return null;
 
@@ -40,7 +120,6 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
         ? "#facc15"
         : "#94a3b8";
 
-  // Position helpers along [band90_low_usd, band90_high_usd]
   const lo90 = h.band90_low_usd;
   const hi90 = h.band90_high_usd;
   const span = Math.max(hi90 - lo90, 0.01);
@@ -49,6 +128,16 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
   const b70Width = Math.max(2, pctPos(h.band70_high_usd) - b70Left);
   const spotPos = pctPos(deepModel.current_price_usd);
   const targetPos = pctPos(h.predicted_price_usd);
+
+  const curveColor =
+    curve && curve.structure.includes("Backwardation")
+      ? "#34d399"
+      : curve && curve.structure.includes("Contango")
+        ? "#f87171"
+        : "#94a3b8";
+
+  const scH = scorecard?.horizons?.[activeKey] ?? null;
+  const recentForH = (scorecard?.recent ?? []).filter((r) => r.horizon === activeKey).slice(0, 6);
 
   return (
     <div
@@ -190,7 +279,6 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
               overflow: "hidden",
             }}
           >
-            {/* 70% inner band */}
             <div
               style={{
                 position: "absolute",
@@ -202,7 +290,6 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
                 borderRadius: 4,
               }}
             />
-            {/* Current spot line */}
             <div
               title={`Spot $${deepModel.current_price_usd.toFixed(2)}`}
               style={{
@@ -214,7 +301,6 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
                 background: "#94a3b8",
               }}
             />
-            {/* Target dot */}
             <div
               title={`Median $${h.predicted_price_usd.toFixed(2)}`}
               style={{
@@ -264,6 +350,155 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
           </div>
         </div>
       </div>
+
+      {/* Live Futures Curve Strip (M1 -> M12) */}
+      {curve && curve.points && curve.points.length >= 2 && (
+        <div
+          data-testid="futures-curve-strip"
+          style={{
+            marginTop: 10,
+            paddingTop: 8,
+            borderTop: "1px solid rgba(148, 163, 184, 0.14)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 8,
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>Futures Curve:</span>
+            <span
+              style={{
+                fontWeight: 700,
+                color: curveColor,
+                padding: "1px 7px",
+                borderRadius: 999,
+                background: `${curveColor}1a`,
+                border: `1px solid ${curveColor}44`,
+                fontSize: 10.5,
+              }}
+            >
+              {curve.structure}
+            </span>
+            {curve.m1_m12_spread_usd != null && curve.m1_m12_spread_pct != null && (
+              <span style={{ color: "#e2e8f0" }}>
+                M1→M12: <strong>{curve.m1_m12_spread_usd >= 0 ? "+" : ""}${curve.m1_m12_spread_usd.toFixed(2)}</strong>{" "}
+                ({curve.m1_m12_spread_pct >= 0 ? "+" : ""}{curve.m1_m12_spread_pct.toFixed(1)}%)
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", color: "var(--text-muted)", fontSize: 10.5 }}>
+            {curve.points.map((pt) => (
+              <span key={pt.contract}>
+                {pt.label}: <strong style={{ color: "#cbd5e1" }}>${pt.price_usd.toFixed(2)}</strong>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Live Track Record Scorecard */}
+      {scorecard && scorecard.total_scored > 0 && (
+        <div
+          data-testid="deep-scorecard-strip"
+          style={{
+            marginTop: 8,
+            paddingTop: 8,
+            borderTop: "1px solid rgba(148, 163, 184, 0.14)",
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <span style={{ color: "var(--text-muted)", fontWeight: 600 }}>
+                Live Track Record ({activeKey}):
+              </span>
+              {scH ? (
+                <>
+                  <span style={{ color: "#e2e8f0" }}>
+                    70% Band Hit: <strong style={{ color: "#38bdf8" }}>{scH.band70_coverage_pct.toFixed(0)}%</strong>
+                  </span>
+                  {scH.direction_hit_pct != null && (
+                    <span style={{ color: "#e2e8f0" }}>
+                      Dir Hit: <strong style={{ color: "#34d399" }}>{scH.direction_hit_pct.toFixed(0)}%</strong>
+                    </span>
+                  )}
+                  <span style={{ color: "var(--text-muted)" }}>
+                    MAE {scH.mae_pct.toFixed(1)}% · n={scH.n_scored} scored
+                  </span>
+                </>
+              ) : (
+                <span style={{ color: "var(--text-muted)" }}>
+                  {scorecard.total_scored} scored across horizons ({scorecard.total_pending} pending)
+                </span>
+              )}
+            </div>
+            {recentForH.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowTable((v) => !v)}
+                style={{
+                  fontSize: 10.5,
+                  color: "#38bdf8",
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                }}
+              >
+                {showTable ? "Hide recent ▲" : `Recent ${activeKey} calls ▼`}
+              </button>
+            )}
+          </div>
+
+          {showTable && recentForH.length > 0 && (
+            <div style={{ marginTop: 8, overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10.5 }}>
+                <thead>
+                  <tr style={{ color: "var(--text-muted)", textAlign: "left", borderBottom: "1px solid rgba(148,163,184,0.16)" }}>
+                    <th style={{ padding: "4px 6px" }}>Date</th>
+                    <th style={{ padding: "4px 6px" }}>Spot</th>
+                    <th style={{ padding: "4px 6px" }}>Pred</th>
+                    <th style={{ padding: "4px 6px" }}>Actual</th>
+                    <th style={{ padding: "4px 6px" }}>70% Band</th>
+                    <th style={{ padding: "4px 6px" }}>Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentForH.map((row) => (
+                    <tr key={`${row.as_of_date}-${row.horizon}`} style={{ borderBottom: "1px solid rgba(148,163,184,0.08)" }}>
+                      <td style={{ padding: "4px 6px", color: "#cbd5e1" }}>{row.as_of_date}</td>
+                      <td style={{ padding: "4px 6px", color: "var(--text-muted)" }}>${row.spot_price_usd.toFixed(2)}</td>
+                      <td style={{ padding: "4px 6px", color: "#e2e8f0" }}>
+                        ${row.predicted_price_usd.toFixed(2)} ({row.predicted_return_pct >= 0 ? "+" : ""}{row.predicted_return_pct.toFixed(1)}%)
+                      </td>
+                      <td style={{ padding: "4px 6px", color: "#f8fafc", fontWeight: 600 }}>
+                        {row.actual_price_usd != null ? `$${row.actual_price_usd.toFixed(2)}` : "—"}
+                        {row.actual_return_pct != null ? ` (${row.actual_return_pct >= 0 ? "+" : ""}${row.actual_return_pct.toFixed(1)}%)` : ""}
+                      </td>
+                      <td style={{ padding: "4px 6px", color: "var(--text-muted)" }}>
+                        ${row.band70_low_usd.toFixed(1)}–${row.band70_high_usd.toFixed(1)}
+                      </td>
+                      <td style={{ padding: "4px 6px" }}>
+                        <span style={{ color: row.in_band70 ? "#34d399" : "#f87171", fontWeight: 600 }}>
+                          {row.in_band70 ? "In Band" : "Outside"}
+                        </span>
+                        {row.hit_direction != null && (
+                          <span style={{ marginLeft: 6, color: row.hit_direction ? "#34d399" : "#94a3b8" }}>
+                            · {row.hit_direction ? "Dir ✓" : "Dir ✗"}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

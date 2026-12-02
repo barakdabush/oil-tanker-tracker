@@ -169,3 +169,26 @@ async def upload_deep_model_bundle(
 
     return await store_deep_model_bundle(db, raw)
 
+
+@router.get("/deep-scorecard")
+async def get_deep_model_scorecard(
+    symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
+    days: int = Query(90, ge=7, le=365),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return live realized accuracy, 70%/90% band coverage, MAE, and recent scored predictions."""
+    from app.services.deep_forecast_tracker import get_deep_scorecard
+
+    return await get_deep_scorecard(db, symbol=symbol, days=days)
+
+
+@router.get("/futures-curve")
+async def get_live_futures_curve(
+    symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
+):
+    """Return live M1->M12 forward curve & backwardation/contango structure for Brent or WTI."""
+    from app.services.futures_curve_fetcher import fetch_futures_curve
+
+    return await fetch_futures_curve(symbol=symbol)
+
+

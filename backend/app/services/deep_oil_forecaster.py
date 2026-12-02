@@ -34,6 +34,8 @@ _DIFF_SYMS = frozenset({"^TNX"})
 _ENERGY_ASSETS = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F")
 _SPREAD_PAIRS = (
     ("spd_curve_z", "USO", "USL"),
+    ("spd_curve_dbo_z", "USO", "DBO"),
+    ("spd_brent_etf_z", "BNO", "USO"),
     ("spd_crack_rb_z", "RB=F", "CL=F"),
     ("spd_crack_ho_z", "HO=F", "CL=F"),
     ("spd_brent_wti_z", "BZ=F", "CL=F"),
