@@ -117,6 +117,8 @@ def _spread_channels(bars: dict[str, pd.DataFrame]) -> dict[str, pd.Series]:
     """Causal 60d-z-scored physical oil spreads: futures curve, crack spreads, Brent-WTI, OVX/VIX."""
     pairs = (
         ("spd_curve_z", "USO", "USL"),        # front-month vs 12m roll yield (backwardation/contango)
+        ("spd_curve_dbo_z", "USO", "DBO"),    # front-month vs optimum-yield futures curve
+        ("spd_brent_etf_z", "BNO", "USO"),    # roll-adjusted Brent vs WTI ETF spread
         ("spd_crack_rb_z", "RB=F", "CL=F"),   # gasoline crack spread
         ("spd_crack_ho_z", "HO=F", "CL=F"),   # diesel / heating oil crack spread
         ("spd_brent_wti_z", "BZ=F", "CL=F"),  # seaborne Brent vs US WTI spread
