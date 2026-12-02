@@ -52,6 +52,8 @@ DENSE_COSINE_FLOOR = 0.55
 DENSE_COSINE_CEIL = 0.96
 OPPOSITE_DIRECTION_PENALTY = 0.45
 ANALOG_SHRINKAGE_WEIGHT = 2.0
+ANALOG_Z_WINSORIZE = 2.75
+PRE24H_CHASE_THRESHOLD_PCT = 1.0
 MAX_ANALOGS = 12
 TOP_ANALOGS_RETURNED = 5
 
@@ -85,6 +87,7 @@ class HistoricalEventRecord:
     returns: dict[str, float] = field(default_factory=dict)
     vol_20d: Optional[float] = None
     price_t0: Optional[float] = None
+    ret_pre_24h: Optional[float] = None
 
 
 def _label_for_category(code: str) -> str:
@@ -286,11 +289,17 @@ class NewsAnalogMemory:
         best_live_score = -1.0
         base_price = event.price_t0 if (event.price_t0 is not None and event.price_t0 > 0) else None
 
+        pre_24h_pct = (
+            (math.exp(event.ret_pre_24h) - 1.0) * 100.0
+            if event.ret_pre_24h is not None
+            else None
+        )
+
         for h_code, h_hours, _ in PREDICTION_HORIZONS:
             # Eligible analogs whose horizon matured before ref_t (and before event for backtest)
             maturity_cutoff = min(ref_t, event.market_aligned_at)
             eligible = [
-                (sim, cand.returns[h_code])
+                (sim, cand)
                 for sim, cand, _ in top_matches
                 if h_code in cand.returns
                 and (cand.market_aligned_at + timedelta(hours=h_hours)) <= maturity_cutoff
@@ -298,7 +307,7 @@ class NewsAnalogMemory:
             # For live recent events, also allow matured analogs whose outcome closed before ref_t
             if not eligible and ref_t > event.market_aligned_at:
                 eligible = [
-                    (sim, cand.returns[h_code])
+                    (sim, cand)
                     for sim, cand, _ in top_matches
                     if h_code in cand.returns
                     and (cand.market_aligned_at + timedelta(hours=h_hours)) <= ref_t
@@ -314,33 +323,68 @@ class NewsAnalogMemory:
 
             sim_sum = sum(s for s, _ in eligible)
             n_analogs = len(eligible)
+            is_chasing = False
             if n_analogs > 0 and sim_sum > 1e-6:
-                pct_rets = [(math.exp(r) - 1.0) * 100.0 for _, r in eligible]
+                # Volatility-normalized, winsorized z-score aggregation so fat-tailed war/crash
+                # analogs (e.g. +37% spikes) cannot hijack calm-regime forecasts.
+                target_h_vol = daily_vol_pct * horizon_scale
+                rescaled_rets: list[float] = []
+                for _, cand in eligible:
+                    raw_pct = (math.exp(cand.returns[h_code]) - 1.0) * 100.0
+                    cand_vol = (
+                        cand.vol_20d * 100.0
+                        if (cand.vol_20d and cand.vol_20d > 1e-5)
+                        else DEFAULT_DAILY_VOL_PCT
+                    )
+                    cand_h_vol = max(0.35, cand_vol * horizon_scale)
+                    z_val = max(-ANALOG_Z_WINSORIZE, min(ANALOG_Z_WINSORIZE, raw_pct / cand_h_vol))
+                    rescaled_rets.append(z_val * target_h_vol)
+
                 # Sharper sim^2 weighting so high-similarity matches dominate weak ones
                 weights = [s * s for s, _ in eligible]
                 w_sum = sum(weights)
-                analog_mean = sum(w * r for w, r in zip(weights, pct_rets)) / w_sum
+                analog_mean = sum(w * r for w, r in zip(weights, rescaled_rets)) / w_sum
                 # Weighted std dev
-                var = sum(w * ((r - analog_mean) ** 2) for w, r in zip(weights, pct_rets)) / w_sum
+                var = sum(w * ((r - analog_mean) ** 2) for w, r in zip(weights, rescaled_rets)) / w_sum
                 analog_std = math.sqrt(max(0.0, var))
 
                 # Empirical Bayes shrinkage toward category prior
                 w_analog = sim_sum / (sim_sum + ANALOG_SHRINKAGE_WEIGHT)
                 expected_pct = w_analog * analog_mean + (1.0 - w_analog) * prior_pct
 
+                # Pre-24h priced-in dampener: if oil already moved >= 1% in the same direction
+                # before the headline hit, dampen expected continuation up to 35%.
+                if (
+                    pre_24h_pct is not None
+                    and pre_24h_pct * expected_pct > 0
+                    and abs(pre_24h_pct) >= PRE24H_CHASE_THRESHOLD_PCT
+                ):
+                    is_chasing = True
+                    chase_ratio = min(1.0, (abs(pre_24h_pct) - PRE24H_CHASE_THRESHOLD_PCT) / 4.0)
+                    expected_pct *= 1.0 - (0.15 + 0.20 * chase_ratio)
+
                 # Directional agreement across analogs
                 pred_sign = 1 if expected_pct >= 0 else -1
-                agree = sum(1 for r in pct_rets if (r >= 0 and pred_sign > 0) or (r < 0 and pred_sign < 0))
+                agree = sum(
+                    1
+                    for r in rescaled_rets
+                    if (r >= 0 and pred_sign > 0) or (r < 0 and pred_sign < 0)
+                )
                 agreement_pct = round((agree / n_analogs) * 100.0, 1)
 
-                # Confidence combines effective sample mass, similarity quality, and agreement
+                # Empirically calibrated confidence: cap agreement boost (extreme unanimity
+                # often reflects crowded trending regimes) and discount high-rank crisis / chasing setups.
                 avg_sim_h = sim_sum / n_analogs
                 mass_factor = min(1.0, sim_sum / 4.0)
-                agree_factor = max(0.25, (agreement_pct / 100.0))
-                confidence_pct = round(
-                    min(92.0, max(18.0, 100.0 * (0.45 * mass_factor + 0.35 * agree_factor + 0.20 * avg_sim_h))),
-                    1,
-                )
+                agree_factor = min(0.68, max(0.25, agreement_pct / 100.0))
+                raw_conf = 100.0 * (0.45 * mass_factor + 0.30 * agree_factor + 0.25 * avg_sim_h)
+                if event.prior_rank_score >= 55.0:
+                    raw_conf -= 14.0
+                if is_chasing:
+                    raw_conf -= 8.0
+                if agreement_pct >= 85.0 and event.prior_rank_score >= 55.0:
+                    raw_conf -= 6.0
+                confidence_pct = round(min(88.0, max(18.0, raw_conf)), 1)
                 spread = max(analog_std, daily_vol_pct * horizon_scale * 0.45)
             else:
                 expected_pct = prior_pct * 0.5
@@ -601,9 +645,11 @@ async def build_news_analog_memory(
         returns: dict[str, float] = {}
         vol_20d = None
         price_t0 = None
+        ret_pre_24h = None
         if imp is not None:
             vol_20d = imp.vol_20d_t0
             price_t0 = float(imp.price_t0) if imp.price_t0 is not None else None
+            ret_pre_24h = float(imp.ret_pre_24h) if imp.ret_pre_24h is not None else None
             for h_code, _, ret_col in PREDICTION_HORIZONS:
                 val = getattr(imp, ret_col, None)
                 if val is not None:
@@ -625,6 +671,7 @@ async def build_news_analog_memory(
                 returns=returns,
                 vol_20d=vol_20d,
                 price_t0=price_t0,
+                ret_pre_24h=ret_pre_24h,
             )
         )
 

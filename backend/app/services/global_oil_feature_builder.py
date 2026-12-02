@@ -199,18 +199,23 @@ class GlobalOilFeatureBuilder:
                             WHERE c.name NOT IN ('Strait of Hormuz', 'Bab el-Mandeb')
                         ) AS other_transits,
                         AVG(ct.transit_duration_min) FILTER (
-                            WHERE ct.transit_duration_min IS NOT NULL
+                            WHERE ct.transit_duration_min > 0
+                              AND ct.transit_duration_min <= 4320
                         ) AS avg_transit_min,
                         AVG(ct.transit_duration_min) FILTER (
-                            WHERE c.name = 'Cape of Good Hope' AND ct.transit_duration_min IS NOT NULL
+                            WHERE c.name = 'Cape of Good Hope'
+                              AND ct.transit_duration_min > 0
+                              AND ct.transit_duration_min <= 4320
                         ) AS cape_avg_transit_min,
                         AVG(ct.transit_duration_min) FILTER (
                             WHERE c.name NOT IN ('Strait of Hormuz', 'Bab el-Mandeb')
-                              AND ct.transit_duration_min IS NOT NULL
+                              AND ct.transit_duration_min > 0
+                              AND ct.transit_duration_min <= 4320
                         ) AS other_avg_transit_min,
                         AVG(ct.transit_duration_min) FILTER (
                             WHERE c.name IN ('Strait of Hormuz', 'Bab el-Mandeb')
-                              AND ct.transit_duration_min IS NOT NULL
+                              AND ct.transit_duration_min > 0
+                              AND ct.transit_duration_min <= 4320
                         ) AS hormuz_bab_avg_transit_min
                     FROM chokepoint_transits ct
                     JOIN chokepoints c ON ct.chokepoint_id = c.id
@@ -514,8 +519,10 @@ class GlobalOilFeatureBuilder:
                     )
                 )
             ).scalar()
-            if isinstance(hb, (int, float)) and hb > 0:
-                hormuz_baseline = float(hb)
+            if hb is not None:
+                hb_float = float(hb)
+                if math.isfinite(hb_float) and hb_float > 0:
+                    hormuz_baseline = hb_float
         except Exception:
             pass
 

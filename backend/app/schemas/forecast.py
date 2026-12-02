@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ForecastPillar(BaseModel):
@@ -85,6 +85,37 @@ class HorizonForecast(BaseModel):
     spike_radar: Optional[SupplyShockSpikeSignal] = None
 
 
+class DeepHorizonForecast(BaseModel):
+    horizon: str  # "1d" | "3d" | "5d" | "7d" | "10d"
+    days: int
+    direction: str  # "bullish" | "bearish" | "neutral"
+    conviction: str  # "High" | "Medium" | "Low"
+    predicted_return_pct: float
+    predicted_price_usd: float
+    band70_low_usd: float
+    band70_high_usd: float
+    band90_low_usd: float
+    band90_high_usd: float
+    band70_low_pct: float
+    band70_high_pct: float
+    expected_vol_pct: float
+    prob_up_pct: float
+    prob_range_pct: float
+    prob_down_pct: float
+
+
+class DeepModelForecast(BaseModel):
+    model_name: str = "HAR-TFT + HAR-TCN Ensemble"
+    symbol: str
+    as_of_date: date
+    current_price_usd: float
+    daily_vol_pct: float
+    n_models: int
+    data_cutoff: Optional[str] = None
+    horizons: dict[str, DeepHorizonForecast]
+    backtest_summary: dict = Field(default_factory=dict)
+
+
 class BottomLineForecastResponse(BaseModel):
     symbol: str
     symbol_label: str
@@ -104,6 +135,7 @@ class BottomLineForecastResponse(BaseModel):
     analog_memory_size: int = 0
     latest_briefing_bias: Optional[str] = None
     latest_briefing_summary: Optional[str] = None
+    deep_model: Optional[DeepModelForecast] = None
 
 
 class ReplayPricePoint(BaseModel):

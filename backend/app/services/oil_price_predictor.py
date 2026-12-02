@@ -170,8 +170,8 @@ def run_walkforward_ridge(
     # Build raw feature matrix (n x F) and forward log-return targets
     feat_cols: list[str] = []
     for k in RIDGE_FEATURE_KEYS:
-        non_null = sum(1 for r in priced_rows if r.get(k) is not None)
-        if non_null >= max(6, n // 3):
+        vals = [float(r[k]) for r in priced_rows if r.get(k) is not None and math.isfinite(float(r[k]))]
+        if len(vals) >= max(6, n // 3) and (max(vals) - min(vals)) > 1e-9:
             feat_cols.append(k)
     # Always include 3d price momentum as an autoregressive feature
     n_feats = len(feat_cols) + 1
