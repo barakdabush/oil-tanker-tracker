@@ -22,6 +22,7 @@ _MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 _YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 _CACHE_TTL_SEC = 900.0
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def build_contract_schedule(symbol: str, today: Optional[date] = None) -> list[dict[str, Any]]:
@@ -84,52 +85,61 @@ async def fetch_futures_curve(symbol: str = "BZ=F") -> dict[str, Any]:
     if hit and (now - hit[0]) < _CACHE_TTL_SEC:
         return hit[1]
 
-    schedule = build_contract_schedule(sym)
-    async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
-        prices = await asyncio.gather(*[_fetch_contract_price(client, item["contract"]) for item in schedule])
+    lock = _LOCKS.setdefault(sym, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        hit = _CACHE.get(sym)
+        if hit and (now - hit[0]) < _CACHE_TTL_SEC:
+            return hit[1]
 
-    points = []
-    for item, px in zip(schedule, prices):
-        if px is not None:
-            points.append({**item, "price_usd": px})
+        schedule = build_contract_schedule(sym)
+        async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            prices = await asyncio.gather(*[_fetch_contract_price(client, item["contract"]) for item in schedule])
 
-    if len(points) < 2:
-        return {
+        points = []
+        for item, px in zip(schedule, prices):
+            if px is not None:
+                points.append({**item, "price_usd": px})
+
+        if len(points) < 2:
+            return {
+                "symbol": sym,
+                "as_of_date": date.today().isoformat(),
+                "structure": "Unavailable",
+                "m1_price_usd": points[0]["price_usd"] if points else None,
+                "m6_price_usd": None,
+                "m12_price_usd": None,
+                "m1_m6_spread_usd": None,
+                "m1_m6_spread_pct": None,
+                "m1_m12_spread_usd": None,
+                "m1_m12_spread_pct": None,
+                "points": points,
+            }
+
+        m1 = points[0]["price_usd"]
+        m6_candidates = [p for p in points if p["months_out"] >= 4]
+        m6_pt = min(m6_candidates, key=lambda p: abs(p["months_out"] - 6)) if m6_candidates else None
+        m12_pt = points[-1]
+        m6 = m6_pt["price_usd"] if m6_pt else None
+        m12 = m12_pt["price_usd"]
+
+        sp6_usd = round(m6 - m1, 2) if m6 is not None else None
+        sp6_pct = round(((m6 - m1) / m1) * 100.0, 2) if m6 is not None else None
+        sp12_usd = round(m12 - m1, 2)
+        sp12_pct = round(((m12 - m1) / m1) * 100.0, 2)
+
+        result = {
             "symbol": sym,
             "as_of_date": date.today().isoformat(),
-            "structure": "Unavailable",
-            "m1_price_usd": points[0]["price_usd"] if points else None,
-            "m6_price_usd": None,
-            "m12_price_usd": None,
-            "m1_m6_spread_usd": None,
-            "m1_m6_spread_pct": None,
-            "m1_m12_spread_usd": None,
-            "m1_m12_spread_pct": None,
+            "structure": classify_curve_structure(sp12_pct),
+            "m1_price_usd": m1,
+            "m6_price_usd": m6,
+            "m12_price_usd": m12,
+            "m1_m6_spread_usd": sp6_usd,
+            "m1_m6_spread_pct": sp6_pct,
+            "m1_m12_spread_usd": sp12_usd,
+            "m1_m12_spread_pct": sp12_pct,
             "points": points,
         }
-
-    m1 = points[0]["price_usd"]
-    m6_pt = min(points, key=lambda p: abs(p["months_out"] - 6))
-    m12_pt = points[-1]
-    m6, m12 = m6_pt["price_usd"], m12_pt["price_usd"]
-
-    sp6_usd = round(m6 - m1, 2)
-    sp6_pct = round(((m6 - m1) / m1) * 100.0, 2)
-    sp12_usd = round(m12 - m1, 2)
-    sp12_pct = round(((m12 - m1) / m1) * 100.0, 2)
-
-    result = {
-        "symbol": sym,
-        "as_of_date": date.today().isoformat(),
-        "structure": classify_curve_structure(sp12_pct),
-        "m1_price_usd": m1,
-        "m6_price_usd": m6,
-        "m12_price_usd": m12,
-        "m1_m6_spread_usd": sp6_usd,
-        "m1_m6_spread_pct": sp6_pct,
-        "m1_m12_spread_usd": sp12_usd,
-        "m1_m12_spread_pct": sp12_pct,
-        "points": points,
-    }
-    _CACHE[sym] = (now, result)
-    return result
+        _CACHE[sym] = (now, result)
+        return result

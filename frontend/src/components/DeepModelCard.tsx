@@ -77,6 +77,8 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
   const sym = deepModel?.symbol;
 
   useEffect(() => {
+    setCurve(null);
+    setScorecard(null);
     if (!sym) return;
     const API = getApiUrl();
     const ctrl = new AbortController();

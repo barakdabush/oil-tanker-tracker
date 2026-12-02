@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 TRACKED_SYMBOLS = ("BZ=F", "CL=F")
 RUN_INTERVAL_SECONDS = 6 * 3600
+_RECORD_LOCK = asyncio.Lock()
 
 
 def _score_snapshot(snap: DeepForecastSnapshot, target_date: date, actual_price: float) -> None:
@@ -100,63 +101,64 @@ async def _upsert_forecast_snapshots(db: AsyncSession, fc) -> int:
 
 async def record_and_score_snapshots(db: AsyncSession) -> dict[str, int]:
     """Record live (+ strictly post-cutoff) predictions and score all elapsed horizons."""
-    bundle = await _load_cached_bundle(db)
-    if bundle is None:
-        return {"recorded": 0, "scored": 0}
+    async with _RECORD_LOCK:
+        bundle = await _load_cached_bundle(db)
+        if bundle is None:
+            return {"recorded": 0, "scored": 0}
 
-    bars_by_sym = await _load_recent_bars(db)
-    if not bars_by_sym:
-        return {"recorded": 0, "scored": 0}
+        bars_by_sym = await _load_recent_bars(db)
+        if not bars_by_sym:
+            return {"recorded": 0, "scored": 0}
 
-    recorded = 0
-    cutoff_str = bundle.meta.get("data_cutoff")
-    cutoff_date = date.fromisoformat(cutoff_str) if isinstance(cutoff_str, str) and len(cutoff_str) >= 10 else None
+        recorded = 0
+        cutoff_str = bundle.meta.get("data_cutoff")
+        cutoff_date = date.fromisoformat(cutoff_str) if isinstance(cutoff_str, str) and len(cutoff_str) >= 10 else None
 
-    existing_n = (await db.execute(select(func.count()).select_from(DeepForecastSnapshot))).scalar() or 0
+        existing_n = (await db.execute(select(func.count()).select_from(DeepForecastSnapshot))).scalar() or 0
 
-    for sym in TRACKED_SYMBOLS:
-        own = bars_by_sym.get(sym) or []
-        if len(own) < 160:
-            continue
-        # On first run, seed strictly post-cutoff dates (zero leakage) so scorecard populates immediately
-        if existing_n < 20 and cutoff_date is not None:
-            seed_dates = [b["bar_date"] for b in own if b["bar_date"] > cutoff_date][-25:]
-        else:
-            seed_dates = [own[-1]["bar_date"]]
+        for sym in TRACKED_SYMBOLS:
+            own = bars_by_sym.get(sym) or []
+            if len(own) < 160:
+                continue
+            # On first run, seed strictly post-cutoff dates (zero leakage) so scorecard populates immediately
+            if existing_n < 20 and cutoff_date is not None:
+                seed_dates = [b["bar_date"] for b in own if b["bar_date"] > cutoff_date][-25:]
+            else:
+                seed_dates = [own[-1]["bar_date"]]
 
-        for d in seed_dates:
-            trunc = {
-                s: [b for b in bl if b["bar_date"] <= d]
-                for s, bl in bars_by_sym.items()
-            }
+            for d in seed_dates:
+                trunc = {
+                    s: [b for b in bl if b["bar_date"] <= d]
+                    for s, bl in bars_by_sym.items()
+                }
+                try:
+                    fc = await asyncio.to_thread(predict_deep_model_from_bars, trunc, sym, bundle)
+                    recorded += await _upsert_forecast_snapshots(db, fc)
+                except Exception as exc:
+                    logger.debug("skip snapshot %s %s: %s", sym, d, exc)
+
+        # Score all unscored snapshots where `days` trading bars exist after `as_of_date`
+        unscored = (
+            await db.execute(
+                select(DeepForecastSnapshot).where(DeepForecastSnapshot.scored_at.is_(None))
+            )
+        ).scalars().all()
+
+        scored = 0
+        for snap in unscored:
+            own = bars_by_sym.get(snap.symbol) or []
+            dates = [b["bar_date"] for b in own]
             try:
-                fc = predict_deep_model_from_bars(trunc, sym, bundle)
-                recorded += await _upsert_forecast_snapshots(db, fc)
-            except Exception as exc:
-                logger.debug("skip snapshot %s %s: %s", sym, d, exc)
+                idx = dates.index(snap.as_of_date)
+            except ValueError:
+                continue
+            t_idx = idx + int(snap.days)
+            if t_idx < len(own):
+                _score_snapshot(snap, own[t_idx]["bar_date"], float(own[t_idx]["close"]))
+                scored += 1
 
-    # Score all unscored snapshots where `days` trading bars exist after `as_of_date`
-    unscored = (
-        await db.execute(
-            select(DeepForecastSnapshot).where(DeepForecastSnapshot.scored_at.is_(None))
-        )
-    ).scalars().all()
-
-    scored = 0
-    for snap in unscored:
-        own = bars_by_sym.get(snap.symbol) or []
-        dates = [b["bar_date"] for b in own]
-        try:
-            idx = dates.index(snap.as_of_date)
-        except ValueError:
-            continue
-        t_idx = idx + int(snap.days)
-        if t_idx < len(own):
-            _score_snapshot(snap, own[t_idx]["bar_date"], float(own[t_idx]["close"]))
-            scored += 1
-
-    await db.commit()
-    return {"recorded": recorded, "scored": scored}
+        await db.commit()
+        return {"recorded": recorded, "scored": scored}
 
 
 async def get_deep_scorecard(db: AsyncSession, symbol: str = "BZ=F", days: int = 90) -> dict[str, Any]:
