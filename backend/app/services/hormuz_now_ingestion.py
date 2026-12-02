@@ -8,8 +8,10 @@ into our shared AIS ingestion pipeline with ETag caching.
 import asyncio
 import hashlib
 import logging
+import random
 import re
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Awaitable, Callable, Optional
 
 import httpx
@@ -21,6 +23,8 @@ logger = logging.getLogger(__name__)
 SYNTHETIC_MMSI_BASE = 990_000_000
 SYNTHETIC_MMSI_MOD = 9_999_999
 MAX_AGE_MINUTES = 360  # Ignore positions older than 6 hours
+MAX_BACKOFF_SECONDS = 600
+FORBIDDEN_BACKOFF_SECONDS = 600
 
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 
@@ -141,13 +145,52 @@ def parse_hormuz_snapshot(payload: dict) -> list[dict]:
     return tankers
 
 
+def _parse_retry_after(header_value: Optional[str], now: Optional[datetime] = None) -> Optional[float]:
+    """Parse an HTTP Retry-After header (seconds or HTTP-date) into a non-negative delay in seconds."""
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        return max(0.0, seconds)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ref = now or datetime.now(timezone.utc)
+        return max(0.0, (dt - ref).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def _compute_backoff(
+    interval: int,
+    consecutive_failures: int,
+    retry_after: Optional[float] = None,
+    max_backoff: int = MAX_BACKOFF_SECONDS,
+) -> float:
+    """Compute bounded exponential backoff with small positive jitter, respecting Retry-After."""
+    exp_delay = min(float(interval) * (2 ** max(consecutive_failures - 1, 0)), float(max_backoff))
+    if retry_after is not None:
+        base = max(exp_delay, min(retry_after, float(max_backoff)))
+    else:
+        base = exp_delay
+    jitter = random.uniform(0.0, min(5.0, base * 0.1))
+    return min(base + jitter, float(max_backoff))
+
+
 async def poll_hormuz_now_forever(
     on_snapshot: Callable[[list[dict]], Awaitable[None]],
 ) -> None:
-    """Continuously poll hormuz.now live snapshot with ETag caching and backoff."""
+    """Continuously poll hormuz.now live snapshot with ETag caching and exponential backoff."""
     url = settings.HORMUZ_NOW_SNAPSHOT_URL
     interval = max(20, int(settings.HORMUZ_NOW_POLL_SECONDS))
     etag: Optional[str] = None
+    consecutive_failures = 0
     headers_base = {
         "User-Agent": "OilTankerTracker/1.0 (https://github.com/barakdabush/oil-tanker-tracker)",
         "Accept": "application/json",
@@ -164,32 +207,73 @@ async def poll_hormuz_now_forever(
             try:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 304:
+                    consecutive_failures = 0
                     await asyncio.sleep(interval)
                     continue
 
                 resp.raise_for_status()
-                if resp.headers.get("etag"):
-                    etag = resp.headers["etag"]
-
                 payload = resp.json()
                 tankers = parse_hormuz_snapshot(payload)
-                if tankers:
-                    await on_snapshot(tankers)
             except httpx.HTTPStatusError as e:
-                if e.response is not None and e.response.status_code in (401, 403):
-                    raise
-                reason = f" ({e.response.reason_phrase})" if e.response is not None and e.response.reason_phrase else ""
-                status = e.response.status_code if e.response is not None else "unknown"
-                logger.warning(
-                    f"hormuz.now snapshot returned HTTP {status}{reason}. Retrying in {interval}s..."
+                consecutive_failures += 1
+                status = e.response.status_code if e.response is not None else None
+                reason = (
+                    f" ({e.response.reason_phrase})"
+                    if e.response is not None and e.response.reason_phrase
+                    else ""
                 )
+                retry_after = (
+                    _parse_retry_after(e.response.headers.get("retry-after"))
+                    if e.response is not None
+                    else None
+                )
+                if status in (401, 403):
+                    # hormuz.now is a public keyless endpoint; back off aggressively rather than
+                    # permanently killing the poller on a transient CDN/WAF 403.
+                    delay = min(
+                        max(float(FORBIDDEN_BACKOFF_SECONDS), retry_after or 0.0),
+                        float(MAX_BACKOFF_SECONDS),
+                    )
+                    logger.warning(
+                        f"hormuz.now snapshot returned HTTP {status}{reason} "
+                        f"(attempt {consecutive_failures}). Backing off for {delay:.1f}s..."
+                    )
+                else:
+                    delay = _compute_backoff(interval, consecutive_failures, retry_after=retry_after)
+                    log_fn = logger.info if consecutive_failures < 3 else logger.warning
+                    log_fn(
+                        f"hormuz.now snapshot returned HTTP {status or 'unknown'}{reason} "
+                        f"(attempt {consecutive_failures}). Retrying in {delay:.1f}s..."
+                    )
+                await asyncio.sleep(delay)
+                continue
             except httpx.RequestError as e:
-                logger.warning(
-                    f"hormuz.now request failed ({e.__class__.__name__}: {e}). Retrying in {interval}s..."
+                consecutive_failures += 1
+                delay = _compute_backoff(interval, consecutive_failures)
+                log_fn = logger.info if consecutive_failures < 3 else logger.warning
+                log_fn(
+                    f"hormuz.now request failed ({e.__class__.__name__}: {e}; "
+                    f"attempt {consecutive_failures}). Retrying in {delay:.1f}s..."
                 )
+                await asyncio.sleep(delay)
+                continue
             except (ValueError, TypeError) as e:
+                consecutive_failures += 1
+                delay = _compute_backoff(interval, consecutive_failures)
                 logger.warning(
-                    f"hormuz.now response parsing failed ({e.__class__.__name__}: {e}). Retrying in {interval}s..."
+                    f"hormuz.now response parsing failed ({e.__class__.__name__}: {e}; "
+                    f"attempt {consecutive_failures}). Retrying in {delay:.1f}s..."
                 )
+                await asyncio.sleep(delay)
+                continue
+
+            # Run downstream ingestion outside the HTTP/parsing guard so internal bugs propagate.
+            if tankers:
+                await on_snapshot(tankers)
+
+            # Commit ETag and reset backoff only after parsing and ingestion succeed.
+            if resp.headers.get("etag"):
+                etag = resp.headers["etag"]
+            consecutive_failures = 0
 
             await asyncio.sleep(interval)

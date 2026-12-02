@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import websockets
-import httpx
 from sqlalchemy import select
 
 from app.config import settings
@@ -240,21 +239,6 @@ async def _run_stream_loop(source_name: str, connect_fn):
         except (TimeoutError, ConnectionRefusedError):
             consecutive_drops += 1
             logger.warning(f"AIS ({source_name}) connection timeout/refused. Reconnecting in {backoff}s...")
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 1.5, 60)
-        except (httpx.HTTPStatusError, httpx.RequestError) as e:
-            consecutive_drops += 1
-            if isinstance(e, httpx.HTTPStatusError) and e.response is not None and e.response.status_code in (401, 403):
-                logger.warning(
-                    f"AIS ({source_name}) rejected credentials (HTTP {e.response.status_code}: {e}). "
-                    "Stopping retries until configuration is updated."
-                )
-                break
-            log_fn = logger.info if consecutive_drops < 3 else logger.warning
-            log_fn(
-                f"AIS ({source_name}) disrupted ({e.__class__.__name__}: {e}). "
-                f"Reconnecting in {backoff}s..."
-            )
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 60)
         except Exception as e:

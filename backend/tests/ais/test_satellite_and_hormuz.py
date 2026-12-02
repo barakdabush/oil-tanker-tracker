@@ -199,3 +199,149 @@ def test_sentinel1_adjacent_slices_share_dedup_key():
     assert k1 == k2
     assert k1 != k3
 
+
+@pytest.mark.asyncio
+async def test_hormuz_poller_backoff_etag_and_recovery_on_503_429_403():
+    import asyncio
+    import httpx
+    from app.services import hormuz_now_ingestion as hni
+
+    valid_payload = {
+        "t": int(datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc).timestamp() * 1000),
+        "fields": ["id", "name", "lat", "lon", "category", "type", "ageMin"],
+        "rows": [["6928383", "SHELIF", 25.7, 55.1, "tanker", "Crude Oil Tanker", 1]],
+    }
+    req = httpx.Request("GET", "https://hormuz.now/api/snapshot?format=compact")
+    responses = [
+        httpx.Response(200, json=valid_payload, headers={"ETag": '"v1"'}, request=req),
+        httpx.Response(503, text="Service Unavailable", request=req),
+        httpx.Response(429, text="Too Many Requests", headers={"Retry-After": "240"}, request=req),
+        httpx.Response(403, text="Forbidden", request=req),
+        httpx.Response(304, request=req),
+    ]
+    seen_headers: list[dict] = []
+    sleeps: list[float] = []
+    ingested: list[list[dict]] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            seen_headers.append(dict(headers or {}))
+            if not responses:
+                raise asyncio.CancelledError()
+            return responses.pop(0)
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+        if not responses:
+            raise asyncio.CancelledError()
+
+    async def on_snapshot(tankers: list[dict]):
+        ingested.append(tankers)
+
+    with (
+        patch.object(hni.httpx, "AsyncClient", _FakeClient),
+        patch.object(hni.asyncio, "sleep", side_effect=fake_sleep),
+        patch.object(hni.random, "uniform", return_value=0.0),
+        patch.object(hni.settings, "HORMUZ_NOW_POLL_SECONDS", 60),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await hni.poll_hormuz_now_forever(on_snapshot)
+
+    assert len(ingested) == 1
+    assert len(seen_headers) == 5
+    # First call has no ETag; all subsequent calls retain "v1" across 503/429/403
+    assert "If-None-Match" not in seen_headers[0]
+    for h in seen_headers[1:]:
+        assert h.get("If-None-Match") == '"v1"'
+
+    # Sleeps: normal 60s -> 503 backoff 60s -> 429 Retry-After 240s -> 403 backoff 600s -> 304 reset 60s
+    assert sleeps == [60, 60.0, 240.0, float(hni.FORBIDDEN_BACKOFF_SECONDS), 60]
+
+
+@pytest.mark.asyncio
+async def test_hormuz_poller_does_not_poison_etag_on_corrupt_json():
+    import asyncio
+    import httpx
+    from app.services import hormuz_now_ingestion as hni
+
+    req = httpx.Request("GET", "https://hormuz.now/api/snapshot?format=compact")
+    responses = [
+        httpx.Response(200, content=b"{not-valid-json", headers={"ETag": '"corrupt"'}, request=req),
+        httpx.Response(304, request=req),
+    ]
+    seen_headers: list[dict] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            seen_headers.append(dict(headers or {}))
+            return responses.pop(0)
+
+    async def fake_sleep(_delay: float):
+        if not responses:
+            raise asyncio.CancelledError()
+
+    on_snapshot = AsyncMock()
+
+    with (
+        patch.object(hni.httpx, "AsyncClient", _FakeClient),
+        patch.object(hni.asyncio, "sleep", side_effect=fake_sleep),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await hni.poll_hormuz_now_forever(on_snapshot)
+
+    on_snapshot.assert_not_awaited()
+    assert "If-None-Match" not in seen_headers[0]
+    assert "If-None-Match" not in seen_headers[1]
+
+
+@pytest.mark.asyncio
+async def test_hormuz_poller_propagates_on_snapshot_internal_errors():
+    import httpx
+    from app.services import hormuz_now_ingestion as hni
+
+    valid_payload = {
+        "t": int(datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc).timestamp() * 1000),
+        "fields": ["id", "name", "lat", "lon", "category", "type", "ageMin"],
+        "rows": [["6928383", "SHELIF", 25.7, 55.1, "tanker", "Crude Oil Tanker", 1]],
+    }
+    req = httpx.Request("GET", "https://hormuz.now/api/snapshot?format=compact")
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            return httpx.Response(200, json=valid_payload, headers={"ETag": '"v1"'}, request=req)
+
+    async def broken_on_snapshot(_tankers):
+        raise ValueError("internal pipeline bug")
+
+    with patch.object(hni.httpx, "AsyncClient", _FakeClient):
+        with pytest.raises(ValueError, match="internal pipeline bug"):
+            await hni.poll_hormuz_now_forever(broken_on_snapshot)
+
+
