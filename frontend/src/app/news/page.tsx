@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import ForecastReplayChart from "@/components/ForecastReplayChart";
 import DeepModelCard from "@/components/DeepModelCard";
+import CalcInfoBadge from "@/components/CalcInfoBadge";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
@@ -612,6 +613,38 @@ export default function NewsIntelligencePage() {
               >
                 Bottom Line ({symbolShort})
               </span>
+              <CalcInfoBadge
+                size="md"
+                title={`Bottom Line Verdict & ${primaryH?.horizon ?? "5d"} Target (${symbolShort})`}
+                subtitle="How live physical, news, and market signals are combined into the stance badge and target price."
+                rawData={[
+                  "48h News Analogs (35% weight): recent high-impact news matched against historical oil price reactions.",
+                  "Chokepoint & Tanker Flows (30% weight): Strait of Hormuz, Bab el-Mandeb, and Cape of Good Hope AIS transits + IMF PortWatch daily volumes + Straits.live risk index.",
+                  "Dark Fleet & Supply Chain (20% weight): AIS gaps, STS transfers, idle tankers (>48h), and floating storage counts.",
+                  "Market Momentum & Macro (15% weight): trailing 3d/7d futures momentum, crack spreads, and trailing 20-day realized daily volatility.",
+                ]}
+                steps={[
+                  {
+                    heading: "1. Four-Pillar Composite Score (-100 to +100)",
+                    body: "Each pillar z-scores its live raw metrics against trailing baselines, maps them to [-100, +100], and combines them with fixed transparent weights.",
+                    formula: "Composite = 0.35 × News + 0.30 × Chokepoints + 0.20 × DarkFleet + 0.15 × Macro/Momentum",
+                  },
+                  {
+                    heading: "2. Expected % Return, Target Price & 1σ Likely Range",
+                    body: "The composite score scales with trailing 20d volatility and horizon √days to produce the expected return and target price. The likely range is ±1σ around the target.",
+                    formula: "Target = Spot × (1 + expected_return%) | Likely Range = Target ± (1σ_daily × √horizon_days)",
+                  },
+                  {
+                    heading: "3. Actionable Stance Badge",
+                    body: "Bullish / Bearish direction sets BUY BIAS or SELL BIAS (appending HIGH VOL when swing risk ≥ 65%). If direction is neutral but Big Swing Risk ≥ 65% or Upside Spike Risk ≥ 60%, stance upgrades to HOLD & HEDGE; otherwise HOLD / WAIT.",
+                  },
+                ]}
+                liveNote={
+                  forecast && primaryH
+                    ? `Spot $${forecast.current_price_usd?.toFixed(2) ?? "—"} → ${primaryH.horizon} target $${primaryH.predicted_price_usd?.toFixed(2) ?? "—"} (${primaryH.predicted_return_pct >= 0 ? "+" : ""}${primaryH.predicted_return_pct.toFixed(2)}%), direction=${primaryH.direction}, confidence=${Math.round(primaryH.confidence_pct)}%, analog memory=${forecast.analog_memory_size} events.`
+                    : null
+                }
+              />
               <span
                 style={{
                   padding: "4px 12px",
@@ -702,8 +735,38 @@ export default function NewsIntelligencePage() {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
                 24h News Pressure
+                <CalcInfoBadge
+                  title="24h News Pressure (-100 to +100)"
+                  subtitle="Measures net bullish vs. bearish headline weight over the last 24 hours."
+                  rawData={[
+                    "All deduplicated canonical news_events published in the last 24 hours.",
+                    "Each event's effective_direction (-1.0 bearish to +1.0 bullish, from domain rules + optional LLM).",
+                    "Each event's prior_rank_score (0–100 importance weight based on severity, source tier, corroboration, chokepoint criticality, and novelty).",
+                  ]}
+                  steps={[
+                    {
+                      heading: "1. Importance-Weighted Sum",
+                      body: "High-impact stories count more than low-impact chatter. Bullish supply-risk headlines add positive pressure; bearish/easing headlines subtract.",
+                      formula: "raw_pressure = Σ (effective_direction × prior_rank_score / 100)",
+                    },
+                    {
+                      heading: "2. Smooth Normalization to [-100, +100]",
+                      body: "A hyperbolic tangent maps the unbounded sum onto a readable -100 to +100 gauge so extreme news days saturate cleanly instead of blowing up the scale.",
+                      formula: "score = round(tanh(raw_pressure / 4.0) × 100)",
+                    },
+                    {
+                      heading: "3. Regime Label",
+                      body: "raw_pressure ≥ +0.4 → Bullish Supply Risk; ≤ -0.4 → Bearish / Easing; in between → Balanced / Neutral.",
+                    },
+                  ]}
+                  liveNote={
+                    summary
+                      ? `${summary.events_24h} events (${summary.high_impact_events_24h} high-impact) → raw sum = ${summary.net_pressure_24h >= 0 ? "+" : ""}${summary.net_pressure_24h.toFixed(2)} → normalized score = ${pressureScore > 0 ? `+${pressureScore}` : pressureScore}/100 (${summary.pressure_label}).`
+                      : null
+                  }
+                />
               </span>
               <span
                 style={{
@@ -767,8 +830,33 @@ export default function NewsIntelligencePage() {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
                 Big Swing Risk ({primaryH?.horizon ?? "5d"})
+                <CalcInfoBadge
+                  title={`Big Swing Risk — HAR-OVX-ML Volatility (${primaryH?.horizon ?? "5d"})`}
+                  subtitle="Probability of a large price move in EITHER direction (up or down)."
+                  rawData={[
+                    "CBOE Crude Oil Volatility Index (^OVX) implied volatility.",
+                    "Multi-horizon realized volatility (1-day, 5-day, and 20-day) computed from daily Brent/WTI futures closes.",
+                    "Volatility shock ratio (short-term realized vol vs. 20d baseline) & oil_market_snapshots regime features.",
+                  ]}
+                  steps={[
+                    {
+                      heading: "1. Walk-Forward HAR-OVX-ML Ensemble",
+                      body: "A leak-free expanding-window Logistic Regression + Gradient Boosted Trees ensemble is trained strictly on past dates to predict whether |future return| exceeds the swing threshold.",
+                      formula: `P(|return_${primaryH?.horizon ?? "5d"}| ≥ ${volAlert?.threshold_pct ?? "threshold"}%) → 0–100%`,
+                    },
+                    {
+                      heading: "2. Alert States & Model Quality",
+                      body: "Probabilities ≥ 75% trigger High Volatility Alert; ≤ 25% signal Calm Regime. Accuracy & ROC-AUC are measured strictly out-of-sample on non-overlapping future windows.",
+                    },
+                  ]}
+                  liveNote={
+                    volAlert
+                      ? `Live probability ${volAlert.live_prob_pct != null ? `${Math.round(volAlert.live_prob_pct)}%` : "—"} (${volAlert.alert_state}) for ≥ ±${volAlert.threshold_pct ?? "—"}% swing.${volAlert.explanation ? ` ${volAlert.explanation}` : ""}`
+                      : null
+                  }
+                />
               </span>
               <span
                 style={{
@@ -857,8 +945,33 @@ export default function NewsIntelligencePage() {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
                 Upside Spike Risk ({h3d?.horizon ?? "3d"})
+                <CalcInfoBadge
+                  title={`Upside Spike Risk — Supply-Shock Radar (${h3d?.horizon ?? "3d"})`}
+                  subtitle="Asymmetric probability of a sudden upward price jump driven by physical supply stress."
+                  rawData={[
+                    "Strait of Hormuz tanker transit anomalies (AIS + IMF PortWatch daily counts).",
+                    "Disruption & chokepoint news volume and severity scores.",
+                    "Refined product crack spreads (diesel/gasoline vs. crude), tanker equities (FRO, STNG), and futures backwardation.",
+                  ]}
+                  steps={[
+                    {
+                      heading: "1. Walk-Forward Supply-Shock Classifier",
+                      body: "A non-linear interaction model trained strictly on historical dates estimates the probability that oil jumps upward by at least the spike threshold.",
+                      formula: `P(return_${h3d?.horizon ?? "3d"} ≥ +${spikeRadar?.threshold_pct ?? "threshold"}%) → 0–100%`,
+                    },
+                    {
+                      heading: "2. Lift vs. Base Rate",
+                      body: "Model quality shows how many times more likely an upside spike is when the radar fires compared to an average day (e.g., 1.8× lift), plus out-of-sample alert precision.",
+                    },
+                  ]}
+                  liveNote={
+                    spikeRadar
+                      ? `Live spike probability ${spikeRadar.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : "—"} (${spikeRadar.alert_state}) for ≥ +${spikeRadar.threshold_pct ?? "—"}% jump.${spikeRadar.explanation ? ` ${spikeRadar.explanation}` : ""}`
+                      : null
+                  }
+                />
               </span>
               <span
                 style={{
@@ -970,6 +1083,30 @@ export default function NewsIntelligencePage() {
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h2 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>🤖 AI Market Brief — What This Means</h2>
+            <CalcInfoBadge
+              title="AI Market Brief"
+              subtitle="Twice-daily analyst synthesis of news, tanker flows, and market prices."
+              rawData={[
+                "Last 14 days of ranked news_events and their category impact scores.",
+                "Live chokepoint transit counts, dark-fleet / AIS anomaly alerts, and PortWatch tanker volumes.",
+                "Latest Brent (BZ=F) and WTI (CL=F) spot prices + Bottom-Line forecast outputs.",
+              ]}
+              steps={[
+                {
+                  heading: "1. Context Snapshot Assembly",
+                  body: "The backend packages the 14-day structured data snapshot (headlines, physical tanker metrics, and price moves) into a single prompt context.",
+                },
+                {
+                  heading: "2. Scheduled LLM Synthesis (07:00 & 19:00 UTC)",
+                  body: "An AI analyst model summarizes the dominant narrative into an executive summary, directional bias (bullish / bearish / neutral / mixed), confidence %, key takeaways, and invalidation watch items.",
+                },
+              ]}
+              liveNote={
+                briefing
+                  ? `Generated by ${briefing.model_used || "AI analyst"} over a ${briefing.window_days}d window (${briefing.market_bias}${briefing.confidence != null ? `, ${Math.round(briefing.confidence * 100)}% confidence` : ""}).`
+                  : null
+              }
+            />
             {briefing && (
               <span
                 style={{
@@ -1131,6 +1268,43 @@ export default function NewsIntelligencePage() {
               <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
                 🔥 Top Market-Moving News ({events.length})
               </h2>
+              <CalcInfoBadge
+                size="md"
+                title={`How News Scores, Predictions & Accuracy Are Calculated (${symbolShort})`}
+                subtitle="Raw inputs and exact math behind the 0–100 Impact Score, per-news price forecast, and Right/Missed grading."
+                rawData={[
+                  "Raw articles ingested from RSS / Google News / GDELT, deduplicated and clustered into canonical news_events.",
+                  "Market-aligned timestamp (weekend headlines shift to Sunday 22:00 UTC market open) paired with 1h/daily Brent (BZ=F) & WTI (CL=F) futures bars.",
+                  "Historical analog memory: prior non-commentary news_events at least 7 days older whose +4h/+24h/+3d/+7d price outcomes already matured before this event (strict anti-leakage).",
+                  "Walk-forward category priors (news_impact_priors) used for Empirical Bayes shrinkage when analogs are sparse.",
+                ]}
+                steps={[
+                  {
+                    heading: "1. Impact Score (0–100)",
+                    body: "Measures headline importance at publication time from domain severity (35 pts), source credibility tier (20 pts), distinct-source corroboration (20 pts), chokepoint criticality (15 pts), and novelty (10 pts), scaled by a recycled-story novelty multiplier.",
+                    formula: "Rank = (35·sev + 20·tier + 20·log(1+src)/log(9) + 15·cp + 10·nov) × (0.55 + 0.45·nov)",
+                  },
+                  {
+                    heading: "2. Similarity Matching (Top 12 Past Analogs)",
+                    body: "Compares this headline to older matured events using text similarity (TF-IDF unigrams+bigrams cosine, or dense embeddings when available) plus chokepoint Jaccard, entity Jaccard, category match, and direction alignment. Opposite-polarity matches are penalized by ×0.45.",
+                    formula: "sim = 0.50·Text + 0.15·Chokepoints + 0.15·Entities + 0.10·Category + 0.10·Direction",
+                  },
+                  {
+                    heading: "3. Expected % Move (sim² Weighted + Empirical Bayes Shrinkage)",
+                    body: "Up to 12 analogs above threshold are weighted by sim² so closer matches dominate, then shrunk toward the category historical prior so thin samples don't overfit. Peak horizon maximizes |expected%| × confidence.",
+                    formula: "w = Σsim / (Σsim + 2.0) | Expected% = w · mean_sim²(analogs) + (1 − w) · category_prior%",
+                  },
+                  {
+                    heading: "4. Right vs. Missed Grading & Track Record",
+                    body: "Once target_at = market_aligned_at + horizon passes, we compare predicted % against actual futures return. If |predicted| ≥ 0.25%, Right = same sign (+/+ or −/−). If |predicted| < 0.25% (Neutral), Right = |actual| < 0.75%. The Past Accuracy badge summarizes graded peak-horizon calls in this view.",
+                  },
+                ]}
+                liveNote={
+                  trackRecord
+                    ? `Current view (${days}d): ${trackRecord.graded} graded peak-horizon calls · ${trackRecord.hitRatePct}% right · avg ${trackRecord.avgErrPct}% absolute error.`
+                    : null
+                }
+              />
               {trackRecord && (
                 <span
                   style={{
@@ -1450,6 +1624,40 @@ export default function NewsIntelligencePage() {
                           <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
                             · {activeHp?.analog_count ?? pred.analog_count} analogs
                           </span>
+
+                          <CalcInfoBadge
+                            title={`How This Event's ${predHorizon} Forecast Was Calculated`}
+                            subtitle={ev.headline}
+                            rawData={[
+                              `Event category: ${ev.event_type_label} | Rule/effective direction: ${ev.effective_direction >= 0 ? "+" : ""}${ev.effective_direction.toFixed(2)} | Severity: ${ev.effective_severity.toFixed(2)}.`,
+                              `Anchor price (t0): ${pred.price_t0 != null ? `$${pred.price_t0.toFixed(2)}` : "unavailable"} at ${fmtTargetDateTime(pred.anchored_at) || "market open"}.`,
+                              `Matched ${activeHp?.analog_count ?? pred.analog_count} matured past analogs (≥7d older) via ${pred.similarity_mode === "dense_embedding" ? "Dense Semantic Embeddings + Metadata" : "TF-IDF + Metadata"} (avg match ${Math.round(pred.avg_similarity * 100)}%).`,
+                            ]}
+                            steps={[
+                              {
+                                heading: "1. Analog Return Aggregation & Shrinkage",
+                                body: `Matched past events are weighted by sim² and blended with the ${ev.event_type_label} historical prior using Empirical Bayes weight Σsim / (Σsim + 2.0).`,
+                                formula: `Predicted (${predHorizon}) = ${predRet >= 0 ? "+" : ""}${predRet.toFixed(2)}% | Range: ${activeHp ? `${activeHp.range_low_pct >= 0 ? "+" : ""}${activeHp.range_low_pct.toFixed(2)}% to ${activeHp.range_high_pct >= 0 ? "+" : ""}${activeHp.range_high_pct.toFixed(2)}%` : "—"}`,
+                              },
+                              {
+                                heading: "2. Confidence & Directional Agreement",
+                                body: "Confidence combines total analog similarity mass (45%), directional agreement across analogs (35%), and average similarity (20%), capped between 18% and 92%.",
+                                formula: `Confidence = ${Math.round(activeHp?.confidence_pct ?? pred.confidence_pct)}%${activeHp?.directional_agreement_pct != null ? ` | Analog agreement = ${Math.round(activeHp.directional_agreement_pct)}%` : ""}`,
+                              },
+                              {
+                                heading: "3. Grading Rule (Right vs. Missed)",
+                                body:
+                                  Math.abs(predRet) < 0.25
+                                    ? "Because |predicted| < 0.25% (Neutral call), this forecast is graded Right if |actual return| < 0.75%."
+                                    : "Because |predicted| ≥ 0.25%, this forecast is graded Right if the actual futures return moves in the same direction (same sign).",
+                              },
+                            ]}
+                            liveNote={
+                              hasActual && activeHp?.actual_return_pct != null
+                                ? `Actual ${symbolShort} move at +${predHorizon}: ${activeHp.actual_return_pct >= 0 ? "+" : ""}${activeHp.actual_return_pct.toFixed(2)}% (${activeHp.abs_error_pct?.toFixed(2) ?? "—"}% abs error) → ${activeHp.direction_correct ? "✅ Right" : "❌ Missed"}.`
+                                : `Live forecast awaiting +${predHorizon} maturity (${targetLabel || "pending"}).`
+                            }
+                          />
                         </div>
 
                         <button
@@ -1787,8 +1995,39 @@ export default function NewsIntelligencePage() {
           }}
         >
           <div>
-            <div style={{ fontSize: 15, fontWeight: 700 }}>
-              📊 Historical Playbook — Which News Categories Move {symbolShort} Most?
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 15, fontWeight: 700 }}>
+              <span>📊 Historical Playbook — Which News Categories Move {symbolShort} Most?</span>
+              <CalcInfoBadge
+                size="md"
+                title={`Historical Playbook — Learned Price-Impact Matrix (${symbolShort})`}
+                subtitle="How each category × time-window cell, peak window, and persistence label is calculated."
+                rawData={[
+                  "All historical canonical news_events grouped by event_type category.",
+                  "Hourly & daily Brent (BZ=F) / WTI (CL=F) futures bars aligned to each event's market_aligned_at (t0) across -24h, -4h, +1h, +4h, +24h, +3d, +7d, and +14d.",
+                  "Trailing 20-day realized daily volatility (vol_20d) at t0 for z-score normalization.",
+                ]}
+                steps={[
+                  {
+                    heading: "1. Per-Event Return & Volatility-Normalized Z-Score",
+                    body: "For each horizon h, we measure the log-return from t0 and divide by expected volatility √(h/24) × vol_20d so calm and volatile regimes are comparable.",
+                    formula: "ret_h = ln(P_{t0+h} / P_{t0}) | z_h = ret_h / (vol_20d × √(h / 24))",
+                  },
+                  {
+                    heading: "2. Empirical Bayes Shrunk Weight & Peak Window",
+                    body: "Each cell reports average % return, directional win rate (fraction of directional events matching expected sign), and sample count n. Peak Window picks the post-event horizon with the largest |shrunk_weight| so tiny samples don't dominate.",
+                    formula: "shrunk_weight = (n / (n + 15)) × mean_z",
+                  },
+                  {
+                    heading: "3. Pattern (Persistence Label)",
+                    body: "Compares the +7d z-score to the +4h (or +24h) baseline: ratio ≥ 1.15 → Compounds, ≥ 0.45 → Persists, otherwise Mean-reverts (or Learning if n < 3).",
+                  },
+                ]}
+                liveNote={
+                  matrix?.as_of_date
+                    ? `Latest walk-forward snapshot: ${matrix.as_of_date} across ${matrix.rows.length} event categories.`
+                    : null
+                }
+              />
             </div>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
               {summary?.strongest_learned_driver?.peak_horizon

@@ -35,6 +35,10 @@ from app.utils.geo import (
 
 logger = logging.getLogger(__name__)
 
+# Maximum plausible single chokepoint transit duration (72 hours). Longer entry->exit
+# spans reflect AIS blackouts or vessels leaving/returning weeks later, not a real transit.
+MAX_PLAUSIBLE_TRANSIT_DURATION_MIN = 4320.0
+
 # Fallback gate lines (lon, lat) in case a chokepoint row has gate_line IS NULL.
 # Each transect crosses the strait throat and extends inland across adjacent land
 # barriers so straight-line chords between pre-gap and post-gap positions
@@ -378,12 +382,17 @@ def evaluate_vessel_track(
         entry_time = active_transits.pop(key)
         transit_duration = max(0.0, (now - entry_time).total_seconds() / 60.0)
         recent_transit_times[key] = now
+        plausible_duration = (
+            round(transit_duration, 1)
+            if 0.0 < transit_duration <= MAX_PLAUSIBLE_TRANSIT_DURATION_MIN
+            else None
+        )
         result.closed_transits.append(
             {
                 "mmsi": mmsi,
                 "chokepoint_id": cp.id,
                 "exit_time": now,
-                "transit_duration_min": round(transit_duration, 1),
+                "transit_duration_min": plausible_duration,
             }
         )
 
@@ -487,8 +496,8 @@ def replay_historical_track(
         elif not is_inside and open_transit is not None:
             duration_min = max(0.0, (pt.time - open_transit["entry_time"]).total_seconds() / 60.0)
             open_transit["exit_time"] = pt.time
-            # Only record transit duration if exit happened within a plausible window
-            if duration_min <= max_gap_hours * 60.0:
+            # Only record transit duration if exit happened within a plausible single-transit window (<=72h)
+            if 0.0 < duration_min <= min(max_gap_hours * 60.0, MAX_PLAUSIBLE_TRANSIT_DURATION_MIN):
                 open_transit["transit_duration_min"] = round(duration_min, 1)
             known_times.append(pt.time)
             if window_start is None or open_transit["entry_time"] >= window_start:
