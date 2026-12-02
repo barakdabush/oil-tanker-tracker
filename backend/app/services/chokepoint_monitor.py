@@ -795,9 +795,14 @@ class ChokepointMonitor:
                             transit.exit_time = ct["exit_time"]
                             transit.transit_duration_min = ct["transit_duration_min"]
                         stats["exits"] += 1
+                        dur_str = (
+                            f" after {ct['transit_duration_min']:.0f} min"
+                            if ct.get("transit_duration_min") is not None
+                            else ""
+                        )
                         logger.debug(
-                            f"Chokepoint EXIT: {vessel.name} ({vessel.mmsi}) exited {cp.name} "
-                            f"after {ct['transit_duration_min']:.0f} min"
+                            f"Chokepoint EXIT: {vessel.name} ({vessel.mmsi}) exited {cp.name}"
+                            f"{dur_str}"
                         )
 
             # Congestion check
