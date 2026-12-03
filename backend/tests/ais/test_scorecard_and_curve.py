@@ -16,8 +16,8 @@ def test_build_contract_schedule_wti_and_brent():
     assert sched_cl[-1]["months_out"] == 12
 
     sched_bz = build_contract_schedule("BZ=F", today=date(2026, 12, 2))
-    assert sched_bz[0]["contract"] == "BZF27.NYM"
-    assert sched_bz[-1]["contract"] == "BZZ27.NYM"
+    assert sched_bz[0]["contract"] == "BZG27.NYM"
+    assert sched_bz[-1]["contract"] == "BZF28.NYM"
 
 
 def test_classify_curve_structure():
