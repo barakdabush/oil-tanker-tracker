@@ -194,7 +194,7 @@ export function MeasureLayer({
         const target = orig.target as HTMLElement | null;
         if (
           target?.closest(
-            ".measure-hud, .map-left-controls, .map-search-bar, .map-legend, .leaflet-control, button, input, a"
+            ".measure-hud, .map-left-controls, .map-search-bar, .map-legend, .map-nav-controls, .map-top-chrome, .leaflet-control, button, input, a"
           )
         ) {
           return;

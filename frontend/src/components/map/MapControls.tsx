@@ -68,58 +68,101 @@ export function NavigationControls() {
   };
 
   return (
-    <div style={{
-      position: "absolute", bottom: 32, right: 16, zIndex: 1000,
-      display: "flex", flexDirection: "column", alignItems: "center", gap: 8,
-    }}>
-      {/* D-pad */}
-      <div style={{
-        display: "grid",
-        gridTemplateColumns: "32px 32px 32px",
-        gridTemplateRows: "32px 32px 32px",
-        gap: 2,
-        borderRadius: 12,
-        overflow: "hidden",
-        boxShadow: "0 4px 20px rgba(0,0,0,0.5)",
-      }}>
+    <div
+      className="map-nav-controls"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {/* D-pad (full 3x3 on desktop; only Reset button visible on mobile) */}
+      <div className="map-dpad">
         {/* Row 1 */}
-        <div />
-        <button title="Pan up" style={{ ...arrowBtn, borderRadius: "8px 8px 0 0" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.panBy([0, -step])}>▲</button>
-        <div />
+        <div className="map-dpad-pan" />
+        <button
+          type="button"
+          className="map-dpad-pan"
+          title="Pan up"
+          style={{ ...arrowBtn, borderRadius: "8px 8px 0 0" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.panBy([0, -step])}
+        >
+          ▲
+        </button>
+        <div className="map-dpad-pan" />
 
         {/* Row 2 */}
-        <button title="Pan left" style={{ ...arrowBtn, borderRadius: "8px 0 0 8px" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.panBy([-step, 0])}>◀</button>
-        <button title="Reset view" style={{ ...arrowBtn, fontSize: 10, fontWeight: 600, letterSpacing: 0.5 }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.flyTo([25, 45], 3, { duration: 1 })}>⌂</button>
-        <button title="Pan right" style={{ ...arrowBtn, borderRadius: "0 8px 8px 0" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.panBy([step, 0])}>▶</button>
+        <button
+          type="button"
+          className="map-dpad-pan"
+          title="Pan left"
+          style={{ ...arrowBtn, borderRadius: "8px 0 0 8px" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.panBy([-step, 0])}
+        >
+          ◀
+        </button>
+        <button
+          type="button"
+          className="map-dpad-reset"
+          title="Reset view"
+          style={{ ...arrowBtn, fontSize: 10, fontWeight: 600, letterSpacing: 0.5 }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.flyTo([25, 45], 3, { duration: 1 })}
+        >
+          ⌂
+        </button>
+        <button
+          type="button"
+          className="map-dpad-pan"
+          title="Pan right"
+          style={{ ...arrowBtn, borderRadius: "0 8px 8px 0" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.panBy([step, 0])}
+        >
+          ▶
+        </button>
 
         {/* Row 3 */}
-        <div />
-        <button title="Pan down" style={{ ...arrowBtn, borderRadius: "0 0 8px 8px" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.panBy([0, step])}>▼</button>
-        <div />
+        <div className="map-dpad-pan" />
+        <button
+          type="button"
+          className="map-dpad-pan"
+          title="Pan down"
+          style={{ ...arrowBtn, borderRadius: "0 0 8px 8px" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.panBy([0, step])}
+        >
+          ▼
+        </button>
+        <div className="map-dpad-pan" />
       </div>
 
       {/* Zoom buttons */}
-      <div style={{
-        display: "flex", flexDirection: "column", gap: 2,
-        borderRadius: 10, overflow: "hidden",
-        boxShadow: "0 4px 20px rgba(0,0,0,0.5)",
-      }}>
-        <button title="Zoom in (+)" style={{ ...zoomBtn, borderRadius: "10px 10px 0 0" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.zoomIn()}>+</button>
-        <button title="Zoom out (−)" style={{ ...zoomBtn, borderRadius: "0 0 10px 10px" }}
-          onMouseEnter={hover} onMouseLeave={unhover}
-          onClick={() => map.zoomOut()}>−</button>
+      <div className="map-zoom-group">
+        <button
+          type="button"
+          title="Zoom in (+)"
+          style={{ ...zoomBtn, borderRadius: "10px 10px 0 0" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.zoomIn()}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          title="Zoom out (−)"
+          style={{ ...zoomBtn, borderRadius: "0 0 10px 10px" }}
+          onMouseEnter={hover}
+          onMouseLeave={unhover}
+          onClick={() => map.zoomOut()}
+        >
+          −
+        </button>
       </div>
     </div>
   );
