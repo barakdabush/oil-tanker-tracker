@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { MapContainer, TileLayer, CircleMarker, Popup, Polygon, Polyline, Rectangle, Tooltip, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, CircleMarker, Popup, Polygon, Polyline, Rectangle, Tooltip, Pane, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -532,70 +532,75 @@ export default function MapView() {
               <Rectangle key={`corridor-${zone.name}`} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#6366f1", weight: 1.5, dashArray: "4 6", fillColor: "#6366f1", fillOpacity: 0.04 }} />
             ))}
 
+            <Pane name="portZonesPane" style={{ zIndex: 350, pointerEvents: "none" }}>
+              {showPorts && ports.map((port) => {
+                const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
+                const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
+                if (berthPolys.length === 0 && anchoragePolys.length === 0) return null;
+                return (
+                  <React.Fragment key={`port-zones-${port.id}`}>
+                    {anchoragePolys.map((positions, idx) => (
+                      <Polygon
+                        key={`port-anch-${port.id}-${idx}`}
+                        positions={positions}
+                        interactive={false}
+                        pathOptions={{
+                          color: "#f97316",
+                          weight: 1.5,
+                          dashArray: "5 4",
+                          fillColor: "#f97316",
+                          fillOpacity: 0.08,
+                        }}
+                      />
+                    ))}
+                    {berthPolys.map((positions, idx) => (
+                      <Polygon
+                        key={`port-berth-${port.id}-${idx}`}
+                        positions={positions}
+                        interactive={false}
+                        pathOptions={{
+                          color: "#38bdf8",
+                          weight: 1.5,
+                          fillColor: "#38bdf8",
+                          fillOpacity: 0.14,
+                        }}
+                      />
+                    ))}
+                  </React.Fragment>
+                );
+              })}
+            </Pane>
+
             {showPorts && ports.map((port) => {
-              const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
-              const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
+              const hasZones =
+                geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson).length > 0 ||
+                geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson).length > 0;
               return (
-                <React.Fragment key={`port-${port.id}`}>
-                  {anchoragePolys.map((positions, idx) => (
-                    <Polygon
-                      key={`port-anch-${port.id}-${idx}`}
-                      positions={positions}
-                      interactive={!measureEnabled}
-                      pathOptions={{
-                        color: "#f97316",
-                        weight: 1.5,
-                        dashArray: "5 4",
-                        fillColor: "#f97316",
-                        fillOpacity: 0.1,
-                      }}
-                    >
-                      <Tooltip sticky>
-                        <span style={{ fontSize: 12 }}>
-                          <strong>⚓ {port.name}</strong> — Anchorage Waiting Zone
-                        </span>
-                      </Tooltip>
-                    </Polygon>
-                  ))}
-                  {berthPolys.map((positions, idx) => (
-                    <Polygon
-                      key={`port-berth-${port.id}-${idx}`}
-                      positions={positions}
-                      interactive={!measureEnabled}
-                      pathOptions={{
-                        color: "#38bdf8",
-                        weight: 1.5,
-                        fillColor: "#38bdf8",
-                        fillOpacity: 0.16,
-                      }}
-                    >
-                      <Tooltip sticky>
-                        <span style={{ fontSize: 12 }}>
-                          <strong>⚓ {port.name}</strong> — Berth / Terminal Zone
-                        </span>
-                      </Tooltip>
-                    </Polygon>
-                  ))}
-                  <CircleMarker center={[port.latitude, port.longitude]} radius={5} interactive={!measureEnabled} pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}>
-                    <Popup>
-                      <div style={{ color: "#111", minWidth: 165 }}>
-                        <strong>⚓ {port.name}</strong><br />
-                        <span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br />
-                        <span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span>
-                        {(berthPolys.length > 0 || anchoragePolys.length > 0) && (
-                          <div style={{ fontSize: 10, color: "#0284c7", marginTop: 3 }}>
-                            Berth &amp; Anchorage zones mapped
-                          </div>
-                        )}
-                        <div style={{ marginTop: 6 }}>
-                          <a href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}>
-                            View Port Stats →
-                          </a>
+                <CircleMarker
+                  key={`port-${port.id}`}
+                  center={[port.latitude, port.longitude]}
+                  radius={5}
+                  interactive={!measureEnabled}
+                  pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}
+                >
+                  <Popup>
+                    <div style={{ color: "#111", minWidth: 165 }}>
+                      <strong>⚓ {port.name}</strong><br />
+                      <span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br />
+                      <span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span>
+                      {hasZones && (
+                        <div style={{ fontSize: 10, color: "#0284c7", marginTop: 3 }}>
+                          Berth &amp; Anchorage zones mapped
                         </div>
+                      )}
+                      <div style={{ marginTop: 6 }}>
+                        <a href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}>
+                          View Port Stats →
+                        </a>
                       </div>
-                    </Popup>
-                  </CircleMarker>
-                </React.Fragment>
+                    </div>
+                  </Popup>
+                </CircleMarker>
               );
             })}
 
