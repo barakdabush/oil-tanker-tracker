@@ -14,12 +14,13 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from shapely import wkt as shapely_wkt
 from shapely.geometry import LineString, Point, Polygon
+from shapely.prepared import prep
 from sqlalchemy import and_, select, text
 
 from app.config import settings
@@ -38,6 +39,8 @@ logger = logging.getLogger(__name__)
 # Maximum plausible single chokepoint transit duration (72 hours). Longer entry->exit
 # spans reflect AIS blackouts or vessels leaving/returning weeks later, not a real transit.
 MAX_PLAUSIBLE_TRANSIT_DURATION_MIN = 4320.0
+ACTIVE_TRANSIT_MAX_HOURS = MAX_PLAUSIBLE_TRANSIT_DURATION_MIN / 60.0  # 72h
+ACTIVE_TRANSIT_SILENCE_HOURS = 6.0
 
 # Fallback gate lines (lon, lat) in case a chokepoint row has gate_line IS NULL.
 # Each transect crosses the strait throat and extends inland across adjacent land
@@ -94,6 +97,31 @@ CLOSED_BASIN_CONFIG: dict[str, dict] = {
 _vessels_in_chokepoint: dict[tuple[int, int], datetime] = {}
 
 
+def _point_in_bounds(
+    lon: float, lat: float, bounds: Optional[tuple[float, float, float, float]]
+) -> bool:
+    if bounds is None:
+        return False
+    return bounds[0] <= lon <= bounds[2] and bounds[1] <= lat <= bounds[3]
+
+
+def _segment_overlaps_bounds(
+    p1_lon: float,
+    p1_lat: float,
+    p2_lon: float,
+    p2_lat: float,
+    bounds: Optional[tuple[float, float, float, float]],
+) -> bool:
+    if bounds is None:
+        return False
+    minx, miny, maxx, maxy = bounds
+    if (p1_lon < minx and p2_lon < minx) or (p1_lon > maxx and p2_lon > maxx):
+        return False
+    if (p1_lat < miny and p2_lat < miny) or (p1_lat > maxy and p2_lat > maxy):
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class ChokepointGeometry:
     """In-memory Shapely geometry representation of a chokepoint."""
@@ -107,6 +135,39 @@ class ChokepointGeometry:
     basin_center: Optional[tuple[float, float]] = None  # (lat, lon)
     basin_outbound_direction: str = "eastbound"
     basin_inbound_direction: str = "westbound"
+    poly_bounds: Optional[tuple[float, float, float, float]] = field(
+        init=False, repr=False, compare=False, default=None
+    )
+    gate_bounds: Optional[tuple[float, float, float, float]] = field(
+        init=False, repr=False, compare=False, default=None
+    )
+    basin_bounds: Optional[tuple[float, float, float, float]] = field(
+        init=False, repr=False, compare=False, default=None
+    )
+    prep_polygon: Any = field(init=False, repr=False, compare=False, default=None)
+    prep_basin: Any = field(init=False, repr=False, compare=False, default=None)
+
+    def __post_init__(self) -> None:
+        if self.polygon is not None:
+            object.__setattr__(self, "poly_bounds", self.polygon.bounds)
+            object.__setattr__(self, "prep_polygon", prep(self.polygon))
+        if self.gate_line is not None:
+            object.__setattr__(self, "gate_bounds", self.gate_line.bounds)
+        if self.basin_polygon is not None:
+            object.__setattr__(self, "basin_bounds", self.basin_polygon.bounds)
+            object.__setattr__(self, "prep_basin", prep(self.basin_polygon))
+
+    def contains_polygon(self, lon: float, lat: float) -> bool:
+        b = self.poly_bounds
+        if b is None or lon < b[0] or lon > b[2] or lat < b[1] or lat > b[3]:
+            return False
+        return self.prep_polygon.contains(Point(lon, lat))
+
+    def contains_basin(self, lon: float, lat: float) -> bool:
+        b = self.basin_bounds
+        if b is None or lon < b[0] or lon > b[2] or lat < b[1] or lat > b[3]:
+            return False
+        return self.prep_basin.contains(Point(lon, lat))
 
 
 @dataclass(frozen=True)
@@ -150,6 +211,10 @@ def detect_segment_crossing(
     max_distance_km: float = 2500.0,
     max_implied_speed_knots: float = 35.0,
     rejected_counts: Optional[dict[str, int]] = None,
+    p1_in_basin: Optional[bool] = None,
+    p2_in_basin: Optional[bool] = None,
+    p1_in_poly: Optional[bool] = None,
+    p2_in_poly: Optional[bool] = None,
 ) -> Optional[CrossingMatch]:
     """Determine whether the movement segment (p1 -> p2) crossed chokepoint `cp`.
 
@@ -160,6 +225,24 @@ def detect_segment_crossing(
     """
     dt_seconds = (p2.time - p1.time).total_seconds()
     if dt_seconds <= 0:
+        return None
+
+    # Fast stationary skip: <= 0.0003 deg in both axes is guaranteed < 0.05 km everywhere on Earth
+    if abs(p2.lat - p1.lat) < 0.0003 and abs(p2.lon - p1.lon) < 0.0003:
+        return None
+
+    # Fast bounding-box pre-filter: skip haversine & Shapely completely when the segment
+    # cannot possibly touch the basin, gate line, or boundary polygon.
+    can_hit_basin = (
+        cp.basin_bounds is not None
+        and (
+            (p1_in_basin if p1_in_basin is not None else _point_in_bounds(p1.lon, p1.lat, cp.basin_bounds))
+            or (p2_in_basin if p2_in_basin is not None else _point_in_bounds(p2.lon, p2.lat, cp.basin_bounds))
+        )
+    )
+    can_hit_gate = _segment_overlaps_bounds(p1.lon, p1.lat, p2.lon, p2.lat, cp.gate_bounds)
+    can_hit_poly = _segment_overlaps_bounds(p1.lon, p1.lat, p2.lon, p2.lat, cp.poly_bounds)
+    if not can_hit_basin and not can_hit_gate and not can_hit_poly:
         return None
 
     dt_hours = dt_seconds / 3600.0
@@ -174,10 +257,10 @@ def detect_segment_crossing(
     # Check 0: Closed-basin transition (sole maritime exit, e.g. Persian Gulf <-> Hormuz).
     # Catches tankers going dark in the Gulf and reappearing in Malacca, Red Sea, or Cape
     # without any false positives from cross-continental chords.
-    if cp.basin_polygon is not None:
-        p1_in_basin = cp.basin_polygon.contains(Point(p1.lon, p1.lat))
-        p2_in_basin = cp.basin_polygon.contains(Point(p2.lon, p2.lat))
-        if p1_in_basin != p2_in_basin:
+    if can_hit_basin:
+        in_b1 = p1_in_basin if p1_in_basin is not None else cp.contains_basin(p1.lon, p1.lat)
+        in_b2 = p2_in_basin if p2_in_basin is not None else cp.contains_basin(p2.lon, p2.lat)
+        if in_b1 != in_b2:
             if speed_too_high:
                 if rejected_counts is not None:
                     rejected_counts["speed_too_high"] = rejected_counts.get("speed_too_high", 0) + 1
@@ -192,7 +275,7 @@ def detect_segment_crossing(
             frac = max(0.0, min(1.0, float(frac)))
             crossing_time = p1.time + timedelta(seconds=frac * dt_seconds)
             direction = (
-                cp.basin_outbound_direction if p1_in_basin else cp.basin_inbound_direction
+                cp.basin_outbound_direction if in_b1 else cp.basin_inbound_direction
             )
             return CrossingMatch(
                 crossing_time=crossing_time,
@@ -203,6 +286,9 @@ def detect_segment_crossing(
                 p2=p2,
             )
 
+    if not can_hit_gate and not can_hit_poly:
+        return None
+
     rejection_reason: Optional[str] = None
     if dt_hours > max_gap_hours:
         rejection_reason = "gap_too_long"
@@ -212,13 +298,13 @@ def detect_segment_crossing(
         rejection_reason = "speed_too_high"
 
     if rejection_reason is not None:
-        if rejected_counts is not None and cp.gate_line is not None:
+        if rejected_counts is not None and can_hit_gate and cp.gate_line is not None:
             if segment_crosses_linestring(p1.lon, p1.lat, p2.lon, p2.lat, cp.gate_line) is not None:
                 rejected_counts[rejection_reason] = rejected_counts.get(rejection_reason, 0) + 1
         return None
 
     # Primary check: gate-line crossing (handles dark transits & coastal bends)
-    if cp.gate_line is not None:
+    if can_hit_gate and cp.gate_line is not None:
         frac = segment_crosses_linestring(p1.lon, p1.lat, p2.lon, p2.lat, cp.gate_line)
         if frac is not None:
             crossing_time = p1.time + timedelta(seconds=frac * dt_seconds)
@@ -236,9 +322,9 @@ def detect_segment_crossing(
 
     # Secondary fallback: segment passes completely across boundary_polygon
     # without either endpoint being inside (e.g. narrow strait / no gate line)
-    if cp.polygon is not None:
-        p1_inside = cp.polygon.contains(Point(p1.lon, p1.lat))
-        p2_inside = cp.polygon.contains(Point(p2.lon, p2.lat))
+    if can_hit_poly and cp.polygon is not None:
+        p1_inside = p1_in_poly if p1_in_poly is not None else cp.contains_polygon(p1.lon, p1.lat)
+        p2_inside = p2_in_poly if p2_in_poly is not None else cp.contains_polygon(p2.lon, p2.lat)
         if not p1_inside and not p2_inside:
             frac = segment_intersects_polygon(p1.lon, p1.lat, p2.lon, p2.lat, cp.polygon)
             if frac is not None:
@@ -412,6 +498,7 @@ def replay_historical_track(
     max_distance_km: float = 2500.0,
     max_implied_speed_knots: float = 35.0,
     rejected_counts: Optional[dict[str, int]] = None,
+    now: Optional[datetime] = None,
 ) -> list[dict]:
     """Replay a vessel's full chronological track against one chokepoint.
 
@@ -434,7 +521,14 @@ def replay_historical_track(
             for t in known_times
         )
 
+    has_basin = cp.basin_bounds is not None
+    prev_in_poly: Optional[bool] = None
+    prev_in_basin: Optional[bool] = None
+
     for idx, pt in enumerate(track):
+        is_inside = cp.contains_polygon(pt.lon, pt.lat)
+        in_basin = cp.contains_basin(pt.lon, pt.lat) if has_basin else False
+
         # 1. Check segment (prev -> pt) for gate-line or polygon-skip crossing
         if idx > 0:
             prev_pt = track[idx - 1]
@@ -446,6 +540,10 @@ def replay_historical_track(
                 max_distance_km=max_distance_km,
                 max_implied_speed_knots=max_implied_speed_knots,
                 rejected_counts=rejected_counts,
+                p1_in_basin=prev_in_basin,
+                p2_in_basin=in_basin,
+                p1_in_poly=prev_in_poly,
+                p2_in_poly=is_inside,
             )
             if match is not None:
                 if open_transit is not None:
@@ -455,30 +553,25 @@ def replay_historical_track(
                     if rejected_counts is not None:
                         rejected_counts["in_cooldown"] = rejected_counts.get("in_cooldown", 0) + 1
                 else:
-                    pt_inside = (
-                        cp.polygon is not None
-                        and cp.polygon.contains(Point(pt.lon, pt.lat))
-                    )
                     known_times.append(match.crossing_time)
                     transit_row = {
                         "time": match.crossing_time,
                         "chokepoint_id": cp.id,
                         "mmsi": mmsi,
                         "entry_time": match.crossing_time,
-                        "exit_time": None if pt_inside else match.crossing_time,
+                        "exit_time": None if is_inside else match.crossing_time,
                         "direction": match.direction,
                         "transit_duration_min": None,
                         "draft_on_entry": pt.draft if pt.draft is not None else vessel_draft,
                         "detection_method": match.method,
                     }
-                    if pt_inside:
+                    if is_inside:
                         open_transit = transit_row
                     else:
                         if window_start is None or transit_row["entry_time"] >= window_start:
                             emitted.append(transit_row)
 
         # 2. Check polygon containment at pt
-        is_inside = cp.polygon is not None and cp.polygon.contains(Point(pt.lon, pt.lat))
         if is_inside and open_transit is None:
             if not _in_cooldown(pt.time):
                 known_times.append(pt.time)
@@ -504,8 +597,17 @@ def replay_historical_track(
                 emitted.append(open_transit)
             open_transit = None
 
-    # Emit any transit still open at the end of the track
+        prev_in_poly = is_inside
+        prev_in_basin = in_basin
+
+    # Emit any transit still open at the end of the track (auto-closing stale historical ones)
     if open_transit is not None:
+        last_pt_time = track[-1].time
+        if now is not None and (
+            (now - last_pt_time).total_seconds() > ACTIVE_TRANSIT_SILENCE_HOURS * 3600.0
+            or (now - open_transit["entry_time"]).total_seconds() > ACTIVE_TRANSIT_MAX_HOURS * 3600.0
+        ):
+            open_transit["exit_time"] = last_pt_time
         if window_start is None or open_transit["entry_time"] >= window_start:
             emitted.append(open_transit)
 
@@ -530,15 +632,81 @@ class ChokepointMonitor:
                 logger.error(f"Chokepoint monitoring error: {e}")
             await asyncio.sleep(120)  # 2 minutes
 
+    async def _expire_stale_open_transits(self, session, now: datetime) -> int:
+        """Close open transits (exit_time IS NULL) that exceeded max transit age or vessel silence.
+
+        Prevents vessels that went dark/out-of-coverage inside a chokepoint (or duplicate
+        open rows from past runs) from staying permanently "active" and inflating congestion.
+        """
+        max_age_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_MAX_HOURS)
+        silence_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_SILENCE_HOURS)
+
+        expired_rows = (
+            await session.execute(
+                text("""
+                    UPDATE chokepoint_transits ct
+                    SET exit_time = CASE
+                        WHEN ct.entry_time < :max_age_cutoff THEN ct.entry_time
+                        WHEN v.last_seen IS NOT NULL AND v.last_seen > ct.entry_time THEN v.last_seen
+                        ELSE ct.entry_time
+                    END
+                    FROM vessels v
+                    WHERE ct.mmsi = v.mmsi
+                      AND ct.exit_time IS NULL
+                      AND (
+                          ct.entry_time < :max_age_cutoff
+                          OR v.last_seen IS NULL
+                          OR v.last_seen < :silence_cutoff
+                      )
+                    RETURNING ct.mmsi, ct.chokepoint_id
+                """),
+                {
+                    "max_age_cutoff": max_age_cutoff,
+                    "silence_cutoff": silence_cutoff,
+                },
+            )
+        ).all()
+
+        if not expired_rows:
+            return 0
+
+        expired_keys = {(r.mmsi, r.chokepoint_id) for r in expired_rows}
+        affected_mmsis = list({k[0] for k in expired_keys})
+        still_open_rows = (
+            await session.execute(
+                text("""
+                    SELECT DISTINCT mmsi, chokepoint_id
+                    FROM chokepoint_transits
+                    WHERE exit_time IS NULL
+                      AND mmsi = ANY(:mmsis)
+                """),
+                {"mmsis": affected_mmsis},
+            )
+        ).all()
+        still_open_keys = {(r.mmsi, r.chokepoint_id) for r in still_open_rows}
+
+        for key in expired_keys - still_open_keys:
+            _vessels_in_chokepoint.pop(key, None)
+
+        logger.info(
+            f"Expired {len(expired_rows)} stale open chokepoint transit(s) "
+            f"across {len(expired_keys)} vessel-chokepoint pair(s)."
+        )
+        return len(expired_rows)
+
     async def _hydrate_active_transits(self, session) -> None:
         """Load open transits (exit_time IS NULL) from DB on first run after startup."""
         if self._hydrated:
             return
-        open_q = select(
-            ChokepointTransit.mmsi,
-            ChokepointTransit.chokepoint_id,
-            ChokepointTransit.entry_time,
-        ).where(ChokepointTransit.exit_time.is_(None))
+        open_q = (
+            select(
+                ChokepointTransit.mmsi,
+                ChokepointTransit.chokepoint_id,
+                ChokepointTransit.entry_time,
+            )
+            .where(ChokepointTransit.exit_time.is_(None))
+            .order_by(ChokepointTransit.entry_time.desc())
+        )
         rows = (await session.execute(open_q)).all()
         for row in rows:
             key = (row.mmsi, row.chokepoint_id)
@@ -546,7 +714,7 @@ class ChokepointMonitor:
                 _vessels_in_chokepoint[key] = row.entry_time
         self._hydrated = True
         if rows:
-            logger.info(f"Hydrated {len(rows)} active chokepoint transits from database.")
+            logger.info(f"Hydrated {len(_vessels_in_chokepoint)} active chokepoint transits from database.")
 
     @staticmethod
     async def _load_chokepoints(session) -> list[ChokepointGeometry]:
@@ -590,6 +758,7 @@ class ChokepointMonitor:
             "entries": 0,
             "gate_crossings": 0,
             "exits": 0,
+            "expired": 0,
             "congestion": 0,
             "low": 0,
         }
@@ -615,10 +784,13 @@ class ChokepointMonitor:
         cooldown_cutoff = now - timedelta(hours=cooldown_hours + max_gap_hours)
 
         async with async_session() as session:
+            stats["expired"] = await self._expire_stale_open_transits(session, now)
             await self._hydrate_active_transits(session)
 
             chokepoints = await self._load_chokepoints(session)
             if not chokepoints:
+                if stats["expired"]:
+                    await session.commit()
                 self._last_scan_time = now
                 return
 
@@ -633,6 +805,8 @@ class ChokepointMonitor:
             )
             vessels = (await session.execute(vessels_q)).scalars().all()
             if not vessels:
+                if stats["expired"]:
+                    await session.commit()
                 self._last_scan_time = now
                 return
 
@@ -788,12 +962,14 @@ class ChokepointMonitor:
                                 )
                             )
                             .order_by(ChokepointTransit.entry_time.desc())
-                            .limit(1)
                         )
-                        transit = (await session.execute(transit_q)).scalar_one_or_none()
-                        if transit:
-                            transit.exit_time = ct["exit_time"]
-                            transit.transit_duration_min = ct["transit_duration_min"]
+                        open_rows = (await session.execute(transit_q)).scalars().all()
+                        if open_rows:
+                            open_rows[0].exit_time = ct["exit_time"]
+                            open_rows[0].transit_duration_min = ct["transit_duration_min"]
+                            for dup in open_rows[1:]:
+                                dup.exit_time = dup.entry_time
+                                dup.transit_duration_min = None
                         stats["exits"] += 1
                         dur_str = (
                             f" after {ct['transit_duration_min']:.0f} min"
@@ -834,7 +1010,7 @@ class ChokepointMonitor:
                 f"Chokepoint scan complete in {duration:.1f}s — "
                 f"Active Transits: {len(_vessels_in_chokepoint)}. "
                 f"New Entries: {stats['entries']} (Gate Crossings: {stats['gate_crossings']}), "
-                f"New Exits: {stats['exits']}, "
+                f"New Exits: {stats['exits']}, Expired: {stats['expired']}, "
                 f"Congestion Warns: {stats['congestion']}, Low Warns: {stats['low']}"
             )
         else:
@@ -842,6 +1018,71 @@ class ChokepointMonitor:
                 f"Chokepoint scan complete in {duration:.1f}s — "
                 f"No new events. Active Transits: {len(_vessels_in_chokepoint)}"
             )
+
+    @staticmethod
+    def _replay_batch_tracks(
+        tracks: dict[int, list[TrackPoint]],
+        vessel_drafts: dict[int, Optional[float]],
+        chokepoints: list[ChokepointGeometry],
+        cp_bounds: dict[int, tuple[float, float, float, float]],
+        existing_by_key: dict[tuple[int, int], list[datetime]],
+        *,
+        window_start: Optional[datetime],
+        cooldown_hours: float,
+        max_gap_hours: float,
+        max_distance_km: float,
+        max_implied_speed_knots: float,
+        now: Optional[datetime] = None,
+    ) -> tuple[list[tuple[str, dict]], dict[str, dict[str, int]]]:
+        """Pure-Python batch replay suitable for execution in a worker thread."""
+        emitted: list[tuple[str, dict]] = []
+        rejected_by_cp: dict[str, dict[str, int]] = {}
+
+        for mmsi, v_track in tracks.items():
+            if not v_track:
+                continue
+            t_min_lon = min(p.lon for p in v_track)
+            t_max_lon = max(p.lon for p in v_track)
+            t_min_lat = min(p.lat for p in v_track)
+            t_max_lat = max(p.lat for p in v_track)
+            v_draft = vessel_drafts.get(mmsi)
+
+            for cp in chokepoints:
+                bounds = cp_bounds.get(cp.id)
+                if bounds is not None:
+                    minx, miny, maxx, maxy = bounds
+                    if (
+                        t_max_lon < minx
+                        or t_min_lon > maxx
+                        or t_max_lat < miny
+                        or t_min_lat > maxy
+                    ):
+                        continue
+
+                cp_rejected: dict[str, int] = {}
+                new_rows = replay_historical_track(
+                    mmsi=mmsi,
+                    vessel_draft=v_draft,
+                    track=v_track,
+                    cp=cp,
+                    existing_transit_times=existing_by_key.get((mmsi, cp.id)),
+                    window_start=window_start,
+                    cooldown_hours=cooldown_hours,
+                    max_gap_hours=max_gap_hours,
+                    max_distance_km=max_distance_km,
+                    max_implied_speed_knots=max_implied_speed_knots,
+                    rejected_counts=cp_rejected,
+                    now=now,
+                )
+                if cp_rejected:
+                    agg = rejected_by_cp.setdefault(cp.name, {})
+                    for reason, cnt in cp_rejected.items():
+                        agg[reason] = agg.get(reason, 0) + cnt
+
+                for row_dict in new_rows:
+                    emitted.append((cp.name, row_dict))
+
+        return emitted, rejected_by_cp
 
     async def backfill_transits(
         self,
@@ -851,6 +1092,7 @@ class ChokepointMonitor:
         dry_run: bool = False,
         batch_size: int = 200,
         max_gap_hours: Optional[float] = None,
+        on_progress: Optional[Callable[[dict], None]] = None,
     ) -> dict:
         """Recalculate historical chokepoint transits from stored `vessel_positions`.
 
@@ -863,6 +1105,7 @@ class ChokepointMonitor:
             dry_run: If True, computes counts without writing or deleting rows.
             batch_size: Number of tanker MMSIs processed per DB batch.
             max_gap_hours: Optional override for max AIS gap hours between consecutive points.
+            on_progress: Optional callback invoked with live progress stats after each batch.
         """
         start_time = time.time()
         now = datetime.now(timezone.utc)
@@ -921,16 +1164,22 @@ class ChokepointMonitor:
                 maxy = max(g.bounds[3] for g in geoms)
                 cp_bounds[cp.id] = (minx, miny, maxx, maxy)
 
-            # Find all tankers that have positions in the target window
+            # Find all tankers that have positions in the target window using an EXISTS
+            # semi-join on (mmsi, time) so Postgres stops at the first matching row per tanker
+            # instead of scanning and deduplicating millions of vessel_positions rows.
             if pos_fetch_start is not None:
                 tanker_rows = (
                     await session.execute(
                         text("""
-                            SELECT DISTINCT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
+                            SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
-                            JOIN vessel_positions vp ON vp.mmsi = v.mmsi
                             WHERE v.ship_type = ANY(:tanker_types)
-                              AND vp.time >= :pos_fetch_start
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM vessel_positions vp
+                                  WHERE vp.mmsi = v.mmsi
+                                    AND vp.time >= :pos_fetch_start
+                              )
                         """),
                         {
                             "tanker_types": list(settings.AIS_TANKER_TYPES),
@@ -942,16 +1191,29 @@ class ChokepointMonitor:
                 tanker_rows = (
                     await session.execute(
                         text("""
-                            SELECT DISTINCT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
+                            SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
-                            JOIN vessel_positions vp ON vp.mmsi = v.mmsi
                             WHERE v.ship_type = ANY(:tanker_types)
+                              AND EXISTS (
+                                  SELECT 1
+                                  FROM vessel_positions vp
+                                  WHERE vp.mmsi = v.mmsi
+                              )
                         """),
                         {"tanker_types": list(settings.AIS_TANKER_TYPES)},
                     )
                 ).all()
 
             stats["vessels_scanned"] = len(tanker_rows)
+            if on_progress is not None:
+                on_progress(
+                    {
+                        "vessels_scanned": stats["vessels_scanned"],
+                        "vessels_processed": 0,
+                        "positions_scanned": 0,
+                        "inserted_total": 0,
+                    }
+                )
             if not tanker_rows:
                 return stats
 
@@ -971,6 +1233,7 @@ class ChokepointMonitor:
                 batch = tanker_rows[offset : offset + batch_size]
                 batch_mmsis = [r.mmsi for r in batch]
                 vessel_meta = {r.mmsi: r for r in batch}
+                vessel_drafts = {r.mmsi: r.draft for r in batch}
 
                 if pos_fetch_start is not None:
                     pos_rows = (
@@ -978,7 +1241,10 @@ class ChokepointMonitor:
                             text("""
                                 SELECT mmsi, time, latitude, longitude, course, draft
                                 FROM vessel_positions
-                                WHERE mmsi = ANY(:mmsis) AND time >= :pos_fetch_start
+                                WHERE mmsi = ANY(:mmsis)
+                                  AND time >= :pos_fetch_start
+                                  AND latitude IS NOT NULL
+                                  AND longitude IS NOT NULL
                                 ORDER BY mmsi, time ASC
                             """),
                             {"mmsis": batch_mmsis, "pos_fetch_start": pos_fetch_start},
@@ -991,6 +1257,8 @@ class ChokepointMonitor:
                                 SELECT mmsi, time, latitude, longitude, course, draft
                                 FROM vessel_positions
                                 WHERE mmsi = ANY(:mmsis)
+                                  AND latitude IS NOT NULL
+                                  AND longitude IS NOT NULL
                                 ORDER BY mmsi, time ASC
                             """),
                             {"mmsis": batch_mmsis},
@@ -1057,62 +1325,52 @@ class ChokepointMonitor:
                     for r in ex_rows:
                         existing_by_key[(r.mmsi, r.chokepoint_id)].append(r.entry_time)
 
+                emitted, rejected_by_cp = await asyncio.to_thread(
+                    self._replay_batch_tracks,
+                    tracks,
+                    vessel_drafts,
+                    chokepoints,
+                    cp_bounds,
+                    existing_by_key,
+                    window_start=window_start,
+                    cooldown_hours=cooldown_hours,
+                    max_gap_hours=max_gap_hours,
+                    max_distance_km=max_distance_km,
+                    max_implied_speed_knots=max_implied_speed_knots,
+                    now=now,
+                )
+
+                for cp_name, cp_rejected in rejected_by_cp.items():
+                    agg = stats["rejected_crossings"].setdefault(cp_name, {})
+                    for reason, cnt in cp_rejected.items():
+                        agg[reason] = agg.get(reason, 0) + cnt
+
                 batch_inserts: list[ChokepointTransit] = []
-                for mmsi, v_track in tracks.items():
-                    if not v_track:
-                        continue
-                    t_min_lon = min(p.lon for p in v_track)
-                    t_max_lon = max(p.lon for p in v_track)
-                    t_min_lat = min(p.lat for p in v_track)
-                    t_max_lat = max(p.lat for p in v_track)
-                    v_draft = vessel_meta[mmsi].draft if mmsi in vessel_meta else None
-
-                    for cp in chokepoints:
-                        bounds = cp_bounds.get(cp.id)
-                        if bounds is not None:
-                            minx, miny, maxx, maxy = bounds
-                            if (
-                                t_max_lon < minx
-                                or t_min_lon > maxx
-                                or t_max_lat < miny
-                                or t_min_lat > maxy
-                            ):
-                                continue
-
-                        cp_rejected: dict[str, int] = {}
-                        new_rows = replay_historical_track(
-                            mmsi=mmsi,
-                            vessel_draft=v_draft,
-                            track=v_track,
-                            cp=cp,
-                            existing_transit_times=existing_by_key.get((mmsi, cp.id)),
-                            window_start=window_start,
-                            cooldown_hours=cooldown_hours,
-                            max_gap_hours=max_gap_hours,
-                            max_distance_km=max_distance_km,
-                            max_implied_speed_knots=max_implied_speed_knots,
-                            rejected_counts=cp_rejected,
-                        )
-                        if cp_rejected:
-                            agg = stats["rejected_crossings"].setdefault(cp.name, {})
-                            for reason, cnt in cp_rejected.items():
-                                agg[reason] = agg.get(reason, 0) + cnt
-
-                        for row_dict in new_rows:
-                            stats["inserted_total"] += 1
-                            method = row_dict["detection_method"]
-                            stats["inserted_by_method"][method] = (
-                                stats["inserted_by_method"].get(method, 0) + 1
-                            )
-                            stats["inserted_by_chokepoint"][cp.name] = (
-                                stats["inserted_by_chokepoint"].get(cp.name, 0) + 1
-                            )
-                            if not dry_run:
-                                batch_inserts.append(ChokepointTransit(**row_dict))
+                for cp_name, row_dict in emitted:
+                    stats["inserted_total"] += 1
+                    method = row_dict["detection_method"]
+                    stats["inserted_by_method"][method] = (
+                        stats["inserted_by_method"].get(method, 0) + 1
+                    )
+                    stats["inserted_by_chokepoint"][cp_name] = (
+                        stats["inserted_by_chokepoint"].get(cp_name, 0) + 1
+                    )
+                    if not dry_run:
+                        batch_inserts.append(ChokepointTransit(**row_dict))
 
                 if batch_inserts and not dry_run:
                     session.add_all(batch_inserts)
                     await session.commit()
+
+                if on_progress is not None:
+                    on_progress(
+                        {
+                            "vessels_scanned": stats["vessels_scanned"],
+                            "vessels_processed": min(offset + len(batch), stats["vessels_scanned"]),
+                            "positions_scanned": stats["positions_scanned"],
+                            "inserted_total": stats["inserted_total"],
+                        }
+                    )
 
         stats["duration_sec"] = round(time.time() - start_time, 2)
         logger.info(

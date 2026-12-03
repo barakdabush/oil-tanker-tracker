@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { getApiUrl } from "@/lib/config";
 import type { MarketSnapshotResponse } from "@/lib/types";
@@ -164,34 +164,184 @@ export default function MarketIntelligencePage() {
     }
   };
 
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const formatChokepointResult = useCallback(
+    (stats: Record<string, unknown>, daysOverride?: number | null) => {
+      const byCp = Object.entries(
+        (stats.inserted_by_chokepoint as Record<string, number> | undefined) || {}
+      )
+        .map(([name, cnt]) => `${name}: ${cnt}`)
+        .join(", ");
+      const byMethod = stats.inserted_by_method as Record<string, number> | undefined;
+      const gateCount = byMethod?.gate_crossing ?? 0;
+      const daysLabel = daysOverride ?? (stats.days as number | undefined) ?? windowDays;
+      return (
+        `Chokepoint backfill (${daysLabel}d): +${stats.inserted_total ?? 0} transits ` +
+        `(${gateCount} gate crossings) across ${stats.vessels_scanned ?? 0} tankers` +
+        (byCp ? ` — ${byCp}` : "")
+      );
+    },
+    [windowDays]
+  );
+
+  const pollRecalculateStatus = useCallback(
+    async (consecutiveErrors = 0) => {
+      if (!mountedRef.current) return;
+      const API = getApiUrl();
+      try {
+        const res = await fetch(`${API}/api/chokepoints/recalculate/status`, {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const job = await res.json();
+        if (!mountedRef.current) return;
+
+        if (job.status === "running") {
+          setRecalculatingChokepoints(true);
+          const elapsed = typeof job.elapsed_sec === "number" ? `${job.elapsed_sec.toFixed(0)}s` : "";
+          if (job.phase === "recalculating_snapshots") {
+            setChokepointRecalcMsg(
+              `Recalculating snapshots: ${job.snapshots_processed ?? 0}/${job.snapshots_total ?? 0} days` +
+                (elapsed ? ` (${elapsed})` : "")
+            );
+          } else if ((job.vessels_scanned ?? 0) > 0) {
+            setChokepointRecalcMsg(
+              `Scanning tracks: ${job.vessels_processed ?? 0}/${job.vessels_scanned} tankers ` +
+                `(${(job.positions_scanned ?? 0).toLocaleString()} positions` +
+                (elapsed ? `, ${elapsed}` : "") +
+                ")"
+            );
+          } else {
+            setChokepointRecalcMsg(
+              `Starting chokepoint backfill (${job.days ?? windowDays}d)...` +
+                (elapsed ? ` (${elapsed})` : "")
+            );
+          }
+          pollTimerRef.current = setTimeout(() => {
+            void pollRecalculateStatus(0);
+          }, 2000);
+          return;
+        }
+
+        if (job.status === "completed") {
+          setRecalculatingChokepoints(false);
+          if (job.result) {
+            setChokepointRecalcMsg(formatChokepointResult(job.result, job.days));
+          } else {
+            setChokepointRecalcMsg("Chokepoint backfill completed");
+          }
+          await fetchSnapshots();
+          return;
+        }
+
+        if (job.status === "failed") {
+          setRecalculatingChokepoints(false);
+          setChokepointRecalcMsg(
+            `Chokepoint backfill failed: ${job.error || "Unknown server error"}`
+          );
+          return;
+        }
+
+        // status === "idle"
+        setRecalculatingChokepoints(false);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (consecutiveErrors < 5) {
+          pollTimerRef.current = setTimeout(() => {
+            void pollRecalculateStatus(consecutiveErrors + 1);
+          }, 3000);
+        } else {
+          console.error("Failed to poll chokepoint recalculation status", err);
+          setRecalculatingChokepoints(false);
+          setChokepointRecalcMsg("Lost connection while checking chokepoint backfill status");
+        }
+      }
+    },
+    [fetchSnapshots, formatChokepointResult, windowDays]
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const API = getApiUrl();
+    // If a backfill is already running on the server (e.g. after page refresh), resume polling
+    void (async () => {
+      try {
+        const res = await fetch(`${API}/api/chokepoints/recalculate/status`, {
+          cache: "no-store",
+        });
+        if (res.ok && mountedRef.current) {
+          const job = await res.json();
+          if (job.status === "running") {
+            void pollRecalculateStatus(0);
+          }
+        }
+      } catch {
+        // Ignore on initial mount
+      }
+    })();
+    return () => {
+      mountedRef.current = false;
+      stopPolling();
+    };
+  }, [pollRecalculateStatus, stopPolling]);
+
   const handleRecalculateChokepoints = async () => {
+    stopPolling();
     setRecalculatingChokepoints(true);
-    setChokepointRecalcMsg(null);
+    setChokepointRecalcMsg(`Starting chokepoint backfill (${windowDays}d)...`);
     const API = getApiUrl();
     try {
       const res = await fetch(
-        `${API}/api/chokepoints/recalculate?days=${windowDays}&recalculate_snapshots=true`,
+        `${API}/api/chokepoints/recalculate?days=${windowDays}&recalculate_snapshots=true&background=true`,
         { method: "POST" }
       );
       if (res.ok) {
-        const stats = await res.json();
-        const byCp = Object.entries(stats.inserted_by_chokepoint || {})
-          .map(([name, cnt]) => `${name}: ${cnt}`)
-          .join(", ");
-        const gateCount = stats.inserted_by_method?.gate_crossing ?? 0;
-        setChokepointRecalcMsg(
-          `Chokepoint backfill (${windowDays}d): +${stats.inserted_total ?? 0} transits ` +
-            `(${gateCount} gate crossings) across ${stats.vessels_scanned ?? 0} tankers` +
-            (byCp ? ` — ${byCp}` : "")
-        );
-        await fetchSnapshots();
+        const payload = await res.json();
+        if (payload.status === "running") {
+          pollTimerRef.current = setTimeout(() => {
+            void pollRecalculateStatus(0);
+          }, 1500);
+        } else if (payload.status === "completed" && payload.result) {
+          setChokepointRecalcMsg(formatChokepointResult(payload.result, payload.days));
+          setRecalculatingChokepoints(false);
+          await fetchSnapshots();
+        } else if (payload.status === "failed") {
+          setChokepointRecalcMsg(
+            `Chokepoint backfill failed: ${payload.error || "Unknown server error"}`
+          );
+          setRecalculatingChokepoints(false);
+        } else {
+          // Backwards-compatible synchronous response fallback
+          setChokepointRecalcMsg(formatChokepointResult(payload, windowDays));
+          setRecalculatingChokepoints(false);
+          await fetchSnapshots();
+        }
       } else {
-        setChokepointRecalcMsg(`Chokepoint backfill failed (HTTP ${res.status})`);
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body?.detail) detail = `${detail}: ${body.detail}`;
+        } catch {
+          // Non-JSON error body
+        }
+        setChokepointRecalcMsg(`Chokepoint backfill failed (${detail})`);
+        setRecalculatingChokepoints(false);
       }
     } catch (err) {
       console.error("Failed to recalculate chokepoint transits", err);
-      setChokepointRecalcMsg("Failed to recalculate chokepoint transits");
-    } finally {
+      const reason = err instanceof Error && err.message ? ` (${err.message})` : "";
+      setChokepointRecalcMsg(`Failed to recalculate chokepoint transits${reason}`);
       setRecalculatingChokepoints(false);
     }
   };
