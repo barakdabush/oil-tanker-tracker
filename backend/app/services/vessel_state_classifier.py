@@ -30,6 +30,11 @@ from app.models import (
 )
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.utils.geo import haversine_km
+from app.utils.port_zones import (
+    is_small_barge_or_harbor_craft,
+    parse_geojson_zone,
+    point_in_zone,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +83,17 @@ def classify_vessel_state(
     nearest_port_id: Optional[int],
     nearest_port_dist_km: Optional[float],
     stationary_days: float = 0.0,
+    berth_zone_port_id: Optional[int] = None,
+    anchorage_zone_port_id: Optional[int] = None,
+    is_small_craft: bool = False,
 ) -> tuple[str, Optional[int]]:
-    """Return (operational_state, current_port_id) using mutually-exclusive priority rules."""
+    """Return (operational_state, current_port_id) using mutually-exclusive priority rules.
+
+    For ports with PostGIS berth/anchorage polygons, `berth_zone_port_id` and
+    `anchorage_zone_port_id` take precedence over point-distance fallbacks.
+    Small harbor/inland barges (`is_small_craft=True`) are excluded from
+    commercial oil-terminal berth and anchorage queues.
+    """
     if is_dark or age_hours > DARK_AGE_HOURS:
         return "dark", None
 
@@ -88,25 +102,44 @@ def classify_vessel_state(
 
     spd = speed if speed is not None else 0.0
 
-    # 3. Berthed / moored at port
-    if (
-        nearest_port_id is not None
-        and nearest_port_dist_km is not None
-        and nearest_port_dist_km <= AT_PORT_RADIUS_KM
-        and (nav_status == 5 or spd <= 0.5)
-    ):
-        return "at_port", nearest_port_id
+    if not is_small_craft:
+        # 3a. Berthed / moored inside an explicit PostGIS berth polygon
+        if berth_zone_port_id is not None and (nav_status == 5 or spd <= 0.5):
+            return "at_port", berth_zone_port_id
 
-    # 4. Anchored waiting outside port (port queue / congestion)
-    if nearest_port_id is not None and nearest_port_dist_km is not None and spd <= 1.5:
-        if nearest_port_dist_km <= ANCHORAGE_RADIUS_KM or (
-            nav_status == 1 and nearest_port_dist_km <= ANCHOR_NAV_MAX_PORT_KM
+        # 3b. Point-distance fallback for ports without polygons yet
+        if (
+            berth_zone_port_id is None
+            and anchorage_zone_port_id is None
+            and nearest_port_id is not None
+            and nearest_port_dist_km is not None
+            and nearest_port_dist_km <= AT_PORT_RADIUS_KM
+            and (nav_status == 5 or spd <= 0.5)
         ):
-            return "anchored_waiting", nearest_port_id
+            return "at_port", nearest_port_id
+
+        # 4a. Anchored waiting inside an explicit PostGIS anchorage (or maneuvering slowly in berth zone)
+        if spd <= 1.5 and (anchorage_zone_port_id is not None or berth_zone_port_id is not None):
+            return "anchored_waiting", (anchorage_zone_port_id or berth_zone_port_id)
+
+        # 4b. Point-distance fallback for ports without polygons yet
+        if (
+            berth_zone_port_id is None
+            and anchorage_zone_port_id is None
+            and nearest_port_id is not None
+            and nearest_port_dist_km is not None
+            and spd <= 1.5
+        ):
+            if nearest_port_dist_km <= ANCHORAGE_RADIUS_KM or (
+                nav_status == 1 and nearest_port_dist_km <= ANCHOR_NAV_MAX_PORT_KM
+            ):
+                return "anchored_waiting", nearest_port_id
 
     # 5. Floating storage (laden, stationary offshore >= 7 days)
     if (
         spd <= 1.5
+        and berth_zone_port_id is None
+        and anchorage_zone_port_id is None
         and (nearest_port_dist_km is None or nearest_port_dist_km > ANCHORAGE_RADIUS_KM)
         and cargo_status == "laden"
         and stationary_days >= FLOATING_STORAGE_MIN_DAYS
@@ -149,12 +182,29 @@ class VesselStateClassifier:
             port_live_counts: dict[int, dict[str, list[float]]] = {}
 
             async with async_session() as session:
-                # 1. Load ports in deterministic ID order for fast in-memory proximity lookup
-                ports = (
+                # 1. Load ports + optional PostGIS berth/anchorage polygons in deterministic ID order
+                raw_ports = (
                     await session.execute(
-                        select(Port.id, Port.latitude, Port.longitude).order_by(Port.id.asc())
+                        select(
+                            Port.id,
+                            Port.latitude,
+                            Port.longitude,
+                            func.ST_AsGeoJSON(Port.berth_boundary).label("berth_geojson"),
+                            func.ST_AsGeoJSON(Port.anchorage_boundary).label("anchorage_geojson"),
+                        ).order_by(Port.id.asc())
                     )
                 ).all()
+
+                polygon_ports = []
+                radius_ports = []
+                for row in raw_ports:
+                    pid, plat, plon = row[0], row[1], row[2]
+                    berth_zone = parse_geojson_zone(row[3]) if len(row) > 3 and row[3] else None
+                    anch_zone = parse_geojson_zone(row[4]) if len(row) > 4 and row[4] else None
+                    if berth_zone is not None or anch_zone is not None:
+                        polygon_ports.append((pid, berth_zone, anch_zone))
+                    else:
+                        radius_ports.append((pid, plat, plon))
 
                 # 2. Load recently seen vessels in ascending MMSI order so row
                 # locks are acquired in the same order as AIS ingestion upserts
@@ -261,24 +311,40 @@ class VesselStateClassifier:
                     )
                     v.cargo_status = cargo_status
 
-                    # Find nearest port within ~45 km (adjusting longitude margin for latitude)
+                    # Match explicit PostGIS berth / anchorage polygons first
+                    berth_zone_port_id = None
+                    anchorage_zone_port_id = None
+                    for pid, berth_zone, anch_zone in polygon_ports:
+                        if berth_zone is not None and point_in_zone(v.last_lon, v.last_lat, berth_zone):
+                            berth_zone_port_id = pid
+                            break
+                        if anchorage_zone_port_id is None and anch_zone is not None and point_in_zone(v.last_lon, v.last_lat, anch_zone):
+                            anchorage_zone_port_id = pid
+
+                    # Point-distance fallback ONLY for ports that do not have polygons yet
                     nearest_port_id = None
                     nearest_dist_km = None
-                    for pid, plat, plon in ports:
-                        if abs(v.last_lat - plat) > 0.45:
-                            continue
-                        lon_margin = 0.45 / max(0.2, math.cos(math.radians(plat)))
-                        if abs(v.last_lon - plon) > lon_margin:
-                            continue
-                        d_km = haversine_km(v.last_lat, v.last_lon, plat, plon)
-                        if nearest_dist_km is None or d_km < nearest_dist_km:
-                            nearest_dist_km = d_km
-                            nearest_port_id = pid
+                    if berth_zone_port_id is None and anchorage_zone_port_id is None:
+                        for pid, plat, plon in radius_ports:
+                            if abs(v.last_lat - plat) > 0.45:
+                                continue
+                            lon_margin = 0.45 / max(0.2, math.cos(math.radians(plat)))
+                            if abs(v.last_lon - plon) > lon_margin:
+                                continue
+                            d_km = haversine_km(v.last_lat, v.last_lon, plat, plon)
+                            if nearest_dist_km is None or d_km < nearest_dist_km:
+                                nearest_dist_km = d_km
+                                nearest_port_id = pid
 
                     age_hours = (now - v.last_seen).total_seconds() / 3600.0 if v.last_seen else 999.0
                     stationary_days = 0.0
                     if v.operational_state in ("idle_drifting", "floating_storage") and v.state_since:
                         stationary_days = (now - v.state_since).total_seconds() / 86400.0
+
+                    small_craft = is_small_barge_or_harbor_craft(
+                        getattr(v, "length", None),
+                        getattr(v, "dwt", None),
+                    )
 
                     new_state, new_port_id = classify_vessel_state(
                         age_hours=age_hours,
@@ -290,6 +356,9 @@ class VesselStateClassifier:
                         nearest_port_id=nearest_port_id,
                         nearest_port_dist_km=nearest_dist_km,
                         stationary_days=stationary_days,
+                        berth_zone_port_id=berth_zone_port_id,
+                        anchorage_zone_port_id=anchorage_zone_port_id,
+                        is_small_craft=small_craft,
                     )
 
                     if new_state != v.operational_state or new_port_id != v.current_port_id:
