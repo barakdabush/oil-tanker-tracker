@@ -16,6 +16,7 @@ from app.database import async_session
 from app.models import Vessel, VesselPosition
 from app.services.vessel_writer import flush_vessels_and_positions
 from app.utils.geo import haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.port_zones import is_small_barge_or_harbor_craft
 from app.ws_manager import manager
 
 logger = logging.getLogger(__name__)
@@ -115,10 +116,28 @@ _last_vessel_db_updates = {}
 _last_ui_updates = {}
 _last_seen_timestamps = {}
 _known_drafts = {}
-_known_tankers = set()      # MMSIs confirmed to be tankers
-_known_non_tankers = set()  # MMSIs confirmed to be non-tankers
-_pending_positions = {}     # MMSI -> (msg, pos_key) buffered while awaiting static data
+_known_dwts: dict[int, float] = {}  # MMSI -> positive DWT for small-craft guard
+_known_tankers = set()         # MMSIs confirmed to be commercial tankers
+_known_non_tankers = set()     # MMSIs confirmed to be non-tankers
+_known_short_vessels = set()   # MMSIs confirmed to be <MIN_TANKER_LENGTH_M harbor/barge craft
+_pending_positions = {}        # MMSI -> (msg, pos_key) buffered while awaiting static data
 _vessel_name_to_mmsi: dict[str, int] = {}  # Normalized vessel name -> real ITU MMSI
+
+
+def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Optional[float]]:
+    """Extract (length_m, beam_m) from an AIS Dimension dict ({A, B, C, D})."""
+    if not isinstance(dimension, dict) or not dimension:
+        return None, None
+    try:
+        a = float(dimension.get("A") or 0)
+        b = float(dimension.get("B") or 0)
+        c = float(dimension.get("C") or 0)
+        d = float(dimension.get("D") or 0)
+    except (TypeError, ValueError):
+        return None, None
+    length = (a + b) if (a + b) > 0 else None
+    beam = (c + d) if (c + d) > 0 else None
+    return length, beam
 
 # In-memory batch accumulators
 _vessel_batch = {}
@@ -179,6 +198,7 @@ def get_ingestion_stats() -> dict:
         },
         "hormuz_now": dict(_source_stats["hormuz_now"]),
         "known_tankers": len(_known_tankers),
+        "known_short_vessels": len(_known_short_vessels),
         "pending_positions": len(_pending_positions),
     }
 
@@ -194,6 +214,9 @@ async def start_ais_ingestion():
                 select(
                     Vessel.mmsi,
                     Vessel.draft,
+                    Vessel.length,
+                    Vessel.beam,
+                    Vessel.dwt,
                     Vessel.name,
                     Vessel.last_lat,
                     Vessel.last_lon,
@@ -201,7 +224,15 @@ async def start_ais_ingestion():
                 ).where(Vessel.ship_type.in_(TANKER_TYPES))
             )
             seeded_positions = 0
+            excluded_short = 0
             for row in result.all():
+                if row.dwt is not None and row.dwt > 0:
+                    _known_dwts[row.mmsi] = row.dwt
+                if is_small_barge_or_harbor_craft(row.length, row.dwt, row.beam):
+                    if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
+                        _known_short_vessels.add(row.mmsi)
+                    excluded_short += 1
+                    continue
                 _known_tankers.add(row.mmsi)
                 if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
                     _known_drafts[row.mmsi] = row.draft
@@ -222,7 +253,8 @@ async def start_ais_ingestion():
         logger.info(
             f"Loaded {len(_known_tankers)} known tankers into whitelist "
             f"({seeded_positions} with trusted last positions, "
-            f"{len(_vessel_name_to_mmsi)} indexed by name)."
+            f"{len(_vessel_name_to_mmsi)} indexed by name, "
+            f"{excluded_short} short craft excluded)."
         )
     except Exception as e:
         logger.error(f"Failed to seed whitelist: {e}")
@@ -452,11 +484,20 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
     _source_stats["hormuz_now"]["last_message_at"] = now_iso
 
     for rec in tankers:
+        if is_small_barge_or_harbor_craft(rec.get("length"), rec.get("dwt")):
+            continue
+
         name = rec.get("name")
         norm_name = normalize_vessel_name(name)
         mmsi = _vessel_name_to_mmsi.get(norm_name) if norm_name else None
         if mmsi is None:
             mmsi = synthetic_mmsi_for_hormuz_id(rec["ext_id"])
+
+        if mmsi in _known_short_vessels:
+            continue
+
+        if rec.get("dwt") is not None and rec["dwt"] > 0:
+            _known_dwts[mmsi] = rec["dwt"]
 
         # Enrich vessel metadata (flag, length, dwt, destination) without overwriting newer real AIS
         async with _batch_lock:
@@ -524,6 +565,22 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     mmsi = int(meta.get("MMSI") or position.get("UserID") or 0)
     if mmsi == 0:
+        return
+
+    # Check inline dimensions on ExtendedClassBPositionReport if present
+    pos_len, pos_beam = _extract_dimensions(position.get("Dimension"))
+    if is_small_barge_or_harbor_craft(pos_len, _known_dwts.get(mmsi), pos_beam):
+        _known_tankers.discard(mmsi)
+        if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
+            _known_short_vessels.add(mmsi)
+        _pending_positions.pop(mmsi, None)
+        async with _batch_lock:
+            _vessel_batch.pop(mmsi, None)
+        return
+    elif pos_len is not None and pos_len > 0:
+        _known_short_vessels.discard(mmsi)
+
+    if mmsi in _known_short_vessels:
         return
 
     # Extract ship type from metadata or ExtendedClassBPositionReport if available
@@ -778,6 +835,28 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     if ship_type is None and isinstance(report_b, dict):
         ship_type = report_b.get("ShipType", None)
 
+    dimension = static.get("Dimension") or (report_b.get("Dimension") if isinstance(report_b, dict) else None) or {}
+    length, beam = _extract_dimensions(dimension)
+
+    # Filter out small harbor launches / slop boats / barges (<MIN_TANKER_LENGTH_M)
+    if is_small_barge_or_harbor_craft(length, _known_dwts.get(mmsi), beam):
+        was_whitelisted = mmsi in _known_tankers
+        _known_tankers.discard(mmsi)
+        if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
+            _known_short_vessels.add(mmsi)
+        _pending_positions.pop(mmsi, None)
+        async with _batch_lock:
+            _vessel_batch.pop(mmsi, None)
+        if was_whitelisted:
+            logger.info(f"Removed MMSI {mmsi} from whitelist (short vessel: length={length}m, beam={beam}m)")
+        return
+    elif length is not None and length > 0:
+        # Vessel reported a valid commercial length (>= threshold or swapped beam) -> allow recovery
+        _known_short_vessels.discard(mmsi)
+    elif mmsi in _known_short_vessels:
+        # Static report without dimensions (e.g. Msg 24 Part A) for an already-known short vessel
+        return
+
     newly_confirmed_tanker = False
 
     # Strictly process only tankers (types 80-89)
@@ -798,17 +877,6 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     elif mmsi not in _known_tankers:
         # Static data has no ship_type (e.g. Msg 24 Part A only) and vessel is not a known tanker -> ignore
         return
-
-    dimension = static.get("Dimension") or (report_b.get("Dimension") if isinstance(report_b, dict) else None) or {}
-    length = None
-    beam = None
-    if dimension:
-        a = dimension.get("A", 0)
-        b = dimension.get("B", 0)
-        c = dimension.get("C", 0)
-        d = dimension.get("D", 0)
-        length = (a + b) if (a + b) > 0 else None
-        beam = (c + d) if (c + d) > 0 else None
 
     draft = sanitize_ais_draft(static.get("MaximumStaticDraught", None))
 

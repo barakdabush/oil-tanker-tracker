@@ -358,7 +358,9 @@ class ScheduleEvaluator:
                 await ensure_unlocode_ports_seeded(seed_session)
                 self._seeded = True
 
-        # Fetch active vessel MMSIs first in a short read-only session
+        # Fetch active commercial vessel MMSIs first in a short read-only session
+        from app.utils.port_zones import commercial_tanker_filter
+
         async with async_session() as read_session:
             all_mmsis = list(
                 (
@@ -368,6 +370,7 @@ class ScheduleEvaluator:
                             Vessel.last_seen >= cutoff,
                             Vessel.last_lat.isnot(None),
                             Vessel.last_lon.isnot(None),
+                            commercial_tanker_filter(Vessel),
                         )
                         .order_by(Vessel.mmsi)
                     )

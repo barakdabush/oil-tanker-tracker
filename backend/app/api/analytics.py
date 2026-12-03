@@ -17,6 +17,7 @@ from app.schemas import (
     FleetStatus, DashboardStats, CargoEventResponse,
     IngestionDataPoint, PositionSourceStat,
 )
+from app.utils.port_zones import commercial_tanker_filter
 
 router = APIRouter()
 
@@ -25,14 +26,17 @@ router = APIRouter()
 async def get_dashboard(db: AsyncSession = Depends(get_db)):
     """Get dashboard summary stats."""
     now = datetime.now(timezone.utc)
+    tanker_len_filter = commercial_tanker_filter(Vessel)
 
     # Fleet counts
-    total = (await db.execute(select(func.count()).select_from(Vessel))).scalar() or 0
+    total = (await db.execute(
+        select(func.count()).select_from(Vessel).where(tanker_len_filter)
+    )).scalar() or 0
     in_transit = (await db.execute(
-        select(func.count()).select_from(Vessel).where(Vessel.last_speed > 3)
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed > 3)
     )).scalar() or 0
     at_port = (await db.execute(
-        select(func.count()).select_from(Vessel).where(Vessel.last_speed <= 1)
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed <= 1)
     )).scalar() or 0
 
     # Dark vessels
