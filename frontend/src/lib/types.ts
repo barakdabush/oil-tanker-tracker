@@ -165,6 +165,8 @@ export interface Port {
   latitude: number;
   longitude: number;
   oil_capacity_barrels: number | null;
+  berth_boundary_geojson?: any;
+  anchorage_boundary_geojson?: any;
 }
 
 export interface PortListResponse {
