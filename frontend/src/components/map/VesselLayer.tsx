@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import L from "leaflet";
-import { useMap, CircleMarker, Polyline } from "react-leaflet";
+import { useMap, Polyline } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
 import { getVesselColor, haversineKm, splitTrailSegments, TRAIL_BREAK_DISTANCE_KM } from "./utils";
 
@@ -152,7 +152,49 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
   trailPoints: TrailPointItem[];
   vesselMmsi: number;
 }) {
-  if (trailPoints.length < 2) return null;
+  const map = useMap();
+
+  useEffect(() => {
+    if (trailPoints.length === 0) return;
+
+    const times = trailPoints.map((p) => {
+      const ms = Date.parse(p.time);
+      return Number.isFinite(ms) ? ms : 0;
+    });
+    const minTime = times[0];
+    const maxTime = times[times.length - 1];
+    const span = maxTime - minTime;
+
+    const getRatio = (idx: number) => {
+      if (span > 0) return Math.max(0, Math.min(1, (times[idx] - minTime) / span));
+      return trailPoints.length > 1 ? idx / (trailPoints.length - 1) : 1;
+    };
+
+    const canvasRenderer = L.canvas({ padding: 0.5 });
+    const dotsGroup = L.layerGroup();
+
+    for (let idx = 0; idx < trailPoints.length; idx++) {
+      const pt = trailPoints[idx];
+      const color = getTrailAgeColor(getRatio(idx));
+      L.circleMarker([pt.latitude, pt.longitude], {
+        renderer: canvasRenderer,
+        radius: 2.5,
+        color,
+        fillColor: color,
+        fillOpacity: 0.85,
+        weight: 0,
+        interactive: false,
+      }).addTo(dotsGroup);
+    }
+
+    dotsGroup.addTo(map);
+    return () => {
+      dotsGroup.remove();
+      canvasRenderer.remove();
+    };
+  }, [map, trailPoints, vesselMmsi]);
+
+  if (trailPoints.length === 0) return null;
 
   const times = trailPoints.map((p) => {
     const ms = Date.parse(p.time);
@@ -195,7 +237,6 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
   }
 
   const contiguousSegments = splitTrailSegments(trailPoints).filter((seg) => seg.length >= 2);
-  const dotStep = Math.max(1, Math.floor(trailPoints.length / 30));
 
   return (
     <div key={`trail-container-${vesselMmsi}`}>
@@ -221,23 +262,6 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
           }}
         />
       ))}
-
-      {trailPoints
-        .map((pt, idx) => ({ pt, idx }))
-        .filter(({ idx }) => idx % dotStep === 0 || idx === trailPoints.length - 1)
-        .map(({ pt, idx }) => (
-          <CircleMarker
-            key={`base-dot-${vesselMmsi}-${idx}`}
-            center={[pt.latitude, pt.longitude]}
-            radius={2.5}
-            pathOptions={{
-              color: getTrailAgeColor(getRatio(idx)),
-              fillColor: getTrailAgeColor(getRatio(idx)),
-              fillOpacity: 0.85,
-              weight: 0,
-            }}
-          />
-        ))}
 
       {contiguousSegments.map((seg, segIdx) => (
         <Polyline

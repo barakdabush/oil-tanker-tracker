@@ -321,7 +321,7 @@ async def get_vessel_trail(
     hours: int = Query(0, ge=0),
     start_time: Optional[datetime] = Query(None),
     end_time: Optional[datetime] = Query(None),
-    max_points: int = Query(0, ge=0, le=10000),
+    max_points: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ):
     """Get historical positions for a vessel with time filtering."""
@@ -344,11 +344,10 @@ async def get_vessel_trail(
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         query = query.where(VesselPosition.time > cutoff)
 
-    query = query.order_by(VesselPosition.time.desc()).limit(10000)
+    query = query.order_by(VesselPosition.time.asc())
 
     result = await db.execute(query)
     rows = list(result.all())
-    rows.reverse()
 
     # Include the vessel's latest position from vessels table (updated every ~60s vs 30m/10km in vessel_positions)
     vessel_row = (await db.execute(
