@@ -182,7 +182,46 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
         ),
         "anchorage": (
             "MULTIPOLYGON(("
-            "(56.35 24.98, 56.65 24.98, 56.65 25.32, 56.35 25.32, 56.35 24.98)"
+            "(56.35 24.98, 56.72 24.98, 56.72 25.32, 56.35 25.32, 56.35 24.98)"
+            "))"
+        ),
+    },
+    # Khor al Fakkan: UAE Gulf of Oman terminal & northern bunkering anchorage (north of Fujairah 25.32N).
+    "Khor al Fakkan": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(56.34 25.33, 56.40 25.33, 56.40 25.41, 56.34 25.41, 56.34 25.33)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(56.37 25.32, 56.70 25.32, 56.70 25.56, 56.37 25.56, 56.37 25.32)"
+            "))"
+        ),
+    },
+    # Shinas: Oman Gulf of Oman waiting corridor between Sohar (24.64N) and Fujairah (24.98N).
+    "Shinas": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(56.44 24.71, 56.50 24.71, 56.50 24.78, 56.44 24.78, 56.44 24.71)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(56.46 24.64, 56.82 24.64, 56.82 24.98, 56.46 24.98, 56.46 24.64)"
+            "))"
+        ),
+    },
+    # Hamriyah: Sharjah oil/petrochemical free-zone port & offshore anchorage.
+    "Hamriyah": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(55.46 25.44, 55.52 25.44, 55.52 25.50, 55.46 25.50, 55.46 25.44)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(55.34 25.45, 55.52 25.45, 55.52 25.62, 55.34 25.62, 55.34 25.45)"
             "))"
         ),
     },
@@ -275,6 +314,111 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
         "anchorage": (
             "MULTIPOLYGON(("
             "(50.14 26.52, 50.48 26.52, 50.48 27.04, 50.14 27.04, 50.14 26.52)"
+            "))"
+        ),
+    },
+    # Amsterdam: Westpoort / Afrikahaven / Amerikahaven oil terminals & IJmuiden offshore anchorage.
+    "Amsterdam": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(4.56 52.38, 4.88 52.38, 4.88 52.48, 4.56 52.48, 4.56 52.38)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(4.18 52.42, 4.56 52.42, 4.56 52.62, 4.18 52.62, 4.18 52.42)"
+            "))"
+        ),
+    },
+    # Pengerang: Petronas RAPID / Vopak deepwater oil terminal & Singapore Eastern OPL anchorage.
+    "Pengerang": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(104.08 1.33, 104.22 1.33, 104.22 1.40, 104.08 1.40, 104.08 1.33)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(104.06 1.24, 104.48 1.24, 104.48 1.46, 104.06 1.46, 104.06 1.24)"
+            "))"
+        ),
+    },
+    # Istanbul / Marmara: Ambarli & Tuzla terminals + Bosporus South / Ahirkapi waiting anchorages.
+    "Istanbul / Marmara": {
+        "berth": (
+            "MULTIPOLYGON("
+            "((28.64 40.94, 28.86 40.94, 28.86 41.02, 28.64 41.02, 28.64 40.94)),"
+            "((29.22 40.80, 29.34 40.80, 29.34 40.87, 29.22 40.87, 29.22 40.80))"
+            ")"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(28.62 40.76, 29.32 40.76, 29.32 40.98, 28.62 40.98, 28.62 40.76)"
+            "))"
+        ),
+    },
+    # Mersin: Eastern Mediterranean oil & product terminal + offshore anchorage.
+    "Mersin": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(34.61 36.76, 34.72 36.76, 34.72 36.82, 34.61 36.82, 34.61 36.76)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(34.56 36.66, 34.78 36.66, 34.78 36.79, 34.56 36.79, 34.56 36.66)"
+            "))"
+        ),
+    },
+    # Cristobal: Panama Canal Atlantic-side oil/bunker berths & Limon Bay waiting anchorage.
+    "Cristobal": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(-79.94 9.31, -79.86 9.31, -79.86 9.39, -79.94 9.39, -79.94 9.31)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(-80.02 9.34, -79.84 9.34, -79.84 9.52, -80.02 9.52, -80.02 9.34)"
+            "))"
+        ),
+    },
+    # Balboa: Panama Canal Pacific-side oil/bunker terminals (Melones/Rodman) & Taboguilla waiting anchorage.
+    "Balboa": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(-79.62 8.80, -79.52 8.80, -79.52 8.98, -79.62 8.98, -79.62 8.80)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(-79.66 8.68, -79.38 8.68, -79.38 8.94, -79.66 8.94, -79.66 8.68)"
+            "))"
+        ),
+    },
+    # Hong Kong: Tsing Yi / Kwai Chung oil terminals & Lamma / Western tanker anchorages.
+    "Hong Kong": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(114.06 22.30, 114.16 22.30, 114.16 22.38, 114.06 22.38, 114.06 22.30)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(113.94 22.14, 114.22 22.14, 114.22 22.34, 113.94 22.34, 113.94 22.14)"
+            "))"
+        ),
+    },
+    # Le Havre: Le Havre & Antifer crude import terminals + Seine Bay offshore tanker anchorage.
+    "Le Havre": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(0.06 49.45, 0.24 49.45, 0.24 49.68, 0.06 49.68, 0.06 49.45)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(-0.22 49.42, 0.10 49.42, 0.10 49.65, -0.22 49.65, -0.22 49.42)"
             "))"
         ),
     },
