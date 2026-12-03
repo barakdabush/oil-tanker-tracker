@@ -43,6 +43,8 @@ function formatEta(dateStr?: string | null): string {
   });
 }
 
+export type DockSize = "peek" | "compact" | "expanded";
+
 interface VesselDetailPanelProps {
   selectedVessel: Vessel;
   selectedSchedule?: VesselScheduleDetail | null;
@@ -55,6 +57,8 @@ interface VesselDetailPanelProps {
   loadingTrail: boolean;
   trailPointsCount: number;
   onFetchTrail: (v: Vessel, h: number) => void;
+  dockSize?: DockSize;
+  onCycleDockSize?: () => void;
 }
 
 export function VesselDetailPanel({
@@ -68,7 +72,9 @@ export function VesselDetailPanel({
   setTrailHours,
   loadingTrail,
   trailPointsCount,
-  onFetchTrail
+  onFetchTrail,
+  dockSize = "compact",
+  onCycleDockSize,
 }: VesselDetailPanelProps) {
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
@@ -89,10 +95,29 @@ export function VesselDetailPanel({
     selectedSchedule?.destination_lat != null && selectedSchedule?.destination_lon != null
   );
 
+  const resizeLabel =
+    dockSize === "compact"
+      ? "Expand vessel details"
+      : dockSize === "expanded"
+      ? "Minimize vessel details"
+      : "Restore vessel details";
+
+  const resizeIcon = dockSize === "compact" ? "⤢" : dockSize === "expanded" ? "▾" : "▴";
+
   return (
-    <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
+    <div className="detail-panel-shell">
+      {onCycleDockSize && (
+        <button
+          type="button"
+          className="dock-handle-bar"
+          onClick={onCycleDockSize}
+          aria-label={resizeLabel}
+        >
+          <span className="dock-handle-pill" />
+        </button>
+      )}
       <div
-        className="panel-header"
+        className="panel-header detail-panel-header"
         style={{
           background: "var(--bg-card)",
           padding: "10px 16px",
@@ -104,8 +129,8 @@ export function VesselDetailPanel({
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-          <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap", flex: 1 }}>
+          <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
             🚢 {selectedVessel.name || `MMSI ${selectedVessel.mmsi}`}
           </h3>
           <span
@@ -149,17 +174,32 @@ export function VesselDetailPanel({
             </span>
           )}
         </div>
-        <button
-          onClick={onClose}
-          aria-label="Close vessel details"
-          style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 18, lineHeight: 1 }}
-        >
-          ✕
-        </button>
+        <div className="detail-panel-actions">
+          {onCycleDockSize && (
+            <button
+              type="button"
+              className="dock-resize-btn"
+              onClick={onCycleDockSize}
+              aria-label={resizeLabel}
+              title={resizeLabel}
+              data-testid="dock-resize-btn"
+            >
+              {resizeIcon}
+            </button>
+          )}
+          <button
+            type="button"
+            className="dock-close-btn"
+            onClick={onClose}
+            aria-label="Close vessel details"
+          >
+            ✕
+          </button>
+        </div>
       </div>
 
-      <div style={{ padding: "12px 16px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "8px 14px", fontSize: 12 }}>
+      <div className="detail-panel-body" style={{ padding: "12px 16px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="detail-stats-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "8px 14px", fontSize: 12 }}>
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>MMSI</div>
             <div style={{ fontWeight: 600, fontFamily: "monospace" }}>{selectedVessel.mmsi}</div>
@@ -342,10 +382,12 @@ export function VesselDetailPanel({
             </span>
           </div>
 
-          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          <div className="trail-range-group" style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
             {[6, 12, 24, 48, 72, 168, 336, 0].map((h) => (
               <button
                 key={h}
+                type="button"
+                className="trail-range-btn"
                 data-testid={`trail-btn-${h}`}
                 onClick={() => {
                   setTrailHours(h);

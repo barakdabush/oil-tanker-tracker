@@ -9,12 +9,13 @@ import type { Vessel, Port, Chokepoint } from "@/lib/types";
 import { getApiUrl, getWsUrl } from "@/lib/config";
 
 // Sub-components
+import { useMobileNav } from "./AppShell";
 import { NavigationControls, KeyboardNavigation, MapUpdater } from "./map/MapControls";
 import { VesselLayer, AnimatedTrail } from "./map/VesselLayer";
 import { ViewportFetcher } from "./map/ViewportFetcher";
-import { VesselDetailPanel } from "./map/VesselDetailPanel";
+import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
-import { SearchBar, MapControlsAndLegend } from "./map/MapUI";
+import { SearchBar, MapLayerControls, MapLegend } from "./map/MapUI";
 import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, splitTrailSegments, haversineKm, TRAIL_BREAK_DISTANCE_KM } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
@@ -29,14 +30,33 @@ interface TrailPoint {
   speed?: number | null;
 }
 
-function MapResizeHandler({ hasBottomPanel }: { hasBottomPanel: boolean }) {
+function MapResizeHandler({ hasBottomPanel, dockSize }: { hasBottomPanel: boolean; dockSize: DockSize }) {
   const map = useMap();
+
   useEffect(() => {
     const id = setTimeout(() => {
       map.invalidateSize();
-    }, 50);
+    }, 60);
     return () => clearTimeout(id);
-  }, [map, hasBottomPanel]);
+  }, [map, hasBottomPanel, dockSize]);
+
+  useEffect(() => {
+    const container = map.getContainer();
+    if (typeof ResizeObserver === "undefined") return;
+    let rafId: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        map.invalidateSize({ animate: false });
+      });
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [map]);
+
   return null;
 }
 
@@ -71,6 +91,15 @@ export default function MapView() {
   const [measureEnabled, setMeasureEnabled] = useState(false);
   const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
   const measurePointCounterRef = useRef(0);
+  const [mobileLegendOpen, setMobileLegendOpen] = useState(false);
+  const [dockSize, setDockSize] = useState<DockSize>("compact");
+  const { isOpen: mobileNavOpen, toggle: toggleMobileNav } = useMobileNav();
+
+  const cycleDockSize = useCallback(() => {
+    setDockSize((prev) =>
+      prev === "compact" ? "expanded" : prev === "expanded" ? "peek" : "compact"
+    );
+  }, []);
   
   const API = getApiUrl();
   const WS_API = getWsUrl();
@@ -282,6 +311,8 @@ export default function MapView() {
     setStsHighlightedMmsis(null);
     setSelectedVessel(v);
     setActiveDetail("vessel");
+    setDockSize("compact");
+    setMobileLegendOpen(false);
     fetchTrail(v, trailHours);
     fetchSchedule(v);
   }, [fetchTrail, fetchSchedule, trailHours, measureEnabled, handleAddMeasurePoint]);
@@ -291,6 +322,8 @@ export default function MapView() {
     if (event) {
       setSelectedVessel(null);
       setActiveDetail("sts");
+      setDockSize("compact");
+      setMobileLegendOpen(false);
     }
   }, []);
 
@@ -350,235 +383,284 @@ export default function MapView() {
     [satelliteDetections.length, satelliteDarkCount]
   );
 
+  const totalVessels = useMemo(
+    () => Object.values(vesselStateCounts).reduce((a, b) => a + b, 0),
+    [vesselStateCounts]
+  );
+
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
   const hasBottomPanel = showVesselDock || showStsDock;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", overflow: "hidden" }}>
-      <div className="map-container" style={{ flex: 1, minHeight: 0, height: "auto" }}>
-        <SearchBar 
-          searchQuery={searchQuery} 
-          setSearchQuery={setSearchQuery} 
-          searchResults={searchResults} 
-          isSearching={isSearching}
-          onSelectVessel={(v) => {
-            setSelectedStsEvent(null);
-            setStsHighlightedMmsis(null);
-            setSelectedVessel(v);
-            setActiveDetail("vessel");
-            setVessels(prev => prev.find(e => e.mmsi === v.mmsi) ? prev : [...prev, v]);
-            fetchTrail(v, trailHours);
-            fetchSchedule(v);
-            setSearchQuery("");
-          }}
-        />
+    <div className="map-view-root">
+      <div className="map-stage">
+        <div className="map-top-chrome">
+          <div className="map-top-row">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={toggleMobileNav}
+              aria-label="Open navigation menu"
+              aria-expanded={mobileNavOpen}
+              data-testid="mobile-nav-toggle"
+            >
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+            </button>
 
-        <MapContainer center={[25, 45]} zoom={3} style={{ width: "100%", height: "100%" }} zoomControl={false}>
-          <MapResizeHandler hasBottomPanel={hasBottomPanel} />
-          <NavigationControls />
-          <KeyboardNavigation />
-          <MapUpdater selectedVessel={selectedVessel} trailLatLngs={focusTrailLatLngs} />
-          <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} />
-          <TileLayer
-            attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
-            url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-            maxNativeZoom={16}
-            maxZoom={19}
-          />
-          <TileLayer
-            url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-            maxNativeZoom={16}
-            maxZoom={19}
-          />
-
-          {showChokepoints && dynamicChokepoints.map((cp) => {
-            const pos = geojsonToLeaflet(cp.boundary_geojson);
-            const gatePos = geojsonLineToLeaflet(cp.gate_line_geojson);
-            if (pos.length === 0 && gatePos.length === 0) return null;
-            return (
-              <React.Fragment key={`cp-${cp.id}`}>
-                {pos.length > 0 && (
-                  <Polygon positions={pos} interactive={false} pathOptions={{ color: getCongestionColor(cp.congestion_status), weight: 2, fillOpacity: 0.15, dashArray: "5 5" }}>
-                    <Tooltip permanent direction="center" className="chokepoint-tooltip">
-                      <div style={{ textAlign: "center", fontSize: 11 }}>
-                        <strong>{cp.name}</strong><br />
-                        <span style={{ color: getCongestionColor(cp.congestion_status) }}>{`${cp.current_vessel_count || 0} vessels / 24h`}</span>
-                      </div>
-                    </Tooltip>
-                  </Polygon>
-                )}
-                {gatePos.length >= 2 && (
-                  <Polyline
-                    positions={gatePos}
-                    pathOptions={{ color: "#facc15", weight: 2.5, opacity: 0.9, dashArray: "8 6" }}
-                  >
-                    <Tooltip sticky>
-                      <div style={{ fontSize: 11 }}>
-                        <strong>{cp.name}</strong> — Gate Line
-                      </div>
-                    </Tooltip>
-                  </Polyline>
-                )}
-              </React.Fragment>
-            );
-          })}
-
-          {[
-            { name: "Strait of Hormuz",          bounds: [[27.5, 54.0], [22.0, 60.5]] },
-            { name: "Strait of Malacca",         bounds: [[7.0, 98.0], [0.5, 105.5]] },
-            { name: "Suez Canal",                bounds: [[32.0, 31.5], [27.0, 34.0]] },
-            { name: "Bab el-Mandeb",             bounds: [[14.0, 41.0], [10.5, 46.5]] },
-            { name: "Turkish Straits (Bosporus)",bounds: [[42.0, 27.5], [40.0, 30.5]] },
-            { name: "Danish Straits",            bounds: [[57.5, 9.5], [54.0, 14.5]] },
-            { name: "Cape of Good Hope",         bounds: [[-32.0, 16.5], [-37.0, 21.5]] },
-            { name: "Panama Canal",              bounds: [[10.5, -80.5], [7.5, -77.5]] },
-          ].map((zone) => (
-            <Rectangle key={zone.name} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#06b6d4", weight: 2, dashArray: "6 4", fillColor: "#06b6d4", fillOpacity: 0.08 }} />
-          ))}
-
-          {[
-            { name: "West India & Sri Lanka",    bounds: [[23.5, 66.0], [5.0, 82.0]] },
-            { name: "Eastern Med & Aegean",      bounds: [[38.0, 22.0], [30.5, 36.5]] },
-            { name: "Strait of Gibraltar",       bounds: [[38.5, -9.0], [34.5, 3.0]] },
-            { name: "English Channel & ARA",     bounds: [[54.0, -5.5], [49.0, 6.5]] },
-            { name: "East / South China Sea",    bounds: [[33.0, 113.0], [21.0, 125.0]] },
-            { name: "US Gulf Coast",             bounds: [[30.5, -98.0], [25.0, -87.0]] },
-          ].map((zone) => (
-            <Rectangle key={`corridor-${zone.name}`} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#6366f1", weight: 1.5, dashArray: "4 6", fillColor: "#6366f1", fillOpacity: 0.04 }} />
-          ))}
-
-          {showPorts && ports.map((port) => {
-            const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
-            const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
-            return (
-              <React.Fragment key={`port-${port.id}`}>
-                {anchoragePolys.map((positions, idx) => (
-                  <Polygon
-                    key={`port-anch-${port.id}-${idx}`}
-                    positions={positions}
-                    interactive={!measureEnabled}
-                    pathOptions={{
-                      color: "#f97316",
-                      weight: 1.5,
-                      dashArray: "5 4",
-                      fillColor: "#f97316",
-                      fillOpacity: 0.1,
-                    }}
-                  >
-                    <Tooltip sticky>
-                      <span style={{ fontSize: 12 }}>
-                        <strong>⚓ {port.name}</strong> — Anchorage Waiting Zone
-                      </span>
-                    </Tooltip>
-                  </Polygon>
-                ))}
-                {berthPolys.map((positions, idx) => (
-                  <Polygon
-                    key={`port-berth-${port.id}-${idx}`}
-                    positions={positions}
-                    interactive={!measureEnabled}
-                    pathOptions={{
-                      color: "#38bdf8",
-                      weight: 1.5,
-                      fillColor: "#38bdf8",
-                      fillOpacity: 0.16,
-                    }}
-                  >
-                    <Tooltip sticky>
-                      <span style={{ fontSize: 12 }}>
-                        <strong>⚓ {port.name}</strong> — Berth / Terminal Zone
-                      </span>
-                    </Tooltip>
-                  </Polygon>
-                ))}
-                <CircleMarker center={[port.latitude, port.longitude]} radius={5} interactive={!measureEnabled} pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}>
-                  <Popup>
-                    <div style={{ color: "#111", minWidth: 165 }}>
-                      <strong>⚓ {port.name}</strong><br />
-                      <span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br />
-                      <span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span>
-                      {(berthPolys.length > 0 || anchoragePolys.length > 0) && (
-                        <div style={{ fontSize: 10, color: "#0284c7", marginTop: 3 }}>
-                          Berth &amp; Anchorage zones mapped
-                        </div>
-                      )}
-                      <div style={{ marginTop: 6 }}>
-                        <a href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}>
-                          View Port Stats →
-                        </a>
-                      </div>
-                    </div>
-                  </Popup>
-                </CircleMarker>
-              </React.Fragment>
-            );
-          })}
-
-          {showTrails && selectedVessel && validTrailPoints.length > 1 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
-          {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (
-            <DestinationRouteLayer
-              key={`dest-route-${selectedVessel.mmsi}-${vesselSchedules[selectedVessel.mmsi].resolved_locode ?? ""}`}
-              vessel={selectedVessel}
-              schedule={vesselSchedules[selectedVessel.mmsi]}
+            <SearchBar
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              searchResults={searchResults}
+              isSearching={isSearching}
+              onSelectVessel={(v) => {
+                setSelectedStsEvent(null);
+                setStsHighlightedMmsis(null);
+                setSelectedVessel(v);
+                setActiveDetail("vessel");
+                setDockSize("compact");
+                setMobileLegendOpen(false);
+                setVessels(prev => prev.find(e => e.mmsi === v.mmsi) ? prev : [...prev, v]);
+                fetchTrail(v, trailHours);
+                fetchSchedule(v);
+                setSearchQuery("");
+              }}
             />
-          )}
-          <STSLayer
-            events={stsEvents}
-            selectedStsEvent={selectedStsEvent}
-            onSelectSts={handleSelectSts}
-            onLoadingChange={setStsLoading}
-            onHighlightVessels={setStsHighlightedMmsis}
-            onEnsureVessels={mergeVessels}
+
+            <button
+              type="button"
+              className={`mobile-legend-btn${mobileLegendOpen ? " active" : ""}`}
+              onClick={() => setMobileLegendOpen((v) => !v)}
+              aria-expanded={mobileLegendOpen}
+              aria-label="Toggle map legend"
+              title="Toggle map legend"
+              data-testid="mobile-legend-btn"
+            >
+              <span className="legend-dot" style={{ background: "#10b981", width: 8, height: 8 }} />
+              <span>{totalVessels > 0 ? totalVessels : "Legend"}</span>
+            </button>
+          </div>
+
+          <MapLayerControls
+            showPorts={showPorts}
+            setShowPorts={setShowPorts}
+            showChokepoints={showChokepoints}
+            setShowChokepoints={setShowChokepoints}
+            showTrails={showTrails}
+            setShowTrails={setShowTrails}
+            showSatellite={showSatellite}
+            setShowSatellite={setShowSatellite}
+            satelliteCount={satelliteDetections.length}
+            satelliteDarkCount={satelliteDarkCount}
+            measureEnabled={measureEnabled}
+            setMeasureEnabled={setMeasureEnabled}
+            measurePointsCount={measurePoints.length}
           />
-          {showSatellite && <SatelliteLayer detections={satelliteDetections} />}
-          <VesselLayer
-            vessels={vessels}
+        </div>
+
+        <div className="map-container" style={{ flex: 1, minHeight: 0, height: "auto" }}>
+          <MapContainer center={[25, 45]} zoom={3} style={{ width: "100%", height: "100%" }} zoomControl={false}>
+            <MapResizeHandler hasBottomPanel={hasBottomPanel} dockSize={dockSize} />
+            <NavigationControls />
+            <KeyboardNavigation />
+            <MapUpdater selectedVessel={selectedVessel} trailLatLngs={focusTrailLatLngs} />
+            <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} />
+            <TileLayer
+              attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+              maxNativeZoom={16}
+              maxZoom={19}
+            />
+            <TileLayer
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+              maxNativeZoom={16}
+              maxZoom={19}
+            />
+
+            {showChokepoints && dynamicChokepoints.map((cp) => {
+              const pos = geojsonToLeaflet(cp.boundary_geojson);
+              const gatePos = geojsonLineToLeaflet(cp.gate_line_geojson);
+              if (pos.length === 0 && gatePos.length === 0) return null;
+              return (
+                <React.Fragment key={`cp-${cp.id}`}>
+                  {pos.length > 0 && (
+                    <Polygon positions={pos} interactive={false} pathOptions={{ color: getCongestionColor(cp.congestion_status), weight: 2, fillOpacity: 0.15, dashArray: "5 5" }}>
+                      <Tooltip permanent direction="center" className="chokepoint-tooltip">
+                        <div style={{ textAlign: "center", fontSize: 11 }}>
+                          <strong>{cp.name}</strong><br />
+                          <span style={{ color: getCongestionColor(cp.congestion_status) }}>{`${cp.current_vessel_count || 0} vessels / 24h`}</span>
+                        </div>
+                      </Tooltip>
+                    </Polygon>
+                  )}
+                  {gatePos.length >= 2 && (
+                    <Polyline
+                      positions={gatePos}
+                      pathOptions={{ color: "#facc15", weight: 2.5, opacity: 0.9, dashArray: "8 6" }}
+                    >
+                      <Tooltip sticky>
+                        <div style={{ fontSize: 11 }}>
+                          <strong>{cp.name}</strong> — Gate Line
+                        </div>
+                      </Tooltip>
+                    </Polyline>
+                  )}
+                </React.Fragment>
+              );
+            })}
+
+            {[
+              { name: "Strait of Hormuz",          bounds: [[27.5, 54.0], [22.0, 60.5]] },
+              { name: "Strait of Malacca",         bounds: [[7.0, 98.0], [0.5, 105.5]] },
+              { name: "Suez Canal",                bounds: [[32.0, 31.5], [27.0, 34.0]] },
+              { name: "Bab el-Mandeb",             bounds: [[14.0, 41.0], [10.5, 46.5]] },
+              { name: "Turkish Straits (Bosporus)",bounds: [[42.0, 27.5], [40.0, 30.5]] },
+              { name: "Danish Straits",            bounds: [[57.5, 9.5], [54.0, 14.5]] },
+              { name: "Cape of Good Hope",         bounds: [[-32.0, 16.5], [-37.0, 21.5]] },
+              { name: "Panama Canal",              bounds: [[10.5, -80.5], [7.5, -77.5]] },
+            ].map((zone) => (
+              <Rectangle key={zone.name} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#06b6d4", weight: 2, dashArray: "6 4", fillColor: "#06b6d4", fillOpacity: 0.08 }} />
+            ))}
+
+            {[
+              { name: "West India & Sri Lanka",    bounds: [[23.5, 66.0], [5.0, 82.0]] },
+              { name: "Eastern Med & Aegean",      bounds: [[38.0, 22.0], [30.5, 36.5]] },
+              { name: "Strait of Gibraltar",       bounds: [[38.5, -9.0], [34.5, 3.0]] },
+              { name: "English Channel & ARA",     bounds: [[54.0, -5.5], [49.0, 6.5]] },
+              { name: "East / South China Sea",    bounds: [[33.0, 113.0], [21.0, 125.0]] },
+              { name: "US Gulf Coast",             bounds: [[30.5, -98.0], [25.0, -87.0]] },
+            ].map((zone) => (
+              <Rectangle key={`corridor-${zone.name}`} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#6366f1", weight: 1.5, dashArray: "4 6", fillColor: "#6366f1", fillOpacity: 0.04 }} />
+            ))}
+
+            {showPorts && ports.map((port) => {
+              const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
+              const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
+              return (
+                <React.Fragment key={`port-${port.id}`}>
+                  {anchoragePolys.map((positions, idx) => (
+                    <Polygon
+                      key={`port-anch-${port.id}-${idx}`}
+                      positions={positions}
+                      interactive={!measureEnabled}
+                      pathOptions={{
+                        color: "#f97316",
+                        weight: 1.5,
+                        dashArray: "5 4",
+                        fillColor: "#f97316",
+                        fillOpacity: 0.1,
+                      }}
+                    >
+                      <Tooltip sticky>
+                        <span style={{ fontSize: 12 }}>
+                          <strong>⚓ {port.name}</strong> — Anchorage Waiting Zone
+                        </span>
+                      </Tooltip>
+                    </Polygon>
+                  ))}
+                  {berthPolys.map((positions, idx) => (
+                    <Polygon
+                      key={`port-berth-${port.id}-${idx}`}
+                      positions={positions}
+                      interactive={!measureEnabled}
+                      pathOptions={{
+                        color: "#38bdf8",
+                        weight: 1.5,
+                        fillColor: "#38bdf8",
+                        fillOpacity: 0.16,
+                      }}
+                    >
+                      <Tooltip sticky>
+                        <span style={{ fontSize: 12 }}>
+                          <strong>⚓ {port.name}</strong> — Berth / Terminal Zone
+                        </span>
+                      </Tooltip>
+                    </Polygon>
+                  ))}
+                  <CircleMarker center={[port.latitude, port.longitude]} radius={5} interactive={!measureEnabled} pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}>
+                    <Popup>
+                      <div style={{ color: "#111", minWidth: 165 }}>
+                        <strong>⚓ {port.name}</strong><br />
+                        <span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br />
+                        <span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span>
+                        {(berthPolys.length > 0 || anchoragePolys.length > 0) && (
+                          <div style={{ fontSize: 10, color: "#0284c7", marginTop: 3 }}>
+                            Berth &amp; Anchorage zones mapped
+                          </div>
+                        )}
+                        <div style={{ marginTop: 6 }}>
+                          <a href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}>
+                            View Port Stats →
+                          </a>
+                        </div>
+                      </div>
+                    </Popup>
+                  </CircleMarker>
+                </React.Fragment>
+              );
+            })}
+
+            {showTrails && selectedVessel && validTrailPoints.length > 1 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
+            {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (
+              <DestinationRouteLayer
+                key={`dest-route-${selectedVessel.mmsi}-${vesselSchedules[selectedVessel.mmsi].resolved_locode ?? ""}`}
+                vessel={selectedVessel}
+                schedule={vesselSchedules[selectedVessel.mmsi]}
+              />
+            )}
+            <STSLayer
+              events={stsEvents}
+              selectedStsEvent={selectedStsEvent}
+              onSelectSts={handleSelectSts}
+              onLoadingChange={setStsLoading}
+              onHighlightVessels={setStsHighlightedMmsis}
+              onEnsureVessels={mergeVessels}
+            />
+            {showSatellite && <SatelliteLayer detections={satelliteDetections} />}
+            <VesselLayer
+              vessels={vessels}
+              selectedVessel={selectedVessel}
+              highlightedMmsis={stsHighlightedMmsis}
+              handleVesselClick={handleVesselClick}
+            />
+            <MeasureLayer
+              enabled={measureEnabled}
+              points={measurePoints}
+              onAddPoint={handleAddMeasurePoint}
+            />
+          </MapContainer>
+
+          <MapLegend
+            showChokepoints={showChokepoints}
+            showSatellite={showSatellite}
+            vesselStateCounts={vesselStateCounts}
+            portsCount={ports.length}
+            satelliteDarkCount={satelliteDarkCount}
+            satelliteMatchedCount={satelliteMatchedCount}
             selectedVessel={selectedVessel}
-            highlightedMmsis={stsHighlightedMmsis}
-            handleVesselClick={handleVesselClick}
+            trailLatLngsCount={trailLatLngs.length}
+            mobileOpen={mobileLegendOpen}
+            onCloseMobile={() => setMobileLegendOpen(false)}
           />
-          <MeasureLayer
+
+          <MeasureHUD
             enabled={measureEnabled}
             points={measurePoints}
-            onAddPoint={handleAddMeasurePoint}
+            onToggleEnabled={() => setMeasureEnabled((v) => !v)}
+            onUndo={handleUndoMeasurePoint}
+            onClear={handleClearMeasurePoints}
           />
-        </MapContainer>
-
-        <MapControlsAndLegend
-          showPorts={showPorts}
-          setShowPorts={setShowPorts}
-          showChokepoints={showChokepoints}
-          setShowChokepoints={setShowChokepoints}
-          showTrails={showTrails}
-          setShowTrails={setShowTrails}
-          showSatellite={showSatellite}
-          setShowSatellite={setShowSatellite}
-          vesselStateCounts={vesselStateCounts}
-          portsCount={ports.length}
-          satelliteCount={satelliteDetections.length}
-          satelliteDarkCount={satelliteDarkCount}
-          satelliteMatchedCount={satelliteMatchedCount}
-          selectedVessel={selectedVessel}
-          trailLatLngsCount={trailLatLngs.length}
-          measureEnabled={measureEnabled}
-          setMeasureEnabled={setMeasureEnabled}
-          measurePointsCount={measurePoints.length}
-        />
-
-        <MeasureHUD
-          enabled={measureEnabled}
-          points={measurePoints}
-          onToggleEnabled={() => setMeasureEnabled((v) => !v)}
-          onUndo={handleUndoMeasurePoint}
-          onClear={handleClearMeasurePoints}
-        />
+        </div>
       </div>
 
       {hasBottomPanel && (
-        <div className="bottom-detail-dock">
+        <div className={`bottom-detail-dock dock-size-${dockSize}`} data-testid="bottom-detail-dock">
           {showVesselDock && selectedVessel ? (
-            <VesselDetailPanel 
+            <VesselDetailPanel
               selectedVessel={selectedVessel}
               selectedSchedule={vesselSchedules[selectedVessel.mmsi] || null}
               loadingSchedule={loadingSchedule}
@@ -587,12 +669,14 @@ export default function MapView() {
               onClose={() => {
                 setSelectedVessel(null);
                 setActiveDetail(selectedStsEvent ? "sts" : null);
-              }} 
-              trailHours={trailHours} 
-              setTrailHours={setTrailHours} 
-              loadingTrail={loadingTrail} 
+              }}
+              trailHours={trailHours}
+              setTrailHours={setTrailHours}
+              loadingTrail={loadingTrail}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
+              dockSize={dockSize}
+              onCycleDockSize={cycleDockSize}
             />
           ) : showStsDock && selectedStsEvent ? (
             <STSDetailPanel
@@ -602,6 +686,8 @@ export default function MapView() {
                 setSelectedStsEvent(null);
                 setActiveDetail(selectedVessel ? "vessel" : null);
               }}
+              dockSize={dockSize}
+              onCycleDockSize={cycleDockSize}
             />
           ) : null}
         </div>

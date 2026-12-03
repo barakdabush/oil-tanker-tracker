@@ -17,19 +17,46 @@ function confidenceColor(c: number): string {
   return "#94a3b8";
 }
 
+import type { DockSize } from "./VesselDetailPanel";
+
 interface STSDetailPanelProps {
   event: STSEvent;
   loading: boolean;
   onClose: () => void;
+  dockSize?: DockSize;
+  onCycleDockSize?: () => void;
 }
 
-export function STSDetailPanel({ event, loading, onClose }: STSDetailPanelProps) {
+export function STSDetailPanel({
+  event,
+  loading,
+  onClose,
+  dockSize = "compact",
+  onCycleDockSize,
+}: STSDetailPanelProps) {
   const isOngoing = event.status === "ongoing" || event.status === "detected";
+  const resizeLabel =
+    dockSize === "compact"
+      ? "Expand STS details"
+      : dockSize === "expanded"
+      ? "Minimize STS details"
+      : "Restore STS details";
+  const resizeIcon = dockSize === "compact" ? "⤢" : dockSize === "expanded" ? "▾" : "▴";
 
   return (
-    <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
+    <div className="detail-panel-shell">
+      {onCycleDockSize && (
+        <button
+          type="button"
+          className="dock-handle-bar"
+          onClick={onCycleDockSize}
+          aria-label={resizeLabel}
+        >
+          <span className="dock-handle-pill" />
+        </button>
+      )}
       <div
-        className="panel-header"
+        className="panel-header detail-panel-header"
         style={{
           background: "var(--bg-card)",
           padding: "10px 16px",
@@ -41,7 +68,7 @@ export function STSDetailPanel({ event, loading, onClose }: STSDetailPanelProps)
           flexShrink: 0,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap", flex: 1 }}>
           <span style={{ fontSize: 16 }}>⚓</span>
           <h3 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "#fbbf24" }}>
             Ship-to-Ship Transfer
@@ -63,23 +90,32 @@ export function STSDetailPanel({ event, loading, onClose }: STSDetailPanelProps)
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Loading routes...</span>
           )}
         </div>
-        <button
-          onClick={onClose}
-          aria-label="Close STS details"
-          style={{
-            background: "none",
-            border: "none",
-            color: "var(--text-muted)",
-            cursor: "pointer",
-            fontSize: 18,
-            lineHeight: 1,
-          }}
-        >
-          ✕
-        </button>
+        <div className="detail-panel-actions">
+          {onCycleDockSize && (
+            <button
+              type="button"
+              className="dock-resize-btn"
+              onClick={onCycleDockSize}
+              aria-label={resizeLabel}
+              title={resizeLabel}
+              data-testid="dock-resize-btn"
+            >
+              {resizeIcon}
+            </button>
+          )}
+          <button
+            type="button"
+            className="dock-close-btn"
+            onClick={onClose}
+            aria-label="Close STS details"
+          >
+            ✕
+          </button>
+        </div>
       </div>
 
       <div
+        className="detail-panel-body detail-stats-grid"
         style={{
           padding: "12px 16px",
           display: "grid",
