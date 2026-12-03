@@ -28,6 +28,9 @@ class _MockResult:
     def scalars(self):
         return _ScalarsResult(self._rows)
 
+    def scalar(self):
+        return self._scalar
+
     def scalar_one_or_none(self):
         return self._scalar
 
@@ -45,11 +48,18 @@ async def test_get_port_congestion_returns_enriched_metrics():
         berthed_count=4,
         anchored_waiting_count=11,
         laden_waiting_count=7,
-        ballast_waiting_count=4,
+        ballast_waiting_count=2,
+        unknown_cargo_waiting_count=2,
+        wait_known_count=11,
         avg_wait_hours=18.5,
+        median_wait_hours=14.0,
+        p90_wait_hours=41.2,
         max_wait_hours=62.3,
         total_dwt_waiting=1850000,
         total_dwt_berthed=620000,
+        dwt_known_waiting_count=9,
+        dwt_known_berthed_count=4,
+        history_days=14,
         utilization_pct=78.4,
     )
     db = AsyncMock()
@@ -64,11 +74,24 @@ async def test_get_port_congestion_returns_enriched_metrics():
     assert item["total_count"] == 15
     assert item["anchored_waiting_count"] == 11
     assert item["laden_waiting_count"] == 7
-    assert item["ballast_waiting_count"] == 4
+    assert item["ballast_waiting_count"] == 2
+    assert item["unknown_cargo_waiting_count"] == 2
+    assert item["wait_known_count"] == 11
     assert item["avg_wait_hours"] == 18.5
+    assert item["median_wait_hours"] == 14.0
+    assert item["p90_wait_hours"] == 41.2
     assert item["max_wait_hours"] == 62.3
     assert item["total_dwt_waiting"] == 1850000.0
+    assert item["dwt_known_waiting_count"] == 9
+    assert item["history_days"] == 14
     assert item["utilization_pct"] == 78.4
+
+    # Verify SQL truthfulness invariants
+    executed_sql = str(db.execute.call_args[0][0])
+    assert "PERCENTILE_CONT(0.5)" in executed_sql
+    assert "GREATEST(0.0," in executed_sql
+    assert "HAVING COUNT(v.mmsi) > 0" in executed_sql
+    assert "OR pds.utilization_pct IS NOT NULL" not in executed_sql
 
 
 @pytest.mark.asyncio
@@ -103,7 +126,7 @@ async def test_get_port_history_returns_daily_series():
 
 
 @pytest.mark.asyncio
-async def test_get_port_vessels_sorts_waiting_longest_first():
+async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_total():
     now = datetime.now(timezone.utc)
     port = SimpleNamespace(id=42, name="Fujairah")
     v_berthed = SimpleNamespace(
@@ -148,12 +171,23 @@ async def test_get_port_vessels_sorts_waiting_longest_first():
 
     db = AsyncMock()
     db.execute = AsyncMock(
-        side_effect=[_MockResult(scalar=port), _MockResult(rows=[v_berthed, v_wait_short, v_wait_long])]
+        side_effect=[
+            _MockResult(scalar=port),
+            _MockResult(scalar=413),
+            _MockResult(rows=[v_berthed, v_wait_short, v_wait_long]),
+        ]
     )
 
     res = await get_port_vessels(port_id=42, limit=100, db=db)
 
-    assert res["total"] == 3
+    assert res["total"] == 413
+    assert res["returned"] == 3
     assert [v["mmsi"] for v in res["vessels"]] == [333, 222, 111]
     assert res["vessels"][0]["wait_hours"] >= 23.9
     assert res["vessels"][1]["wait_hours"] >= 5.9
+
+    # Verify the vessels SELECT orders in SQL before applying LIMIT
+    vessels_stmt_sql = str(db.execute.call_args_list[2][0][0])
+    assert "ORDER BY" in vessels_stmt_sql
+    assert "LIMIT" in vessels_stmt_sql
+    assert vessels_stmt_sql.index("ORDER BY") < vessels_stmt_sql.index("LIMIT")

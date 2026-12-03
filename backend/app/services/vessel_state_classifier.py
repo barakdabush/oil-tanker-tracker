@@ -9,6 +9,7 @@ into `port_daily_stats`.
 
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -148,10 +149,10 @@ class VesselStateClassifier:
             port_live_counts: dict[int, dict[str, list[float]]] = {}
 
             async with async_session() as session:
-                # 1. Load ports for fast in-memory proximity lookup
+                # 1. Load ports in deterministic ID order for fast in-memory proximity lookup
                 ports = (
                     await session.execute(
-                        select(Port.id, Port.latitude, Port.longitude)
+                        select(Port.id, Port.latitude, Port.longitude).order_by(Port.id.asc())
                     )
                 ).all()
 
@@ -260,11 +261,14 @@ class VesselStateClassifier:
                     )
                     v.cargo_status = cargo_status
 
-                    # Find nearest port within ~0.4 deg (~44 km)
+                    # Find nearest port within ~45 km (adjusting longitude margin for latitude)
                     nearest_port_id = None
                     nearest_dist_km = None
                     for pid, plat, plon in ports:
-                        if abs(v.last_lat - plat) > 0.45 or abs(v.last_lon - plon) > 0.55:
+                        if abs(v.last_lat - plat) > 0.45:
+                            continue
+                        lon_margin = 0.45 / max(0.2, math.cos(math.radians(plat)))
+                        if abs(v.last_lon - plon) > lon_margin:
                             continue
                         d_km = haversine_km(v.last_lat, v.last_lon, plat, plon)
                         if nearest_dist_km is None or d_km < nearest_dist_km:
@@ -357,7 +361,7 @@ class VesselStateClassifier:
                         peak = max(peaks.get(pid, 0), total_at_port, 1)
                         util_pct = round(min(100.0, (total_at_port / peak) * 100.0), 1)
                         avg_wait = (
-                            round(sum(counts["anchored"]) / anchored, 2) if anchored > 0 else 0.0
+                            round(sum(counts["anchored"]) / anchored, 2) if anchored > 0 else None
                         )
 
                         stmt = pg_insert(PortDailyStat).values(
@@ -380,6 +384,27 @@ class VesselStateClassifier:
                             },
                         )
                         await session.execute(stmt)
+
+                    # Zero out any port that had vessels earlier today but is now empty
+                    # so stale utilization_pct does not linger on empty ports.
+                    active_pids = list(port_live_counts.keys())
+                    await session.execute(
+                        update(PortDailyStat)
+                        .where(
+                            PortDailyStat.stat_date == today,
+                            PortDailyStat.port_id.notin_(active_pids),
+                            (PortDailyStat.berthed_count > 0)
+                            | (PortDailyStat.anchored_waiting_count > 0)
+                            | (PortDailyStat.utilization_pct > 0),
+                        )
+                        .values(
+                            berthed_count=0,
+                            anchored_waiting_count=0,
+                            avg_wait_hours=None,
+                            utilization_pct=0.0,
+                            updated_at=now,
+                        )
+                    )
 
                 await session.commit()
 

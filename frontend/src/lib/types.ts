@@ -384,10 +384,17 @@ export interface PortCongestionItem {
   total_count?: number;
   laden_waiting_count?: number;
   ballast_waiting_count?: number;
+  unknown_cargo_waiting_count?: number;
+  wait_known_count?: number;
   avg_wait_hours: number | null;
+  median_wait_hours?: number | null;
+  p90_wait_hours?: number | null;
   max_wait_hours?: number | null;
   total_dwt_waiting?: number | null;
   total_dwt_berthed?: number | null;
+  dwt_known_waiting_count?: number;
+  dwt_known_berthed_count?: number;
+  history_days?: number;
   utilization_pct: number | null;
 }
 
@@ -427,6 +434,7 @@ export interface PortVesselsResponse {
   port_id: number;
   name: string;
   total: number;
+  returned?: number;
   vessels: PortVesselItem[];
 }
 

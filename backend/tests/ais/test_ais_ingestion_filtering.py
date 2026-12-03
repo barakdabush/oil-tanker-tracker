@@ -189,3 +189,25 @@ async def test_stream_loop_stops_on_invalid_token():
     assert calls == 1
 
 
+def test_sanitize_ais_draft():
+    # AISstream / Open Waters meter values are preserved (never divided by 10 again)
+    assert ais_ingestion.sanitize_ais_draft(8.3) == 8.3
+    assert ais_ingestion.sanitize_ais_draft(14.5) == 14.5
+    assert ais_ingestion.sanitize_ais_draft(22.0) == 22.0
+
+    # Legacy raw AIS decimeter integers (25.5..255) are normalized to meters
+    assert ais_ingestion.sanitize_ais_draft(145) == 14.5
+    assert ais_ingestion.sanitize_ais_draft(83) == 8.3
+
+    # Invalid / unreported / barge-noise values are rejected instead of polluting DB
+    assert ais_ingestion.sanitize_ais_draft(None) is None
+    assert ais_ingestion.sanitize_ais_draft(0) is None
+    assert ais_ingestion.sanitize_ais_draft(-4.0) is None
+    assert ais_ingestion.sanitize_ais_draft(0.42) is None
+    assert ais_ingestion.sanitize_ais_draft(0.83) is None
+    assert ais_ingestion.sanitize_ais_draft(300) is None
+    assert ais_ingestion.sanitize_ais_draft(True) is None
+    assert ais_ingestion.sanitize_ais_draft(float("nan")) is None
+
+
+

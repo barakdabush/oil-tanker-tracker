@@ -52,6 +52,12 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const p = payload[0].payload;
   const total = p.total_count ?? p.berthed_count + p.anchored_waiting_count;
+  const cargoKnown = (p.laden_waiting_count ?? 0) + (p.ballast_waiting_count ?? 0);
+  const dwtKnown = p.dwt_known_waiting_count;
+  const peakLabel =
+    p.history_days && p.history_days > 0
+      ? `Fullness (vs ${p.history_days}d Peak)`
+      : "Fullness (vs Peak)";
 
   return (
     <div
@@ -63,7 +69,7 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
         fontSize: 12,
         color: "var(--text-primary)",
         boxShadow: "0 8px 24px rgba(0, 0, 0, 0.45)",
-        minWidth: 220,
+        minWidth: 235,
       }}
     >
       <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>{p.name}</div>
@@ -75,7 +81,11 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
         <span style={{ color: "#f97316" }}>Anchored (Waiting)</span>
         <span style={{ fontWeight: 700, color: "#f97316", fontVariantNumeric: "tabular-nums" }}>
           {p.anchored_waiting_count}
-          {p.laden_waiting_count ? ` (${p.laden_waiting_count} laden)` : ""}
+          {cargoKnown > 0
+            ? ` (${p.laden_waiting_count ?? 0} laden / ${cargoKnown} known)`
+            : p.anchored_waiting_count > 0 && p.unknown_cargo_waiting_count != null
+            ? " (cargo unknown)"
+            : ""}
         </span>
 
         <span style={{ color: "#38bdf8" }}>Berthed (At Port)</span>
@@ -85,6 +95,15 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
 
         <span style={{ color: "var(--text-secondary)" }}>Total Tankers</span>
         <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{total}</span>
+
+        {p.median_wait_hours != null && (
+          <>
+            <span style={{ color: "#22d3ee" }}>Median Wait (P50)</span>
+            <span style={{ fontWeight: 700, color: "#22d3ee", fontVariantNumeric: "tabular-nums" }}>
+              {formatWaitHours(p.median_wait_hours)}
+            </span>
+          </>
+        )}
 
         <span style={{ color: "#06b6d4" }}>Avg Wait Time</span>
         <span style={{ fontWeight: 700, color: "#06b6d4", fontVariantNumeric: "tabular-nums" }}>
@@ -100,16 +119,19 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
           </>
         )}
 
-        <span style={{ color: "#a855f7" }}>Fullness (vs 90d Peak)</span>
+        <span style={{ color: "#a855f7" }}>{peakLabel}</span>
         <span style={{ fontWeight: 600, color: "#a855f7", fontVariantNumeric: "tabular-nums" }}>
           {p.utilization_pct != null ? `${p.utilization_pct.toFixed(0)}%` : "—"}
         </span>
 
         {p.total_dwt_waiting != null && p.total_dwt_waiting > 0 && (
           <>
-            <span style={{ color: "var(--text-muted)" }}>Waiting Capacity</span>
+            <span style={{ color: "var(--text-muted)" }}>Waiting DWT</span>
             <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-              {formatDwtCompact(p.total_dwt_waiting)} DWT
+              {formatDwtCompact(p.total_dwt_waiting)}
+              {dwtKnown != null && p.anchored_waiting_count > 0 && dwtKnown < p.anchored_waiting_count
+                ? ` (${dwtKnown}/${p.anchored_waiting_count} known)`
+                : ""}
             </span>
           </>
         )}

@@ -17,9 +17,10 @@ function timeAgo(dateStr: string): string {
 function formatDurationSince(dateStr?: string | null): string | null {
   if (!dateStr) return null;
   const ms = Date.now() - new Date(dateStr).getTime();
-  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (!Number.isFinite(ms)) return null;
+  if (ms < 60000) return "<1m";
   const totalMins = Math.floor(ms / 60000);
-  if (totalMins < 60) return `${Math.max(1, totalMins)}m`;
+  if (totalMins < 60) return `${totalMins}m`;
   const totalHours = totalMins / 60;
   if (totalHours < 48) return `${totalHours.toFixed(1)}h`;
   const days = Math.floor(totalHours / 24);
@@ -72,6 +73,10 @@ export function VesselDetailPanel({
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
   const stateDuration = formatDurationSince(selectedVessel.state_since);
+  const isClientDarkOverride =
+    (status === "DARK" || status === "EXTENDED DARK") &&
+    selectedVessel.operational_state !== "dark";
+  const badgeDuration = isClientDarkOverride ? null : stateDuration;
   const isStationary = Boolean(
     selectedVessel.operational_state && STATIONARY_STATES.has(selectedVessel.operational_state)
   );
@@ -111,7 +116,7 @@ export function VesselDetailPanel({
               border: `1px solid ${statusColor}66`,
             }}
           >
-            {status}{stateDuration ? ` · ${stateDuration}` : ""}
+            {status}{badgeDuration ? ` · ${badgeDuration}` : ""}
           </span>
           {hasScheduleBadge && (
             <span

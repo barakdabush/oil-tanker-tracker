@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -68,6 +69,36 @@ SUSPECT_POSITION_QUORUM = 3
 _GO_TIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*([+-]\d{2}:?\d{2})?(?:\s+UTC)?$"
 )
+
+# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m)
+MIN_VALID_TANKER_DRAFT_M = 1.0
+MAX_VALID_TANKER_DRAFT_M = 25.5
+
+
+def sanitize_ais_draft(raw_draft: object) -> Optional[float]:
+    """Validate and normalize AIS MaximumStaticDraught into meters.
+
+    AISstream.io and Open Waters deliver MaximumStaticDraught already in meters
+    (e.g. 14.5). Raw NMEA / legacy feeds encode 1/10-meter integers (e.g. 145
+    for 14.5 m). Values outside [1.0, 25.5] m after normalization are rejected
+    as unreported/corrupted rather than injected into the database.
+    """
+    if raw_draft is None or isinstance(raw_draft, bool):
+        return None
+    try:
+        val = float(raw_draft)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0:
+        return None
+    if val > MAX_VALID_TANKER_DRAFT_M:
+        if val <= 255.0:
+            val = val / 10.0
+        else:
+            return None
+    if val < MIN_VALID_TANKER_DRAFT_M or val > MAX_VALID_TANKER_DRAFT_M:
+        return None
+    return round(val, 2)
 
 from app.services.hormuz_now_ingestion import (
     SYNTHETIC_MMSI_BASE,
@@ -172,7 +203,7 @@ async def start_ais_ingestion():
             seeded_positions = 0
             for row in result.all():
                 _known_tankers.add(row.mmsi)
-                if row.draft is not None:
+                if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
                     _known_drafts[row.mmsi] = row.draft
                 if row.name and row.mmsi < SYNTHETIC_MMSI_BASE:
                     norm = normalize_vessel_name(row.name)
@@ -779,11 +810,7 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         length = (a + b) if (a + b) > 0 else None
         beam = (c + d) if (c + d) > 0 else None
 
-    draft = static.get("MaximumStaticDraught", None)
-    if draft and draft > 0:
-        draft = draft / 10.0  # AIS draft is in 1/10 meters
-    else:
-        draft = None
+    draft = sanitize_ais_draft(static.get("MaximumStaticDraught", None))
 
     imo = static.get("ImoNumber", None)
     raw_callsign = static.get("CallSign") or (report_b.get("CallSign") if isinstance(report_b, dict) else "") or ""

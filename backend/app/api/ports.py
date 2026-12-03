@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func, and_, desc
+from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -67,6 +67,15 @@ async def get_port_congestion(
     rows = (
         await db.execute(
             text(f"""
+                WITH port_history_stats AS (
+                    SELECT
+                        port_id,
+                        COUNT(DISTINCT stat_date) AS history_days,
+                        MAX(berthed_count + anchored_waiting_count) AS peak_total
+                    FROM port_daily_stats
+                    WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '90 days')
+                    GROUP BY port_id
+                )
                 SELECT
                     p.id,
                     p.name,
@@ -83,15 +92,42 @@ async def get_port_congestion(
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'anchored_waiting' AND v.cargo_status = 'ballast'
                     ) AS ballast_waiting_count,
-                    ROUND(AVG(EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting'
+                          AND (v.cargo_status IS NULL OR v.cargo_status = 'unknown')
+                    ) AS unknown_cargo_waiting_count,
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL
+                    ) AS wait_known_count,
+                    ROUND(AVG(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0))
                         FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL)::numeric, 1) AS avg_wait_hours,
-                    ROUND(MAX(EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS median_wait_hours,
+                    ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS p90_wait_hours,
+                    ROUND(MAX(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0))
                         FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL)::numeric, 1) AS max_wait_hours,
                     ROUND(COALESCE(SUM(v.dwt)
-                        FILTER (WHERE v.operational_state = 'anchored_waiting'), 0)::numeric, 0) AS total_dwt_waiting,
+                        FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.dwt > 0), 0)::numeric, 0) AS total_dwt_waiting,
                     ROUND(COALESCE(SUM(v.dwt)
-                        FILTER (WHERE v.operational_state = 'at_port'), 0)::numeric, 0) AS total_dwt_berthed,
-                    pds.utilization_pct
+                        FILTER (WHERE v.operational_state = 'at_port' AND v.dwt > 0), 0)::numeric, 0) AS total_dwt_berthed,
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting' AND v.dwt IS NOT NULL AND v.dwt > 0
+                    ) AS dwt_known_waiting_count,
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'at_port' AND v.dwt IS NOT NULL AND v.dwt > 0
+                    ) AS dwt_known_berthed_count,
+                    COALESCE(phs.history_days, 0) AS history_days,
+                    COALESCE(
+                        pds.utilization_pct,
+                        CASE
+                            WHEN phs.peak_total IS NOT NULL AND phs.peak_total > 0 THEN
+                                ROUND(LEAST(100.0, (COUNT(v.mmsi)::numeric / GREATEST(phs.peak_total, COUNT(v.mmsi))::numeric) * 100.0), 1)
+                            ELSE NULL
+                        END
+                    ) AS utilization_pct
                 FROM ports p
                 LEFT JOIN vessels v
                     ON v.current_port_id = p.id
@@ -100,9 +136,12 @@ async def get_port_congestion(
                 LEFT JOIN port_daily_stats pds
                     ON pds.port_id = p.id
                    AND pds.stat_date = (NOW() AT TIME ZONE 'UTC')::date
+                LEFT JOIN port_history_stats phs
+                    ON phs.port_id = p.id
                 {where_clause}
-                GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude, pds.utilization_pct
-                HAVING COUNT(v.mmsi) > 0 OR pds.utilization_pct IS NOT NULL
+                GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude,
+                         pds.utilization_pct, phs.history_days, phs.peak_total
+                HAVING COUNT(v.mmsi) > 0
                 ORDER BY (
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'anchored_waiting') * 2
                     + COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'at_port')
@@ -127,10 +166,17 @@ async def get_port_congestion(
             "total_count": int((r.berthed_count or 0) + (r.anchored_waiting_count or 0)),
             "laden_waiting_count": int(r.laden_waiting_count or 0),
             "ballast_waiting_count": int(r.ballast_waiting_count or 0),
+            "unknown_cargo_waiting_count": int(getattr(r, "unknown_cargo_waiting_count", 0) or 0),
+            "wait_known_count": int(getattr(r, "wait_known_count", r.anchored_waiting_count) or 0),
             "avg_wait_hours": float(r.avg_wait_hours) if r.avg_wait_hours is not None else None,
+            "median_wait_hours": float(r.median_wait_hours) if getattr(r, "median_wait_hours", None) is not None else None,
+            "p90_wait_hours": float(r.p90_wait_hours) if getattr(r, "p90_wait_hours", None) is not None else None,
             "max_wait_hours": float(r.max_wait_hours) if r.max_wait_hours is not None else None,
             "total_dwt_waiting": float(r.total_dwt_waiting or 0),
             "total_dwt_berthed": float(r.total_dwt_berthed or 0),
+            "dwt_known_waiting_count": int(getattr(r, "dwt_known_waiting_count", 0) or 0),
+            "dwt_known_berthed_count": int(getattr(r, "dwt_known_berthed_count", 0) or 0),
+            "history_days": int(getattr(r, "history_days", 0) or 0),
             "utilization_pct": float(r.utilization_pct) if r.utilization_pct is not None else None,
         }
         for r in rows
@@ -210,15 +256,24 @@ async def get_port_vessels(
 
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=48)
+    base_filter = and_(
+        Vessel.current_port_id == port_id,
+        Vessel.operational_state.in_(["anchored_waiting", "at_port"]),
+        Vessel.last_seen >= cutoff,
+    )
+
+    total = (
+        await db.execute(select(func.count()).select_from(Vessel).where(base_filter))
+    ).scalar() or 0
+
     vessels = (
         await db.execute(
             select(Vessel)
-            .where(
-                and_(
-                    Vessel.current_port_id == port_id,
-                    Vessel.operational_state.in_(["anchored_waiting", "at_port"]),
-                    Vessel.last_seen >= cutoff,
-                )
+            .where(base_filter)
+            .order_by(
+                case((Vessel.operational_state == "anchored_waiting", 0), else_=1).asc(),
+                Vessel.state_since.asc().nulls_last(),
+                Vessel.mmsi.asc(),
             )
             .limit(limit)
         )
@@ -247,7 +302,7 @@ async def get_port_vessels(
             }
         )
 
-    # Sort anchored_waiting first, then longest wait duration first
+    # Keep deterministic sort in Python as well (handles unit tests with unsorted mock rows)
     items.sort(
         key=lambda x: (
             0 if x["operational_state"] == "anchored_waiting" else 1,
@@ -258,7 +313,8 @@ async def get_port_vessels(
     return {
         "port_id": port.id,
         "name": port.name,
-        "total": len(items),
+        "total": int(total),
+        "returned": len(items),
         "vessels": items,
     }
 

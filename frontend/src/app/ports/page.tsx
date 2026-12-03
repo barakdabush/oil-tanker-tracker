@@ -176,36 +176,75 @@ export default function PortsPage() {
   const kpis = useMemo(() => {
     let totalAnchored = 0;
     let totalLadenWaiting = 0;
+    let totalBallastWaiting = 0;
+    let totalUnknownCargo = 0;
     let totalBerthed = 0;
     let totalDwtWaiting = 0;
+    let totalDwtKnownWaiting = 0;
+    let hasDwtCoverageField = false;
     let weightedWaitSum = 0;
     let weightedWaitCount = 0;
-    let longestPort: PortCongestionItem | null = null;
+    let longestPortQualified: PortCongestionItem | null = null;
+    let longestPortAny: PortCongestionItem | null = null;
 
     for (const p of filteredSortedPorts) {
       totalAnchored += p.anchored_waiting_count;
       totalLadenWaiting += p.laden_waiting_count ?? 0;
+      totalBallastWaiting += p.ballast_waiting_count ?? 0;
+      if (p.unknown_cargo_waiting_count != null) {
+        totalUnknownCargo += p.unknown_cargo_waiting_count;
+      } else {
+        totalUnknownCargo += Math.max(
+          0,
+          p.anchored_waiting_count - (p.laden_waiting_count ?? 0) - (p.ballast_waiting_count ?? 0)
+        );
+      }
       totalBerthed += p.berthed_count;
       totalDwtWaiting += p.total_dwt_waiting ?? 0;
-      if (p.avg_wait_hours != null && p.anchored_waiting_count > 0) {
-        weightedWaitSum += p.avg_wait_hours * p.anchored_waiting_count;
-        weightedWaitCount += p.anchored_waiting_count;
+      if (p.dwt_known_waiting_count != null) {
+        hasDwtCoverageField = true;
+        totalDwtKnownWaiting += p.dwt_known_waiting_count;
       }
-      if (
-        p.avg_wait_hours != null &&
-        (!longestPort || (longestPort.avg_wait_hours ?? -1) < p.avg_wait_hours)
-      ) {
-        longestPort = p;
+
+      const waitWeight = p.wait_known_count ?? p.anchored_waiting_count;
+      if (p.avg_wait_hours != null && waitWeight > 0) {
+        weightedWaitSum += p.avg_wait_hours * waitWeight;
+        weightedWaitCount += waitWeight;
+      }
+
+      const waitMetric = p.median_wait_hours ?? p.avg_wait_hours;
+      if (waitMetric != null && p.anchored_waiting_count > 0) {
+        const prevAny = longestPortAny
+          ? (longestPortAny.median_wait_hours ?? longestPortAny.avg_wait_hours ?? -1)
+          : -1;
+        if (!longestPortAny || prevAny < waitMetric) {
+          longestPortAny = p;
+        }
+        if (p.anchored_waiting_count >= 3) {
+          const prevQual = longestPortQualified
+            ? (longestPortQualified.median_wait_hours ?? longestPortQualified.avg_wait_hours ?? -1)
+            : -1;
+          if (!longestPortQualified || prevQual < waitMetric) {
+            longestPortQualified = p;
+          }
+        }
       }
     }
+
+    const totalCargoKnown = totalLadenWaiting + totalBallastWaiting;
 
     return {
       totalAnchored,
       totalLadenWaiting,
+      totalBallastWaiting,
+      totalUnknownCargo,
+      totalCargoKnown,
       totalBerthed,
       totalDwtWaiting,
+      totalDwtKnownWaiting,
+      hasDwtCoverageField,
       weightedAvgWait: weightedWaitCount > 0 ? weightedWaitSum / weightedWaitCount : null,
-      longestPort,
+      longestPort: longestPortQualified ?? longestPortAny,
       activePortsCount: filteredSortedPorts.length,
     };
   }, [filteredSortedPorts]);
@@ -304,7 +343,9 @@ export default function PortsPage() {
               {kpis.totalAnchored}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.totalLadenWaiting} laden · across {kpis.activePortsCount} active ports
+              {kpis.totalCargoKnown > 0
+                ? `${kpis.totalLadenWaiting} laden · ${kpis.totalBallastWaiting} ballast${kpis.totalUnknownCargo > 0 ? ` · ${kpis.totalUnknownCargo} unknown` : ""}`
+                : `Across ${kpis.activePortsCount} active ports`}
             </div>
           </div>
 
@@ -321,7 +362,7 @@ export default function PortsPage() {
           <div className="stat-card">
             <div className="stat-card-label">Weighted Avg Wait</div>
             <div className="stat-card-value" style={{ color: "#06b6d4" }}>
-              {kpis.weightedAvgWait != null ? `${kpis.weightedAvgWait.toFixed(1)}h` : "—"}
+              {formatWaitHours(kpis.weightedAvgWait)}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
               Mean anchorage duration across waiting tankers
@@ -329,23 +370,25 @@ export default function PortsPage() {
           </div>
 
           <div className="stat-card">
-            <div className="stat-card-label">Waiting Capacity</div>
+            <div className="stat-card-label">Known Waiting DWT</div>
             <div className="stat-card-value" style={{ color: "var(--accent-amber)" }}>
               {formatDwtCompact(kpis.totalDwtWaiting)}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              Deadweight tonnage currently queued
+              {kpis.hasDwtCoverageField && kpis.totalAnchored > 0
+                ? `DWT known for ${kpis.totalDwtKnownWaiting}/${kpis.totalAnchored} (${Math.round((100 * kpis.totalDwtKnownWaiting) / kpis.totalAnchored)}%) waiting`
+                : "Deadweight tonnage currently queued"}
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-card-label">Longest Avg Wait</div>
+            <div className="stat-card-label">Longest Typical Wait</div>
             <div className="stat-card-value" style={{ color: "#c084fc", fontSize: 18 }}>
               {kpis.longestPort ? kpis.longestPort.name : "—"}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.longestPort?.avg_wait_hours != null
-                ? `${formatWaitHours(kpis.longestPort.avg_wait_hours)} avg · ${kpis.longestPort.anchored_waiting_count} waiting`
+              {kpis.longestPort
+                ? `${formatWaitHours(kpis.longestPort.median_wait_hours ?? kpis.longestPort.avg_wait_hours)} ${kpis.longestPort.median_wait_hours != null ? "median" : "avg"} · ${kpis.longestPort.anchored_waiting_count} waiting`
                 : "No anchorage queues"}
             </div>
           </div>
@@ -503,7 +546,13 @@ export default function PortsPage() {
                   {/* Live Tankers at this Port */}
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                      🚢 Live Tankers Currently at {selectedPort.name} ({portVessels?.total ?? 0})
+                      🚢 Live Tankers Currently at {selectedPort.name} (
+                      {portVessels &&
+                      portVessels.returned != null &&
+                      portVessels.returned < portVessels.total
+                        ? `top ${portVessels.returned} of ${portVessels.total}`
+                        : portVessels?.total ?? 0}
+                      )
                     </div>
                     {!portVessels || portVessels.vessels.length === 0 ? (
                       <div style={{ padding: 20, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
@@ -582,7 +631,11 @@ export default function PortsPage() {
                   {portActivity.length > 0 && (
                     <div>
                       <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                        🛢️ Recent Cargo Activity (Last 30 Days · {portActivity.length} events)
+                        🛢️ Recent Cargo Activity (Last 30 Days ·{" "}
+                        {portActivity.length > 10
+                          ? `showing 10 of ${portActivity.length} events`
+                          : `${portActivity.length} events`}
+                        )
                       </div>
                       <div style={{ overflowX: "auto" }}>
                         <table className="data-table">
@@ -653,16 +706,21 @@ export default function PortsPage() {
                     <th>Anchored (Waiting)</th>
                     <th>Laden Waiting</th>
                     <th>Berthed</th>
+                    <th>Median Wait</th>
                     <th>Avg Wait</th>
                     <th>Max Wait</th>
-                    <th>Waiting DWT</th>
-                    <th>Fullness (vs 90d Peak)</th>
+                    <th>Known Waiting DWT</th>
+                    <th>Fullness (vs Peak)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredSortedPorts.map((p) => {
                     const isSelected = selectedPort?.port_id === p.port_id;
                     const utilPct = p.utilization_pct != null ? Math.min(100, Math.max(0, p.utilization_pct)) : null;
+                    const cargoKnown = (p.laden_waiting_count ?? 0) + (p.ballast_waiting_count ?? 0);
+                    const dwtKnown = p.dwt_known_waiting_count;
+                    const showDwtCoverage =
+                      dwtKnown != null && p.anchored_waiting_count > 0 && dwtKnown < p.anchored_waiting_count;
                     return (
                       <tr
                         key={p.port_id}
@@ -679,11 +737,26 @@ export default function PortsPage() {
                         <td style={{ color: p.anchored_waiting_count > 0 ? "#f97316" : "var(--text-muted)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
                           {p.anchored_waiting_count}
                         </td>
-                        <td style={{ color: (p.laden_waiting_count ?? 0) > 0 ? "var(--accent-emerald)" : "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                          {p.laden_waiting_count ?? 0}
+                        <td
+                          style={{
+                            color: (p.laden_waiting_count ?? 0) > 0 ? "var(--accent-emerald)" : "var(--text-muted)",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                          title={
+                            p.anchored_waiting_count > 0 && cargoKnown === 0
+                              ? `Cargo status unknown for all ${p.anchored_waiting_count} waiting tankers`
+                              : cargoKnown < p.anchored_waiting_count
+                              ? `${p.laden_waiting_count ?? 0} laden, ${p.ballast_waiting_count ?? 0} ballast, ${p.anchored_waiting_count - cargoKnown} unknown`
+                              : undefined
+                          }
+                        >
+                          {p.anchored_waiting_count > 0 && cargoKnown === 0 ? "—" : (p.laden_waiting_count ?? 0)}
                         </td>
                         <td style={{ color: "#38bdf8", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                           {p.berthed_count}
+                        </td>
+                        <td style={{ color: "#22d3ee", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                          {formatWaitHours(p.median_wait_hours)}
                         </td>
                         <td style={{ color: "#06b6d4", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                           {formatWaitHours(p.avg_wait_hours)}
@@ -691,10 +764,29 @@ export default function PortsPage() {
                         <td style={{ color: p.max_wait_hours != null && p.max_wait_hours >= 48 ? "#f87171" : "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                           {formatWaitHours(p.max_wait_hours)}
                         </td>
-                        <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                        <td
+                          style={{ fontVariantNumeric: "tabular-nums" }}
+                          title={
+                            showDwtCoverage
+                              ? `DWT known for ${dwtKnown} of ${p.anchored_waiting_count} waiting tankers (AIS does not broadcast DWT)`
+                              : undefined
+                          }
+                        >
                           {formatDwtCompact(p.total_dwt_waiting)}
+                          {showDwtCoverage && (
+                            <span style={{ fontSize: 10, color: "var(--text-muted)", marginLeft: 4 }}>
+                              ({dwtKnown}/{p.anchored_waiting_count})
+                            </span>
+                          )}
                         </td>
-                        <td style={{ minWidth: 130 }}>
+                        <td
+                          style={{ minWidth: 130 }}
+                          title={
+                            p.history_days && p.history_days > 0
+                              ? `Compared against ${p.history_days}-day observed peak`
+                              : undefined
+                          }
+                        >
                           {utilPct != null ? (
                             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                               <div
