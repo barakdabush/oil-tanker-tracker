@@ -123,6 +123,51 @@ def test_classify_vessel_state_priority_order():
     assert state == "idle_drifting" and port_id is None
 
 
+def test_classify_vessel_state_polygon_zones_and_small_craft():
+    # Inside PostGIS berth polygon (e.g. Maasvlakte >5km from Rotterdam center) -> at_port
+    state, port_id = classify_vessel_state(
+        age_hours=0.1,
+        speed=0.1,
+        nav_status=5,
+        cargo_status="laden",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=None,
+        nearest_port_dist_km=None,
+        berth_zone_port_id=25,
+    )
+    assert state == "at_port" and port_id == 25
+
+    # Inside PostGIS anchorage polygon -> anchored_waiting
+    state, port_id = classify_vessel_state(
+        age_hours=0.1,
+        speed=0.3,
+        nav_status=1,
+        cargo_status="unknown",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=None,
+        nearest_port_dist_km=None,
+        anchorage_zone_port_id=46,
+    )
+    assert state == "anchored_waiting" and port_id == 46
+
+    # Small harbor barge (<60m) inside anchorage polygon -> excluded from port queue (idle_drifting)
+    state, port_id = classify_vessel_state(
+        age_hours=0.1,
+        speed=0.0,
+        nav_status=1,
+        cargo_status="unknown",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=None,
+        nearest_port_dist_km=None,
+        anchorage_zone_port_id=46,
+        is_small_craft=True,
+    )
+    assert state == "idle_drifting" and port_id is None
+
+
 async def test_classify_all_active_sts_uses_vessel_a_and_b_mmsi(monkeypatch):
     from datetime import datetime, timezone
     from types import SimpleNamespace
