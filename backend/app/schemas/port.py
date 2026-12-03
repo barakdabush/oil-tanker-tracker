@@ -14,6 +14,8 @@ class PortResponse(BaseModel):
     latitude: float
     longitude: float
     oil_capacity_barrels: Optional[float] = None
+    berth_boundary_geojson: Optional[dict] = None
+    anchorage_boundary_geojson: Optional[dict] = None
 
     class Config:
         from_attributes = True

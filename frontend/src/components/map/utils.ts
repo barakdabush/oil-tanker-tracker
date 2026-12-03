@@ -77,6 +77,19 @@ export function geojsonToLeaflet(geojson: any): [number, number][] {
   return geojson.coordinates[0].map((coord: [number, number]) => [coord[1], coord[0]]);
 }
 
+export function geojsonMultiPolygonToLeaflet(geojson: any): [number, number][][] {
+  if (!geojson || !geojson.coordinates?.length) return [];
+  if (geojson.type === "Polygon") {
+    return [geojson.coordinates[0].map((coord: [number, number]) => [coord[1], coord[0]])];
+  }
+  if (geojson.type === "MultiPolygon") {
+    return geojson.coordinates
+      .filter((poly: any) => Array.isArray(poly) && poly.length > 0)
+      .map((poly: any) => poly[0].map((coord: [number, number]) => [coord[1], coord[0]]));
+  }
+  return [];
+}
+
 export function geojsonLineToLeaflet(geojson: any): [number, number][] {
   if (!geojson || geojson.type !== "LineString" || !geojson.coordinates?.length) return [];
   return geojson.coordinates.map((coord: [number, number]) => [coord[1], coord[0]]);

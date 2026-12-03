@@ -15,7 +15,7 @@ import { ViewportFetcher } from "./map/ViewportFetcher";
 import { VesselDetailPanel } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapControlsAndLegend } from "./map/MapUI";
-import { getCongestionColor, geojsonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, splitTrailSegments, haversineKm, TRAIL_BREAK_DISTANCE_KM } from "./map/utils";
+import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, splitTrailSegments, haversineKm, TRAIL_BREAK_DISTANCE_KM } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
@@ -448,11 +448,72 @@ export default function MapView() {
             <Rectangle key={`corridor-${zone.name}`} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#6366f1", weight: 1.5, dashArray: "4 6", fillColor: "#6366f1", fillOpacity: 0.04 }} />
           ))}
 
-          {showPorts && ports.map((port) => (
-            <CircleMarker key={`port-${port.id}`} center={[port.latitude, port.longitude]} radius={5} interactive={!measureEnabled} pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}>
-              <Popup><div style={{ color: "#111", minWidth: 160 }}><strong>⚓ {port.name}</strong><br /><span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br /><span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span></div></Popup>
-            </CircleMarker>
-          ))}
+          {showPorts && ports.map((port) => {
+            const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
+            const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
+            return (
+              <React.Fragment key={`port-${port.id}`}>
+                {anchoragePolys.map((positions, idx) => (
+                  <Polygon
+                    key={`port-anch-${port.id}-${idx}`}
+                    positions={positions}
+                    interactive={!measureEnabled}
+                    pathOptions={{
+                      color: "#f97316",
+                      weight: 1.5,
+                      dashArray: "5 4",
+                      fillColor: "#f97316",
+                      fillOpacity: 0.1,
+                    }}
+                  >
+                    <Tooltip sticky>
+                      <span style={{ fontSize: 12 }}>
+                        <strong>⚓ {port.name}</strong> — Anchorage Waiting Zone
+                      </span>
+                    </Tooltip>
+                  </Polygon>
+                ))}
+                {berthPolys.map((positions, idx) => (
+                  <Polygon
+                    key={`port-berth-${port.id}-${idx}`}
+                    positions={positions}
+                    interactive={!measureEnabled}
+                    pathOptions={{
+                      color: "#38bdf8",
+                      weight: 1.5,
+                      fillColor: "#38bdf8",
+                      fillOpacity: 0.16,
+                    }}
+                  >
+                    <Tooltip sticky>
+                      <span style={{ fontSize: 12 }}>
+                        <strong>⚓ {port.name}</strong> — Berth / Terminal Zone
+                      </span>
+                    </Tooltip>
+                  </Polygon>
+                ))}
+                <CircleMarker center={[port.latitude, port.longitude]} radius={5} interactive={!measureEnabled} pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}>
+                  <Popup>
+                    <div style={{ color: "#111", minWidth: 165 }}>
+                      <strong>⚓ {port.name}</strong><br />
+                      <span style={{ fontSize: 12 }}>{port.country} · {port.region}</span><br />
+                      <span style={{ fontSize: 11, color: "#666" }}>{port.port_type}</span>
+                      {(berthPolys.length > 0 || anchoragePolys.length > 0) && (
+                        <div style={{ fontSize: 10, color: "#0284c7", marginTop: 3 }}>
+                          Berth &amp; Anchorage zones mapped
+                        </div>
+                      )}
+                      <div style={{ marginTop: 6 }}>
+                        <a href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}>
+                          View Port Stats →
+                        </a>
+                      </div>
+                    </div>
+                  </Popup>
+                </CircleMarker>
+              </React.Fragment>
+            );
+          })}
 
           {showTrails && selectedVessel && validTrailPoints.length > 1 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
           {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (

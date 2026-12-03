@@ -1,5 +1,6 @@
 """Port API endpoints."""
 
+import json
 from typing import Optional
 from datetime import datetime, timezone, timedelta
 
@@ -14,6 +15,15 @@ from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 router = APIRouter()
 
 
+def _serialize_port(port: Port, berth_geojson: Optional[str], anchorage_geojson: Optional[str]) -> PortResponse:
+    resp = PortResponse.model_validate(port)
+    if berth_geojson:
+        resp.berth_boundary_geojson = json.loads(berth_geojson)
+    if anchorage_geojson:
+        resp.anchorage_boundary_geojson = json.loads(anchorage_geojson)
+    return resp
+
+
 @router.get("", response_model=PortListResponse)
 async def list_ports(
     limit: int = Query(100, ge=1, le=500),
@@ -22,23 +32,36 @@ async def list_ports(
     search: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """List oil ports and terminals."""
-    query = select(Port)
+    """List oil ports and terminals (including PostGIS berth/anchorage GeoJSON polygons)."""
+    base = select(Port)
 
+    if search:
+        base = base.where(Port.name.ilike(f"%{search}%"))
+    if region:
+        base = base.where(Port.region.ilike(f"%{region}%"))
+
+    count_q = select(func.count()).select_from(base.subquery())
+    total = (await db.execute(count_q)).scalar() or 0
+
+    query = (
+        select(
+            Port,
+            func.ST_AsGeoJSON(Port.berth_boundary).label("berth_geojson"),
+            func.ST_AsGeoJSON(Port.anchorage_boundary).label("anchorage_geojson"),
+        )
+        .order_by(Port.name)
+        .limit(limit)
+        .offset(offset)
+    )
     if search:
         query = query.where(Port.name.ilike(f"%{search}%"))
     if region:
         query = query.where(Port.region.ilike(f"%{region}%"))
 
-    count_q = select(func.count()).select_from(query.subquery())
-    total = (await db.execute(count_q)).scalar() or 0
-
-    query = query.order_by(Port.name).limit(limit).offset(offset)
-    result = await db.execute(query)
-    ports = result.scalars().all()
+    rows = (await db.execute(query)).all()
 
     return PortListResponse(
-        ports=[PortResponse.model_validate(p) for p in ports],
+        ports=[_serialize_port(r[0], r[1], r[2]) for r in rows],
         total=total,
     )
 
@@ -186,12 +209,19 @@ async def get_port_congestion(
 @router.get("/{port_id}", response_model=PortResponse)
 async def get_port(port_id: int, db: AsyncSession = Depends(get_db)):
     """Get port detail."""
-    result = await db.execute(select(Port).where(Port.id == port_id))
-    port = result.scalar_one_or_none()
-    if not port:
+    row = (
+        await db.execute(
+            select(
+                Port,
+                func.ST_AsGeoJSON(Port.berth_boundary).label("berth_geojson"),
+                func.ST_AsGeoJSON(Port.anchorage_boundary).label("anchorage_geojson"),
+            ).where(Port.id == port_id)
+        )
+    ).one_or_none()
+    if not row:
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Port not found")
-    return PortResponse.model_validate(port)
+    return _serialize_port(row[0], row[1], row[2])
 
 
 @router.get("/{port_id}/history")
