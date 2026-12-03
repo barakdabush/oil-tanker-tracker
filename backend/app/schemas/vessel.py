@@ -31,6 +31,7 @@ class VesselResponse(VesselBase):
     operational_state: Optional[str] = None
     state_since: Optional[datetime] = None
     current_port_id: Optional[int] = None
+    current_port_name: Optional[str] = None
     cargo_status: Optional[str] = None
     is_sanctioned: bool = False
     sanctions_program: Optional[str] = None

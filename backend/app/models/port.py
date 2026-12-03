@@ -1,6 +1,6 @@
 """Port database model."""
 
-from geoalchemy2 import Geography
+from geoalchemy2 import Geography, Geometry
 from sqlalchemy import (
     Column,
     Date,
@@ -28,6 +28,8 @@ class Port(Base):
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
     position = Column(Geography("POINT", srid=4326, spatial_index=False), nullable=True)
+    berth_boundary = Column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=False), nullable=True)
+    anchorage_boundary = Column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=False), nullable=True)
     max_vessel_size = Column(String(50), nullable=True)
     oil_capacity_barrels = Column(Float, nullable=True)
 
@@ -35,6 +37,8 @@ class Port(Base):
 
     __table_args__ = (
         Index("idx_ports_position", "position", postgresql_using="gist"),
+        Index("idx_ports_berth_boundary", "berth_boundary", postgresql_using="gist"),
+        Index("idx_ports_anchorage_boundary", "anchorage_boundary", postgresql_using="gist"),
     )
 
 

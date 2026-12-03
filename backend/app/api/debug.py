@@ -439,3 +439,170 @@ async def debug_readonly_query(
             for row in rows_to_return
         ],
     }
+
+
+@router.get("/ports-audit", dependencies=[Depends(require_debug_token)])
+async def debug_ports_audit(db: AsyncSession = Depends(get_db)):
+    """Run automated data-truthfulness invariants for the Ports Intelligence tab."""
+    now = datetime.now(timezone.utc)
+
+    dup_row = (
+        await db.execute(
+            text("""
+                SELECT
+                    COUNT(*) AS total_ports,
+                    COUNT(DISTINCT name) AS unique_names
+                FROM ports
+            """)
+        )
+    ).one()
+    duplicate_ports = int((dup_row.total_ports or 0) - (dup_row.unique_names or 0))
+
+    cov_row = (
+        await db.execute(
+            text("""
+                SELECT
+                    COUNT(*) FILTER (WHERE operational_state = 'anchored_waiting') AS waiting_total,
+                    COUNT(*) FILTER (WHERE operational_state = 'at_port') AS berthed_total,
+                    COUNT(*) FILTER (
+                        WHERE operational_state = 'anchored_waiting' AND dwt IS NOT NULL AND dwt > 0
+                    ) AS dwt_known_waiting,
+                    COUNT(*) FILTER (
+                        WHERE operational_state = 'anchored_waiting'
+                          AND cargo_status IN ('laden', 'ballast')
+                    ) AS cargo_known_waiting,
+                    COUNT(*) FILTER (WHERE draft IS NOT NULL) AS draft_present_total,
+                    COUNT(*) FILTER (WHERE draft IS NOT NULL AND draft < 1.0) AS draft_under_1m_total,
+                    COUNT(*) FILTER (
+                        WHERE operational_state = 'anchored_waiting' AND state_since IS NULL
+                    ) AS waiting_null_state_since
+                FROM vessels
+                WHERE operational_state IN ('anchored_waiting', 'at_port')
+                  AND last_seen >= NOW() - INTERVAL '48 hours'
+            """)
+        )
+    ).one()
+
+    stale_pds = (
+        await db.execute(
+            text("""
+                SELECT COUNT(*) AS cnt
+                FROM port_daily_stats pds
+                LEFT JOIN (
+                    SELECT current_port_id, COUNT(*) AS live_cnt
+                    FROM vessels
+                    WHERE operational_state IN ('anchored_waiting', 'at_port')
+                      AND last_seen >= NOW() - INTERVAL '48 hours'
+                    GROUP BY current_port_id
+                ) lv ON lv.current_port_id = pds.port_id
+                WHERE pds.stat_date = (NOW() AT TIME ZONE 'UTC')::date
+                  AND COALESCE(pds.utilization_pct, 0) > 0
+                  AND COALESCE(lv.live_cnt, 0) = 0
+            """)
+        )
+    ).scalar() or 0
+
+    skew_rows = (
+        await db.execute(
+            text("""
+                SELECT
+                    p.id AS port_id,
+                    p.name,
+                    COUNT(v.mmsi) AS waiting_count,
+                    ROUND(AVG(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0))::numeric, 1) AS avg_wait_hours,
+                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    ))::numeric, 1) AS median_wait_hours
+                FROM ports p
+                JOIN vessels v
+                  ON v.current_port_id = p.id
+                 AND v.operational_state = 'anchored_waiting'
+                 AND v.state_since IS NOT NULL
+                 AND v.last_seen >= NOW() - INTERVAL '48 hours'
+                GROUP BY p.id, p.name
+                HAVING COUNT(v.mmsi) >= 5
+                ORDER BY COUNT(v.mmsi) DESC
+                LIMIT 20
+            """)
+        )
+    ).all()
+
+    waiting_total = int(cov_row.waiting_total or 0)
+    draft_present = int(cov_row.draft_present_total or 0)
+    draft_under_1m = int(cov_row.draft_under_1m_total or 0)
+    dwt_known = int(cov_row.dwt_known_waiting or 0)
+    cargo_known = int(cov_row.cargo_known_waiting or 0)
+
+    pct_draft_bad = round(100.0 * draft_under_1m / draft_present, 1) if draft_present else 0.0
+    pct_dwt_known = round(100.0 * dwt_known / waiting_total, 1) if waiting_total else 0.0
+    pct_cargo_known = round(100.0 * cargo_known / waiting_total, 1) if waiting_total else 0.0
+
+    skewed_ports = []
+    for r in skew_rows:
+        avg_w = float(r.avg_wait_hours) if r.avg_wait_hours is not None else 0.0
+        med_w = float(r.median_wait_hours) if r.median_wait_hours is not None else 0.0
+        ratio = round(avg_w / med_w, 2) if med_w > 0 else None
+        if ratio is not None and ratio >= 2.0:
+            skewed_ports.append(
+                {
+                    "port_id": r.port_id,
+                    "name": r.name,
+                    "waiting_count": int(r.waiting_count),
+                    "avg_wait_hours": avg_w,
+                    "median_wait_hours": med_w,
+                    "mean_to_median_ratio": ratio,
+                }
+            )
+
+    checks = [
+        {
+            "check": "duplicate_ports",
+            "status": "PASS" if duplicate_ports == 0 else "FAIL",
+            "value": duplicate_ports,
+            "detail": f"{dup_row.total_ports} rows for {dup_row.unique_names} unique port names",
+        },
+        {
+            "check": "corrupted_drafts_under_1m",
+            "status": "PASS" if pct_draft_bad < 5.0 else "FAIL",
+            "value": pct_draft_bad,
+            "detail": f"{draft_under_1m}/{draft_present} ({pct_draft_bad}%) active port vessels have draft < 1.0m",
+        },
+        {
+            "check": "stale_today_port_daily_stats",
+            "status": "PASS" if int(stale_pds) == 0 else "WARN",
+            "value": int(stale_pds),
+            "detail": f"{int(stale_pds)} ports show utilization_pct > 0 today with 0 live vessels",
+        },
+        {
+            "check": "dwt_coverage_waiting",
+            "status": "PASS" if pct_dwt_known >= 50.0 else "WARN",
+            "value": pct_dwt_known,
+            "detail": f"{dwt_known}/{waiting_total} ({pct_dwt_known}%) waiting tankers have DWT populated",
+        },
+        {
+            "check": "cargo_status_coverage_waiting",
+            "status": "PASS" if pct_cargo_known >= 50.0 else "WARN",
+            "value": pct_cargo_known,
+            "detail": f"{cargo_known}/{waiting_total} ({pct_cargo_known}%) waiting tankers have laden/ballast status",
+        },
+        {
+            "check": "wait_time_outlier_skew",
+            "status": "PASS" if not skewed_ports else "WARN",
+            "value": len(skewed_ports),
+            "detail": f"{len(skewed_ports)} ports have mean/median wait ratio >= 2.0x",
+        },
+    ]
+
+    return {
+        "generated_at": now.isoformat(),
+        "overall_status": (
+            "FAIL"
+            if any(c["status"] == "FAIL" for c in checks)
+            else "WARN"
+            if any(c["status"] == "WARN" for c in checks)
+            else "PASS"
+        ),
+        "checks": checks,
+        "skewed_ports": skewed_ports,
+    }
+

@@ -22,6 +22,7 @@ export interface Vessel {
   operational_state?: string | null;
   state_since?: string | null;
   current_port_id?: number | null;
+  current_port_name?: string | null;
   cargo_status?: string | null;
   is_sanctioned?: boolean;
   sanctions_program?: string | null;
@@ -164,6 +165,8 @@ export interface Port {
   latitude: number;
   longitude: number;
   oil_capacity_barrels: number | null;
+  berth_boundary_geojson?: any;
+  anchorage_boundary_geojson?: any;
 }
 
 export interface PortListResponse {
@@ -376,10 +379,65 @@ export interface PortCongestionItem {
   country: string | null;
   region: string | null;
   port_type: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  berthed_count: number;
+  anchored_waiting_count: number;
+  total_count?: number;
+  laden_waiting_count?: number;
+  ballast_waiting_count?: number;
+  unknown_cargo_waiting_count?: number;
+  wait_known_count?: number;
+  avg_wait_hours: number | null;
+  median_wait_hours?: number | null;
+  p90_wait_hours?: number | null;
+  max_wait_hours?: number | null;
+  total_dwt_waiting?: number | null;
+  total_dwt_berthed?: number | null;
+  dwt_known_waiting_count?: number;
+  dwt_known_berthed_count?: number;
+  history_days?: number;
+  utilization_pct: number | null;
+}
+
+export interface PortHistoryPoint {
+  date: string;
   berthed_count: number;
   anchored_waiting_count: number;
   avg_wait_hours: number | null;
   utilization_pct: number | null;
+}
+
+export interface PortHistoryResponse {
+  port_id: number;
+  name: string;
+  country: string | null;
+  region: string | null;
+  days: number;
+  series: PortHistoryPoint[];
+}
+
+export interface PortVesselItem {
+  mmsi: number;
+  name: string | null;
+  flag: string | null;
+  dwt: number | null;
+  draft: number | null;
+  cargo_status: string | null;
+  operational_state: string | null;
+  state_since: string | null;
+  wait_hours: number | null;
+  last_speed: number | null;
+  last_seen: string | null;
+  destination: string | null;
+}
+
+export interface PortVesselsResponse {
+  port_id: number;
+  name: string;
+  total: number;
+  returned?: number;
+  vessels: PortVesselItem[];
 }
 
 // ─── News & Event Intelligence Types ────────────────────────────────────────
