@@ -549,3 +549,231 @@ def test_hormuz_closed_basin_long_distance_transitions():
     )
     assert m_spoof is None
     assert rejected.get("speed_too_high") == 1
+
+
+@pytest.mark.asyncio
+async def test_chokepoint_recalculate_background_lifecycle_and_dedup(monkeypatch):
+    """Background mode returns 202 immediately, deduplicates concurrent runs, and reports completion."""
+    import asyncio
+    from fastapi import Response
+    from app.api import chokepoints as cp_api
+    from app.main import app
+
+    route_paths = {route.path for route in app.routes}
+    assert "/api/chokepoints/recalculate/status" in route_paths
+
+    gate = asyncio.Event()
+    call_count = 0
+
+    async def fake_execute(
+        *,
+        effective_days,
+        replace_existing,
+        dry_run,
+        recalculate_snapshots,
+        max_gap_hours,
+        update_global_state=False,
+    ):
+        nonlocal call_count
+        call_count += 1
+        if update_global_state:
+            cp_api._recalc_state["vessels_scanned"] = 10
+            cp_api._recalc_state["vessels_processed"] = 5
+            cp_api._recalc_state["positions_scanned"] = 500
+        await gate.wait()
+        return {
+            "days": effective_days,
+            "vessels_scanned": 10,
+            "positions_scanned": 500,
+            "inserted_total": 3,
+            "inserted_by_method": {"gate_crossing": 2, "polygon": 1},
+            "inserted_by_chokepoint": {"Strait of Hormuz": 3},
+            "snapshots_recalculated": 2,
+        }
+
+    monkeypatch.setattr(cp_api, "_execute_recalculate", fake_execute)
+    cp_api._recalc_task = None
+
+    resp1 = Response()
+    state1 = await cp_api.recalculate_chokepoint_transits(
+        response=resp1,
+        days=90,
+        all_history=False,
+        replace_existing=False,
+        dry_run=False,
+        recalculate_snapshots=True,
+        max_gap_hours=None,
+        background=True,
+    )
+    assert resp1.status_code == 202
+    assert state1["status"] == "running"
+    assert state1["days"] == 90
+
+    # Second concurrent request should deduplicate and return the same running job
+    resp2 = Response()
+    state2 = await cp_api.recalculate_chokepoint_transits(
+        response=resp2,
+        days=90,
+        all_history=False,
+        replace_existing=False,
+        dry_run=False,
+        recalculate_snapshots=True,
+        max_gap_hours=None,
+        background=True,
+    )
+    assert resp2.status_code == 202
+    assert state2["status"] == "running"
+
+    # Let the background task finish
+    gate.set()
+    assert cp_api._recalc_task is not None
+    await cp_api._recalc_task
+
+    assert call_count == 1
+    final_status = await cp_api.get_recalculate_chokepoint_status()
+    assert final_status["status"] == "completed"
+    assert final_status["phase"] == "done"
+    assert final_status["result"]["inserted_total"] == 3
+    assert final_status["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_chokepoint_recalculate_background_failure_captured(monkeypatch):
+    """Unhandled errors in background recalculation are captured cleanly in status."""
+    from fastapi import Response
+    from app.api import chokepoints as cp_api
+
+    async def failing_execute(**kwargs):
+        raise RuntimeError("simulated DB error")
+
+    monkeypatch.setattr(cp_api, "_execute_recalculate", failing_execute)
+    cp_api._recalc_task = None
+
+    resp = Response()
+    await cp_api.recalculate_chokepoint_transits(
+        response=resp,
+        days=30,
+        all_history=False,
+        replace_existing=False,
+        dry_run=False,
+        recalculate_snapshots=False,
+        max_gap_hours=None,
+        background=True,
+    )
+    assert resp.status_code == 202
+    assert cp_api._recalc_task is not None
+    await cp_api._recalc_task
+
+    status = await cp_api.get_recalculate_chokepoint_status()
+    assert status["status"] == "failed"
+    assert status["phase"] == "error"
+    assert "RuntimeError: simulated DB error" in (status["error"] or "")
+
+
+def test_replay_historical_track_fast_aabb_prefilter_performance():
+    """Replaying thousands of off-chokepoint points must finish well under a second."""
+    import time
+
+    cp = _make_hormuz()
+    t0 = datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+    # 10,000 Atlantic Ocean pings far from Hormuz
+    track = [
+        TrackPoint(
+            time=t0 + timedelta(minutes=5 * i),
+            lat=25.0 + (i % 100) * 0.01,
+            lon=-40.0 + (i % 100) * 0.01,
+        )
+        for i in range(10_000)
+    ]
+
+    t_start = time.perf_counter()
+    rows = replay_historical_track(mmsi=123456789, vessel_draft=12.0, track=track, cp=cp)
+    elapsed = time.perf_counter() - t_start
+
+    assert rows == []
+    assert elapsed < 0.5, f"Expected <0.5s with AABB pre-filter, got {elapsed:.3f}s"
+
+
+def test_replay_historical_track_closes_stale_trailing_transit():
+    """Backfill must auto-close trailing in-polygon transits older than the silence window,
+    while leaving genuinely recent in-polygon transits open.
+    """
+    cp = _make_hormuz()
+    now = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)
+
+    # Vessel last seen inside Hormuz 2 days ago -> must be closed at last ping
+    stale_time = now - timedelta(days=2)
+    stale_rows = replay_historical_track(
+        mmsi=111111111,
+        vessel_draft=13.0,
+        track=[TrackPoint(time=stale_time, lat=26.5, lon=56.4, course=90.0)],
+        cp=cp,
+        now=now,
+    )
+    assert len(stale_rows) == 1
+    assert stale_rows[0]["exit_time"] == stale_time
+    assert stale_rows[0]["transit_duration_min"] is None
+
+    # Vessel seen inside Hormuz 20 minutes ago -> stays open (exit_time is None)
+    recent_time = now - timedelta(minutes=20)
+    recent_rows = replay_historical_track(
+        mmsi=222222222,
+        vessel_draft=13.0,
+        track=[TrackPoint(time=recent_time, lat=26.5, lon=56.4, course=90.0)],
+        cp=cp,
+        now=now,
+    )
+    assert len(recent_rows) == 1
+    assert recent_rows[0]["exit_time"] is None
+
+
+@pytest.mark.asyncio
+async def test_expire_stale_open_transits_evicts_only_fully_expired_keys():
+    """_expire_stale_open_transits removes expired keys from _vessels_in_chokepoint
+    unless that (mmsi, chokepoint_id) still has another fresh open row.
+    """
+    from types import SimpleNamespace
+    from app.services import chokepoint_monitor as cm
+
+    class FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class FakeSession:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, stmt, params=None):
+            self.calls += 1
+            if self.calls == 1:
+                # UPDATE ... RETURNING expired rows for vessels 100 and 200
+                return FakeResult([
+                    SimpleNamespace(mmsi=100, chokepoint_id=1),
+                    SimpleNamespace(mmsi=200, chokepoint_id=2),
+                ])
+            # Vessel 200 still has a fresh active open transit at chokepoint 2
+            return FakeResult([SimpleNamespace(mmsi=200, chokepoint_id=2)])
+
+    now = datetime(2026, 12, 3, 20, 0, tzinfo=timezone.utc)
+    orig_cache = dict(cm._vessels_in_chokepoint)
+    try:
+        cm._vessels_in_chokepoint.clear()
+        cm._vessels_in_chokepoint[(100, 1)] = now - timedelta(days=5)
+        cm._vessels_in_chokepoint[(200, 2)] = now - timedelta(minutes=15)
+        cm._vessels_in_chokepoint[(300, 3)] = now - timedelta(minutes=5)
+
+        monitor = cm.ChokepointMonitor()
+        expired = await monitor._expire_stale_open_transits(FakeSession(), now)
+
+        assert expired == 2
+        assert (100, 1) not in cm._vessels_in_chokepoint
+        assert (200, 2) in cm._vessels_in_chokepoint
+        assert (300, 3) in cm._vessels_in_chokepoint
+    finally:
+        cm._vessels_in_chokepoint.clear()
+        cm._vessels_in_chokepoint.update(orig_cache)
+
+

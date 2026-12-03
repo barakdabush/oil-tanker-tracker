@@ -1,17 +1,41 @@
 """Chokepoint API endpoints."""
 
+import asyncio
+import logging
+import time
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional
+from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select, func, text, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
+from app.database import async_session, get_db
 from app.models import Chokepoint, ChokepointTransit
 from app.schemas import ChokepointResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# In-memory state for background chokepoint recalculation jobs
+_recalc_state: dict[str, Any] = {
+    "status": "idle",  # "idle" | "running" | "completed" | "failed"
+    "phase": None,     # "scanning_tracks" | "recalculating_snapshots" | "done" | "error"
+    "days": None,
+    "vessels_processed": 0,
+    "vessels_scanned": 0,
+    "positions_scanned": 0,
+    "inserted_total": 0,
+    "snapshots_processed": 0,
+    "snapshots_total": 0,
+    "started_at": None,
+    "finished_at": None,
+    "elapsed_sec": 0.0,
+    "result": None,
+    "error": None,
+}
+_recalc_started_monotonic: Optional[float] = None
+_recalc_task: Optional[asyncio.Task] = None
 
 @router.get("", response_model=List[ChokepointResponse])
 async def list_chokepoints(
@@ -216,8 +240,132 @@ async def get_portwatch_summary(db: AsyncSession = Depends(get_db)):
     ]
 
 
+def _snapshot_recalc_state() -> dict[str, Any]:
+    state = dict(_recalc_state)
+    if state["status"] == "running" and _recalc_started_monotonic is not None:
+        state["elapsed_sec"] = round(time.monotonic() - _recalc_started_monotonic, 1)
+    return state
+
+
+async def _execute_recalculate(
+    *,
+    effective_days: Optional[int],
+    replace_existing: bool,
+    dry_run: bool,
+    recalculate_snapshots: bool,
+    max_gap_hours: Optional[float],
+    update_global_state: bool = False,
+) -> dict[str, Any]:
+    from app.services.chokepoint_monitor import ChokepointMonitor
+
+    def _on_progress(prog: dict[str, Any]) -> None:
+        if update_global_state:
+            _recalc_state["vessels_scanned"] = prog.get("vessels_scanned", 0)
+            _recalc_state["vessels_processed"] = prog.get("vessels_processed", 0)
+            _recalc_state["positions_scanned"] = prog.get("positions_scanned", 0)
+            _recalc_state["inserted_total"] = prog.get("inserted_total", 0)
+
+    monitor = ChokepointMonitor()
+    stats = await monitor.backfill_transits(
+        days=effective_days,
+        replace_existing=replace_existing,
+        dry_run=dry_run,
+        max_gap_hours=max_gap_hours,
+        on_progress=_on_progress if update_global_state else None,
+    )
+
+    snapshots_recalculated = 0
+    if recalculate_snapshots and not dry_run:
+        from app.models import OilMarketSnapshot
+        from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
+
+        if update_global_state:
+            _recalc_state["phase"] = "recalculating_snapshots"
+
+        now_utc = datetime.now(timezone.utc)
+        today = now_utc.date()
+        yesterday = today - timedelta(days=1)
+
+        async with async_session() as snap_db:
+            if effective_days is not None:
+                cutoff = (now_utc - timedelta(days=effective_days)).date()
+                existing_dates = (
+                    await snap_db.execute(
+                        select(OilMarketSnapshot.snapshot_date)
+                        .where(OilMarketSnapshot.snapshot_date >= cutoff)
+                        .order_by(OilMarketSnapshot.snapshot_date.asc())
+                    )
+                ).scalars().all()
+            else:
+                existing_dates = (
+                    await snap_db.execute(
+                        select(OilMarketSnapshot.snapshot_date)
+                        .order_by(OilMarketSnapshot.snapshot_date.asc())
+                    )
+                ).scalars().all()
+
+        dates_to_recalc = sorted(set(existing_dates) | {yesterday, today})
+        if update_global_state:
+            _recalc_state["snapshots_total"] = len(dates_to_recalc)
+            _recalc_state["snapshots_processed"] = 0
+
+        builder = GlobalOilFeatureBuilder()
+        for idx, target_date in enumerate(dates_to_recalc, start=1):
+            await builder.aggregate(target_date=target_date)
+            if update_global_state:
+                _recalc_state["snapshots_processed"] = idx
+        snapshots_recalculated = len(dates_to_recalc)
+
+    return {
+        **stats,
+        "snapshots_recalculated": snapshots_recalculated,
+    }
+
+
+async def _run_recalculate_background(
+    *,
+    effective_days: Optional[int],
+    replace_existing: bool,
+    dry_run: bool,
+    recalculate_snapshots: bool,
+    max_gap_hours: Optional[float],
+) -> None:
+    global _recalc_started_monotonic
+    try:
+        result = await _execute_recalculate(
+            effective_days=effective_days,
+            replace_existing=replace_existing,
+            dry_run=dry_run,
+            recalculate_snapshots=recalculate_snapshots,
+            max_gap_hours=max_gap_hours,
+            update_global_state=True,
+        )
+        _recalc_state["status"] = "completed"
+        _recalc_state["phase"] = "done"
+        _recalc_state["result"] = result
+        _recalc_state["error"] = None
+    except Exception as exc:
+        logger.exception("Background chokepoint transit recalculation failed")
+        _recalc_state["status"] = "failed"
+        _recalc_state["phase"] = "error"
+        _recalc_state["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        _recalc_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+        if _recalc_started_monotonic is not None:
+            _recalc_state["elapsed_sec"] = round(
+                time.monotonic() - _recalc_started_monotonic, 1
+            )
+
+
+@router.get("/recalculate/status")
+async def get_recalculate_chokepoint_status():
+    """Return status and live progress of the background chokepoint recalculation job."""
+    return _snapshot_recalc_state()
+
+
 @router.post("/recalculate")
 async def recalculate_chokepoint_transits(
+    response: Response,
     days: Optional[int] = Query(
         30,
         ge=1,
@@ -246,55 +394,61 @@ async def recalculate_chokepoint_transits(
         le=2160,
         description="Optional override for max AIS gap hours between consecutive points (defaults to CHOKEPOINT_MAX_CROSSING_GAP_HOURS=720)",
     ),
-    db: AsyncSession = Depends(get_db),
+    background: bool = Query(
+        False,
+        description="If true, run recalculation asynchronously in the background and return immediately (poll GET /api/chokepoints/recalculate/status)",
+    ),
 ):
     """Recalculate historical chokepoint transits using the hybrid polygon + gate-line algorithm."""
-    from app.services.chokepoint_monitor import ChokepointMonitor
+    global _recalc_task, _recalc_started_monotonic
 
-    monitor = ChokepointMonitor()
     effective_days = None if all_history else days
-    stats = await monitor.backfill_transits(
-        days=effective_days,
+    gap_override = float(max_gap_hours) if max_gap_hours is not None else None
+
+    if background:
+        if _recalc_task is not None and not _recalc_task.done():
+            response.status_code = 202
+            return _snapshot_recalc_state()
+
+        _recalc_started_monotonic = time.monotonic()
+        _recalc_state.update(
+            {
+                "status": "running",
+                "phase": "scanning_tracks",
+                "days": effective_days,
+                "vessels_processed": 0,
+                "vessels_scanned": 0,
+                "positions_scanned": 0,
+                "inserted_total": 0,
+                "snapshots_processed": 0,
+                "snapshots_total": 0,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "elapsed_sec": 0.0,
+                "result": None,
+                "error": None,
+            }
+        )
+        _recalc_task = asyncio.create_task(
+            _run_recalculate_background(
+                effective_days=effective_days,
+                replace_existing=replace_existing,
+                dry_run=dry_run,
+                recalculate_snapshots=recalculate_snapshots,
+                max_gap_hours=gap_override,
+            )
+        )
+        response.status_code = 202
+        return _snapshot_recalc_state()
+
+    return await _execute_recalculate(
+        effective_days=effective_days,
         replace_existing=replace_existing,
         dry_run=dry_run,
-        max_gap_hours=float(max_gap_hours) if max_gap_hours is not None else None,
+        recalculate_snapshots=recalculate_snapshots,
+        max_gap_hours=gap_override,
+        update_global_state=False,
     )
-
-    snapshots_recalculated = 0
-    if recalculate_snapshots and not dry_run:
-        from app.models import OilMarketSnapshot
-        from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
-
-        now_utc = datetime.now(timezone.utc)
-        today = now_utc.date()
-        yesterday = today - timedelta(days=1)
-        if effective_days is not None:
-            cutoff = (now_utc - timedelta(days=effective_days)).date()
-            existing_dates = (
-                await db.execute(
-                    select(OilMarketSnapshot.snapshot_date)
-                    .where(OilMarketSnapshot.snapshot_date >= cutoff)
-                    .order_by(OilMarketSnapshot.snapshot_date.asc())
-                )
-            ).scalars().all()
-        else:
-            existing_dates = (
-                await db.execute(
-                    select(OilMarketSnapshot.snapshot_date)
-                    .order_by(OilMarketSnapshot.snapshot_date.asc())
-                )
-            ).scalars().all()
-
-        dates_to_recalc = sorted(set(existing_dates) | {yesterday, today})
-        builder = GlobalOilFeatureBuilder()
-        for target_date in dates_to_recalc:
-            await builder.aggregate(target_date=target_date)
-        snapshots_recalculated = len(dates_to_recalc)
-
-    return {
-        **stats,
-        "snapshots_recalculated": snapshots_recalculated,
-    }
 
 
 @router.get("/{chokepoint_id}/outline")

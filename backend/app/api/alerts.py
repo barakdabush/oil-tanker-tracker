@@ -120,21 +120,42 @@ async def get_sts_event(event_id: str, db: AsyncSession = Depends(get_db)):
 @router.get("/chokepoints", response_model=list[ChokepointResponse])
 async def list_chokepoints(db: AsyncSession = Depends(get_db)):
     """Get current status of all chokepoints with live vessel counts."""
+    from app.services.chokepoint_monitor import (
+        ACTIVE_TRANSIT_MAX_HOURS,
+        ACTIVE_TRANSIT_SILENCE_HOURS,
+    )
+
     chokepoints_q = select(Chokepoint)
     result = await db.execute(chokepoints_q)
     chokepoints = result.scalars().all()
 
-    response = []
-    for cp in chokepoints:
-        # Count vessels currently inside (have entry but no exit)
-        count_q = select(func.count()).where(
+    now = datetime.now(timezone.utc)
+    max_age_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_MAX_HOURS)
+    silence_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_SILENCE_HOURS)
+
+    counts_q = (
+        select(
+            ChokepointTransit.chokepoint_id,
+            func.count(func.distinct(ChokepointTransit.mmsi)).label("active_count"),
+        )
+        .join(Vessel, Vessel.mmsi == ChokepointTransit.mmsi)
+        .where(
             and_(
-                ChokepointTransit.chokepoint_id == cp.id,
                 ChokepointTransit.exit_time.is_(None),
+                ChokepointTransit.entry_time >= max_age_cutoff,
+                Vessel.last_seen >= silence_cutoff,
             )
         )
-        count_result = await db.execute(count_q)
-        current_count = count_result.scalar() or 0
+        .group_by(ChokepointTransit.chokepoint_id)
+    )
+    active_counts = {
+        row.chokepoint_id: int(row.active_count or 0)
+        for row in (await db.execute(counts_q)).all()
+    }
+
+    response = []
+    for cp in chokepoints:
+        current_count = active_counts.get(cp.id, 0)
 
         threshold = cp.congestion_threshold or 20
         if current_count > threshold * 1.5:
