@@ -28,7 +28,7 @@ def _wkt_multipolygon_to_geojson(wkt: str) -> dict:
 
 
 def test_all_major_port_wkt_polygons_parse_and_are_closed():
-    assert len(MAJOR_PORT_ZONE_WKT) >= 11
+    assert len(MAJOR_PORT_ZONE_WKT) >= 22
     for port_name, zones in MAJOR_PORT_ZONE_WKT.items():
         for zone_type in ("berth", "anchorage"):
             gj = _wkt_multipolygon_to_geojson(zones[zone_type])
@@ -70,6 +70,7 @@ def test_fujairah_and_sohar_berth_vs_anchorage():
     f_anch = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Fujairah"]["anchorage"]))
     assert point_in_zone(56.37, 25.18, f_berth) is True
     assert point_in_zone(56.52, 25.15, f_anch) is True
+    assert point_in_zone(56.68, 25.15, f_anch) is True  # widened east edge
     assert point_in_zone(56.52, 25.15, f_berth) is False
 
     s_berth = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Sohar"]["berth"]))
@@ -77,6 +78,22 @@ def test_fujairah_and_sohar_berth_vs_anchorage():
     assert point_in_zone(56.63, 24.50, s_berth) is True
     assert point_in_zone(56.75, 24.52, s_anch) is True
     assert point_in_zone(56.75, 24.52, s_berth) is False
+
+
+def test_gulf_of_oman_new_ports_khor_al_fakkan_and_shinas():
+    kf_berth = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Khor al Fakkan"]["berth"]))
+    kf_anch = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Khor al Fakkan"]["anchorage"]))
+    f_anch = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Fujairah"]["anchorage"]))
+
+    # Khor al Fakkan terminal & northern waiting cluster (north of Fujairah 25.32N)
+    assert point_in_zone(56.37, 25.36, kf_berth) is True
+    assert point_in_zone(56.50, 25.42, kf_anch) is True
+    assert point_in_zone(56.50, 25.42, f_anch) is False
+
+    # Shinas corridor between Sohar (24.64N) and Fujairah (24.98N)
+    sh_anch = parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT["Shinas"]["anchorage"]))
+    assert point_in_zone(56.62, 24.80, sh_anch) is True
+    assert point_in_zone(56.62, 24.80, f_anch) is False
 
 
 def test_small_barge_and_harbor_craft_filter():
