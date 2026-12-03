@@ -26,11 +26,18 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def build_contract_schedule(symbol: str, today: Optional[date] = None) -> list[dict[str, Any]]:
-    """Build forward contract tickers for M1, M2, M3, M6, M9, M12 from ``today``."""
+    """Build forward contract tickers for M1, M2, M3, M6, M9, M12 from ``today``.
+
+    ICE Brent (BZ) expires on the last business day two months prior to delivery,
+    whereas NYMEX WTI (CL) expires ~20th of the prior month.
+    """
     d = today or date.today()
-    root = "BZ" if symbol.upper().startswith("BZ") else "CL"
-    # Front-month delivery is next calendar month (or +2 if late in expiry month)
-    base_offset = 1 if d.day < 20 else 2
+    is_brent = symbol.upper().startswith("BZ")
+    root = "BZ" if is_brent else "CL"
+    if is_brent:
+        base_offset = 2 if d.day < 26 else 3
+    else:
+        base_offset = 1 if d.day < 18 else 2
     offsets = (0, 1, 2, 5, 8, 11)
     out: list[dict[str, Any]] = []
     for rel in offsets:
@@ -67,7 +74,11 @@ async def _fetch_contract_price(client: httpx.AsyncClient, ticker: str) -> Optio
         res = (r.json().get("chart", {}).get("result") or [None])[0]
         if not res:
             return None
-        px = res.get("meta", {}).get("regularMarketPrice")
+        meta = res.get("meta") or {}
+        mkt_time = meta.get("regularMarketTime")
+        if mkt_time is not None and (time.time() - float(mkt_time)) > 5 * 86400:
+            return None  # expired or stale contract
+        px = meta.get("regularMarketPrice")
         if px is not None and float(px) > 0:
             return round(float(px), 2)
         closes = ((res.get("indicators", {}).get("quote") or [{}])[0]).get("close") or []

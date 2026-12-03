@@ -267,6 +267,7 @@ def predict_deep_model_from_bars(
     bars_by_symbol: dict[str, list[dict[str, Any]]],
     symbol: str,
     bundle: _LoadedBundle,
+    spot_override: Optional[float] = None,
 ) -> DeepModelForecast:
     meta = bundle.meta
     assets = list(meta["assets"])
@@ -278,6 +279,7 @@ def predict_deep_model_from_bars(
     lookback = int(meta["lookback"])
 
     x, m, as_of_date, last_close, sigma = build_live_window(bars_by_symbol, symbol, channels, lookback)
+    anchor_px = float(spot_override) if (spot_override is not None and spot_override > 0) else last_close
     a = np.array([asset_idx], dtype=np.int64)
 
     qs, rvs, tbs = [], [], []
@@ -302,11 +304,11 @@ def predict_deep_model_from_bars(
         ret_pct = (math.exp(med_log) - 1.0) * 100.0
         b70_lo_pct = (math.exp(p15_log) - 1.0) * 100.0
         b70_hi_pct = (math.exp(p85_log) - 1.0) * 100.0
-        pred_px = last_close * math.exp(med_log)
-        b70_lo_px = last_close * math.exp(p15_log)
-        b70_hi_px = last_close * math.exp(p85_log)
-        b90_lo_px = last_close * math.exp(p05_log)
-        b90_hi_px = last_close * math.exp(p95_log)
+        pred_px = anchor_px * math.exp(med_log)
+        b70_lo_px = anchor_px * math.exp(p15_log)
+        b70_hi_px = anchor_px * math.exp(p85_log)
+        b90_lo_px = anchor_px * math.exp(p05_log)
+        b90_hi_px = anchor_px * math.exp(p95_log)
 
         # Predicted horizon volatility (%) from RV head: exp(0.5 * lrv) * sigma * sqrt(h)
         exp_vol_pct = math.exp(0.5 * max(-3.0, min(3.0, float(rv_ens[j])))) * scale * 100.0
@@ -361,7 +363,7 @@ def predict_deep_model_from_bars(
     return DeepModelForecast(
         symbol=symbol,
         as_of_date=as_of_date,
-        current_price_usd=round(last_close, 2),
+        current_price_usd=round(anchor_px, 2),
         daily_vol_pct=round(sigma * 100.0, 2),
         n_models=len(bundle.sessions),
         data_cutoff=meta.get("data_cutoff"),
@@ -434,7 +436,11 @@ async def store_deep_model_bundle(db: AsyncSession, raw_bytes: bytes) -> dict[st
     return {"status": "ok", "n_models": len(loaded.sessions), "data_cutoff": cutoff_str, "bytes": len(raw_bytes)}
 
 
-async def get_deep_model_forecast(db: AsyncSession, symbol: str) -> Optional[DeepModelForecast]:
+async def get_deep_model_forecast(
+    db: AsyncSession,
+    symbol: str,
+    spot_override: Optional[float] = None,
+) -> Optional[DeepModelForecast]:
     """Compute the side-by-side HAR-TFT + HAR-TCN forecast for ``symbol``, or None if unavailable."""
     try:
         bundle = await _load_cached_bundle(db)
@@ -459,7 +465,7 @@ async def get_deep_model_forecast(db: AsyncSession, symbol: str) -> Optional[Dee
                 "close": r.close,
                 "volume": r.volume,
             })
-        return predict_deep_model_from_bars(bars_by_sym, symbol, bundle)
+        return predict_deep_model_from_bars(bars_by_sym, symbol, bundle, spot_override=spot_override)
     except Exception as exc:
         logger.warning("deep_oil_forecaster failed for %s: %s", symbol, exc)
         return None

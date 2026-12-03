@@ -29,7 +29,9 @@ async def get_bottom_line_forecast(
     resp = await build_bottom_line_forecast(db, symbol=symbol)
     from app.services.deep_oil_forecaster import get_deep_model_forecast
 
-    resp.deep_model = await get_deep_model_forecast(db, symbol=symbol)
+    resp.deep_model = await get_deep_model_forecast(
+        db, symbol=symbol, spot_override=resp.current_price_usd
+    )
     return resp
 
 
