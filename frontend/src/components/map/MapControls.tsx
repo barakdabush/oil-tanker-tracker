@@ -125,21 +125,31 @@ export function NavigationControls() {
   );
 }
 
-export function MapUpdater({ selectedVessel, trailLatLngs }: { selectedVessel: Vessel | null; trailLatLngs: [number, number][] }) {
+export function MapUpdater({
+  selectedVessel,
+  trailLatLngs,
+  trailHours,
+  loadingTrail,
+}: {
+  selectedVessel: Vessel | null;
+  trailLatLngs: [number, number][];
+  trailHours: number;
+  loadingTrail: boolean;
+}) {
   const map = useMap();
   const focusedMmsiRef = React.useRef<number | null>(null);
-  const fittedTrailMmsiRef = React.useRef<number | null>(null);
+  const fittedTrailKeyRef = React.useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedVessel) {
       focusedMmsiRef.current = null;
-      fittedTrailMmsiRef.current = null;
+      fittedTrailKeyRef.current = null;
       return;
     }
 
     if (focusedMmsiRef.current !== selectedVessel.mmsi) {
       focusedMmsiRef.current = selectedVessel.mmsi;
-      fittedTrailMmsiRef.current = null;
+      fittedTrailKeyRef.current = null;
 
       if (selectedVessel.last_lat != null && selectedVessel.last_lon != null) {
         const targetZoom = Math.max(map.getZoom(), 10);
@@ -149,12 +159,10 @@ export function MapUpdater({ selectedVessel, trailLatLngs }: { selectedVessel: V
   }, [selectedVessel, map]);
 
   useEffect(() => {
-    if (
-      selectedVessel &&
-      trailLatLngs.length >= 2 &&
-      fittedTrailMmsiRef.current !== selectedVessel.mmsi
-    ) {
-      fittedTrailMmsiRef.current = selectedVessel.mmsi;
+    if (!selectedVessel || loadingTrail || trailLatLngs.length < 2) return;
+    const fitKey = `${selectedVessel.mmsi}:${trailHours}`;
+    if (fittedTrailKeyRef.current !== fitKey) {
+      fittedTrailKeyRef.current = fitKey;
       const bounds = L.latLngBounds(trailLatLngs);
       if (bounds.isValid()) {
         map.fitBounds(bounds, {
@@ -164,7 +172,7 @@ export function MapUpdater({ selectedVessel, trailLatLngs }: { selectedVessel: V
         });
       }
     }
-  }, [selectedVessel, trailLatLngs, map]);
+  }, [selectedVessel, trailLatLngs, trailHours, loadingTrail, map]);
 
   return null;
 }

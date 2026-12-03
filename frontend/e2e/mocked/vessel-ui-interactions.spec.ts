@@ -13,9 +13,13 @@ test.describe('Mocked UI E2E (PR Guard)', () => {
     
     await page.route('**/api/ports*', route => route.fulfill({ json: { ports: [] } }));
     await page.route('**/api/chokepoints*', route => route.fulfill({ json: [] }));
-    await page.route('**/api/vessels/*/trail*', route => route.fulfill({ 
-        json: { positions: [{latitude: 10.0, longitude: 20.0}, {latitude: 11.0, longitude: 21.0}] } 
-    }));
+    const trailUrls: string[] = [];
+    await page.route('**/api/vessels/*/trail*', route => {
+      trailUrls.push(route.request().url());
+      return route.fulfill({
+        json: { positions: [{latitude: 10.0, longitude: 20.0}, {latitude: 11.0, longitude: 21.0}] }
+      });
+    });
 
     // 2. Execute UI flow
     await page.goto('/map');
@@ -25,13 +29,13 @@ test.describe('Mocked UI E2E (PR Guard)', () => {
     await page.getByPlaceholder('Search Ship by Name or MMSI...').fill('MOCKED');
     await page.locator('text=MOCKED_MMSI').click();
 
-    // Verify side panel & toggle our feature
+    // Verify side panel & that "All" history is active by default with no max_points cap
     await expect(page.locator('h3:has-text("🚢 MOCKED_MMSI")')).toBeVisible();
     const allButton = page.getByRole('button', { name: 'All', exact: true });
-    await allButton.click();
-    
-    // Validate CSS logic and mocked DOM mapping
     await expect(allButton).toHaveCSS('color', 'rgb(0, 255, 255)');
     await expect(page.locator('path.animated-dash-line-555555')).toBeAttached();
+    expect(trailUrls.length).toBeGreaterThan(0);
+    expect(trailUrls[0]).toContain('hours=0');
+    expect(trailUrls[0]).not.toContain('max_points');
   });
 });
