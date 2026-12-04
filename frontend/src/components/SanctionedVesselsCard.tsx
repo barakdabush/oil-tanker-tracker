@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getApiUrl } from "@/lib/config";
 
 interface SanctionedVesselRow {
@@ -17,6 +18,15 @@ interface SanctionsResponse {
   total_ofac_vessels: number;
   matched_tracked_count: number;
   vessels: SanctionedVesselRow[];
+}
+
+function splitPrograms(raw: string | null | undefined): string[] {
+  if (!raw) return ["OFAC SDN"];
+  const parts = raw
+    .split(/\]\s*\[|·|;/)
+    .map((p) => p.replace(/[\[\]]/g, "").trim())
+    .filter(Boolean);
+  return parts.length > 0 ? Array.from(new Set(parts)) : ["OFAC SDN"];
 }
 
 export default function SanctionedVesselsCard() {
@@ -61,6 +71,7 @@ export default function SanctionedVesselsCard() {
                   <th>Flag</th>
                   <th>Program</th>
                   <th>Speed</th>
+                  <th>Map</th>
                 </tr>
               </thead>
               <tbody>
@@ -71,21 +82,41 @@ export default function SanctionedVesselsCard() {
                     <td style={{ fontFamily: "monospace" }}>{v.mmsi}</td>
                     <td>{v.flag || "—"}</td>
                     <td>
-                      <span
-                        style={{
-                          background: "rgba(239, 68, 68, 0.16)",
-                          color: "#f87171",
-                          border: "1px solid rgba(239, 68, 68, 0.4)",
-                          borderRadius: 9999,
-                          padding: "2px 8px",
-                          fontSize: 11,
-                          fontWeight: 600,
-                        }}
-                      >
-                        {v.program}
-                      </span>
+                      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                        {splitPrograms(v.program).map((prog) => (
+                          <span
+                            key={prog}
+                            style={{
+                              background: "rgba(239, 68, 68, 0.16)",
+                              color: "#f87171",
+                              border: "1px solid rgba(239, 68, 68, 0.4)",
+                              borderRadius: 9999,
+                              padding: "2px 8px",
+                              fontSize: 11,
+                              fontWeight: 600,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {prog}
+                          </span>
+                        ))}
+                      </div>
                     </td>
                     <td>{v.last_speed != null ? `${v.last_speed.toFixed(1)} kn` : "—"}</td>
+                    <td>
+                      <Link
+                        href={`/map?mmsi=${v.mmsi}`}
+                        style={{
+                          color: "var(--accent-cyan)",
+                          fontSize: 12,
+                          fontWeight: 600,
+                          textDecoration: "none",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Locate →
+                      </Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>

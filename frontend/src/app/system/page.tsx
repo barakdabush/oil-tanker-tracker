@@ -17,6 +17,7 @@ interface ServiceHealth {
   warnings_1h: number;
   last_log_at: string | null;
   ais_sources?: Record<string, AISSourceStats>;
+  telemetry?: Record<string, number>;
 }
 
 interface PipelineFreshness {
@@ -259,16 +260,29 @@ export default function SystemPage() {
 
               {svc.ais_sources && Object.keys(svc.ais_sources).length > 0 && (
                 <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--border-color)", fontSize: 11, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 4 }}>
-                  {Object.entries(svc.ais_sources).map(([srcName, st]) => (
-                    <div key={srcName} style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span>
-                        {st.connected ? "🟢" : "🔴"} {srcName}
-                      </span>
-                      <span style={{ fontFamily: "monospace" }}>
-                        {(st.messages_received ?? 0).toLocaleString()} msgs
-                      </span>
+                  {Object.entries(svc.ais_sources)
+                    .filter(([, st]) => st && typeof st === "object")
+                    .map(([srcName, st]) => (
+                      <div key={srcName} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <span>
+                          {st.connected ? "🟢" : "🔴"} {srcName}
+                        </span>
+                        <span style={{ fontFamily: "monospace" }}>
+                          {(st.messages_received ?? 0).toLocaleString()} msgs
+                        </span>
+                      </div>
+                    ))}
+                  {svc.telemetry && Object.keys(svc.telemetry).length > 0 && (
+                    <div style={{ marginTop: 4, paddingTop: 4, borderTop: "1px dashed rgba(148,163,184,0.2)", fontSize: 10.5, color: "var(--text-muted)" }}>
+                      {[
+                        svc.telemetry.known_tankers != null ? `${svc.telemetry.known_tankers.toLocaleString()} tankers` : null,
+                        svc.telemetry.known_short_vessels != null ? `${svc.telemetry.known_short_vessels.toLocaleString()} filtered (<60m)` : null,
+                        svc.telemetry.pending_positions != null ? `${svc.telemetry.pending_positions.toLocaleString()} buffered` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>
@@ -277,51 +291,53 @@ export default function SystemPage() {
 
         {/* Data Pipeline Freshness */}
         <div className="panel animate-in" style={{ marginBottom: 24, animationDelay: "0.05s" }}>
-          <div className="panel-header">
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 8 }}>
             <h3>📡 Data Pipeline Freshness</h3>
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Latest ingested records & upstream sync status
+              Latest ingested records &amp; upstream sync status
             </span>
           </div>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Pipeline</th>
-                <th>Source</th>
-                <th>Status</th>
-                <th>Latest Data</th>
-                <th>Last Sync</th>
-                <th>Records</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(health?.pipelines ?? []).map((p) => (
-                <tr key={p.name}>
-                  <td style={{ fontWeight: 600 }}>{p.name}</td>
-                  <td style={{ color: "var(--text-secondary)", fontSize: 12 }}>{p.source}</td>
-                  <td>
-                    <span className={`badge ${statusBadgeClass(p.status)}`}>{p.status}</span>
-                  </td>
-                  <td style={{ fontFamily: "monospace", fontSize: 12 }}>
-                    {p.latest_at ? formatTimestamp(p.latest_at) : "—"}
-                  </td>
-                  <td style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    {formatTimeAgo(p.fetched_at ?? p.latest_at)}
-                  </td>
-                  <td style={{ fontFamily: "monospace", fontSize: 12 }}>
-                    {p.count.toLocaleString()} <span style={{ color: "var(--text-muted)" }}>{p.count_label}</span>
-                  </td>
-                </tr>
-              ))}
-              {!loading && (!health || health.pipelines.length === 0) && (
+          <div style={{ overflowX: "auto" }}>
+            <table className="data-table">
+              <thead>
                 <tr>
-                  <td colSpan={6} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
-                    No pipeline metrics available.
-                  </td>
+                  <th>Pipeline</th>
+                  <th>Source</th>
+                  <th>Status</th>
+                  <th>Latest Data</th>
+                  <th>Last Sync</th>
+                  <th>Records</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {(health?.pipelines ?? []).map((p) => (
+                  <tr key={p.name}>
+                    <td style={{ fontWeight: 600 }}>{p.name}</td>
+                    <td style={{ color: "var(--text-secondary)", fontSize: 12 }}>{p.source}</td>
+                    <td>
+                      <span className={`badge ${statusBadgeClass(p.status)}`}>{p.status}</span>
+                    </td>
+                    <td style={{ fontFamily: "monospace", fontSize: 12, whiteSpace: "nowrap" }}>
+                      {p.latest_at ? formatTimestamp(p.latest_at) : "—"}
+                    </td>
+                    <td style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                      {formatTimeAgo(p.fetched_at ?? p.latest_at)}
+                    </td>
+                    <td style={{ fontFamily: "monospace", fontSize: 12, whiteSpace: "nowrap" }}>
+                      {p.count.toLocaleString()} <span style={{ color: "var(--text-muted)" }}>{p.count_label}</span>
+                    </td>
+                  </tr>
+                ))}
+                {!loading && (!health || health.pipelines.length === 0) && (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
+                      No pipeline metrics available.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         {/* Centralized Logs Viewer */}

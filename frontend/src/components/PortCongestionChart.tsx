@@ -74,7 +74,12 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
     >
       <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>{p.name}</div>
       <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 8 }}>
-        {[p.country, p.region].filter(Boolean).join(" · ") || "Oil Terminal"}
+        {[
+          p.country && p.country.trim().toLowerCase() !== p.name.trim().toLowerCase() ? p.country : null,
+          p.region,
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Oil Terminal"}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 14px" }}>
@@ -399,12 +404,12 @@ export default function PortCongestionChart({
                     <Line
                       yAxisId="left"
                       type="monotone"
-                      dataKey="max_wait_hours"
-                      name="Max Wait (h)"
-                      stroke="#f87171"
+                      dataKey="median_wait_hours"
+                      name="Median Wait (h)"
+                      stroke="#22d3ee"
                       strokeWidth={2}
                       strokeDasharray="4 3"
-                      dot={{ r: 3.5, fill: "#f87171" }}
+                      dot={{ r: 3.5, fill: "#22d3ee" }}
                       connectNulls={false}
                     />
                     <Line

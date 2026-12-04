@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func, and_, desc, or_
+from sqlalchemy import select, func, and_, desc, or_, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -25,22 +25,35 @@ async def list_dark_fleet(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List vessels currently dark or with recent AIS gaps."""
-    query = select(AISGap)
+    """List vessels currently dark or with recent AIS gaps (prioritizing dark/extended_dark)."""
+    query = select(AISGap, Vessel.name.label("vessel_name")).outerjoin(
+        Vessel, Vessel.mmsi == AISGap.mmsi
+    )
 
     if status:
-        status_list = status.split(",")
+        status_list = [s.strip() for s in status.split(",") if s.strip()]
         if len(status_list) > 1:
             query = query.where(AISGap.status.in_(status_list))
-        else:
-            query = query.where(AISGap.status == status)
+        elif status_list:
+            query = query.where(AISGap.status == status_list[0])
     else:
         query = query.where(AISGap.status != "resolved")
 
-    query = query.order_by(desc(AISGap.gap_start)).limit(limit)
+    severity_rank = case(
+        (AISGap.status == "extended_dark", 0),
+        (AISGap.status == "dark", 1),
+        (AISGap.status == "monitoring", 2),
+        else_=3,
+    )
+    query = query.order_by(severity_rank, desc(AISGap.gap_start)).limit(limit)
     result = await db.execute(query)
-    gaps = result.scalars().all()
-    return [AISGapResponse.model_validate(g) for g in gaps]
+    rows = result.all()
+    items: list[AISGapResponse] = []
+    for gap, vname in rows:
+        item = AISGapResponse.model_validate(gap)
+        item.vessel_name = vname
+        items.append(item)
+    return items
 
 
 @router.get("/dark-fleet/{mmsi}/history", response_model=list[AISGapResponse])
@@ -161,6 +174,27 @@ async def list_sts_events(
         if len(filtered_events) >= limit:
             break
 
+    if filtered_events:
+        mmsis = {
+            mmsi
+            for item in filtered_events
+            for mmsi in (item.vessel_a_mmsi, item.vessel_b_mmsi)
+            if mmsi
+        }
+        if mmsis:
+            try:
+                name_rows = (
+                    await db.execute(
+                        select(Vessel.mmsi, Vessel.name).where(Vessel.mmsi.in_(mmsis))
+                    )
+                ).all()
+                name_map = {int(r.mmsi): r.name for r in name_rows if hasattr(r, "mmsi")}
+                for item in filtered_events:
+                    item.vessel_a_name = name_map.get(item.vessel_a_mmsi)
+                    item.vessel_b_name = name_map.get(item.vessel_b_mmsi)
+            except Exception:
+                pass
+
     return filtered_events
 
 
@@ -177,9 +211,8 @@ async def get_sts_event(event_id: str, db: AsyncSession = Depends(get_db)):
 
 # ─── Chokepoints ────────────────────────────────────────────────────────────────
 
-@router.get("/chokepoints", response_model=list[ChokepointResponse])
-async def list_chokepoints(db: AsyncSession = Depends(get_db)):
-    """Get current status of all chokepoints with live vessel counts."""
+async def get_chokepoint_statuses(db: AsyncSession) -> list[ChokepointResponse]:
+    """Compute live congestion status for all chokepoints using currently active transits."""
     from app.services.chokepoint_monitor import (
         ACTIVE_TRANSIT_MAX_HOURS,
         ACTIVE_TRANSIT_SILENCE_HOURS,
@@ -237,6 +270,12 @@ async def list_chokepoints(db: AsyncSession = Depends(get_db)):
         response.append(cp_response)
 
     return response
+
+
+@router.get("/chokepoints", response_model=list[ChokepointResponse])
+async def list_chokepoints(db: AsyncSession = Depends(get_db)):
+    """Get current status of all chokepoints with live vessel counts."""
+    return await get_chokepoint_statuses(db)
 
 
 @router.get("/chokepoints/{cp_id}/transits", response_model=list[ChokepointTransitResponse])

@@ -962,15 +962,12 @@ async def build_bottom_line_forecast(
         counter_clause = f", partly offset by {weakest_counter.label.lower()}"
 
     vol_clause = ""
-    if primary.volatility_alert and primary.volatility_alert.live_prob_pct is not None:
-        vol_clause = (
-            f" · HAR-OVX Volatility: {primary.volatility_alert.live_prob_pct:.0f}% "
-            f"({primary.volatility_alert.alert_state})"
-        )
+    if primary.volatility_alert and primary.volatility_alert.alert_state == "High Volatility Alert":
+        vol_clause = " High price swings remain likely."
 
     headline_summary = (
-        f"{primary.wave_state.upper()} ({primary.predicted_return_pct:+.2f}% over next 5d{price_clause}) — "
-        f"led by {strongest_pillar.label.lower()}{counter_clause}{vol_clause}."
+        f"5d outlook is {primary.wave_state.lower()}{price_clause} — "
+        f"driven primarily by {strongest_pillar.label.lower()}{counter_clause}.{vol_clause}"
     )
 
     top_drivers = (news_drivers + physical_drivers)[:5]

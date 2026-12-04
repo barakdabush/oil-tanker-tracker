@@ -110,6 +110,7 @@ function pearsonR(pairs: [number, number][]): number | null {
 
 function formatR(r: number | null): string {
   if (r === null) return "—";
+  if (Math.abs(r) < 0.005) return "0.00";
   return `${r >= 0 ? "+" : ""}${r.toFixed(2)}`;
 }
 
@@ -124,6 +125,8 @@ export default function MarketIntelligencePage() {
   const [lagDays, setLagDays] = useState<LagDays>(0);
   const [featureGroupFilter, setFeatureGroupFilter] = useState<"all" | FeatureGroup>("all");
   const [windowDays, setWindowDays] = useState<90 | 180 | 365 | 730>(90);
+  const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
+  const [showAllRawRows, setShowAllRawRows] = useState<boolean>(false);
 
   const fetchSnapshots = useCallback(async () => {
     const API = getApiUrl();
@@ -424,7 +427,7 @@ export default function MarketIntelligencePage() {
     <>
       <div className="page-header">
         <h2>Market Intelligence</h2>
-        <p>Analyze global macro-fleet ML features mapped directly against crude oil pricing trends.</p>
+        <p>Oil price forecast, futures curve, and how global tanker traffic correlates with Brent &amp; WTI prices.</p>
       </div>
 
       <div className="page-body">
@@ -433,7 +436,7 @@ export default function MarketIntelligencePage() {
 
         {/* KPI Cards */}
         {latest && (
-          <div className="stats-grid animate-in" style={{ marginBottom: 24, gridTemplateColumns: "repeat(4, 1fr)" }}>
+          <div className="stats-grid animate-in" style={{ marginBottom: 24, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
             <div className="stat-card" style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}>
               <div className="stat-card-label">Brent Crude</div>
               <div className="stat-card-value">{latestBrent?.brent_close_usd != null ? `$${latestBrent.brent_close_usd.toFixed(2)}` : "—"}</div>
@@ -468,12 +471,12 @@ export default function MarketIntelligencePage() {
         <div className="panel animate-in" style={{ animationDelay: "0.1s", marginBottom: 24 }}>
           <div className="panel-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
             <div>
-              <h3>🔍 ML Feature Correlations</h3>
+              <h3>🔍 Feature Correlations vs. Crude Prices</h3>
               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                 Last {windowDays === 365 ? "1 Year" : windowDays === 730 ? "2 Years" : `${windowDays} Days`}
               </span>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", position: "relative" }}>
               <div
                 title="History window for charts and correlations"
                 style={{ display: "inline-flex", background: "rgba(15, 23, 42, 0.7)", border: "1px solid var(--border)", borderRadius: 6, padding: 2 }}
@@ -505,42 +508,90 @@ export default function MarketIntelligencePage() {
               </div>
 
               <button
-                onClick={handleRecalculate}
-                disabled={recalculating || recalculatingChokepoints}
-                title="Recalculate historical market features from vessel data"
+                type="button"
+                onClick={() => setShowToolsMenu((v) => !v)}
+                aria-label="Pipeline maintenance tools"
+                title="Pipeline maintenance tools"
+                data-testid="market-tools-btn"
                 style={{
-                  background: recalculating ? "rgba(6, 182, 212, 0.12)" : "rgba(6, 182, 212, 0.2)",
-                  border: "1px solid rgba(6, 182, 212, 0.45)",
-                  color: "#22d3ee",
-                  padding: "8px 12px",
-                  borderRadius: "6px",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  cursor: recalculating || recalculatingChokepoints ? "not-allowed" : "pointer",
-                  opacity: recalculating || recalculatingChokepoints ? 0.7 : 1,
+                  padding: "7px 10px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-secondary)",
+                  color: "var(--text-secondary)",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: "pointer",
                 }}
               >
-                {recalculating ? "⏳ Recalculating..." : "🔄 Recalculate"}
+                ⋯
               </button>
 
-              <button
-                onClick={handleRecalculateChokepoints}
-                disabled={recalculatingChokepoints || recalculating}
-                title="Backfill missed dark-AIS chokepoint transits using gate-line crossing detection and refresh snapshots"
-                style={{
-                  background: recalculatingChokepoints ? "rgba(250, 204, 21, 0.12)" : "rgba(250, 204, 21, 0.18)",
-                  border: "1px solid rgba(250, 204, 21, 0.45)",
-                  color: "#facc15",
-                  padding: "8px 12px",
-                  borderRadius: "6px",
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  cursor: recalculatingChokepoints || recalculating ? "not-allowed" : "pointer",
-                  opacity: recalculatingChokepoints || recalculating ? 0.7 : 1,
-                }}
-              >
-                {recalculatingChokepoints ? "⏳ Backfilling..." : "🚧 Recalc Chokepoints"}
-              </button>
+              {showToolsMenu && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "100%",
+                    right: 0,
+                    marginTop: 6,
+                    zIndex: 30,
+                    background: "#0f172a",
+                    border: "1px solid var(--border)",
+                    borderRadius: 10,
+                    padding: 8,
+                    minWidth: 210,
+                    boxShadow: "0 12px 28px rgba(0,0,0,0.45)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      void handleRecalculate();
+                    }}
+                    disabled={recalculating || recalculatingChokepoints}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "transparent",
+                      color: "#22d3ee",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: recalculating || recalculatingChokepoints ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {recalculating ? "⏳ Recalculating Features…" : "🔄 Recalculate Market Features"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      void handleRecalculateChokepoints();
+                    }}
+                    disabled={recalculatingChokepoints || recalculating}
+                    style={{
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "transparent",
+                      color: "#facc15",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: recalculatingChokepoints || recalculating ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {recalculatingChokepoints ? "⏳ Backfilling Chokepoints…" : "🚧 Backfill Chokepoint Transits"}
+                  </button>
+                </div>
+              )}
 
               <select 
                 value={selectedFeature} 
@@ -792,7 +843,7 @@ export default function MarketIntelligencePage() {
           </div>
 
           <div style={{ overflowX: "auto" }}>
-            <table className="data-table">
+            <table className="corr-table">
               <thead>
                 <tr>
                   <th>Feature</th>
@@ -896,18 +947,40 @@ export default function MarketIntelligencePage() {
           </div>
         </div>
 
-        {/* Data Grid table */}
+        {/* Daily Market & Tanker Snapshots Table */}
         <div className="panel animate-in" style={{ animationDelay: "0.2s" }}>
-          <div className="panel-header">
-            <h3>🗄️ Raw ML Feature Table</h3>
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Exportable Pipeline Ready</span>
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <h3>🗄️ Daily Market &amp; Tanker History</h3>
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                Showing {showAllRawRows ? data.length : Math.min(14, data.length)} of {data.length} daily snapshots
+              </span>
+            </div>
+            {data.length > 14 && (
+              <button
+                type="button"
+                onClick={() => setShowAllRawRows((v) => !v)}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-secondary)",
+                  color: "#38bdf8",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {showAllRawRows ? "Show latest 14 days ▲" : `Show all ${data.length} days ▼`}
+              </button>
+            )}
           </div>
           
           <div style={{ overflowX: "auto" }}>
             <table className="data-table" style={{ minWidth: 1350 }}>
               <thead>
                 <tr>
-                  <th>Date</th>
+                  <th style={{ whiteSpace: "nowrap" }}>Date</th>
                   <th>Brent ($)</th>
                   <th>WTI ($)</th>
                   <th>Active Fleet</th>
@@ -923,11 +996,20 @@ export default function MarketIntelligencePage() {
                 </tr>
               </thead>
               <tbody>
-                {[...data].reverse().map((row) => (
+                {[...data]
+                  .reverse()
+                  .slice(0, showAllRawRows ? data.length : 14)
+                  .map((row) => (
                   <tr key={row.snapshot_date}>
-                    <td style={{ color: "var(--text-secondary)", fontWeight: 500 }}>{row.snapshot_date}</td>
-                    <td style={{ fontWeight: 600, color: "var(--accent-amber)" }}>{row.brent_close_usd ? `$${row.brent_close_usd}` : "—"}</td>
-                    <td style={{ fontWeight: 600, color: "var(--accent-purple)" }}>{row.wti_close_usd ? `$${row.wti_close_usd}` : "—"}</td>
+                    <td style={{ color: "var(--text-secondary)", fontWeight: 500, whiteSpace: "nowrap" }}>
+                      {row.snapshot_date}
+                    </td>
+                    <td style={{ fontWeight: 600, color: "var(--accent-amber)", fontVariantNumeric: "tabular-nums" }}>
+                      {row.brent_close_usd != null ? `$${row.brent_close_usd.toFixed(2)}` : "—"}
+                    </td>
+                    <td style={{ fontWeight: 600, color: "var(--accent-purple)", fontVariantNumeric: "tabular-nums" }}>
+                      {row.wti_close_usd != null ? `$${row.wti_close_usd.toFixed(2)}` : "—"}
+                    </td>
                     <td>{row.total_active_vessels ?? "—"}</td>
                     <td>{row.vessels_in_transit ?? "—"}</td>
                     <td style={{ color: "var(--accent-red)", fontWeight: 600 }}>{row.dark_vessels_count ?? "—"}</td>

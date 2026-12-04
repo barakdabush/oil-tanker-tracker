@@ -178,12 +178,13 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
               background: "rgba(56, 189, 248, 0.14)",
               color: "#38bdf8",
               border: "1px solid rgba(56, 189, 248, 0.3)",
+              whiteSpace: "nowrap",
             }}
           >
-            🌊 Oil Price Wave Forecast
+            🌊 Oil Price Outlook
           </span>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            5y PortWatch Ships + News Analogs ({forecast.analog_memory_size}) + Crack Spreads + Wave GBT
+            Ship traffic, {forecast.analog_memory_size.toLocaleString()} past news events &amp; oil market signals
           </span>
         </div>
 
@@ -253,7 +254,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: compact ? "1.3fr 1fr" : "1.2fr 1fr 1fr",
+          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
           gap: 16,
           alignItems: "center",
           padding: "14px 16px",
@@ -275,6 +276,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                 border: `1px solid ${colors.border}`,
                 fontSize: 13,
                 fontWeight: 800,
+                whiteSpace: "nowrap",
               }}
             >
               {colors.icon} {(activeH.wave_state || activeH.verdict).toUpperCase()}
@@ -302,14 +304,20 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                 <div style={{ width: `${activeH.down_wave_prob_pct}%`, background: "#f87171" }} />
               </div>
               <div style={{ display: "flex", gap: 10, fontSize: 11, color: "var(--text-muted)", flexWrap: "wrap" }}>
-                <span style={{ color: "#34d399" }}>▲ Up Wave {activeH.up_wave_prob_pct.toFixed(0)}%</span>
+                <span style={{ color: "#34d399" }}>▲ Up {activeH.up_wave_prob_pct.toFixed(0)}%</span>
                 <span>● Range {(activeH.range_prob_pct ?? 0).toFixed(0)}%</span>
-                <span style={{ color: "#f87171" }}>▼ Down Wave {activeH.down_wave_prob_pct.toFixed(0)}%</span>
+                <span style={{ color: "#f87171" }}>▼ Down {activeH.down_wave_prob_pct.toFixed(0)}%</span>
               </div>
             </div>
           )}
           <div style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-            {forecast.headline_summary}
+            {activeH.horizon === forecast.primary_horizon
+              ? forecast.headline_summary
+              : `${activeH.horizon} outlook is ${(activeH.wave_state || activeH.verdict).toLowerCase()} (${
+                  activeH.predicted_price_usd != null && forecast.current_price_usd != null
+                    ? `~$${activeH.predicted_price_usd.toFixed(2)} vs $${forecast.current_price_usd.toFixed(2)} now`
+                    : `${activeH.predicted_return_pct >= 0 ? "+" : ""}${activeH.predicted_return_pct.toFixed(2)}%`
+                }) based on live tanker flows, news, and market signals.`}
           </div>
         </div>
 
@@ -328,17 +336,20 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
             </span>
           </div>
           {activeH.price_low_usd != null && activeH.price_high_usd != null && (
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              1σ range: ${activeH.price_low_usd.toFixed(2)} – ${activeH.price_high_usd.toFixed(2)} ·
+            <div
+              style={{ fontSize: 11, color: "var(--text-muted)" }}
+              title="Expected ±1 standard deviation price range"
+            >
+              Likely range: ${activeH.price_low_usd.toFixed(2)} – ${activeH.price_high_usd.toFixed(2)} ·
               Confidence: <strong style={{ color: "#e2e8f0" }}>{activeH.confidence_pct.toFixed(0)}%</strong>
             </div>
           )}
         </div>
 
-        {/* Right: Verified ML Risk Alerts (HAR-OVX-ML Volatility + Supply-Shock Spike Radar) */}
+        {/* Right: Risk Signals (Volatility + Upside Spike) */}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-            Verified ML Risk Signals ({horizon})
+            Price Swing &amp; Spike Risks ({horizon})
           </div>
           {activeH.volatility_alert ? (
             <div
@@ -359,16 +370,18 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                     : "1px solid rgba(56, 189, 248, 0.25)",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc" }}>
-                  ⚡ Volatility ({activeH.volatility_alert.threshold_pct != null ? `±${activeH.volatility_alert.threshold_pct}%` : "Swing"})
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc", whiteSpace: "nowrap" }}>
+                  ⚡ Large Move ({activeH.volatility_alert.threshold_pct != null ? `±${activeH.volatility_alert.threshold_pct}%` : "Swing"})
                 </span>
                 <span
+                  data-testid="volatility-alert-pill"
                   style={{
                     fontSize: 11,
                     fontWeight: 700,
-                    padding: "2px 7px",
+                    padding: "2px 8px",
                     borderRadius: 999,
+                    whiteSpace: "nowrap",
                     background:
                       activeH.volatility_alert.alert_state === "High Volatility Alert"
                         ? "rgba(245, 158, 11, 0.22)"
@@ -390,21 +403,25 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                 </span>
               </div>
               {!compact && (
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-                  HAR-OVX-ML · Tier-1 OOS{" "}
+                <div
+                  style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}
+                  title={`HAR-OVX-ML out-of-sample verification${
+                    activeH.volatility_alert.tier1_p_value != null
+                      ? ` · p=${activeH.volatility_alert.tier1_p_value.toFixed(3)}`
+                      : ""
+                  }${
+                    activeH.volatility_alert.roc_auc != null
+                      ? ` · AUC ${activeH.volatility_alert.roc_auc.toFixed(2)}`
+                      : ""
+                  }`}
+                >
+                  Backtested accuracy:{" "}
                   <strong style={{ color: "#34d399" }}>
                     {activeH.volatility_alert.tier1_accuracy_pct != null
                       ? `${activeH.volatility_alert.tier1_accuracy_pct.toFixed(1)}%`
                       : "—"}
                   </strong>{" "}
-                  (n={activeH.volatility_alert.tier1_samples}
-                  {activeH.volatility_alert.tier1_p_value != null
-                    ? `, p=${activeH.volatility_alert.tier1_p_value.toFixed(3)}`
-                    : ""}
-                  )
-                  {activeH.volatility_alert.roc_auc != null
-                    ? ` · AUC ${activeH.volatility_alert.roc_auc.toFixed(2)}`
-                    : ""}
+                  on high-confidence alerts ({activeH.volatility_alert.tier1_samples} tests)
                 </div>
               )}
             </div>
@@ -425,16 +442,18 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                     : "1px solid rgba(148, 163, 184, 0.18)",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc", whiteSpace: "nowrap" }}>
                   🚀 Upside Spike ({activeH.spike_radar.threshold_pct != null ? `+${activeH.spike_radar.threshold_pct}%` : "Jump"})
                 </span>
                 <span
+                  data-testid="spike-alert-pill"
                   style={{
                     fontSize: 11,
                     fontWeight: 700,
-                    padding: "2px 7px",
+                    padding: "2px 8px",
                     borderRadius: 999,
+                    whiteSpace: "nowrap",
                     background:
                       activeH.spike_radar.alert_state === "Spike Risk Elevated"
                         ? "rgba(239, 68, 68, 0.22)"
@@ -452,15 +471,22 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                 </span>
               </div>
               {!compact && (
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-                  Supply-Shock Radar ·{" "}
-                  <strong style={{ color: "#38bdf8" }}>
-                    {activeH.spike_radar.lift_x != null ? `${activeH.spike_radar.lift_x.toFixed(2)}×` : "—"}
+                <div
+                  style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}
+                  title={`Supply-Shock Radar out-of-sample lift${
+                    activeH.spike_radar.indep_p_value != null
+                      ? ` (p=${activeH.spike_radar.indep_p_value.toFixed(3)})`
+                      : ""
+                  }`}
+                >
+                  <strong style={{ color: (activeH.spike_radar.lift_x ?? 0) >= 1.1 ? "#38bdf8" : "#fbbf24" }}>
+                    {activeH.spike_radar.lift_x != null ? `${activeH.spike_radar.lift_x.toFixed(1)}×` : "—"}
                   </strong>{" "}
-                  lift vs {activeH.spike_radar.base_rate_pct != null ? `${activeH.spike_radar.base_rate_pct.toFixed(0)}%` : "—"} base
-                  {activeH.spike_radar.indep_p_value != null
-                    ? ` (p=${activeH.spike_radar.indep_p_value.toFixed(3)})`
-                    : ""}
+                  more likely than normal (
+                  {activeH.spike_radar.base_rate_pct != null
+                    ? `${activeH.spike_radar.base_rate_pct.toFixed(0)}% baseline`
+                    : "—"}
+                  )
                 </div>
               )}
             </div>
@@ -468,7 +494,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
 
           {!activeH.volatility_alert && !activeH.spike_radar && !compact && (
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Using transparent 4-pillar physical &amp; macro blend (ML risk alerts loading).
+              Combining physical tanker, news, and market signals (risk breakdown loading).
             </div>
           )}
         </div>
@@ -480,7 +506,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
           display: "grid",
           gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
           gap: 10,
-          marginBottom: compact ? 12 : 16,
+          marginBottom: compact ? 10 : 16,
         }}
       >
         {forecast.pillars.map((p: ForecastPillar) => {
@@ -531,8 +557,19 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
         })}
       </div>
 
-      {/* Top Drivers ("Why?") */}
-      {forecast.top_drivers.length > 0 && (
+      {compact && (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <Link
+            href="/market"
+            style={{ fontSize: 12, color: "#38bdf8", textDecoration: "none", fontWeight: 600, whiteSpace: "nowrap" }}
+          >
+            Full Forecast &amp; Backtest →
+          </Link>
+        </div>
+      )}
+
+      {/* Top Drivers ("Why?") — shown on full Market view to avoid duplicating Dashboard news feed */}
+      {!compact && forecast.top_drivers.length > 0 && (
         <div>
           <div
             style={{
@@ -545,11 +582,6 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
             <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text-secondary)" }}>
               Key Drivers Behind This Call
             </span>
-            {compact && (
-              <Link href="/market" style={{ fontSize: 12, color: "#38bdf8", textDecoration: "none" }}>
-                Full Forecast &amp; Backtest →
-              </Link>
-            )}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {forecast.top_drivers.slice(0, compact ? 3 : 5).map((d: ForecastDriver, idx: number) => {
@@ -868,7 +900,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
           )}
         </div>
       )}
-      <DeepModelCard deepModel={forecast?.deep_model} compact={compact} />
+      {!compact && <DeepModelCard deepModel={forecast?.deep_model} compact={false} />}
     </div>
   );
 }

@@ -336,7 +336,10 @@ export default function PortsPage() {
 
       <div className="page-body">
         {/* Global Port KPI Strip */}
-        <div className="stats-grid" style={{ marginBottom: 24 }}>
+        <div
+          className="stats-grid"
+          style={{ marginBottom: 24, gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))" }}
+        >
           <div className="stat-card">
             <div className="stat-card-label">Anchored (Waiting)</div>
             <div className="stat-card-value" style={{ color: "#f97316" }}>
@@ -424,7 +427,10 @@ export default function PortsPage() {
               <div>
                 <h3 style={{ margin: 0 }}>
                   🔍 {selectedPort.name}
-                  {selectedPort.country ? ` · ${selectedPort.country}` : ""}
+                  {selectedPort.country &&
+                  selectedPort.country.trim().toLowerCase() !== selectedPort.name.trim().toLowerCase()
+                    ? ` · ${selectedPort.country}`
+                    : ""}
                 </h3>
                 <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
                   {[
@@ -732,7 +738,14 @@ export default function PortsPage() {
                       >
                         <td style={{ fontWeight: 600 }}>{p.name}</td>
                         <td style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                          {[p.country, p.region].filter(Boolean).join(" · ") || "—"}
+                          {[
+                            p.country && p.country.trim().toLowerCase() !== p.name.trim().toLowerCase()
+                              ? p.country
+                              : null,
+                            p.region,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "—"}
                         </td>
                         <td style={{ color: p.anchored_waiting_count > 0 ? "#f97316" : "var(--text-muted)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
                           {p.anchored_waiting_count}

@@ -7,7 +7,6 @@ import { getPositionSources } from "@/lib/api";
 
 const PieChart = dynamic(() => import("recharts").then((m) => m.PieChart), { ssr: false });
 const Pie = dynamic(() => import("recharts").then((m) => m.Pie), { ssr: false });
-const Cell = dynamic(() => import("recharts").then((m) => m.Cell), { ssr: false });
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
@@ -37,12 +36,24 @@ function getSourceColor(source: string, idx: number): string {
   return SOURCE_PALETTE[idx % SOURCE_PALETTE.length];
 }
 
+function formatSourceDisplay(source: string): string {
+  if (source === "aisstream") return "AISStream.io";
+  if (source === "hormuz_now") return "Hormuz Live";
+  if (source === "openwaters") return "OpenWaters";
+  if (source.startsWith("openwaters:station:")) {
+    const tail = source.split(":").pop() || "";
+    return `OpenWaters station …${tail.slice(-6)}`;
+  }
+  return source;
+}
+
 export default function PositionSourcesChart() {
   const [data, setData] = useState<PositionSourceStat[]>([]);
   const [hours, setHours] = useState(24);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [showStations, setShowStations] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -69,10 +80,37 @@ export default function PositionSourcesChart() {
   }, [fetchData]);
 
   const totalPositions = data.reduce((sum, d) => sum + d.count, 0);
-  const chartData = data.map((d, idx) => ({
-    ...d,
-    fill: getSourceColor(d.source, idx),
-  }));
+  const openwatersStations = data.filter((d) => d.source.startsWith("openwaters"));
+  const hasMultipleOpenwaters = openwatersStations.length > 1;
+
+  const groupedRows = (() => {
+    if (showStations || !hasMultipleOpenwaters) {
+      return data.map((d, idx) => ({
+        ...d,
+        displayName: formatSourceDisplay(d.source),
+        fill: getSourceColor(d.source, idx),
+      }));
+    }
+    const others = data.filter((d) => !d.source.startsWith("openwaters"));
+    const owCount = openwatersStations.reduce((s, d) => s + d.count, 0);
+    const owPct = totalPositions > 0 ? Number(((owCount / totalPositions) * 100).toFixed(1)) : 0;
+    const merged: Array<PositionSourceStat & { displayName: string; fill: string }> = [
+      ...others.map((d, idx) => ({
+        ...d,
+        displayName: formatSourceDisplay(d.source),
+        fill: getSourceColor(d.source, idx),
+      })),
+      {
+        source: "openwaters_grouped",
+        displayName: `OpenWaters (${openwatersStations.length} stations)`,
+        count: owCount,
+        percentage: owPct,
+        fill: "#10b981",
+      },
+    ];
+    merged.sort((a, b) => b.count - a.count);
+    return merged;
+  })();
 
   return (
     <div className="panel animate-in" id="position-sources-chart" style={{ marginBottom: 24 }}>
@@ -80,10 +118,30 @@ export default function PositionSourcesChart() {
         <div>
           <h3>🛰️ Position Split by AIS Source</h3>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            {totalPositions.toLocaleString()} positions saved across {data.length} {data.length === 1 ? "source" : "sources"}
+            {totalPositions.toLocaleString()} positions saved across {groupedRows.length}{" "}
+            {groupedRows.length === 1 ? "source" : "sources"}
           </span>
         </div>
-        <div style={{ display: "flex", gap: 4 }}>
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+          {hasMultipleOpenwaters && (
+            <button
+              type="button"
+              onClick={() => setShowStations((v) => !v)}
+              style={{
+                padding: "4px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                background: "transparent",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                marginRight: 4,
+              }}
+            >
+              {showStations ? "Group OpenWaters" : `Show ${openwatersStations.length} stations`}
+            </button>
+          )}
           {TIME_RANGES.map((r) => (
             <button
               key={r.hours}
@@ -144,20 +202,16 @@ export default function PositionSourcesChart() {
                 <ResponsiveContainer width="100%" height={240}>
                   <PieChart>
                     <Pie
-                      data={chartData}
+                      data={groupedRows}
                       dataKey="count"
-                      nameKey="source"
+                      nameKey="displayName"
                       cx="50%"
                       cy="50%"
                       innerRadius={58}
                       outerRadius={92}
                       paddingAngle={3}
                       stroke="none"
-                    >
-                      {chartData.map((entry) => (
-                        <Cell key={entry.source} fill={entry.fill} />
-                      ))}
-                    </Pie>
+                    />
                     <RechartsTooltip
                       contentStyle={{
                         background: "#1a2332",
@@ -177,14 +231,17 @@ export default function PositionSourcesChart() {
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
-              {chartData.map((item) => {
+              {groupedRows.map((item) => {
                 const color = item.fill;
                 return (
                   <div key={item.source} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 13 }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: 8, fontFamily: "monospace", fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span
+                        title={item.source}
+                        style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}
+                      >
                         <span style={{ width: 10, height: 10, borderRadius: "50%", background: color, flexShrink: 0, display: "inline-block" }} />
-                        {item.source}
+                        {item.displayName}
                       </span>
                       <span style={{ color: "var(--text-secondary)", fontSize: 12, whiteSpace: "nowrap" }}>
                         <strong>{item.count.toLocaleString()}</strong> ({item.percentage}%)

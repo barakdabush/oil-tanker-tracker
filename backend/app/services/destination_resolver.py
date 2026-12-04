@@ -97,6 +97,18 @@ EXACT_ALIASES: dict[str, str] = {
     "ANTWERPEN": "BEANR",
     "ANTWERP": "BEANR",
     "AMSTERDAM": "NLAMS",
+    "FRANKFURT": "DEFRA",
+    "FRANKFURT AM MAIN": "DEFRA",
+    "FRANKFURT MAIN": "DEFRA",
+    "GENT": "BEGNE",
+    "GHENT BELGIUM": "BEGNE",
+    "GENT BELGIUM": "BEGNE",
+    "MANNHEIM": "DEMHG",
+    "LUDWIGSHAFEN": "DELUH",
+    "KARLSRUHE": "DEKAE",
+    "DUISBURG": "DEDUI",
+    "COLOGNE": "DECGN",
+    "KOLN": "DECGN",
     "PORT SAID": "EGPSD",
     "SUEZ": "EGSUZ",
     "GIBRALTAR": "GIGIB",
@@ -127,6 +139,20 @@ EXACT_ALIASES: dict[str, str] = {
     "MAASVLAKTE": "NLRTM",
 }
 
+REGION_CANONICAL_MAP: dict[str, str] = {
+    "US Gulf": "US Gulf & Carib",
+    "US Gulf / Carib": "US Gulf & Carib",
+}
+
+
+def normalize_region(region: Optional[str]) -> str:
+    """Merge synonymous region labels such as US Gulf and US Gulf / Carib."""
+    if not region:
+        return "Other"
+    cleaned = region.strip()
+    return REGION_CANONICAL_MAP.get(cleaned, cleaned)
+
+
 # Common port-name synonyms / local spellings -> normalized UN/LOCODE name
 NAME_SYNONYMS: dict[str, str] = {
     "ANTWERPEN": "ANTWERP",
@@ -151,7 +177,7 @@ ROUTE_SPLIT_RE = re.compile(r"\s*(?:->|=>|>|/|\\|\bTO\b|\bVIA\b)\s*", re.IGNOREC
 
 # Major port bias: when multiple ports share a name (e.g. "Portland"), prefer major countries/hubs or nearest vessel
 MAJOR_OIL_LOCODES = {
-    "NLRTM", "BEANR", "NLAMS", "SGSIN", "AEFJR", "AEJEA", "AEKLF", "USHOU", "USCRP",
+    "NLRTM", "BEANR", "NLAMS", "BEGNE", "DEFRA", "SGSIN", "AEFJR", "AEJEA", "AEKLF", "USHOU", "USCRP",
     "USGLS", "USBPT", "USLCH", "USMSY", "USNYC", "USLAX", "USLGB", "EGPSD", "EGSUZ",
     "GIGIB", "ESALG", "ESHUV", "ESBCN", "GRPIR", "TRIST", "TRALI", "PACTB", "PABLB",
     "CNNGB", "CNSHA", "CNTAO", "CNZOS", "CNDLC", "CNTXG", "HKHKG", "KRULS", "KRYOS",
@@ -204,14 +230,36 @@ class DestinationResolver:
             ports = load_ports_from_file()
         self._build_index(ports)
 
+    def _index_name(self, key: str, port: PortRecord) -> None:
+        if not key:
+            return
+        bucket = self._by_norm_name.setdefault(key, [])
+        if port not in bucket:
+            bucket.append(port)
+
     def _build_index(self, ports: list[PortRecord]) -> None:
         for p in ports:
             self._by_locode[p.locode] = p
             if p.normalized_name:
-                self._by_norm_name.setdefault(p.normalized_name, []).append(p)
+                self._index_name(p.normalized_name, p)
                 first_word = p.normalized_name.split(" ", 1)[0]
                 if len(first_word) >= 3:
                     self._first_word_index.setdefault(first_word, []).append(p)
+
+            # Index parenthetical alternate spellings, e.g. "Gent (Ghent)" -> "GENT" & "GHENT"
+            if p.name and "(" in p.name and ")" in p.name:
+                outer = normalize_destination(re.sub(r"\([^)]*\)", " ", p.name))
+                if outer and len(outer) >= 3:
+                    self._index_name(outer, p)
+                for inner_raw in re.findall(r"\(([^)]+)\)", p.name):
+                    inner = normalize_destination(inner_raw)
+                    if inner and len(inner) >= 3:
+                        self._index_name(inner, p)
+
+        # Allow common spelling "FRANKFORT" (used on European AIS feeds for Frankfurt/Main)
+        # to consider DEFRA alongside USFNF so vessel coordinates disambiguate cleanly.
+        if "DEFRA" in self._by_locode:
+            self._index_name("FRANKFORT", self._by_locode["DEFRA"])
 
         # Keep fuzzy corpus focused on multi-character port names for fast matching
         self._fuzzy_names = [n for n in self._by_norm_name.keys() if len(n) >= 5]
@@ -239,6 +287,19 @@ class DestinationResolver:
                 return cc_matches[0]
             if cc_matches:
                 candidates = cc_matches
+        if vessel_lat is not None and vessel_lon is not None and not country_hint:
+            dists = [
+                (haversine_km(vessel_lat, vessel_lon, c.latitude, c.longitude), c)
+                for c in candidates
+            ]
+            min_dist = min(d for d, _ in dists)
+            max_dist = max(d for d, _ in dists)
+            if min_dist < 1500.0 and max_dist > 3500.0:
+                nearby = [c for d, c in dists if d <= 2000.0]
+                if len(nearby) == 1:
+                    return nearby[0]
+                if nearby:
+                    candidates = nearby
         major = [c for c in candidates if c.locode in MAJOR_OIL_LOCODES]
         if len(major) == 1:
             return major[0]
@@ -374,7 +435,7 @@ def load_ports_from_file(path: Path = DATA_FILE) -> list[PortRecord]:
             name=r["name"],
             normalized_name=r["normalized_name"],
             country_code=r["country_code"],
-            region=r["region"],
+            region=normalize_region(r.get("region")),
             latitude=float(r["latitude"]),
             longitude=float(r["longitude"]),
             is_anchorage=bool(r.get("is_anchorage", False)),
