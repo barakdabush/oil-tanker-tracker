@@ -238,6 +238,30 @@ export default function MapView() {
   }, [API]);
 
   useEffect(() => {
+    if (!showSatellite) return;
+    let cancelled = false;
+
+    const loadSatelliteDetections = async () => {
+      try {
+        const res = await fetch(`${API}/api/satellite/detections?hours=336&limit=500`);
+        if (!res.ok || cancelled) return;
+        const payload = await res.json();
+        if (cancelled || !Array.isArray(payload?.detections)) return;
+        const detections: SatelliteDetection[] = payload.detections;
+        setSatelliteDetections(detections);
+        setSatelliteDarkCount(detections.filter((d) => d.is_dark).length);
+      } catch (_) {}
+    };
+
+    loadSatelliteDetections();
+    const intervalId = setInterval(loadSatelliteDetections, 15 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [API, showSatellite]);
+
+  useEffect(() => {
     const ws = new WebSocket(WS_API + "/api/ws/vessels");
     ws.onmessage = (event) => {
       try {
