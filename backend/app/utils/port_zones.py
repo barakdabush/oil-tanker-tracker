@@ -16,26 +16,58 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from sqlalchemy import or_
+
+from app.config import settings
+
 # Type alias: (bbox=(min_lon, min_lat, max_lon, max_lat), polygons=[rings...])
 ParsedZone = tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]
 
-# Minimum ocean-going commercial tanker length (meters).
-# Harbor bunker boats / small river barges (<60m, without ocean DWT) are excluded
-# from commercial oil-terminal berth and anchorage queues.
-MIN_COMMERCIAL_TANKER_LENGTH_M = 60.0
-MIN_COMMERCIAL_TANKER_DWT = 3000.0
+# Minimum ocean-going commercial tanker length (meters) & DWT override.
+# Harbor crew/supply launches, bilge/slop boats, and small bunker/river barges
+# (<60m, without ocean DWT or swapped beam>=60m) are excluded across ingestion,
+# API listings, detectors, and commercial oil-terminal berth/anchorage queues.
+MIN_COMMERCIAL_TANKER_LENGTH_M = settings.MIN_TANKER_LENGTH_M
+MIN_COMMERCIAL_TANKER_DWT = settings.MIN_TANKER_DWT
+
+COMMERCIAL_TANKER_SQL_PREDICATE = (
+    "(v.length IS NULL OR v.length <= 0 "
+    "OR v.length >= :min_tanker_length_m "
+    "OR v.beam >= :min_tanker_length_m "
+    "OR v.dwt >= :min_tanker_dwt)"
+)
 
 
 def is_small_barge_or_harbor_craft(
     length_m: Optional[float],
     dwt: Optional[float] = None,
+    beam_m: Optional[float] = None,
 ) -> bool:
-    """Return True if known vessel dimensions indicate a small barge/harbor craft."""
+    """Return True if known vessel dimensions indicate a small barge/harbor craft.
+
+    Never excludes vessels with missing/zero length, ocean-going DWT
+    (>= MIN_COMMERCIAL_TANKER_DWT), or swapped AIS dimensions where beam >= threshold.
+    """
     if dwt is not None and dwt >= MIN_COMMERCIAL_TANKER_DWT:
         return False
-    if length_m is not None and 0 < length_m < MIN_COMMERCIAL_TANKER_LENGTH_M:
-        return True
+    if length_m is not None and length_m > 0:
+        effective_length = (
+            max(length_m, beam_m) if (beam_m is not None and beam_m > 0) else length_m
+        )
+        if effective_length < MIN_COMMERCIAL_TANKER_LENGTH_M:
+            return True
     return False
+
+
+def commercial_tanker_filter(vessel_model: Any):
+    """SQLAlchemy WHERE predicate excluding known small barges and harbor craft (<60m)."""
+    return or_(
+        vessel_model.length.is_(None),
+        vessel_model.length <= 0,
+        vessel_model.length >= MIN_COMMERCIAL_TANKER_LENGTH_M,
+        vessel_model.beam >= MIN_COMMERCIAL_TANKER_LENGTH_M,
+        vessel_model.dwt >= MIN_COMMERCIAL_TANKER_DWT,
+    )
 
 
 def _point_in_ring(lon: float, lat: float, ring: list[tuple[float, float]]) -> bool:

@@ -30,6 +30,7 @@ from app.services.destination_resolver import get_destination_resolver
 from app.services.position_cleanup import cleanup_corrupted_positions
 from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
+from app.utils.port_zones import commercial_tanker_filter
 
 router = APIRouter()
 
@@ -149,7 +150,11 @@ async def list_vessels(
     db: AsyncSession = Depends(get_db),
 ):
     """List tracked tankers with latest positions. Supports spatial bbox filtering."""
-    query = select(Vessel).where(Vessel.last_lat.isnot(None), Vessel.last_lon.isnot(None))
+    query = select(Vessel).where(
+        Vessel.last_lat.isnot(None),
+        Vessel.last_lon.isnot(None),
+        commercial_tanker_filter(Vessel),
+    )
 
     # Filter by recency (default: last 6 hours)
     if seen_within_hours and seen_within_hours > 0:

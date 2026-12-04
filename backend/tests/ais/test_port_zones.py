@@ -97,13 +97,33 @@ def test_gulf_of_oman_new_ports_khor_al_fakkan_and_shinas():
 
 
 def test_small_barge_and_harbor_craft_filter():
+    from app.models import Vessel
+    from app.utils.port_zones import commercial_tanker_filter
+
+    # 21m Fujairah crew/supply launch (FOCAL STAR) -> excluded
+    assert is_small_barge_or_harbor_craft(length_m=21.0, dwt=None, beam_m=6.0) is True
     # Small 35m harbor bunker boat with no DWT -> excluded
     assert is_small_barge_or_harbor_craft(length_m=35.0, dwt=None) is True
     # Small 45m barge with 1500 DWT -> excluded
     assert is_small_barge_or_harbor_craft(length_m=45.0, dwt=1500.0) is True
+    # Just below 60m cutoff (59.9m harbor bunker barge) -> excluded
+    assert is_small_barge_or_harbor_craft(length_m=59.9, dwt=996.0) is True
+    # Exactly at 60m threshold -> kept
+    assert is_small_barge_or_harbor_craft(length_m=60.0, dwt=1074.0) is False
     # Commercial 180m MR tanker with no DWT -> kept
     assert is_small_barge_or_harbor_craft(length_m=180.0, dwt=None) is False
-    # Tanker with unknown length & unknown DWT -> kept (never drop on missing metadata)
+    # Tanker with unknown or zero length & unknown DWT -> kept (never drop on missing metadata)
     assert is_small_barge_or_harbor_craft(length_m=None, dwt=None) is False
+    assert is_small_barge_or_harbor_craft(length_m=0.0, dwt=None) is False
     # Commercial tanker with 50,000 DWT even if AIS length is missing/bad -> kept
     assert is_small_barge_or_harbor_craft(length_m=40.0, dwt=50000.0) is False
+    # Swapped AIS dimensions (AL KHWAJA: length=16m, beam=63m) -> kept even without DWT
+    assert is_small_barge_or_harbor_craft(length_m=16.0, dwt=None, beam_m=63.0) is False
+    assert is_small_barge_or_harbor_craft(length_m=16.0, dwt=3020.0, beam_m=63.0) is False
+
+    # Verify SQL predicate compiles cleanly and checks length, beam, and dwt
+    sql_str = str(commercial_tanker_filter(Vessel))
+    assert "vessels.length IS NULL" in sql_str
+    assert "vessels.length >=" in sql_str
+    assert "vessels.beam >=" in sql_str
+    assert "vessels.dwt >=" in sql_str

@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from app.config import settings
+from app.utils.port_zones import is_small_barge_or_harbor_craft
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,24 @@ def parse_hormuz_snapshot(payload: dict) -> list[dict]:
         course = row.get("course")
         heading = row.get("heading")
         length = row.get("length")
+        beam = row.get("beam") if row.get("beam") is not None else row.get("width")
         dwt = row.get("dwt")
+        try:
+            length_f = float(length) if length is not None and float(length) > 0 else None
+        except (TypeError, ValueError):
+            length_f = None
+        try:
+            beam_f = float(beam) if beam is not None and float(beam) > 0 else None
+        except (TypeError, ValueError):
+            beam_f = None
+        try:
+            dwt_f = float(dwt) if dwt is not None and float(dwt) > 0 else None
+        except (TypeError, ValueError):
+            dwt_f = None
+
+        if is_small_barge_or_harbor_craft(length_f, dwt_f, beam_f):
+            continue
+
         flag = str(row.get("flag") or "").strip()
         if flag in ("--", ""):
             flag = None
@@ -135,8 +153,8 @@ def parse_hormuz_snapshot(payload: dict) -> list[dict]:
             "course": float(course) if course is not None else None,
             "heading": float(heading) if heading is not None and float(heading) <= 360 else None,
             "ship_type": _infer_ais_ship_type(str(row.get("type") or "")),
-            "length": float(length) if length and float(length) > 0 else None,
-            "dwt": float(dwt) if dwt and float(dwt) > 0 else None,
+            "length": length_f,
+            "dwt": dwt_f,
             "flag": flag[:10] if flag else None,
             "destination": (str(row.get("destination") or "").strip()[:255] or None),
             "timestamp": pos_time,

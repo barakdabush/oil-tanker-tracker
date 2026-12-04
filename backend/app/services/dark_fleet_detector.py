@@ -44,10 +44,13 @@ class DarkFleetDetector:
         now = datetime.now(timezone.utc)
 
         async with async_session() as session:
-            # Get all known tanker vessels
+            # Get all known commercial tanker vessels
+            from app.utils.port_zones import commercial_tanker_filter
+
             vessels_q = select(Vessel).where(
                 and_(
                     Vessel.ship_type.in_(settings.AIS_TANKER_TYPES),
+                    commercial_tanker_filter(Vessel),
                     Vessel.last_seen.isnot(None),
                 )
             )

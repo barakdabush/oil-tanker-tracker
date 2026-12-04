@@ -270,8 +270,10 @@ async def get_scheduled_vessels(
     db: AsyncSession = Depends(get_db),
 ):
     """Paginated leaderboard of scheduled/delayed vessels sorted by delay severity."""
+    from app.utils.port_zones import commercial_tanker_filter
+
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
-    conds = [Vessel.last_seen >= cutoff]
+    conds = [Vessel.last_seen >= cutoff, commercial_tanker_filter(Vessel)]
 
     if status and status.lower() != "all":
         statuses = [s.strip() for s in status.split(",") if s.strip()]

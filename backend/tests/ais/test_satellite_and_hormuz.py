@@ -52,6 +52,35 @@ def test_parse_hormuz_snapshot_filters_tankers_and_computes_timestamp():
     assert t["timestamp"] == datetime(2026, 11, 22, 11, 50, 0, tzinfo=timezone.utc)
 
 
+def test_parse_hormuz_snapshot_excludes_short_harbor_craft():
+    snap_ts = datetime(2026, 12, 3, 12, 0, 0, tzinfo=timezone.utc)
+    snap_ms = int(snap_ts.timestamp() * 1000)
+
+    payload = {
+        "t": snap_ms,
+        "fields": [
+            "id", "name", "lat", "lon", "speed", "course", "heading",
+            "category", "length", "flag", "type", "destination", "dwt", "ageMin",
+        ],
+        "rows": [
+            # 21m crew/supply launch misclassified as Tanker -> excluded
+            ["3351855", "FOCAL STAR", 25.1675, 56.3781, 9.8, 271, 270, "tanker", 21, "AE", "Tanker", "", 0, 2],
+            # 45m harbor bunker barge (660 DWT) -> excluded
+            ["5550001", "TRISTAR COURAGE", 25.2, 56.4, 5.0, 90, 90, "tanker", 45, "AE", "Bunkering Tanker", "", 660, 2],
+            # 16m swapped AIS length but 3020 DWT commercial coastal tanker -> kept
+            ["5550002", "AL KHWAJA", 25.3, 56.5, 8.0, 120, 120, "tanker", 16, "KM", "Oil Tanker", "", 3020, 2],
+            # 60m boundary coastal tanker -> kept
+            ["5550003", "JASMINA", 25.4, 56.5, 9.0, 180, 180, "tanker", 60, "PA", "Oil Tanker", "", 1074, 2],
+            # Unknown length (0) -> kept (never drop on missing metadata)
+            ["5550004", "UNKNOWN LEN", 25.5, 56.6, 10.0, 180, 180, "tanker", 0, "PA", "Crude Oil Tanker", "", 0, 2],
+        ],
+    }
+
+    tankers = parse_hormuz_snapshot(payload)
+    names = [t["name"] for t in tankers]
+    assert names == ["AL KHWAJA", "JASMINA", "UNKNOWN LEN"]
+
+
 def test_synthetic_mmsi_and_name_normalization():
     assert normalize_vessel_name("  M/T Gulf-Star 1 ") == "MTGULFSTAR1"
     m1 = synthetic_mmsi_for_hormuz_id("6928383")

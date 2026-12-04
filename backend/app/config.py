@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     HORMUZ_NOW_SNAPSHOT_URL: str = "https://hormuz.now/api/snapshot?format=compact"
     HORMUZ_NOW_POLL_SECONDS: int = 60
     AIS_TANKER_TYPES: list[int] = list(range(80, 90))  # AIS ship types 80-89
+    MIN_TANKER_LENGTH_M: float = 60.0  # Exclude harbor launches/slop boats/small barges (<60m)
+    MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad
 
     # Open-source Satellite SAR vessel detection settings (Strait of Hormuz & chokepoints)
     SENTINEL1_ENABLED: bool = True

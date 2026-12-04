@@ -794,10 +794,13 @@ class ChokepointMonitor:
                 self._last_scan_time = now
                 return
 
-            # Get tanker vessels with recent positions
+            # Get commercial tanker vessels with recent positions
+            from app.utils.port_zones import commercial_tanker_filter
+
             vessels_q = select(Vessel).where(
                 and_(
                     Vessel.ship_type.in_(settings.AIS_TANKER_TYPES),
+                    commercial_tanker_filter(Vessel),
                     Vessel.last_seen >= scan_since,
                     Vessel.last_lat.isnot(None),
                     Vessel.last_lon.isnot(None),
@@ -1164,16 +1167,23 @@ class ChokepointMonitor:
                 maxy = max(g.bounds[3] for g in geoms)
                 cp_bounds[cp.id] = (minx, miny, maxx, maxy)
 
-            # Find all tankers that have positions in the target window using an EXISTS
+            # Find all commercial tankers that have positions in the target window using an EXISTS
             # semi-join on (mmsi, time) so Postgres stops at the first matching row per tanker
             # instead of scanning and deduplicating millions of vessel_positions rows.
+            from app.utils.port_zones import (
+                COMMERCIAL_TANKER_SQL_PREDICATE,
+                MIN_COMMERCIAL_TANKER_DWT,
+                MIN_COMMERCIAL_TANKER_LENGTH_M,
+            )
+
             if pos_fetch_start is not None:
                 tanker_rows = (
                     await session.execute(
-                        text("""
+                        text(f"""
                             SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
+                              AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                               AND EXISTS (
                                   SELECT 1
                                   FROM vessel_positions vp
@@ -1183,6 +1193,8 @@ class ChokepointMonitor:
                         """),
                         {
                             "tanker_types": list(settings.AIS_TANKER_TYPES),
+                            "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
+                            "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
                             "pos_fetch_start": pos_fetch_start,
                         },
                     )
@@ -1190,17 +1202,22 @@ class ChokepointMonitor:
             else:
                 tanker_rows = (
                     await session.execute(
-                        text("""
+                        text(f"""
                             SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
+                              AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                               AND EXISTS (
                                   SELECT 1
                                   FROM vessel_positions vp
                                   WHERE vp.mmsi = v.mmsi
                               )
                         """),
-                        {"tanker_types": list(settings.AIS_TANKER_TYPES)},
+                        {
+                            "tanker_types": list(settings.AIS_TANKER_TYPES),
+                            "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
+                            "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
+                        },
                     )
                 ).all()
 

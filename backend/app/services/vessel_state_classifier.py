@@ -344,6 +344,7 @@ class VesselStateClassifier:
                     small_craft = is_small_barge_or_harbor_craft(
                         getattr(v, "length", None),
                         getattr(v, "dwt", None),
+                        getattr(v, "beam", None),
                     )
 
                     new_state, new_port_id = classify_vessel_state(

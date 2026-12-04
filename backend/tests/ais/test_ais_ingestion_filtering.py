@@ -10,9 +10,12 @@ def reset_ingestion_state(monkeypatch):
     """Reset module-level caches between tests and stub WebSocket broadcast."""
     ais_ingestion._known_tankers.clear()
     ais_ingestion._known_non_tankers.clear()
+    ais_ingestion._known_short_vessels.clear()
+    ais_ingestion._known_dwts.clear()
     ais_ingestion._pending_positions.clear()
     ais_ingestion._vessel_batch.clear()
     ais_ingestion._position_batch.clear()
+    ais_ingestion._short_vessel_dim_updates.clear()
     ais_ingestion._last_saved_positions.clear()
     ais_ingestion._last_trusted_positions.clear()
     ais_ingestion._suspect_positions.clear()
@@ -208,6 +211,170 @@ def test_sanitize_ais_draft():
     assert ais_ingestion.sanitize_ais_draft(300) is None
     assert ais_ingestion.sanitize_ais_draft(True) is None
     assert ais_ingestion.sanitize_ais_draft(float("nan")) is None
+
+
+@pytest.mark.asyncio
+async def test_short_vessel_static_data_excluded_and_blocks_subsequent_positions(reset_ingestion_state):
+    mmsi = 471186000  # FOCAL STAR (21m x 6m crew/supply launch misreported as tanker type 80)
+
+    # Position arrives first without ship_type -> buffered
+    pos_msg = {
+        "MessageType": "PositionReport",
+        "MetaData": {"MMSI": mmsi, "ShipName": "FOCAL STAR", "time_utc": "2026-12-03T12:00:00Z"},
+        "Message": {"PositionReport": {"UserID": mmsi, "Latitude": 25.1675, "Longitude": 56.3781, "Sog": 9.8}},
+    }
+    await ais_ingestion._process_message(pos_msg)
+    assert mmsi in ais_ingestion._pending_positions
+
+    # Static data reports Type=80 (Tanker) but length = 10 + 11 = 21m, beam = 3 + 3 = 6m -> excluded
+    static_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": mmsi, "ShipName": "FOCAL STAR", "time_utc": "2026-12-03T12:01:00Z"},
+        "Message": {
+            "ShipStaticData": {
+                "UserID": mmsi,
+                "Type": 80,
+                "Name": "FOCAL STAR",
+                "Dimension": {"A": 10, "B": 11, "C": 3, "D": 3},
+            }
+        },
+    }
+    await ais_ingestion._process_message(static_msg)
+
+    assert mmsi in ais_ingestion._known_short_vessels
+    assert mmsi not in ais_ingestion._known_tankers
+    assert mmsi not in ais_ingestion._pending_positions
+    assert mmsi not in ais_ingestion._vessel_batch
+    assert len(ais_ingestion._position_batch) == 0
+    assert len(reset_ingestion_state) == 0
+
+    # Subsequent position report WITH ShipType=80 must still be dropped (not re-whitelisted!)
+    pos_msg_typed = {
+        "MessageType": "PositionReport",
+        "MetaData": {"MMSI": mmsi, "ShipName": "FOCAL STAR", "ShipType": 80, "time_utc": "2026-12-03T12:05:00Z"},
+        "Message": {"PositionReport": {"UserID": mmsi, "Latitude": 25.18, "Longitude": 56.40, "Sog": 10.2}},
+    }
+    await ais_ingestion._process_message(pos_msg_typed)
+
+    assert mmsi not in ais_ingestion._known_tankers
+    assert len(ais_ingestion._position_batch) == 0
+    assert len(reset_ingestion_state) == 0
+
+
+@pytest.mark.asyncio
+async def test_extended_class_b_short_dimension_rejected_immediately(reset_ingestion_state):
+    mmsi = 244670165  # 23m harbor lube-oil boat
+    ext_b_msg = {
+        "MessageType": "ExtendedClassBPositionReport",
+        "MetaData": {"MMSI": mmsi, "ShipName": "OLIESERVICE 4", "time_utc": "2026-12-03T12:00:00Z"},
+        "Message": {
+            "ExtendedClassBPositionReport": {
+                "UserID": mmsi,
+                "Type": 80,
+                "Latitude": 51.91,
+                "Longitude": 4.41,
+                "Sog": 6.5,
+                "Dimension": {"A": 12, "B": 11, "C": 2, "D": 3},
+            }
+        },
+    }
+    await ais_ingestion._process_message(ext_b_msg)
+
+    assert mmsi in ais_ingestion._known_short_vessels
+    assert mmsi not in ais_ingestion._known_tankers
+    assert len(ais_ingestion._position_batch) == 0
+    assert len(reset_ingestion_state) == 0
+
+
+@pytest.mark.asyncio
+async def test_swapped_ais_dimensions_kept_and_corrected_length_recovers(reset_ingestion_state):
+    # 1. Swapped AIS dimensions (length=16m, beam=63m) -> kept as commercial tanker
+    swapped_mmsi = 620999702
+    swapped_static = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": swapped_mmsi, "ShipName": "AL KHWAJA", "time_utc": "2026-12-03T12:00:00Z"},
+        "Message": {
+            "ShipStaticData": {
+                "UserID": swapped_mmsi,
+                "Type": 82,
+                "Name": "AL KHWAJA",
+                "Dimension": {"A": 8, "B": 8, "C": 31, "D": 32},
+            }
+        },
+    }
+    await ais_ingestion._process_message(swapped_static)
+    assert swapped_mmsi in ais_ingestion._known_tankers
+    assert swapped_mmsi not in ais_ingestion._known_short_vessels
+
+    # 2. Recovery when a previously-short vessel fixes its AIS dimensions to 180m
+    fix_mmsi = 538008888
+    ais_ingestion._known_short_vessels.add(fix_mmsi)
+    fixed_static = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": fix_mmsi, "ShipName": "FIXED TANKER", "time_utc": "2026-12-03T12:02:00Z"},
+        "Message": {
+            "ShipStaticData": {
+                "UserID": fix_mmsi,
+                "Type": 80,
+                "Name": "FIXED TANKER",
+                "Dimension": {"A": 140, "B": 40, "C": 16, "D": 16},
+            }
+        },
+    }
+    await ais_ingestion._process_message(fixed_static)
+    assert fix_mmsi not in ais_ingestion._known_short_vessels
+    assert fix_mmsi in ais_ingestion._known_tankers
+
+
+@pytest.mark.asyncio
+async def test_whitelisted_short_vessel_queues_dim_update_while_unseen_does_not(reset_ingestion_state):
+    # 1. Never-whitelisted short vessel -> NOT queued for DB dimension update
+    unseen_mmsi = 471186001
+    await ais_ingestion._process_message(
+        {
+            "MessageType": "ShipStaticData",
+            "MetaData": {"MMSI": unseen_mmsi, "ShipName": "NEW LAUNCH", "time_utc": "2026-12-03T12:00:00Z"},
+            "Message": {
+                "ShipStaticData": {
+                    "UserID": unseen_mmsi,
+                    "Type": 80,
+                    "Name": "NEW LAUNCH",
+                    "Dimension": {"A": 10, "B": 11, "C": 3, "D": 3},
+                }
+            },
+        }
+    )
+    assert unseen_mmsi in ais_ingestion._known_short_vessels
+    assert unseen_mmsi not in ais_ingestion._short_vessel_dim_updates
+
+    # 2. Previously-whitelisted vessel (already in _known_tankers / DB with length=NULL)
+    #    -> removed from whitelist AND queued for dimension-only DB UPDATE (persists across restarts)
+    whitelisted_mmsi = 471186002
+    ais_ingestion._known_tankers.add(whitelisted_mmsi)
+    await ais_ingestion._process_message(
+        {
+            "MessageType": "ShipStaticData",
+            "MetaData": {"MMSI": whitelisted_mmsi, "ShipName": "OLD LAUNCH", "time_utc": "2026-12-03T12:01:00Z"},
+            "Message": {
+                "ShipStaticData": {
+                    "UserID": whitelisted_mmsi,
+                    "Type": 80,
+                    "Name": "OLD LAUNCH",
+                    "Dimension": {"A": 10, "B": 11, "C": 3, "D": 3},
+                }
+            },
+        }
+    )
+    assert whitelisted_mmsi not in ais_ingestion._known_tankers
+    assert whitelisted_mmsi in ais_ingestion._known_short_vessels
+    assert whitelisted_mmsi not in ais_ingestion._vessel_batch
+    assert ais_ingestion._short_vessel_dim_updates[whitelisted_mmsi] == {
+        "mmsi": whitelisted_mmsi,
+        "length": 21.0,
+        "beam": 6.0,
+    }
+
+
 
 
 

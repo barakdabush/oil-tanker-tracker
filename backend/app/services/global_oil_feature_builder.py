@@ -108,12 +108,15 @@ class GlobalOilFeatureBuilder:
             vessels_at_port = int(fleet_row.at_port or 0)
             avg_fleet_speed = round(float(fleet_row.avg_speed), 2) if fleet_row.avg_speed is not None else None
 
+            from app.utils.port_zones import commercial_tanker_filter
+
             vessels_idle = (await session.execute(
                 select(func.count()).select_from(Vessel).where(
                     and_(
                         Vessel.last_seen < idle_cutoff,
                         Vessel.last_seen >= day_end - timedelta(days=30),
                         Vessel.last_speed <= 1,
+                        commercial_tanker_filter(Vessel),
                     )
                 )
             )).scalar() or 0
