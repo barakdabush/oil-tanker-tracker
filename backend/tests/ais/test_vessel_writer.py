@@ -233,3 +233,39 @@ async def test_flush_batch_uses_centralized_writer(monkeypatch):
     mock_flush.assert_awaited_once()
     assert ais_ingestion._vessel_batch == {}
     assert ais_ingestion._position_batch == []
+
+
+async def test_update_existing_vessel_dimensions_issues_sorted_updates_without_last_seen():
+    now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    executed_stmts = []
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=lambda stmt: executed_stmts.append(stmt))
+
+    count = await vessel_writer.update_existing_vessel_dimensions(
+        session,
+        [
+            {"mmsi": 500, "length": 25.0, "beam": 6.0},
+            {"mmsi": 200, "length": 21.0, "beam": None},
+        ],
+        now=now,
+    )
+
+    assert count == 2
+    assert len(executed_stmts) == 2
+
+    compiled_0 = executed_stmts[0].compile(dialect=postgresql.dialect())
+    compiled_1 = executed_stmts[1].compile(dialect=postgresql.dialect())
+    sql_0 = str(compiled_0)
+    sql_1 = str(compiled_1)
+
+    assert sql_0.startswith("UPDATE vessels SET")
+    assert sql_1.startswith("UPDATE vessels SET")
+    assert "last_seen" not in sql_0
+    assert "last_seen" not in sql_1
+    assert compiled_0.params["mmsi_1"] == 200
+    assert compiled_0.params["length"] == 21.0
+    assert compiled_1.params["mmsi_1"] == 500
+    assert compiled_1.params["length"] == 25.0
+    assert compiled_1.params["beam"] == 6.0
+

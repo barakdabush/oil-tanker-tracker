@@ -142,6 +142,7 @@ def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Opt
 # In-memory batch accumulators
 _vessel_batch = {}
 _position_batch = []
+_short_vessel_dim_updates: dict[int, dict] = {}
 _batch_lock = asyncio.Lock()
 
 # One-time structure logging
@@ -570,15 +571,24 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
     # Check inline dimensions on ExtendedClassBPositionReport if present
     pos_len, pos_beam = _extract_dimensions(position.get("Dimension"))
     if is_small_barge_or_harbor_craft(pos_len, _known_dwts.get(mmsi), pos_beam):
+        was_whitelisted = mmsi in _known_tankers
         _known_tankers.discard(mmsi)
         if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
             _known_short_vessels.add(mmsi)
         _pending_positions.pop(mmsi, None)
         async with _batch_lock:
             _vessel_batch.pop(mmsi, None)
+            if was_whitelisted:
+                _short_vessel_dim_updates[mmsi] = {
+                    "mmsi": mmsi,
+                    "length": pos_len,
+                    "beam": pos_beam,
+                }
         return
     elif pos_len is not None and pos_len > 0:
         _known_short_vessels.discard(mmsi)
+        async with _batch_lock:
+            _short_vessel_dim_updates.pop(mmsi, None)
 
     if mmsi in _known_short_vessels:
         return
@@ -847,12 +857,20 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         _pending_positions.pop(mmsi, None)
         async with _batch_lock:
             _vessel_batch.pop(mmsi, None)
+            if was_whitelisted:
+                _short_vessel_dim_updates[mmsi] = {
+                    "mmsi": mmsi,
+                    "length": length,
+                    "beam": beam,
+                }
         if was_whitelisted:
             logger.info(f"Removed MMSI {mmsi} from whitelist (short vessel: length={length}m, beam={beam}m)")
         return
     elif length is not None and length > 0:
         # Vessel reported a valid commercial length (>= threshold or swapped beam) -> allow recovery
         _known_short_vessels.discard(mmsi)
+        async with _batch_lock:
+            _short_vessel_dim_updates.pop(mmsi, None)
     elif mmsi in _known_short_vessels:
         # Static report without dimensions (e.g. Msg 24 Part A) for an already-known short vessel
         return
@@ -924,26 +942,29 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
 
 async def flush_batch():
     """Flush accumulated vessels and positions to DB."""
-    global _vessel_batch, _position_batch
-    
+    global _vessel_batch, _position_batch, _short_vessel_dim_updates
+
     async with _batch_lock:
-        if not _vessel_batch and not _position_batch:
+        if not _vessel_batch and not _position_batch and not _short_vessel_dim_updates:
             return
-            
+
         current_vessels = _vessel_batch
         current_positions = _position_batch
-        
+        current_dim_updates = _short_vessel_dim_updates
+
         # Reset current accumulators
         _vessel_batch = {}
         _position_batch = []
-        
+        _short_vessel_dim_updates = {}
+
     now = datetime.now(timezone.utc)
-    
+
     try:
         flushed_vessels, flushed_positions = await flush_vessels_and_positions(
             async_session,
             current_vessels.values(),
             current_positions,
+            dim_updates=current_dim_updates.values(),
             now=now,
         )
         logger.info(

@@ -15,6 +15,7 @@ def reset_ingestion_state(monkeypatch):
     ais_ingestion._pending_positions.clear()
     ais_ingestion._vessel_batch.clear()
     ais_ingestion._position_batch.clear()
+    ais_ingestion._short_vessel_dim_updates.clear()
     ais_ingestion._last_saved_positions.clear()
     ais_ingestion._last_trusted_positions.clear()
     ais_ingestion._suspect_positions.clear()
@@ -323,6 +324,56 @@ async def test_swapped_ais_dimensions_kept_and_corrected_length_recovers(reset_i
     await ais_ingestion._process_message(fixed_static)
     assert fix_mmsi not in ais_ingestion._known_short_vessels
     assert fix_mmsi in ais_ingestion._known_tankers
+
+
+@pytest.mark.asyncio
+async def test_whitelisted_short_vessel_queues_dim_update_while_unseen_does_not(reset_ingestion_state):
+    # 1. Never-whitelisted short vessel -> NOT queued for DB dimension update
+    unseen_mmsi = 471186001
+    await ais_ingestion._process_message(
+        {
+            "MessageType": "ShipStaticData",
+            "MetaData": {"MMSI": unseen_mmsi, "ShipName": "NEW LAUNCH", "time_utc": "2026-12-03T12:00:00Z"},
+            "Message": {
+                "ShipStaticData": {
+                    "UserID": unseen_mmsi,
+                    "Type": 80,
+                    "Name": "NEW LAUNCH",
+                    "Dimension": {"A": 10, "B": 11, "C": 3, "D": 3},
+                }
+            },
+        }
+    )
+    assert unseen_mmsi in ais_ingestion._known_short_vessels
+    assert unseen_mmsi not in ais_ingestion._short_vessel_dim_updates
+
+    # 2. Previously-whitelisted vessel (already in _known_tankers / DB with length=NULL)
+    #    -> removed from whitelist AND queued for dimension-only DB UPDATE (persists across restarts)
+    whitelisted_mmsi = 471186002
+    ais_ingestion._known_tankers.add(whitelisted_mmsi)
+    await ais_ingestion._process_message(
+        {
+            "MessageType": "ShipStaticData",
+            "MetaData": {"MMSI": whitelisted_mmsi, "ShipName": "OLD LAUNCH", "time_utc": "2026-12-03T12:01:00Z"},
+            "Message": {
+                "ShipStaticData": {
+                    "UserID": whitelisted_mmsi,
+                    "Type": 80,
+                    "Name": "OLD LAUNCH",
+                    "Dimension": {"A": 10, "B": 11, "C": 3, "D": 3},
+                }
+            },
+        }
+    )
+    assert whitelisted_mmsi not in ais_ingestion._known_tankers
+    assert whitelisted_mmsi in ais_ingestion._known_short_vessels
+    assert whitelisted_mmsi not in ais_ingestion._vessel_batch
+    assert ais_ingestion._short_vessel_dim_updates[whitelisted_mmsi] == {
+        "mmsi": whitelisted_mmsi,
+        "length": 21.0,
+        "beam": 6.0,
+    }
+
 
 
 

@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -158,17 +158,51 @@ async def upsert_vessels_and_positions(
     return len(vessel_list), len(position_list)
 
 
+async def update_existing_vessel_dimensions(
+    session: AsyncSession,
+    dim_updates: Iterable[dict],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Update length/beam on already-persisted vessels in ascending MMSI order.
+
+    Strictly issues ``UPDATE`` statements (never inserts new rows) and never
+    touches ``last_seen``, so previously-whitelisted vessels later discovered to
+    be short craft are immediately filtered by queries and re-seeded across restarts.
+    """
+    sorted_updates = sorted(dim_updates, key=lambda item: item["mmsi"])
+    if not sorted_updates:
+        return 0
+    ts = now or datetime.now(timezone.utc)
+    count = 0
+    for item in sorted_updates:
+        values: dict = {"updated_at": ts}
+        if item.get("length") is not None:
+            values["length"] = item["length"]
+        if item.get("beam") is not None:
+            values["beam"] = item["beam"]
+        if len(values) == 1:
+            continue
+        await session.execute(
+            update(Vessel).where(Vessel.mmsi == item["mmsi"]).values(**values)
+        )
+        count += 1
+    return count
+
+
 async def flush_vessels_and_positions(
     session_factory: Callable[[], object],
     vessels: Iterable[dict],
     positions: Iterable[dict] = (),
     *,
+    dim_updates: Iterable[dict] = (),
     now: datetime | None = None,
     max_attempts: int = DEFAULT_DEADLOCK_MAX_ATTEMPTS,
 ) -> tuple[int, int]:
     """Commit a batch of vessel upserts and positions with deadlock retry."""
     vessel_rows = list(vessels)
     position_rows = list(positions)
+    dim_update_rows = list(dim_updates)
     ts = now or datetime.now(timezone.utc)
 
     async def _attempt() -> tuple[int, int]:
@@ -179,6 +213,12 @@ async def flush_vessels_and_positions(
                 position_rows,
                 now=ts,
             )
+            if dim_update_rows:
+                await update_existing_vessel_dimensions(
+                    session,
+                    dim_update_rows,
+                    now=ts,
+                )
             await session.commit()
             return counts
 
