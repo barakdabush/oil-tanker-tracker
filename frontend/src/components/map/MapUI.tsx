@@ -1,5 +1,5 @@
 import React from "react";
-import type { Vessel } from "@/lib/types";
+import type { SatelliteScene, Vessel } from "@/lib/types";
 
 import { SAR_DARK_COLOR, SAR_MATCHED_COLOR } from "./SatelliteLayer";
 
@@ -357,3 +357,86 @@ export function MapLayerControls({
     </div>
   );
 }
+
+function formatSarPassLabel(scene: SatelliteScene): string {
+  const dt = new Date(scene.acquired_at);
+  if (Number.isNaN(dt.getTime())) {
+    return `${scene.satellite} (${scene.detections_count})`;
+  }
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const mon = months[dt.getUTCMonth()];
+  const day = dt.getUTCDate();
+  const hh = String(dt.getUTCHours()).padStart(2, "0");
+  const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+  return `${mon} ${day} · ${hh}:${mm}Z (${scene.detections_count})`;
+}
+
+export interface SarPassBarProps {
+  scenes: SatelliteScene[];
+  selectedSceneId: string;
+  onSelectScene: (id: string) => void;
+  showOverlay: boolean;
+  onToggleOverlay: () => void;
+  overlayOpacity: number;
+  onChangeOpacity: (v: number) => void;
+}
+
+export function SarPassBar({
+  scenes,
+  selectedSceneId,
+  onSelectScene,
+  showOverlay,
+  onToggleOverlay,
+  overlayOpacity,
+  onChangeOpacity,
+}: SarPassBarProps) {
+  const isAllMode = selectedSceneId === "all";
+
+  return (
+    <div
+      className="sar-pass-bar"
+      data-testid="sar-pass-bar"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <select
+        data-testid="sar-scene-select"
+        aria-label="Satellite overpass date"
+        className="sar-scene-select"
+        value={selectedSceneId}
+        onChange={(e) => onSelectScene(e.target.value)}
+      >
+        {scenes.map((scene) => (
+          <option key={scene.scene_id} value={scene.scene_id}>
+            {formatSarPassLabel(scene)}
+          </option>
+        ))}
+        <option value="all">All 14d (markers only)</option>
+      </select>
+      <button
+        type="button"
+        data-testid="sar-overlay-toggle"
+        aria-pressed={showOverlay && !isAllMode}
+        disabled={isAllMode}
+        onClick={onToggleOverlay}
+        className={`sar-overlay-btn${showOverlay && !isAllMode ? " active" : ""}`}
+        title={isAllMode ? "Select a specific pass to view raw SAR radar image" : "Toggle raw Sentinel-1 SAR radar image"}
+      >
+        <span>🛰️</span>
+        <span>Radar</span>
+      </button>
+      <input
+        type="range"
+        min={0.25}
+        max={1}
+        step={0.05}
+        value={overlayOpacity}
+        onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}
+        aria-label="SAR overlay opacity"
+        className="sar-opacity-slider"
+        disabled={!showOverlay || isAllMode}
+      />
+    </div>
+  );
+}
+

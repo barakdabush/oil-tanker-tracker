@@ -908,6 +908,78 @@ html, body {
   font-size: 12px;
 }
 
+/* ─── Satellite SAR Pass Selector Bar ───────────────────────── */
+.sar-pass-bar {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 10px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  max-width: calc(100% - 32px);
+}
+
+.sar-scene-select {
+  background: rgba(30, 41, 59, 0.95);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.sar-overlay-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.sar-overlay-btn.active {
+  background: #0891b2;
+  color: #ffffff;
+  border-color: #22d3ee;
+}
+
+.sar-overlay-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sar-opacity-slider {
+  width: 68px;
+  accent-color: #22d3ee;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sar-opacity-slider:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* ─── Responsive (Mobile <= 768px) ─────────────────────────── */
 @media (max-width: 768px) {
   /* Slide-over left navigation drawer */
@@ -1280,5 +1352,31 @@ html, body {
     min-height: 30px;
     padding: 4px 10px !important;
     font-size: 11px !important;
+  }
+
+  .sar-pass-bar {
+    top: 10px;
+    left: 10px;
+    right: 56px;
+    transform: none;
+    max-width: calc(100% - 66px);
+    padding: 5px 8px;
+    gap: 6px;
+  }
+
+  .sar-scene-select {
+    flex: 1;
+    max-width: none;
+    font-size: 11px;
+    padding: 4px 6px;
+  }
+
+  .sar-overlay-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .sar-opacity-slider {
+    display: none;
   }
 }
