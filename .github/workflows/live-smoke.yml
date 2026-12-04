@@ -1,0 +1,98 @@
+name: Post-Deploy Live Smoke Verification
+
+on:
+  workflow_run:
+    workflows: ["Build, Push, and Deploy"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Optional backend base URL (defaults to http://<SERVER_HOST>:8000)"
+        required: false
+        type: string
+      frontend_url:
+        description: "Optional frontend base URL (defaults to http://<SERVER_HOST>:3000)"
+        required: false
+        type: string
+
+jobs:
+  live-smoke:
+    name: Verify Live Production APIs & UI
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve target URLs
+        id: targets
+        env:
+          INPUT_API_URL: ${{ inputs.api_url }}
+          INPUT_FRONTEND_URL: ${{ inputs.frontend_url }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          HOST=$(printf '%s' "${SERVER_HOST:-}" | tr -d '[:space:]')
+          API_URL=$(printf '%s' "${INPUT_API_URL:-}" | tr -d '[:space:]')
+          FRONTEND_URL=$(printf '%s' "${INPUT_FRONTEND_URL:-}" | tr -d '[:space:]')
+
+          if [ -z "$API_URL" ] && [ -n "$HOST" ]; then
+            API_URL="http://${HOST}:8000"
+          fi
+          if [ -z "$FRONTEND_URL" ] && [ -n "$HOST" ]; then
+            FRONTEND_URL="http://${HOST}:3000"
+          fi
+
+          if [ -z "$API_URL" ] || [ -z "$FRONTEND_URL" ]; then
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            echo "No SERVER_HOST secret or explicit URLs configured; skipping live smoke."
+            exit 0
+          fi
+
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+          echo "api_url=${API_URL}" >> "$GITHUB_OUTPUT"
+          echo "frontend_url=${FRONTEND_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for restarted containers after deploy
+        if: steps.targets.outputs.skipped != 'true' && github.event_name == 'workflow_run'
+        run: sleep 30
+
+      - name: Run read-only live backend API smoke checks
+        if: steps.targets.outputs.skipped != 'true'
+        env:
+          LIVE_API_URL: ${{ steps.targets.outputs.api_url }}
+        run: python3 backend/scripts/live_prod_smoke.py --api-url "$LIVE_API_URL" --retries 5
+
+      - name: Set up Node.js 22
+        if: steps.targets.outputs.skipped != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies & Playwright Chromium
+        if: steps.targets.outputs.skipped != 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run live Playwright 8-tab audit smoke suite
+        if: steps.targets.outputs.skipped != 'true'
+        working-directory: frontend
+        env:
+          LIVE_BASE_URL: ${{ steps.targets.outputs.frontend_url }}
+        run: npx playwright test e2e/live/prod-audit-smoke.spec.ts --reporter=list
+
+      - name: Upload Playwright artifacts on failure
+        if: failure() && steps.targets.outputs.skipped != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-smoke-playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
