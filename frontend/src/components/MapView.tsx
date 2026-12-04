@@ -388,11 +388,12 @@ export default function MapView() {
   }, []);
 
   useEffect(() => {
-    if (!searchQuery) { setSearchResults([]); setIsSearching(false); return; }
+    const trimmed = searchQuery.trim();
+    if (!trimmed) { setSearchResults([]); setIsSearching(false); return; }
     setIsSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`${API}/api/vessels?limit=10&search=${encodeURIComponent(searchQuery)}`);
+        const res = await fetch(`${API}/api/vessels?limit=10&seen_within_hours=0&search=${encodeURIComponent(trimmed)}`);
         const data = await res.json();
         if (data?.vessels) setSearchResults(data.vessels);
       } catch (_) {} finally { setIsSearching(false); }
