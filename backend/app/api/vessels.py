@@ -135,6 +135,19 @@ def _to_vessel_response(
     return resp
 
 
+def _resolve_seen_within_hours(
+    seen_within_hours: Optional[float],
+    search: Optional[str],
+    status: Optional[str],
+) -> float:
+    """Resolve effective recency window: explicit value wins, otherwise skip 6h cutoff on search or dark filter."""
+    if seen_within_hours is not None:
+        return seen_within_hours
+    if (search and search.strip()) or status == "dark":
+        return 0.0
+    return 6.0
+
+
 @router.get("", response_model=VesselListResponse)
 async def list_vessels(
     limit: int = Query(500, ge=1, le=5000),
@@ -142,7 +155,11 @@ async def list_vessels(
     search: Optional[str] = Query(None),
     status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark"),
     schedule_status: Optional[str] = Query(None, description="Comma-separated schedule statuses (e.g. delayed,overdue)"),
-    seen_within_hours: Optional[float] = Query(6, ge=0, description="Only show vessels seen within this many hours. 0 = no filter."),
+    seen_within_hours: Optional[float] = Query(
+        None,
+        ge=0,
+        description="Only show vessels seen within this many hours. Defaults to 6h for map browsing, 0 (no cutoff) for search or dark status.",
+    ),
     lat_min: Optional[float] = Query(None, description="Viewport south bound"),
     lon_min: Optional[float] = Query(None, description="Viewport west bound"),
     lat_max: Optional[float] = Query(None, description="Viewport north bound"),
@@ -156,14 +173,17 @@ async def list_vessels(
         commercial_tanker_filter(Vessel),
     )
 
-    # Filter by recency (default: last 6 hours)
-    if seen_within_hours and seen_within_hours > 0:
-        recency_cutoff = datetime.now(timezone.utc) - timedelta(hours=seen_within_hours)
+    search_term = search.strip() if search else None
+
+    # Filter by recency (default: last 6 hours for browsing; no cutoff when searching or filtering dark vessels)
+    effective_seen_hours = _resolve_seen_within_hours(seen_within_hours, search_term, status)
+    if effective_seen_hours > 0:
+        recency_cutoff = datetime.now(timezone.utc) - timedelta(hours=effective_seen_hours)
         query = query.where(Vessel.last_seen >= recency_cutoff)
 
-    if search:
+    if search_term:
         query = query.where(
-            Vessel.name.ilike(f"%{search}%") | Vessel.mmsi.cast(String).contains(search)
+            Vessel.name.ilike(f"%{search_term}%") | Vessel.mmsi.cast(String).contains(search_term)
         )
 
     if lat_min is not None and lon_min is not None and lat_max is not None and lon_max is not None:
