@@ -542,9 +542,9 @@ def test_clean_news_text_commentary_filter_and_synonym_normalization():
 def test_should_merge_into_event_semantic_multiday_and_escalation_split():
     from app.services.news_fetcher import should_merge_into_event
 
-    # 1. Same story 48h later (within 72h window) with different phrasing -> merges via dense cosine >= 0.78
+    # 1. Same story 4h later (within 6h window) with different phrasing -> merges via dense cosine >= 0.78
     merged, score = should_merge_into_event(
-        delta_hours=48.0,
+        delta_hours=4.0,
         art_tokens={"tehran", "warn"},
         ev_tokens={"iran", "close"},
         art_chokepoints=["Strait of Hormuz"],
@@ -561,7 +561,7 @@ def test_should_merge_into_event_semantic_multiday_and_escalation_split():
 
     # 2. Genuine escalation (different event_type, moderate cosine 0.80 < 0.84) -> stays a NEW event
     merged_esc, _ = should_merge_into_event(
-        delta_hours=24.0,
+        delta_hours=3.0,
         art_tokens={"tanker", "missile", "hormuz"},
         ev_tokens={"iran", "threaten", "hormuz"},
         art_chokepoints=["Strait of Hormuz"],
@@ -575,9 +575,9 @@ def test_should_merge_into_event_semantic_multiday_and_escalation_split():
     )
     assert merged_esc is False
 
-    # 3. Outside 72h window -> never merges even with identical vectors
+    # 3. Outside 6h window -> never merges even with identical vectors (e.g. new attack 7h or 48h later)
     merged_old, _ = should_merge_into_event(
-        delta_hours=80.0,
+        delta_hours=7.0,
         art_tokens={"iran", "hormuz"},
         ev_tokens={"iran", "hormuz"},
         art_chokepoints=["Strait of Hormuz"],
@@ -621,7 +621,7 @@ async def test_merge_upgrades_headline_for_higher_tier_source_and_keeps_earliest
     event_tokens: dict[int, set[str]] = {}
     event_sources: dict[int, set[str]] = {}
     t0 = datetime(2026, 11, 28, 6, 0, tzinfo=timezone.utc)
-    t1 = t0 + timedelta(hours=20)
+    t1 = t0 + timedelta(hours=3)
     now = t1 + timedelta(minutes=5)
 
     # First report: Tier 3 noisy snippet
@@ -644,7 +644,7 @@ async def test_merge_upgrades_headline_for_higher_tier_source_and_keeps_earliest
     assert ev1.first_seen_at == t0
     assert ev1.max_source_tier == 3
 
-    # Second report 20h later: Tier 1 clean report of the same story -> merges, upgrades headline, keeps t0!
+    # Second report 3h later: Tier 1 clean report of the same story -> merges, upgrades headline, keeps t0!
     ev2, created2, updated2 = await fetcher._assign_to_event(
         session=mock_session,
         title="Iran warns it could close Strait of Hormuz after US strike",
