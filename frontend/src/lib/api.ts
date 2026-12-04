@@ -177,6 +177,7 @@ export const getSatelliteDetections = (params?: {
   hours?: number;
   source?: string;
   chokepoint?: string;
+  scene_id?: string;
   dark_only?: boolean;
   limit?: number;
 }) => {
@@ -184,15 +185,23 @@ export const getSatelliteDetections = (params?: {
   if (params?.hours) q.set("hours", String(params.hours));
   if (params?.source) q.set("source", params.source);
   if (params?.chokepoint) q.set("chokepoint", params.chokepoint);
+  if (params?.scene_id) q.set("scene_id", params.scene_id);
   if (params?.dark_only) q.set("dark_only", "true");
   if (params?.limit) q.set("limit", String(params.limit));
   return fetchJSON<import("./types").SatelliteDetectionListResponse>(`/api/satellite/detections?${q}`);
 };
 
-export const getSatelliteScenes = (chokepoint = "Strait of Hormuz", limit = 20) =>
-  fetchJSON<import("./types").SatelliteScene[]>(
-    `/api/satellite/scenes?chokepoint=${encodeURIComponent(chokepoint)}&limit=${limit}`
-  );
+export const getSatelliteScenes = (chokepoint = "Strait of Hormuz", limit = 20, status?: string) => {
+  const q = new URLSearchParams({
+    chokepoint,
+    limit: String(limit),
+  });
+  if (status) q.set("status", status);
+  return fetchJSON<import("./types").SatelliteScene[]>(`/api/satellite/scenes?${q}`);
+};
+
+export const getSatelliteOverlayUrl = (sceneId: string) =>
+  `${getApiUrl()}/api/satellite/overlay?scene_id=${encodeURIComponent(sceneId)}`;
 
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);

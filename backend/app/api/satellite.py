@@ -3,7 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +17,7 @@ from app.schemas.satellite import (
     SatelliteSceneResponse,
     SatelliteSummaryResponse,
 )
+from app.services.sentinel1_sar_detector import fetch_sar_overlay_png
 
 router = APIRouter()
 
@@ -25,6 +27,7 @@ async def list_satellite_detections(
     hours: int = Query(336, ge=1, le=2160, description="Lookback window in hours (default 14 days)"),
     source: Optional[str] = Query(None, description="Filter by source: copernicus_s1, gfw_sar"),
     chokepoint: Optional[str] = Query(None, description="Filter by chokepoint name"),
+    scene_id: Optional[str] = Query(None, description="Filter detections to a specific satellite overpass scene_id"),
     dark_only: bool = Query(False, description="Only return unmatched (dark) vessels"),
     lat_min: Optional[float] = Query(None),
     lon_min: Optional[float] = Query(None),
@@ -34,8 +37,12 @@ async def list_satellite_detections(
     db: AsyncSession = Depends(get_db),
 ):
     """List satellite SAR vessel detections (Sentinel-1 & Global Fishing Watch)."""
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
-    query = select(SatelliteDetection).where(SatelliteDetection.detected_at >= cutoff)
+    query = select(SatelliteDetection)
+    if scene_id:
+        query = query.where(SatelliteDetection.scene_id == scene_id)
+    else:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+        query = query.where(SatelliteDetection.detected_at >= cutoff)
 
     if source:
         query = query.where(SatelliteDetection.source == source)
@@ -74,6 +81,7 @@ async def list_satellite_detections(
 @router.get("/scenes", response_model=list[SatelliteSceneResponse])
 async def list_satellite_scenes(
     chokepoint: Optional[str] = Query("Strait of Hormuz"),
+    status: Optional[str] = Query(None, description="Filter by scene status, e.g. processed"),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
 ):
@@ -81,6 +89,8 @@ async def list_satellite_scenes(
     query = select(SatelliteScene)
     if chokepoint:
         query = query.where(SatelliteScene.chokepoint_name == chokepoint)
+    if status:
+        query = query.where(SatelliteScene.status == status)
     rows = (
         await db.execute(query.order_by(desc(SatelliteScene.acquired_at)).limit(limit))
     ).scalars().all()
@@ -140,3 +150,32 @@ async def get_satellite_summary(
             "gfw_sar": bool(settings.GFW_SAR_ENABLED and settings.GFW_API_TOKEN),
         },
     )
+
+
+@router.get("/overlay")
+async def get_satellite_overlay(
+    scene_id: str = Query(..., description="Sentinel-1 scene_id to render as RGBA PNG overlay"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Render and return an RGBA PNG SAR radar backscatter overlay for a Sentinel-1 overpass."""
+    scene = await db.get(SatelliteScene, scene_id)
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Satellite scene not found")
+
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
+
+    try:
+        png_bytes = await fetch_sar_overlay_png(scene.scene_id, scene.acquired_at)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch Copernicus SAR overlay: {exc}") from exc
+
+    if not png_bytes:
+        raise HTTPException(status_code=503, detail="Copernicus SAR overlay unavailable")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+

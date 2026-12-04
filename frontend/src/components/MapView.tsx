@@ -15,13 +15,13 @@ import { VesselLayer, AnimatedTrail } from "./map/VesselLayer";
 import { ViewportFetcher } from "./map/ViewportFetcher";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
-import { SearchBar, MapLayerControls, MapLegend } from "./map/MapUI";
+import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
-import type { STSEvent, SatelliteDetection, VesselScheduleDetail } from "@/lib/types";
+import type { STSEvent, SatelliteDetection, SatelliteScene, VesselScheduleDetail } from "@/lib/types";
 
 interface TrailPoint {
   time: string;
@@ -75,6 +75,10 @@ export default function MapView() {
   const [showChokepoints, setShowChokepoints] = useState(true);
   const [showTrails, setShowTrails] = useState(true);
   const [showSatellite, setShowSatellite] = useState(true);
+  const [satelliteScenes, setSatelliteScenes] = useState<SatelliteScene[]>([]);
+  const [selectedSceneId, setSelectedSceneId] = useState<string>("");
+  const [showSarOverlay, setShowSarOverlay] = useState<boolean>(true);
+  const [sarOverlayOpacity, setSarOverlayOpacity] = useState<number>(0.78);
   const [satelliteDetections, setSatelliteDetections] = useState<SatelliteDetection[]>([]);
   const [satelliteDarkCount, setSatelliteDarkCount] = useState(0);
   const [trailHours, setTrailHours] = useState(0);
@@ -241,9 +245,41 @@ export default function MapView() {
     if (!showSatellite) return;
     let cancelled = false;
 
+    const loadSatelliteScenes = async () => {
+      try {
+        const res = await fetch(`${API}/api/satellite/scenes?status=processed&limit=20`);
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled || !Array.isArray(data)) return;
+        const scenes: SatelliteScene[] = data;
+        setSatelliteScenes(scenes);
+        if (scenes.length > 0) {
+          setSelectedSceneId((prev) => {
+            if (prev) return prev;
+            const preferred = scenes.find((s) => s.detections_count > 0) || scenes[0];
+            return preferred.scene_id;
+          });
+        }
+      } catch (_) {}
+    };
+
+    loadSatelliteScenes();
+    return () => {
+      cancelled = true;
+    };
+  }, [API, showSatellite]);
+
+  useEffect(() => {
+    if (!showSatellite) return;
+    let cancelled = false;
+
     const loadSatelliteDetections = async () => {
       try {
-        const res = await fetch(`${API}/api/satellite/detections?hours=336&limit=500`);
+        const url =
+          selectedSceneId && selectedSceneId !== "all"
+            ? `${API}/api/satellite/detections?scene_id=${encodeURIComponent(selectedSceneId)}&limit=500`
+            : `${API}/api/satellite/detections?hours=336&limit=500`;
+        const res = await fetch(url);
         if (!res.ok || cancelled) return;
         const payload = await res.json();
         if (cancelled || !Array.isArray(payload?.detections)) return;
@@ -259,7 +295,7 @@ export default function MapView() {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [API, showSatellite]);
+  }, [API, showSatellite, selectedSceneId]);
 
   useEffect(() => {
     const ws = new WebSocket(WS_API + "/api/ws/vessels");
@@ -352,11 +388,12 @@ export default function MapView() {
   }, []);
 
   useEffect(() => {
-    if (!searchQuery) { setSearchResults([]); setIsSearching(false); return; }
+    const trimmed = searchQuery.trim();
+    if (!trimmed) { setSearchResults([]); setIsSearching(false); return; }
     setIsSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`${API}/api/vessels?limit=10&search=${encodeURIComponent(searchQuery)}`);
+        const res = await fetch(`${API}/api/vessels?limit=10&seen_within_hours=0&search=${encodeURIComponent(trimmed)}`);
         const data = await res.json();
         if (data?.vessels) setSearchResults(data.vessels);
       } catch (_) {} finally { setIsSearching(false); }
@@ -401,6 +438,11 @@ export default function MapView() {
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
     [satelliteDetections.length, satelliteDarkCount]
   );
+
+  const sarOverlayUrl =
+    showSatellite && showSarOverlay && selectedSceneId && selectedSceneId !== "all"
+      ? `${API}/api/satellite/overlay?scene_id=${encodeURIComponent(selectedSceneId)}`
+      : null;
 
   const totalVessels = useMemo(
     () => Object.values(vesselStateCounts).reduce((a, b) => a + b, 0),
@@ -644,7 +686,13 @@ export default function MapView() {
               onHighlightVessels={setStsHighlightedMmsis}
               onEnsureVessels={mergeVessels}
             />
-            {showSatellite && <SatelliteLayer detections={satelliteDetections} />}
+            {showSatellite && (
+              <SatelliteLayer
+                detections={satelliteDetections}
+                overlayUrl={sarOverlayUrl}
+                overlayOpacity={sarOverlayOpacity}
+              />
+            )}
             <VesselLayer
               vessels={vessels}
               selectedVessel={selectedVessel}
@@ -657,6 +705,18 @@ export default function MapView() {
               onAddPoint={handleAddMeasurePoint}
             />
           </MapContainer>
+
+          {showSatellite && satelliteScenes.length > 0 && (
+            <SarPassBar
+              scenes={satelliteScenes}
+              selectedSceneId={selectedSceneId}
+              onSelectScene={setSelectedSceneId}
+              showOverlay={showSarOverlay}
+              onToggleOverlay={() => setShowSarOverlay((v) => !v)}
+              overlayOpacity={sarOverlayOpacity}
+              onChangeOpacity={setSarOverlayOpacity}
+            />
+          )}
 
           <MapLegend
             showChokepoints={showChokepoints}

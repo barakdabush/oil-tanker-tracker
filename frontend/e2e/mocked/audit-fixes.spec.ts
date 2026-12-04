@@ -661,6 +661,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     await page.route("**/api/ports*", (route) => route.fulfill({ json: { ports: [] } }));
     await page.route("**/api/chokepoints*", (route) => route.fulfill({ json: [] }));
     await page.route("**/api/alerts/sts-events*", (route) => route.fulfill({ json: [] }));
+    await page.route("**/api/satellite/scenes*", (route) => route.fulfill({ json: [] }));
     await page.route("**/api/satellite/detections*", (route) =>
       route.fulfill({
         json: {

@@ -1,12 +1,20 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Marker, Pane, Popup } from "react-leaflet";
+import { ImageOverlay, Marker, Pane, Popup } from "react-leaflet";
 import L from "leaflet";
 import type { SatelliteDetection } from "@/lib/types";
 
+export const HORMUZ_SAR_BOUNDS: [[number, number], [number, number]] = [
+  [25.5, 55.0],
+  [27.0, 57.5],
+];
+
 interface SatelliteLayerProps {
   detections: SatelliteDetection[];
+  overlayUrl?: string | null;
+  overlayOpacity?: number;
+  overlayBounds?: [[number, number], [number, number]];
 }
 
 export const SAR_DARK_COLOR = "#22d3ee";    // Electric cyan (distinct from all vessel states)
@@ -49,22 +57,41 @@ function createSarIcon(isDark: boolean): L.DivIcon {
   });
 }
 
-export function SatelliteLayer({ detections }: SatelliteLayerProps) {
+export function SatelliteLayer({
+  detections,
+  overlayUrl,
+  overlayOpacity = 0.78,
+  overlayBounds = HORMUZ_SAR_BOUNDS,
+}: SatelliteLayerProps) {
   const darkIcon = useMemo(() => createSarIcon(true), []);
   const matchedIcon = useMemo(() => createSarIcon(false), []);
 
-  if (!detections || detections.length === 0) return null;
+  const hasDetections = Boolean(detections && detections.length > 0);
+  if (!overlayUrl && !hasDetections) return null;
 
   return (
-    <Pane name="satellite-sar-pane" style={{ zIndex: 620 }}>
-      {detections.map((det) => (
-        <Marker
-          key={`sat-${det.id}`}
-          position={[det.latitude, det.longitude]}
-          icon={det.is_dark ? darkIcon : matchedIcon}
-          zIndexOffset={det.is_dark ? 1000 : 500}
-        >
-          <Popup>
+    <>
+      {overlayUrl && (
+        <Pane name="satellite-sar-overlay-pane" style={{ zIndex: 350 }}>
+          <ImageOverlay
+            key={overlayUrl}
+            url={overlayUrl}
+            bounds={overlayBounds}
+            opacity={overlayOpacity}
+            zIndex={350}
+          />
+        </Pane>
+      )}
+      {hasDetections && (
+        <Pane name="satellite-sar-pane" style={{ zIndex: 620 }}>
+          {detections.map((det) => (
+            <Marker
+              key={`sat-${det.id}`}
+              position={[det.latitude, det.longitude]}
+              icon={det.is_dark ? darkIcon : matchedIcon}
+              zIndexOffset={det.is_dark ? 200 : 100}
+            >
+              <Popup pane="popupPane">
             <div style={{ color: "#111", minWidth: 215, fontSize: 12, lineHeight: 1.45 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
                 <strong>🛰️ {formatSourceLabel(det.source)}</strong>
@@ -114,9 +141,11 @@ export function SatelliteLayer({ detections }: SatelliteLayerProps) {
                 </div>
               )}
             </div>
-          </Popup>
-        </Marker>
-      ))}
-    </Pane>
+              </Popup>
+            </Marker>
+          ))}
+        </Pane>
+      )}
+    </>
   );
 }

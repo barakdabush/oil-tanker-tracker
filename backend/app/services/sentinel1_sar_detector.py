@@ -18,7 +18,7 @@ import io
 import json
 import logging
 import math
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -97,8 +97,91 @@ function evaluatePixel(sample) {
 }
 """
 
+SENTINEL1_OVERLAY_EVALSCRIPT = """//VERSION=3
+function setup() {
+  return {
+    input: [{ bands: ["VV", "VH", "dataMask"] }],
+    output: { bands: 4, sampleType: "UINT8" }
+  };
+}
+function clamp01(v) {
+  return v < 0 ? 0 : (v > 1 ? 1 : v);
+}
+function evaluatePixel(sample) {
+  if (sample.dataMask === 0) return [0, 0, 0, 0];
+  var vvDb = 10 * Math.log(Math.max(sample.VV, 1e-6)) / Math.LN10;
+  var vvN = clamp01((vvDb + 22) / 22);
+  var vhN = vvN;
+  if (sample.VH > 1e-6) {
+    var vhDb = 10 * Math.log(Math.max(sample.VH, 1e-6)) / Math.LN10;
+    vhN = clamp01((vhDb + 28) / 24);
+  }
+  var gVv = Math.pow(vvN, 0.85);
+  var gVh = Math.pow(vhN, 0.85);
+  var r = Math.round(clamp01(0.08 + 0.92 * Math.pow(gVh, 1.35)) * 255);
+  var g = Math.round(clamp01(0.14 + 0.72 * gVh + 0.14 * gVv) * 255);
+  var b = Math.round(clamp01(0.24 + 0.56 * gVv + 0.20 * gVh) * 255);
+  return [r, g, b, 235];
+}
+"""
+
 AIS_MATCH_RADIUS_KM = 5.0
 AIS_MATCH_WINDOW_MINUTES = 60
+
+_SAR_OVERLAY_CACHE_MAX = 16
+_SAR_OVERLAY_CACHE: OrderedDict[str, bytes] = OrderedDict()
+
+
+def _bbox_4326_to_3857(bbox: tuple[float, float, float, float]) -> list[float]:
+    """Convert an EPSG:4326 (min_lon, min_lat, max_lon, max_lat) bbox to EPSG:3857 meters."""
+    r = 20037508.342789244
+    min_lon, min_lat, max_lon, max_lat = bbox
+
+    def _x(lon: float) -> float:
+        return lon * r / 180.0
+
+    def _y(lat: float) -> float:
+        return math.log(math.tan((90.0 + lat) * math.pi / 360.0)) * r / math.pi
+
+    return [_x(min_lon), _y(min_lat), _x(max_lon), _y(max_lat)]
+
+
+def match_targets_to_ais(
+    targets: list[dict],
+    ais_candidates: list[dict],
+    max_radius_km: float = AIS_MATCH_RADIUS_KM,
+) -> list[tuple[dict, Optional[dict], Optional[float]]]:
+    """Perform 1-to-1 greedy nearest-pair assignment between SAR detections and AIS vessels."""
+    pairs: list[tuple[float, float, int, int]] = []
+    for t_idx, target in enumerate(targets):
+        for c_idx, cand in enumerate(ais_candidates):
+            dist_km = haversine_km(target["latitude"], target["longitude"], cand["lat"], cand["lon"])
+            if dist_km <= max_radius_km:
+                pairs.append((dist_km, float(cand.get("dt", 0.0)), t_idx, c_idx))
+
+    pairs.sort(key=lambda item: (item[0], item[1]))
+
+    used_targets: set[int] = set()
+    used_mmsis: set[int] = set()
+    assigned: dict[int, tuple[dict, float]] = {}
+
+    for dist_km, _dt, t_idx, c_idx in pairs:
+        cand = ais_candidates[c_idx]
+        mmsi = cand["mmsi"]
+        if t_idx in used_targets or mmsi in used_mmsis:
+            continue
+        used_targets.add(t_idx)
+        used_mmsis.add(mmsi)
+        assigned[t_idx] = (cand, round(dist_km, 2))
+
+    results: list[tuple[dict, Optional[dict], Optional[float]]] = []
+    for t_idx, target in enumerate(targets):
+        if t_idx in assigned:
+            cand, dist_km = assigned[t_idx]
+            results.append((target, cand, dist_km))
+        else:
+            results.append((target, None, None))
+    return results
 
 
 def _box_mean_and_std(arr: np.ndarray, valid: np.ndarray, radius: int = 12) -> tuple[np.ndarray, np.ndarray]:
@@ -493,6 +576,8 @@ class Sentinel1SARDetector:
 
     async def _get_cdse_token(self) -> Optional[str]:
         """Obtain an OAuth2 access token from Copernicus Data Space Ecosystem."""
+        if not settings.CDSE_CLIENT_ID or not settings.CDSE_CLIENT_SECRET:
+            return None
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
                 CDSE_TOKEN_URL,
@@ -603,20 +688,13 @@ class Sentinel1SARDetector:
                 continue
             deduped_targets.append(t)
 
-        # Cross-match against our AIS vessel positions within ±60 min of satellite overpass
+        # Cross-match against our AIS vessel positions within ±60 min (1-to-1 greedy nearest pair)
         ais_candidates = await self._load_ais_candidates(scene.acquired_at)
+        matched_pairs = match_targets_to_ais(deduped_targets, ais_candidates)
 
         rows_to_insert = []
         dark_count = 0
-        for t in deduped_targets:
-            best_match = None
-            best_dist = AIS_MATCH_RADIUS_KM + 1.0
-            for cand in ais_candidates:
-                dist = haversine_km(t["latitude"], t["longitude"], cand["lat"], cand["lon"])
-                if dist <= AIS_MATCH_RADIUS_KM and dist < best_dist:
-                    best_dist = dist
-                    best_match = cand
-
+        for t, best_match, best_dist in matched_pairs:
             is_dark = best_match is None
             if is_dark:
                 dark_count += 1
@@ -634,7 +712,7 @@ class Sentinel1SARDetector:
                 "is_dark": is_dark,
                 "matched_mmsi": best_match["mmsi"] if best_match else None,
                 "matched_vessel_name": best_match["name"] if best_match else None,
-                "match_distance_km": round(best_dist, 2) if best_match else None,
+                "match_distance_km": best_dist,
                 "detection_count": 1,
                 "dedup_key": _make_dedup_key(
                     "copernicus_s1", scene.acquired_at, t["latitude"], t["longitude"]
@@ -699,3 +777,83 @@ class Sentinel1SARDetector:
                     candidates[mmsi] = {"mmsi": mmsi, "lat": lat, "lon": lon, "name": name, "dt": dt}
 
         return list(candidates.values())
+
+
+async def fetch_sar_overlay_png(
+    scene_id: str,
+    acquired_at: datetime,
+    bbox: tuple[float, float, float, float] = HORMUZ_BBOX,
+    width: int = 1500,
+    height: int = 1004,
+) -> Optional[bytes]:
+    """Render a Sentinel-1 SAR RGBA PNG overlay in EPSG:3857 with LRU caching by scene_id."""
+    cached = _SAR_OVERLAY_CACHE.get(scene_id)
+    if cached is not None:
+        _SAR_OVERLAY_CACHE.move_to_end(scene_id)
+        return cached
+
+    token = await Sentinel1SARDetector()._get_cdse_token()
+    if not token:
+        return None
+
+    acq_utc = acquired_at.astimezone(timezone.utc) if acquired_at.tzinfo else acquired_at.replace(tzinfo=timezone.utc)
+    t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    payload = {
+        "input": {
+            "bounds": {
+                "bbox": _bbox_4326_to_3857(bbox),
+                "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
+            },
+            "data": [
+                {
+                    "type": "sentinel-1-grd",
+                    "dataFilter": {
+                        "timeRange": {"from": t_from, "to": t_to},
+                        "acquisitionMode": "IW",
+                        "polarization": "DV",
+                    },
+                    "processing": {
+                        "backCoeff": "SIGMA0_ELLIPSOID",
+                        "orthorectify": False,
+                    },
+                }
+            ],
+        },
+        "output": {
+            "width": width,
+            "height": height,
+            "responses": [
+                {"identifier": "default", "format": {"type": "image/png"}}
+            ],
+        },
+        "evalscript": SENTINEL1_OVERLAY_EVALSCRIPT,
+    }
+
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        resp = await client.post(
+            CDSE_PROCESS_URL,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "image/png",
+            },
+            json=payload,
+        )
+        if resp.status_code == 429:
+            logger.warning(f"CDSE overlay request rate-limited (429) for {scene_id}")
+            return None
+        resp.raise_for_status()
+        png_bytes = resp.content
+
+    if not png_bytes:
+        return None
+
+    _SAR_OVERLAY_CACHE[scene_id] = png_bytes
+    _SAR_OVERLAY_CACHE.move_to_end(scene_id)
+    while len(_SAR_OVERLAY_CACHE) > _SAR_OVERLAY_CACHE_MAX:
+        _SAR_OVERLAY_CACHE.popitem(last=False)
+
+    return png_bytes
+

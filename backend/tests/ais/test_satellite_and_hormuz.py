@@ -374,3 +374,90 @@ async def test_hormuz_poller_propagates_on_snapshot_internal_errors():
             await hni.poll_hormuz_now_forever(broken_on_snapshot)
 
 
+def test_match_targets_to_ais_enforces_one_to_one_nearest_assignment():
+    from app.services.sentinel1_sar_detector import match_targets_to_ais
+
+    # Case 1: 1 AIS vessel surrounded by 3 SAR targets within 5 km -> only closest matches
+    targets = [
+        {"latitude": 26.000, "longitude": 56.000},  # ~1.1 km from vessel
+        {"latitude": 26.038, "longitude": 55.940},  # ~0.06 km from vessel (closest)
+        {"latitude": 26.020, "longitude": 55.960},  # ~2.8 km from vessel
+    ]
+    ais = [
+        {"mmsi": 352002032, "name": "INTAN GLORY", "lat": 26.0382, "lon": 55.9397, "dt": 120.0},
+    ]
+    res = match_targets_to_ais(targets, ais, max_radius_km=5.0)
+    assert len(res) == 3
+    assert res[0][1] is None and res[0][2] is None
+    assert res[1][1] is not None and res[1][1]["mmsi"] == 352002032
+    assert res[1][2] is not None and res[1][2] < 0.2
+    assert res[2][1] is None and res[2][2] is None
+
+    # Case 2: 2 vessels and 2 targets where both vessels are within 5 km of both targets -> 1-to-1
+    t2 = [
+        {"latitude": 26.000, "longitude": 56.000},
+        {"latitude": 26.018, "longitude": 56.000},
+    ]
+    ais2 = [
+        {"mmsi": 111000111, "name": "SHIP A", "lat": 26.001, "lon": 56.000, "dt": 10.0},
+        {"mmsi": 222000222, "name": "SHIP B", "lat": 26.017, "lon": 56.000, "dt": 10.0},
+    ]
+    res2 = match_targets_to_ais(t2, ais2, max_radius_km=5.0)
+    assert res2[0][1] is not None and res2[0][1]["mmsi"] == 111000111
+    assert res2[1][1] is not None and res2[1][1]["mmsi"] == 222000222
+
+
+def test_bbox_4326_to_3857_hormuz():
+    from app.services.sentinel1_sar_detector import HORMUZ_BBOX, _bbox_4326_to_3857
+
+    x0, y0, x1, y1 = _bbox_4326_to_3857(HORMUZ_BBOX)
+    assert x1 > x0
+    assert y1 > y0
+    aspect = (x1 - x0) / (y1 - y0)
+    assert 1.4 < aspect < 1.6
+
+
+@pytest.mark.asyncio
+async def test_fetch_sar_overlay_png_caches_by_scene_id():
+    import httpx
+    from app.services import sentinel1_sar_detector as s1
+
+    s1._SAR_OVERLAY_CACHE.clear()
+    fake_png = b"\x89PNG\r\n\x1a\nFAKE_SAR_OVERLAY"
+    posts: list[dict] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            posts.append({"url": url, "headers": dict(headers or {}), "json": json})
+            req = httpx.Request("POST", url)
+            return httpx.Response(200, content=fake_png, request=req)
+
+    scene_id = "S1C_IW_GRDH_1SDV_TEST_OVERLAY"
+    acquired_at = datetime(2026, 11, 29, 14, 24, 20, tzinfo=timezone.utc)
+
+    with (
+        patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok123")),
+        patch.object(s1.httpx, "AsyncClient", _FakeClient),
+    ):
+        out1 = await s1.fetch_sar_overlay_png(scene_id, acquired_at)
+        out2 = await s1.fetch_sar_overlay_png(scene_id, acquired_at)
+
+    assert out1 == fake_png
+    assert out2 == fake_png
+    assert len(posts) == 1
+    payload = posts[0]["json"]
+    assert payload["input"]["bounds"]["properties"]["crs"] == "http://www.opengis.net/def/crs/EPSG/0/3857"
+    assert payload["output"]["responses"][0]["format"]["type"] == "image/png"
+    assert posts[0]["headers"].get("Accept") == "image/png"
+
+
+
