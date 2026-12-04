@@ -50,7 +50,7 @@ from app.services.news_embedder import (
 
 logger = logging.getLogger(__name__)
 
-CLUSTER_WINDOW_HOURS = 72
+CLUSTER_WINDOW_HOURS = 6
 CLUSTER_SIMILARITY_THRESHOLD = 0.36
 DENSE_MERGE_THRESHOLD = 0.84
 DENSE_MERGE_SAME_CONTEXT_THRESHOLD = 0.78
@@ -77,7 +77,8 @@ def should_merge_into_event(
     """Decide whether an incoming article should merge into an existing recent NewsEvent.
 
     Returns ``(should_merge, score)``.
-    - Never merges outside ``CLUSTER_WINDOW_HOURS`` (72h).
+    - Never merges outside ``CLUSTER_WINDOW_HOURS`` (6h) so later developments and new
+      attacks surface immediately as fresh events with their own headline and ``t0``.
     - When dense embeddings are available for both items, uses semantic cosine similarity:
       merges at ``>= 0.84`` unconditionally, or ``>= 0.78`` when ``event_type`` matches and
       chokepoints or entities overlap. Distinct escalations (different ``event_type`` and
