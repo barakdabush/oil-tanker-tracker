@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import ForecastReplayChart from "@/components/ForecastReplayChart";
-import DeepModelCard from "@/components/DeepModelCard";
 import CalcInfoBadge from "@/components/CalcInfoBadge";
 import { getApiUrl } from "@/lib/config";
 import type {
@@ -1022,9 +1021,9 @@ export default function NewsIntelligencePage() {
               >
                 <span>
                   Model quality:{" "}
-                  <strong style={{ color: "#38bdf8" }}>
+                  <strong style={{ color: spikeRadar.lift_x != null && spikeRadar.lift_x < 1.05 ? "#fbbf24" : "#38bdf8" }}>
                     {spikeRadar.lift_x != null
-                      ? `${spikeRadar.lift_x.toFixed(2)}× lift`
+                      ? `${spikeRadar.lift_x.toFixed(2)}× lift${spikeRadar.lift_x < 1.05 ? " (weak signal)" : ""}`
                       : spikeRadar.roc_auc != null
                         ? `AUC ${spikeRadar.roc_auc.toFixed(2)}`
                         : "—"}
@@ -1058,7 +1057,6 @@ export default function NewsIntelligencePage() {
       </div>
 
       {/* 1.5 INTERACTIVE PRICE vs. FORECAST TIME-MACHINE & PER-FEATURE SANDBOX */}
-      <DeepModelCard deepModel={forecast?.deep_model} compact />
       <ForecastReplayChart symbol={symbol} />
 
       {/* 2. SHORT AI MARKET BRIEF ("What This Means Today") */}
@@ -1137,6 +1135,10 @@ export default function NewsIntelligencePage() {
           {briefing && (
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
               Updated {timeAgoShort(briefing.created_at)}
+              {forecast?.current_price_usd != null &&
+              Date.now() - new Date(briefing.created_at).getTime() > 4 * 3600_000
+                ? ` · Live ${symbolShort} $${forecast.current_price_usd.toFixed(2)}`
+                : ""}
             </span>
           )}
         </div>
@@ -1455,6 +1457,7 @@ export default function NewsIntelligencePage() {
                         {tier.label} · {Math.round(ev.prior_rank_score)}/100
                       </span>
                       <span
+                        title="Headline wording tone — historical analog price reaction is shown in the forecast strip below"
                         style={{
                           padding: "2px 8px",
                           borderRadius: 999,
@@ -1464,7 +1467,7 @@ export default function NewsIntelligencePage() {
                           fontWeight: 700,
                         }}
                       >
-                        {dir.label}
+                        Tone: {dir.label}
                       </span>
                       <span
                         style={{
@@ -1588,6 +1591,7 @@ export default function NewsIntelligencePage() {
                             </span>
                           )}
 
+                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Past analogs:</span>
                           <strong
                             style={{
                               color:

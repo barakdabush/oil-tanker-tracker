@@ -38,6 +38,22 @@ def _clean_ofac_val(val: Optional[str]) -> Optional[str]:
     return cleaned
 
 
+def clean_ofac_program(raw: Optional[str]) -> Optional[str]:
+    """Normalize OFAC SDN Program field (e.g. 'UKRAINE-EO13662] [RUSSIA-EO14024' -> 'UKRAINE-EO13662 · RUSSIA-EO14024')."""
+    cleaned = _clean_ofac_val(raw)
+    if not cleaned:
+        return None
+    parts = re.split(r"\]\s*\[|;", cleaned)
+    seen: list[str] = []
+    for part in parts:
+        token = part.strip("[] \t\r\n")
+        if token and token not in seen:
+            seen.append(token)
+    if not seen:
+        return None
+    return " · ".join(seen)
+
+
 def parse_ofac_sdn_csv(csv_text: str) -> list[dict]:
     """Parse OFAC SDN.CSV content and return normalized vessel records."""
     now = datetime.now(timezone.utc)
@@ -65,7 +81,7 @@ def parse_ofac_sdn_csv(csv_text: str) -> list[dict]:
         if not name:
             continue
 
-        program = _clean_ofac_val(row[3])
+        program = clean_ofac_program(row[3])
         vessel_type = _clean_ofac_val(row[6])
         flag = _clean_ofac_val(row[9])
         remarks = _clean_ofac_val(row[11])

@@ -54,6 +54,8 @@ STALE_ETA_MIN_DIST_NM = 300.0
 STALE_ETA_FAR_PAST_DIST_NM = 1500.0  # Past ETA while still >1500 nm away -> stale previous-leg ETA
 STALE_ETA_UNREFRESHED_HOURS = 5 * 24.0  # Past ETA not refreshed by AIS Type 5 in >5 days -> stale
 STALE_ETA_NO_ETA_SOURCE_PAST_HOURS = 48.0  # Non-ETA feeds (e.g. hormuz_now) with >48h past ETA & no eta_updated_at
+MAX_PLAUSIBLE_SLIPPAGE_HOURS = 21 * 24.0   # >21d ETA jump indicates a repeat/new voyage, not single-voyage creep
+STALE_ORIGINAL_ETA_PAST_HOURS = 14 * 24.0  # Reset original_eta if prior voyage baseline is >14d in the past
 ETA_SLIPPAGE_LOG_THRESHOLD_HOURS = 2.0
 EVAL_CHUNK_SIZE = 150
 
@@ -77,6 +79,7 @@ class EvaluationResult:
     routed_lat: Optional[float]
     routed_lon: Optional[float]
     is_new_voyage: bool
+    is_repeat_voyage: bool = False
 
 
 def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -144,7 +147,9 @@ def classify_schedule_status(
 
     slippage_hours: Optional[float] = None
     if original_eta is not None:
-        slippage_hours = round((reported_eta - original_eta).total_seconds() / 3600.0, 1)
+        raw_slippage = round((reported_eta - original_eta).total_seconds() / 3600.0, 1)
+        if abs(raw_slippage) <= MAX_PLAUSIBLE_SLIPPAGE_HOURS:
+            slippage_hours = raw_slippage
 
     hours_past_eta = (now - reported_eta).total_seconds() / 3600.0
 
@@ -225,11 +230,26 @@ def evaluate_vessel_schedule(
 
     prev_locode = existing.resolved_locode if existing else None
     is_new_voyage = bool(resolved_locode and resolved_locode != prev_locode)
+    prev_orig = _ensure_utc(existing.original_eta) if existing else None
+    is_repeat_voyage = bool(
+        existing is not None
+        and not is_new_voyage
+        and resolved_locode
+        and (
+            existing.schedule_status in ("arrived", "stale_eta")
+            or prev_orig is None
+            or (now - prev_orig).total_seconds() / 3600.0 > STALE_ORIGINAL_ETA_PAST_HOURS
+            or (
+                reported_eta is not None
+                and (reported_eta - prev_orig).total_seconds() / 3600.0 > MAX_PLAUSIBLE_SLIPPAGE_HOURS
+            )
+        )
+    )
 
-    if is_new_voyage or existing is None:
+    if is_new_voyage or existing is None or is_repeat_voyage:
         original_eta = reported_eta
     else:
-        original_eta = _ensure_utc(existing.original_eta) or reported_eta
+        original_eta = prev_orig or reported_eta
 
     direct_dist_km: Optional[float] = None
     remaining_nm: Optional[float] = None
@@ -249,6 +269,7 @@ def evaluate_vessel_schedule(
         can_reuse_route = (
             not force_reroute
             and not is_new_voyage
+            and not is_repeat_voyage
             and existing is not None
             and existing.route_geojson is not None
             and existing.remaining_distance_nm is not None
@@ -288,7 +309,11 @@ def evaluate_vessel_schedule(
             calculated_eta = now + timedelta(hours=hours_remaining)
 
     eta_updated_at = _ensure_utc(getattr(vessel, "eta_updated_at", None))
-    voyage_started_at = now if is_new_voyage else _ensure_utc(existing.voyage_started_at if existing else None)
+    voyage_started_at = (
+        now
+        if (is_new_voyage or is_repeat_voyage)
+        else _ensure_utc(existing.voyage_started_at if existing else None)
+    )
     last_source = getattr(vessel, "last_source", None)
 
     status, delay_hours, slippage_hours = classify_schedule_status(
@@ -324,6 +349,7 @@ def evaluate_vessel_schedule(
         routed_lat=routed_lat,
         routed_lon=routed_lon,
         is_new_voyage=is_new_voyage,
+        is_repeat_voyage=is_repeat_voyage,
     )
 
 
@@ -512,7 +538,7 @@ class ScheduleEvaluator:
                         existing.route_geojson = ev.route_geojson
                         existing.last_routed_lat = ev.routed_lat
                         existing.last_routed_lon = ev.routed_lon
-                        if ev.is_new_voyage:
+                        if ev.is_new_voyage or ev.is_repeat_voyage:
                             existing.voyage_started_at = now
                         existing.evaluated_at = now
 
@@ -548,7 +574,7 @@ class ScheduleEvaluator:
         now: datetime,
     ) -> None:
         """Maintain voyage schedule history for ETA creep and arrival completion."""
-        if ev.is_new_voyage:
+        if ev.is_new_voyage or ev.is_repeat_voyage:
             if open_hist is not None:
                 open_hist.outcome = "rerouted"
                 open_hist.final_reported_eta = prev_reported_eta

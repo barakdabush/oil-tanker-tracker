@@ -83,7 +83,7 @@ export function SatelliteLayer({
         </Pane>
       )}
       {hasDetections && (
-        <Pane name="satellite-sar-pane" style={{ zIndex: 650 }}>
+        <Pane name="satellite-sar-pane" style={{ zIndex: 620 }}>
           {detections.map((det) => (
             <Marker
               key={`sat-${det.id}`}

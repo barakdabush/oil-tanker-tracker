@@ -197,6 +197,7 @@ export interface CargoEvent {
 export interface AISGap {
   id: string;
   mmsi: number;
+  vessel_name?: string | null;
   gap_start: string;
   gap_end: string | null;
   last_known_lat: number | null;
@@ -215,6 +216,8 @@ export interface STSEvent {
   id: string;
   vessel_a_mmsi: number;
   vessel_b_mmsi: number;
+  vessel_a_name?: string | null;
+  vessel_b_name?: string | null;
   start_time: string;
   end_time: string | null;
   lat: number | null;

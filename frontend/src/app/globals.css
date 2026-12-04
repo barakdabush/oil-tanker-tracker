@@ -327,12 +327,14 @@ html, body {
 }
 
 /* ─── Tables ───────────────────────────────────────────────── */
-.data-table {
+.data-table,
+.corr-table {
   width: 100%;
   border-collapse: collapse;
 }
 
-.data-table th {
+.data-table th,
+.corr-table th {
   text-align: left;
   padding: 10px 16px;
   font-size: 11px;
@@ -343,18 +345,21 @@ html, body {
   border-bottom: 1px solid var(--border);
 }
 
-.data-table td {
+.data-table td,
+.corr-table td {
   padding: 12px 16px;
   font-size: 13px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border);
 }
 
-.data-table tr:last-child td {
+.data-table tr:last-child td,
+.corr-table tr:last-child td {
   border-bottom: none;
 }
 
-.data-table tr:hover td {
+.data-table tr:hover td,
+.corr-table tr:hover td {
   background: var(--bg-card-hover);
   color: var(--text-primary);
 }
@@ -1154,7 +1159,7 @@ html, body {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -1173,10 +1178,10 @@ html, body {
   }
 
   .map-layer-btn {
-    padding: 6px 8px;
-    min-height: 32px;
-    font-size: 11px;
-    gap: 4px;
+    padding: 5px 6px;
+    min-height: 30px;
+    font-size: 10.5px;
+    gap: 3px;
     flex-shrink: 0;
   }
 

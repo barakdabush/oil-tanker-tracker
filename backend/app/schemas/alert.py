@@ -10,6 +10,7 @@ from pydantic import BaseModel
 class AISGapResponse(BaseModel):
     id: UUID
     mmsi: int
+    vessel_name: Optional[str] = None
     gap_start: datetime
     gap_end: Optional[datetime] = None
     last_known_lat: Optional[float] = None
@@ -29,6 +30,8 @@ class STSEventResponse(BaseModel):
     id: UUID
     vessel_a_mmsi: int
     vessel_b_mmsi: int
+    vessel_a_name: Optional[str] = None
+    vessel_b_name: Optional[str] = None
     start_time: datetime
     end_time: Optional[datetime] = None
     lat: Optional[float] = None

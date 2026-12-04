@@ -428,17 +428,25 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
       {openDrawer === "leaderboard" && (
         <div data-testid="deep-leaderboard-table" style={{ marginTop: 8, overflowX: "auto" }}>
           <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginBottom: 6 }}>
-            Strict purged walk-forward benchmark (2016–2026, 11 yearly folds, 5 energy futures). Lower CRPS = better calibrated forecast.
+            11-year out-of-sample test (2016–2026 across 5 energy futures). Lower forecast error and higher trend score are better.
           </div>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10.5 }}>
             <thead>
               <tr style={{ color: "var(--text-muted)", textAlign: "left", borderBottom: "1px solid rgba(148,163,184,0.16)" }}>
                 <th style={{ padding: "4px 6px" }}>Model</th>
-                <th style={{ padding: "4px 6px" }}>5d CRPS ↓</th>
-                <th style={{ padding: "4px 6px" }}>Wins vs HAR</th>
-                <th style={{ padding: "4px 6px" }}>DM p-val</th>
-                <th style={{ padding: "4px 6px" }}>70% Band</th>
-                <th style={{ padding: "4px 6px" }}>10d RankIC ↑</th>
+                <th style={{ padding: "4px 6px" }} title="Continuous Ranked Probability Score (CRPS) — lower is better">
+                  5d Error ↓
+                </th>
+                <th style={{ padding: "4px 6px" }} title="Yearly folds beating HAR volatility benchmark">
+                  Years Beating Baseline
+                </th>
+                <th style={{ padding: "4px 6px" }} title="Diebold-Mariano statistical significance p-value">
+                  Significance (p)
+                </th>
+                <th style={{ padding: "4px 6px" }}>70% Band Hit</th>
+                <th style={{ padding: "4px 6px" }} title="10-day Spearman Rank Information Coefficient — higher is better">
+                  10d Trend Score ↑
+                </th>
               </tr>
             </thead>
             <tbody>

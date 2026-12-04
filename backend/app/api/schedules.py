@@ -17,11 +17,22 @@ from app.schemas.schedule import (
     PortDelayStat,
     RegionalDelayStat,
 )
+from app.services.destination_resolver import REGION_CANONICAL_MAP, normalize_region
 
 router = APIRouter()
 
 EVALUATED_STATUSES = ("on_time", "slight_delay", "delayed", "overdue")
 DELAYED_STATUSES = ("slight_delay", "delayed", "overdue")
+
+
+def _region_filter_clause(region: str):
+    canonical = normalize_region(region)
+    aliases = [raw for raw, target in REGION_CANONICAL_MAP.items() if target == canonical]
+    if canonical not in aliases:
+        aliases.append(canonical)
+    if len(aliases) > 1:
+        return UnlocodePort.region.in_(aliases)
+    return UnlocodePort.region == region
 
 
 @router.get("/summary", response_model=GlobalScheduleSummaryResponse)
@@ -144,19 +155,50 @@ async def get_global_schedule_summary(
         )
     ).all()
 
+    merged_regions: dict[str, dict] = {}
+    for r in reg_rows:
+        canon = normalize_region(r.region)
+        bucket = merged_regions.setdefault(
+            canon,
+            {
+                "total": 0,
+                "on_time": 0,
+                "slight_delay": 0,
+                "delayed": 0,
+                "overdue": 0,
+                "delay_weighted_sum": 0.0,
+                "delay_weight_cnt": 0,
+                "delayed_dwt": 0.0,
+            },
+        )
+        delayed_row_cnt = int(r.slight_delay or 0) + int(r.delayed or 0) + int(r.overdue or 0)
+        bucket["total"] += int(r.total or 0)
+        bucket["on_time"] += int(r.on_time or 0)
+        bucket["slight_delay"] += int(r.slight_delay or 0)
+        bucket["delayed"] += int(r.delayed or 0)
+        bucket["overdue"] += int(r.overdue or 0)
+        bucket["delayed_dwt"] += float(r.delayed_dwt or 0.0)
+        if r.avg_delay is not None and delayed_row_cnt > 0:
+            bucket["delay_weighted_sum"] += float(r.avg_delay) * delayed_row_cnt
+            bucket["delay_weight_cnt"] += delayed_row_cnt
+
     by_region = [
         RegionalDelayStat(
-            region=r.region,
-            total_vessels=int(r.total),
-            on_time_count=int(r.on_time),
-            slight_delay_count=int(r.slight_delay),
-            delayed_count=int(r.delayed),
-            overdue_count=int(r.overdue),
-            on_time_pct=round((int(r.on_time) / int(r.total)) * 100.0, 1) if r.total else 0.0,
-            avg_delay_hours=round(float(r.avg_delay), 1) if r.avg_delay is not None else None,
-            delayed_dwt=round(float(r.delayed_dwt or 0.0), 0),
+            region=region_name,
+            total_vessels=b["total"],
+            on_time_count=b["on_time"],
+            slight_delay_count=b["slight_delay"],
+            delayed_count=b["delayed"],
+            overdue_count=b["overdue"],
+            on_time_pct=round((b["on_time"] / b["total"]) * 100.0, 1) if b["total"] else 0.0,
+            avg_delay_hours=(
+                round(b["delay_weighted_sum"] / b["delay_weight_cnt"], 1)
+                if b["delay_weight_cnt"] > 0
+                else None
+            ),
+            delayed_dwt=round(b["delayed_dwt"], 0),
         )
-        for r in reg_rows
+        for region_name, b in sorted(merged_regions.items(), key=lambda kv: kv[1]["total"], reverse=True)
     ]
 
     return GlobalScheduleSummaryResponse(
@@ -192,7 +234,7 @@ async def get_delayed_ports(
         VesselSchedule.schedule_status.in_(EVALUATED_STATUSES),
     ]
     if region:
-        conds.append(UnlocodePort.region == region)
+        conds.append(_region_filter_clause(region))
 
     rows = (
         await db.execute(
@@ -241,7 +283,7 @@ async def get_delayed_ports(
             locode=r.locode,
             port_name=r.name,
             country_code=r.country_code,
-            region=r.region,
+            region=normalize_region(r.region),
             latitude=r.latitude,
             longitude=r.longitude,
             inbound_vessels=int(r.inbound),
@@ -283,7 +325,7 @@ async def get_scheduled_vessels(
         conds.append(VesselSchedule.schedule_status.in_(EVALUATED_STATUSES))
 
     if region:
-        conds.append(UnlocodePort.region == region)
+        conds.append(_region_filter_clause(region))
     if locode:
         conds.append(VesselSchedule.resolved_locode == locode.upper())
     if cargo_status in ("laden", "ballast"):
@@ -320,7 +362,7 @@ async def get_scheduled_vessels(
             raw_destination=sched.raw_destination or v.destination,
             resolved_locode=sched.resolved_locode,
             resolved_destination_name=port.name if port else None,
-            resolved_region=port.region if port else None,
+            resolved_region=normalize_region(port.region) if port else None,
             schedule_status=sched.schedule_status,
             reported_eta=sched.reported_eta,
             original_eta=sched.original_eta,

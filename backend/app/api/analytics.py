@@ -25,6 +25,8 @@ router = APIRouter()
 @router.get("/dashboard", response_model=DashboardStats)
 async def get_dashboard(db: AsyncSession = Depends(get_db)):
     """Get dashboard summary stats."""
+    from app.api.alerts import get_chokepoint_statuses
+
     now = datetime.now(timezone.utc)
     tanker_len_filter = commercial_tanker_filter(Vessel)
 
@@ -38,9 +40,14 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     at_port = (await db.execute(
         select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed <= 1)
     )).scalar() or 0
+    loaded = (await db.execute(
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "laden")
+    )).scalar() or 0
+    ballast = (await db.execute(
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "ballast")
+    )).scalar() or 0
 
     # Dark vessels
-    cutoff_dark = now - timedelta(hours=6)
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
             and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
@@ -57,6 +64,10 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
         )
     )).scalar() or 0
 
+    # Live congested chokepoints (shared logic with /api/alerts/chokepoints)
+    chokepoints = await get_chokepoint_statuses(db)
+    congested_chokepoints = sum(1 for c in chokepoints if c.congestion_status == "congested")
+
     # Recent cargo events (last 24h)
     cutoff_24h = now - timedelta(hours=24)
     cargo_q = (
@@ -68,7 +79,7 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     )
     cargo_result = await db.execute(cargo_q)
     recent_cargo_rows = cargo_result.all()
-    
+
     cargo_events_formatted = []
     for row in recent_cargo_rows:
         evt = row.CargoEvent
@@ -83,8 +94,8 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     )
     daily_volume = volume_result.scalar() or 0
 
-    # Active alerts = dark + ongoing sts
-    active_alerts = currently_dark + ongoing_sts
+    # Active alerts = dark + ongoing sts + congested chokepoints
+    active_alerts = currently_dark + ongoing_sts + congested_chokepoints
 
     return DashboardStats(
         fleet=FleetStatus(
@@ -92,12 +103,12 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
             in_transit=in_transit,
             at_port=at_port,
             currently_dark=currently_dark,
-            loaded=0,  # Would need draft analysis
-            ballast=0,
+            loaded=loaded,
+            ballast=ballast,
         ),
         active_alerts=active_alerts,
         ongoing_sts_events=ongoing_sts,
-        congested_chokepoints=0,
+        congested_chokepoints=congested_chokepoints,
         recent_cargo_events=cargo_events_formatted,
         daily_volume_barrels=daily_volume,
     )
@@ -211,12 +222,19 @@ async def get_top_routes(
 @router.get("/fleet-status", response_model=FleetStatus)
 async def get_fleet_status(db: AsyncSession = Depends(get_db)):
     """Get current fleet status breakdown."""
-    total = (await db.execute(select(func.count()).select_from(Vessel))).scalar() or 0
+    tanker_len_filter = commercial_tanker_filter(Vessel)
+    total = (await db.execute(select(func.count()).select_from(Vessel).where(tanker_len_filter))).scalar() or 0
     in_transit = (await db.execute(
-        select(func.count()).select_from(Vessel).where(Vessel.last_speed > 3)
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed > 3)
     )).scalar() or 0
     at_port = (await db.execute(
-        select(func.count()).select_from(Vessel).where(Vessel.last_speed <= 1)
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed <= 1)
+    )).scalar() or 0
+    loaded = (await db.execute(
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "laden")
+    )).scalar() or 0
+    ballast = (await db.execute(
+        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "ballast")
     )).scalar() or 0
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
@@ -229,8 +247,8 @@ async def get_fleet_status(db: AsyncSession = Depends(get_db)):
         in_transit=in_transit,
         at_port=at_port,
         currently_dark=currently_dark,
-        loaded=0,
-        ballast=0,
+        loaded=loaded,
+        ballast=ballast,
     )
 
 
@@ -376,12 +394,15 @@ async def get_sanctioned_vessels(
 ):
     """Get tracked tankers matching the US Treasury OFAC SDN sanctions list."""
     from app.models import OfacSanctionedVessel
+    from app.services.ofac_fetcher import clean_ofac_program
 
     total_ofac = (await db.execute(select(func.count()).select_from(OfacSanctionedVessel))).scalar() or 0
 
     matched_q = text("""
         SELECT DISTINCT ON (v.mmsi)
-            v.mmsi, v.imo, v.name, v.flag, v.last_lat, v.last_lon, v.last_speed, v.last_seen,
+            v.mmsi, v.imo, v.name,
+            COALESCE(NULLIF(TRIM(v.flag), ''), NULLIF(TRIM(o.flag), '')) AS flag,
+            v.last_lat, v.last_lon, v.last_speed, v.last_seen,
             o.program, o.name AS ofac_name
         FROM vessels v
         JOIN ofac_sanctioned_vessels o
@@ -405,7 +426,7 @@ async def get_sanctioned_vessels(
                 "last_lon": r.last_lon,
                 "last_speed": r.last_speed,
                 "last_seen": r.last_seen.isoformat() if r.last_seen else None,
-                "program": r.program or "OFAC SDN",
+                "program": clean_ofac_program(r.program) or "OFAC SDN",
             }
             for r in rows
         ],

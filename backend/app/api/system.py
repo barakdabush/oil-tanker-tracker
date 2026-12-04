@@ -43,6 +43,56 @@ async def _fetch_backend_health() -> bool:
 
 
 
+AIS_STREAM_RECENCY_SEC = 600.0
+AIS_POLL_RECENCY_SEC = 1200.0
+
+
+def _parse_optional_dt(raw: object) -> Optional[datetime]:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo is not None else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, str):
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _normalize_ais_sources(raw_sources: dict, now: Optional[datetime] = None) -> tuple[dict, dict]:
+    """Split ais_ingestion stats into feed dicts (with derived `connected` status) and scalar telemetry."""
+    ref_now = now or datetime.now(timezone.utc)
+    feeds: dict[str, dict] = {}
+    telemetry: dict[str, int] = {}
+
+    for key, val in (raw_sources or {}).items():
+        if isinstance(val, dict):
+            last_msg_raw = val.get("last_message_at")
+            last_msg_dt = _parse_optional_dt(last_msg_raw)
+            recency_limit = AIS_POLL_RECENCY_SEC if key == "hormuz_now" else AIS_STREAM_RECENCY_SEC
+            is_recent = (
+                last_msg_dt is not None
+                and (ref_now - last_msg_dt).total_seconds() <= recency_limit
+            )
+            connected = val.get("connected") is True or is_recent
+            feeds[key] = {
+                "connected": bool(connected),
+                "messages_received": int(val.get("messages_received") or 0),
+                "tanker_positions": int(val.get("tanker_positions") or 0),
+                "last_message_at": (
+                    last_msg_dt.isoformat()
+                    if last_msg_dt is not None
+                    else (str(last_msg_raw) if last_msg_raw else None)
+                ),
+            }
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            telemetry[key] = int(val)
+
+    return feeds, telemetry
+
+
 def _freshness_status(latest: Optional[datetime], stale_after_hours: float) -> str:
     if latest is None:
         return "empty"
@@ -73,7 +123,8 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
     # 2. WebSocket / AIS ingestion check
     ws_info = await _fetch_websocket_health()
     ws_data = ws_info.get("data") or {}
-    sources = ws_data.get("sources") or {}
+    raw_sources = ws_data.get("sources") or {}
+    ais_feeds, ais_telemetry = _normalize_ais_sources(raw_sources, now=now)
 
     # 3. Pipeline freshness queries
     pipelines = []
@@ -254,7 +305,8 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             "errors_1h": ws_stats["errors_1h"],
             "warnings_1h": ws_stats["warnings_1h"],
             "last_log_at": ws_stats["last_log_at"],
-            "ais_sources": sources,
+            "ais_sources": ais_feeds,
+            "telemetry": ais_telemetry,
         },
         {
             "name": "scheduler",
