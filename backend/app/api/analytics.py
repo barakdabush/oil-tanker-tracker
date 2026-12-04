@@ -47,10 +47,13 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
         )
     )).scalar() or 0
 
-    # Ongoing STS events
+    # Ongoing STS events (must still be open, i.e. end_time IS NULL)
     ongoing_sts = (await db.execute(
         select(func.count()).select_from(STSEvent).where(
-            STSEvent.status.in_(["detected", "ongoing"])
+            and_(
+                STSEvent.status.in_(["detected", "ongoing"]),
+                STSEvent.end_time.is_(None),
+            )
         )
     )).scalar() or 0
 
