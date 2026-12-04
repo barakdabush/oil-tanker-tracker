@@ -173,6 +173,8 @@ export const STSLayer = React.memo(function STSLayer({
     vesselB: TrailResponse;
     windowStartMs: number;
     windowEndMs: number;
+    contextStartMs: number;
+    contextEndMs: number;
   } | null>(null);
   const latestRequestRef = React.useRef<string | null>(null);
 
@@ -195,9 +197,9 @@ export const STSLayer = React.memo(function STSLayer({
     }
   };
 
-  const fetchFullTrail = async (mmsi: number): Promise<TrailResponse> => {
+  const fetchEncounterTrail = async (mmsi: number, hours: number): Promise<TrailResponse> => {
     const API_URL = getApiUrl();
-    const res = await fetch(`${API_URL}/api/vessels/${mmsi}/trail?hours=0`);
+    const res = await fetch(`${API_URL}/api/vessels/${mmsi}/trail?hours=${hours}`);
     if (!res.ok) throw new Error("Failed to fetch trail");
     return res.json();
   };
@@ -212,10 +214,16 @@ export const STSLayer = React.memo(function STSLayer({
       map.flyTo([event.lat, event.lon], Math.max(map.getZoom(), 12), { duration: 0.5 });
     }
 
-    const windowStartMs = new Date(event.start_time).getTime() - 6 * 3600_000;
-    const windowEndMs = event.end_time
-      ? new Date(event.end_time).getTime() + 1 * 3600_000
-      : Date.now();
+    const startMs = new Date(event.start_time).getTime();
+    const endMs = event.end_time ? new Date(event.end_time).getTime() : Date.now();
+    const windowStartMs = startMs - 6 * 3600_000;
+    const windowEndMs = event.end_time ? endMs + 1 * 3600_000 : Date.now();
+    const contextStartMs = startMs - 24 * 3600_000;
+    const contextEndMs = event.end_time ? endMs + 12 * 3600_000 : Date.now();
+    const hoursNeeded = Math.min(
+      720,
+      Math.max(48, Math.ceil((Date.now() - contextStartMs) / 3600_000) + 6)
+    );
 
     const vesselsPromise = Promise.all([
       fetchVessel(event.vessel_a_mmsi),
@@ -240,13 +248,21 @@ export const STSLayer = React.memo(function STSLayer({
 
     try {
       const [vA, vB, loadedVessels] = await Promise.all([
-        fetchFullTrail(event.vessel_a_mmsi),
-        fetchFullTrail(event.vessel_b_mmsi),
+        fetchEncounterTrail(event.vessel_a_mmsi, hoursNeeded),
+        fetchEncounterTrail(event.vessel_b_mmsi, hoursNeeded),
         vesselsPromise,
       ]);
       if (latestRequestRef.current !== event.id) return;
 
-      setInvestigation({ id: event.id, vesselA: vA, vesselB: vB, windowStartMs, windowEndMs });
+      setInvestigation({
+        id: event.id,
+        vesselA: vA,
+        vesselB: vB,
+        windowStartMs,
+        windowEndMs,
+        contextStartMs,
+        contextEndMs,
+      });
 
       const inEncounterWindow = (p: any) => {
         if (!p.latitude || !p.longitude) return false;
@@ -280,10 +296,8 @@ export const STSLayer = React.memo(function STSLayer({
   const icons = useMemo(() => {
     const iconMap = new Map();
     events.forEach(e => {
-      iconMap.set(e.id, createSTSIcon(
-        e.status === "ongoing" || e.status === "detected",
-        e.confidence
-      ));
+      const isOngoing = !e.end_time && (e.status === "ongoing" || e.status === "detected");
+      iconMap.set(e.id, createSTSIcon(isOngoing, e.confidence));
     });
     return iconMap;
   }, [events]);
@@ -295,7 +309,12 @@ export const STSLayer = React.memo(function STSLayer({
       {events.map((event) => {
         if (event.lat == null || event.lon == null) return null;
 
-        const isOngoing = event.status === "ongoing" || event.status === "detected";
+        const isOngoing = !event.end_time && (event.status === "ongoing" || event.status === "detected");
+        const statusLabel = isOngoing
+          ? "(Active)"
+          : event.status === "confirmed"
+          ? "(Confirmed)"
+          : "(Ended)";
         const icon = icons.get(event.id);
         if (!icon) return null;
 
@@ -313,7 +332,7 @@ export const STSLayer = React.memo(function STSLayer({
             <Tooltip direction="top" offset={[0, -22]}>
               <div style={{ fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
                 <span>⚠️</span>
-                <span>STS Transfer {isOngoing ? "(Active)" : ""}</span>
+                <span>STS Transfer {statusLabel}</span>
               </div>
             </Tooltip>
           </Marker>
@@ -327,26 +346,31 @@ export const STSLayer = React.memo(function STSLayer({
           const ms = Date.parse(p.time);
           return Number.isFinite(ms) && ms >= investigation.windowStartMs && ms <= investigation.windowEndMs;
         };
+        const inContextWindow = (p: any) => {
+          if (!isValid(p)) return false;
+          const ms = Date.parse(p.time);
+          return Number.isFinite(ms) && ms >= investigation.contextStartMs && ms <= investigation.contextEndMs;
+        };
 
-        const fullA = investigation.vesselA.positions.filter(isValid).map((p: any) => [p.latitude, p.longitude] as [number, number]);
-        const fullB = investigation.vesselB.positions.filter(isValid).map((p: any) => [p.latitude, p.longitude] as [number, number]);
+        const ctxA = investigation.vesselA.positions.filter(inContextWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
+        const ctxB = investigation.vesselB.positions.filter(inContextWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
         const encA = investigation.vesselA.positions.filter(inWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
         const encB = investigation.vesselB.positions.filter(inWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
 
-        const entryA = encA[0] ?? fullA[0];
-        const entryB = encB[0] ?? fullB[0];
+        const entryA = encA[0] ?? ctxA[0];
+        const entryB = encB[0] ?? ctxB[0];
 
         return (
           <>
-            {fullA.length > 1 && (
+            {ctxA.length > 1 && (
               <Polyline
-                positions={fullA}
+                positions={ctxA}
                 pathOptions={{ color: "#3b82f6", weight: 2.5, opacity: 0.35, dashArray: "6, 8" }}
               />
             )}
-            {fullB.length > 1 && (
+            {ctxB.length > 1 && (
               <Polyline
-                positions={fullB}
+                positions={ctxB}
                 pathOptions={{ color: "#10b981", weight: 2.5, opacity: 0.35, dashArray: "6, 8" }}
               />
             )}

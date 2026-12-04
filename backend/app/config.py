@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     STS_PROXIMITY_M: float = 250.0
     STS_MIN_DURATION_MIN: int = 30
     STS_PORT_DISTANCE_KM: float = 20.0
+    STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port
     CHOKEPOINT_MAX_CROSSING_GAP_HOURS: int = 720
     CHOKEPOINT_MAX_CROSSING_DISTANCE_KM: float = 2500.0
     CHOKEPOINT_MAX_IMPLIED_SPEED_KNOTS: float = 35.0

@@ -71,9 +71,26 @@ async def list_sts_events(
     deduplicate: bool = Query(True, description="Collapse repeated encounters between the same vessel pair within 24h"),
     db: AsyncSession = Depends(get_db),
 ):
-    """List recent ship-to-ship transfer events."""
+    """List recent ship-to-ship transfer events (commercial tankers offshore only)."""
+    from sqlalchemy.orm import aliased
+
+    from app.models import Port
+    from app.services.sts_detector import is_in_or_near_port
+    from app.utils.port_zones import commercial_tanker_filter, parse_geojson_zone
+
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    query = select(STSEvent).where(STSEvent.start_time > cutoff)
+    va = aliased(Vessel)
+    vb = aliased(Vessel)
+    query = (
+        select(STSEvent)
+        .outerjoin(va, va.mmsi == STSEvent.vessel_a_mmsi)
+        .outerjoin(vb, vb.mmsi == STSEvent.vessel_b_mmsi)
+        .where(
+            STSEvent.start_time > cutoff,
+            commercial_tanker_filter(va),
+            commercial_tanker_filter(vb),
+        )
+    )
 
     if status:
         status_list = status.split(",")
@@ -82,26 +99,69 @@ async def list_sts_events(
         else:
             query = query.where(STSEvent.status == status)
 
-    fetch_limit = limit * 4 if deduplicate else limit
+    fetch_limit = limit * 8 if deduplicate else limit * 4
     query = query.order_by(desc(STSEvent.start_time)).limit(fetch_limit)
     result = await db.execute(query)
     events = result.scalars().all()
 
-    if deduplicate:
-        seen_pairs: dict[frozenset[int], datetime] = {}
-        unique_events = []
-        for e in events:
+    # Load oil ports + berth/anchorage polygons once to filter out historical in-port false positives
+    port_rows = (
+        await db.execute(
+            select(
+                Port.latitude,
+                Port.longitude,
+                func.ST_AsGeoJSON(Port.berth_boundary).label("berth_geojson"),
+                func.ST_AsGeoJSON(Port.anchorage_boundary).label("anchorage_geojson"),
+            )
+        )
+    ).all()
+    oil_ports = [
+        (r.latitude, r.longitude)
+        for r in port_rows
+        if r.latitude is not None and r.longitude is not None
+    ]
+    port_zones = [
+        (
+            parse_geojson_zone(r.berth_geojson) if r.berth_geojson else None,
+            parse_geojson_zone(r.anchorage_geojson) if r.anchorage_geojson else None,
+        )
+        for r in port_rows
+        if r.berth_geojson or r.anchorage_geojson
+    ]
+
+    filtered_events: list[STSEventResponse] = []
+    seen_pairs: dict[frozenset[int], datetime] = {}
+    for e in events:
+        true_dist: Optional[float] = None
+        if e.lat is not None and e.lon is not None:
+            near_port, min_dist = is_in_or_near_port(
+                e.lat,
+                e.lon,
+                oil_ports=oil_ports,
+                port_zones=port_zones,
+            )
+            if near_port:
+                continue
+            if min_dist < float("inf"):
+                true_dist = round(min_dist, 2)
+
+        if deduplicate:
             pair = frozenset((e.vessel_a_mmsi, e.vessel_b_mmsi))
             prev_time = seen_pairs.get(pair)
             if prev_time and abs((prev_time - e.start_time).total_seconds()) < 86400:
                 continue
             seen_pairs[pair] = e.start_time
-            unique_events.append(e)
-            if len(unique_events) >= limit:
-                break
-        events = unique_events
 
-    return [STSEventResponse.model_validate(e) for e in events]
+        resp = STSEventResponse.model_validate(e)
+        if true_dist is not None and (
+            resp.distance_from_port_km is None or true_dist < resp.distance_from_port_km
+        ):
+            resp.distance_from_port_km = true_dist
+        filtered_events.append(resp)
+        if len(filtered_events) >= limit:
+            break
+
+    return filtered_events
 
 
 @router.get("/sts-events/{event_id}", response_model=STSEventResponse)
