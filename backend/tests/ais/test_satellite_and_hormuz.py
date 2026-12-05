@@ -626,6 +626,46 @@ async def test_fetch_sar_tile_sends_orbit_multitemporal_and_falls_back_to_simple
     assert len(fallback_payloads) == 2
     assert fallback_payloads[0]["input"]["data"][0]["dataFilter"]["orbitDirection"] == "ASCENDING"
     assert 'mosaicking: "ORBIT"' not in fallback_payloads[1]["evalscript"]
+    assert "secondHighest" in posted_payloads[0]["evalscript"]
+
+
+@pytest.mark.asyncio
+async def test_post_process_tiff_retries_on_429_and_succeeds():
+    import io
+    import httpx
+    import tifffile
+    from app.services import sentinel1_sar_detector as s1
+
+    detector = s1.Sentinel1SARDetector()
+    arr5 = np.ones((4, 4, 5), dtype=np.float32)
+    buf = io.BytesIO()
+    tifffile.imwrite(buf, arr5)
+
+    attempts = 0
+    sleeps: list[float] = []
+
+    class _RateLimitedClient:
+        async def post(self, url, headers=None, json=None):
+            nonlocal attempts
+            attempts += 1
+            req = httpx.Request("POST", url)
+            if attempts == 1:
+                return httpx.Response(429, headers={"Retry-After": "5000"}, request=req)
+            if attempts == 2:
+                return httpx.Response(429, headers={"Retry-After": "6"}, request=req)
+            return httpx.Response(200, content=buf.getvalue(), request=req)
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    with patch.object(s1.asyncio, "sleep", side_effect=fake_sleep):
+        rate_limited, out = await detector._post_process_tiff(_RateLimitedClient(), "tok", {"dummy": True})
+
+    assert rate_limited is False
+    assert out is not None and out.shape == (4, 4, 5)
+    assert attempts == 3
+    assert sleeps == [6.5, 7.5]
+
 
 
 
