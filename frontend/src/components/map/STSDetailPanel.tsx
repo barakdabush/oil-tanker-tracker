@@ -1,5 +1,6 @@
 import React from "react";
 import type { STSEvent } from "@/lib/types";
+import { STS_COLOR_A, STS_COLOR_B } from "./utils";
 
 function formatDuration(start: string, end: string | null): string {
   const s = new Date(start).getTime();
@@ -139,14 +140,14 @@ export function STSDetailPanel({
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel A</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: "#60a5fa" }}>
+          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_A }}>
             {event.vessel_a_mmsi}
           </div>
         </div>
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel B</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: "#34d399" }}>
+          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_B }}>
             {event.vessel_b_mmsi}
           </div>
         </div>

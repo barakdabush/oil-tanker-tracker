@@ -151,3 +151,7 @@ export function formatDistanceKm(km: number): string {
   return `${Math.round(km).toLocaleString("en-US")} km`;
 }
 
+
+/** Dedicated STS pair colours (distinct from normal vessel/trail colours). */
+export const STS_COLOR_A = "#f97316";
+export const STS_COLOR_B = "#d946ef";

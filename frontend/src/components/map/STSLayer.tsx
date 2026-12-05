@@ -1,8 +1,9 @@
 import React, { useMemo } from "react";
-import { Marker, Popup, Tooltip, useMap, Polyline } from "react-leaflet";
+import { Marker, Popup, Tooltip, useMap, Polyline, Pane } from "react-leaflet";
 import L from "leaflet";
 import type { STSEvent, TrailResponse, Vessel } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
+import { STS_COLOR_A, STS_COLOR_B } from "./utils";
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -362,40 +363,41 @@ export const STSLayer = React.memo(function STSLayer({
 
         return (
           <>
-            {ctxA.length > 1 && (
-              <Polyline
-                positions={ctxA}
-                pathOptions={{ color: "#3b82f6", weight: 2.5, opacity: 0.35, dashArray: "6, 8" }}
-              />
-            )}
-            {ctxB.length > 1 && (
-              <Polyline
-                positions={ctxB}
-                pathOptions={{ color: "#10b981", weight: 2.5, opacity: 0.35, dashArray: "6, 8" }}
-              />
-            )}
-
-            {encA.length > 1 && (
-              <Polyline
-                positions={encA}
-                pathOptions={{ color: "#3b82f6", weight: 4.5, opacity: 0.95 }}
-              />
-            )}
-            {encB.length > 1 && (
-              <Polyline
-                positions={encB}
-                pathOptions={{ color: "#10b981", weight: 4.5, opacity: 0.95 }}
-              />
-            )}
+            <Pane name="sts-trail-pane" style={{ zIndex: 605 }}>
+              {ctxA.length > 1 && (
+                <Polyline
+                  positions={ctxA}
+                  pathOptions={{ color: STS_COLOR_A, weight: 3, opacity: 0.5, dashArray: "6, 8" }}
+                />
+              )}
+              {ctxB.length > 1 && (
+                <Polyline
+                  positions={ctxB}
+                  pathOptions={{ color: STS_COLOR_B, weight: 3, opacity: 0.5, dashArray: "6, 8" }}
+                />
+              )}
+              {encA.length > 1 && (
+                <Polyline
+                  positions={encA}
+                  pathOptions={{ color: STS_COLOR_A, weight: 5, opacity: 1 }}
+                />
+              )}
+              {encB.length > 1 && (
+                <Polyline
+                  positions={encB}
+                  pathOptions={{ color: STS_COLOR_B, weight: 5, opacity: 1 }}
+                />
+              )}
+            </Pane>
 
             {entryA && (
               <Tooltip position={entryA} permanent direction="right">
-                <span style={{ color: "#3b82f6" }}>A Entry</span>
+                <span style={{ color: STS_COLOR_A }}>A Entry</span>
               </Tooltip>
             )}
             {entryB && (
               <Tooltip position={entryB} permanent direction="left">
-                <span style={{ color: "#10b981" }}>B Entry</span>
+                <span style={{ color: STS_COLOR_B }}>B Entry</span>
               </Tooltip>
             )}
           </>

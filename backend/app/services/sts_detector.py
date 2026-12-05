@@ -129,6 +129,11 @@ def is_in_or_near_port(
     return False, min_dist
 
 
+def is_sts_proximity(dist_m: float) -> bool:
+    """True only when two vessels are hull-to-hull close (a few tens of metres)."""
+    return dist_m < settings.STS_PROXIMITY_M
+
+
 class STSDetector:
     """Detects ship-to-ship transfer events between tankers."""
 
@@ -183,7 +188,7 @@ class STSDetector:
                 if r.berth_geojson or r.anchorage_geojson
             ]
 
-            # Find pairs of tankers within 500m of each other
+            # Find pairs of tankers alongside each other (within STS_PROXIMITY_M)
             slow_vessels = [v for v in vessels if (v.last_speed or 0) < 3]
 
             found_pairs = set()
@@ -213,7 +218,7 @@ class STSDetector:
                                     continue  # Ensure we only check each combo once
 
                                 if va.last_seen and vb.last_seen:
-                                    if abs((va.last_seen - vb.last_seen).total_seconds()) > 900:
+                                    if abs((va.last_seen - vb.last_seen).total_seconds()) > settings.STS_MAX_POSITION_AGE_S:
                                         continue  # Positions too far apart in time
 
                                 dist_km = haversine_km(
@@ -222,7 +227,7 @@ class STSDetector:
                                 )
                                 dist_m = dist_km * 1000
 
-                                if dist_m < settings.STS_PROXIMITY_M:
+                                if is_sts_proximity(dist_m):
                                     pair_key = frozenset({va.mmsi, vb.mmsi})
                                     if pair_key in found_pairs:
                                         continue

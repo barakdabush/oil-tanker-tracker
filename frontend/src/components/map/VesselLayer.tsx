@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import L from "leaflet";
 import { useMap, Polyline } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
-import { getVesselColor, haversineKm, splitTrailSegments, TRAIL_BREAK_DISTANCE_KM } from "./utils";
+import { getVesselColor, haversineKm, splitTrailSegments, TRAIL_BREAK_DISTANCE_KM, STS_COLOR_A, STS_COLOR_B } from "./utils";
 
 export const VesselLayer = React.memo(function VesselLayer({
   vessels,
@@ -56,7 +56,7 @@ export const VesselLayer = React.memo(function VesselLayer({
       if (hasHighlight) {
         if (isHighlighted || isSelected) {
           const highlightColor = isHighlighted
-            ? (highlightIdx === 0 ? "#3b82f6" : "#10b981")
+            ? (highlightIdx === 0 ? STS_COLOR_A : STS_COLOR_B)
             : getVesselColor(v);
           style = {
             color: "#ffffff",
