@@ -460,4 +460,173 @@ async def test_fetch_sar_overlay_png_caches_by_scene_id():
     assert posts[0]["headers"].get("Accept") == "image/png"
 
 
+def test_sentinel1_cfar_survives_thermal_noise_floor_dropouts():
+    h, w = 220, 260
+    rng = np.random.default_rng(7)
+    vh = np.clip(rng.normal(0.004, 0.0007, size=(h, w)), 1e-5, 0.015).astype(np.float32)
+    vv = np.clip(rng.normal(0.025, 0.004, size=(h, w)), 1e-5, 0.08).astype(np.float32)
+    mask = np.ones((h, w), dtype=np.float32)
+
+    # Inject 5% extreme -60 dB speckle dropouts across calm open ocean
+    drop = rng.random((h, w)) < 0.05
+    vh[drop] = 1e-6
+    vv[drop] = 1e-6
+
+    # Place a -11 dB ship (vh ~ 0.08, vv ~ 0.32) in open Strait of Hormuz (26.35°N, 56.55°E)
+    min_lon, min_lat, max_lon, max_lat = HORMUZ_BBOX
+    ty = int((max_lat - 26.35) / (max_lat - min_lat) * h)
+    tx = int((56.55 - min_lon) / (max_lon - min_lon) * w)
+    vh[ty - 1 : ty + 1, tx - 1 : tx + 1] = 0.08
+    vv[ty - 1 : ty + 1, tx - 1 : tx + 1] = 0.32
+
+    detections = detect_sar_targets(vv, vh, mask, HORMUZ_BBOX, water_mask=HORMUZ_WATER_MASK)
+    assert len(detections) == 1
+    assert abs(detections[0]["latitude"] - 26.35) < 0.03
+    assert abs(detections[0]["longitude"] - 56.55) < 0.03
+
+
+def test_sentinel1_cfar_detects_crowded_anchorage_ships():
+    h, w = 240, 280
+    rng = np.random.default_rng(11)
+    vh = np.clip(rng.normal(0.0025, 0.0005, size=(h, w)), 1e-5, 0.008).astype(np.float32)
+    vv = np.clip(rng.normal(0.016, 0.003, size=(h, w)), 1e-5, 0.05).astype(np.float32)
+    mask = np.ones((h, w), dtype=np.float32)
+
+    # 5 medium/smaller vessels (-18 to -21 dB VH, -11 to -14 dB VV) clustered in Fujairah offshore anchorage
+    offsets = [(0, 0), (-12, 8), (10, -10), (14, 12), (-10, -12)]
+    base_y, base_x = 185, 190
+    for dy, dx in offsets:
+        yy, xx = base_y + dy, base_x + dx
+        vh[yy : yy + 2, xx : xx + 2] = 0.010  # -20 dB
+        vv[yy : yy + 2, xx : xx + 2] = 0.065  # -11.9 dB
+
+    detections = detect_sar_targets(vv, vh, mask, HORMUZ_BBOX, water_mask=None)
+    assert len(detections) == 5
+
+
+def test_sentinel1_cfar_detects_ship_near_bright_radar_landmass():
+    h, w = 240, 280
+    rng = np.random.default_rng(19)
+    vh = np.clip(rng.normal(0.0025, 0.0005, size=(h, w)), 1e-5, 0.008).astype(np.float32)
+    vv = np.clip(rng.normal(0.016, 0.003, size=(h, w)), 1e-5, 0.05).astype(np.float32)
+    mask = np.ones((h, w), dtype=np.float32)
+
+    # Large coastal mountain wall (>= 60 bright pixels) on left side
+    vh[40:140, 20:60] = 0.15  # ~ -8.2 dB
+    vv[40:140, 20:60] = 0.50  # ~ -3.0 dB
+
+    # Coastal vessel just 6 pixels offshore from the bright landmass
+    vh[90:92, 66:68] = 0.035  # ~ -14.6 dB
+    vv[90:92, 66:68] = 0.18   # ~ -7.4 dB
+
+    detections = detect_sar_targets(vv, vh, mask, HORMUZ_BBOX, water_mask=None)
+    assert len(detections) == 1
+
+
+def test_sentinel1_multitemporal_static_mask_filters_fixed_platform_keeps_ship():
+    h, w = 220, 260
+    rng = np.random.default_rng(23)
+    vh = np.clip(rng.normal(0.0025, 0.0005, size=(h, w)), 1e-5, 0.008).astype(np.float32)
+    vv = np.clip(rng.normal(0.016, 0.003, size=(h, w)), 1e-5, 0.05).astype(np.float32)
+    static_vh = np.full((h, w), 0.002, dtype=np.float32)  # -27 dB calm sea background
+    static_vv = np.full((h, w), 0.015, dtype=np.float32)
+    mask = np.ones((h, w), dtype=np.float32)
+
+    # Fixed offshore structure / rig: bright in BOTH current pass and static baseline
+    vh[100:102, 100:102] = 0.05
+    vv[100:102, 100:102] = 0.25
+    static_vh[100:102, 100:102] = 0.04
+    static_vv[100:102, 100:102] = 0.20
+
+    # Moving ship: bright ONLY in current pass (empty water -27 dB in static baseline)
+    vh[140:142, 160:162] = 0.04
+    vv[140:142, 160:162] = 0.18
+
+    detections = detect_sar_targets(
+        vv, vh, mask, HORMUZ_BBOX, water_mask=None, static_vv=static_vv, static_vh=static_vh
+    )
+    assert len(detections) == 1
+    expected_lat = HORMUZ_BBOX[3] - (140.5 / h) * (HORMUZ_BBOX[3] - HORMUZ_BBOX[1])
+    assert abs(detections[0]["latitude"] - expected_lat) < 0.03
+
+
+def test_hormuz_water_mask_includes_khasab_anchorage_and_excludes_musandam_rocks():
+    from shapely.geometry import Point
+
+    # 5 Khasab anchorage moving ships must all be inside mask
+    khasab_ships = [
+        (56.2833, 26.2659),
+        (56.2767, 26.2569),
+        (56.2900, 26.2569),
+        (56.2733, 26.2509),
+        (56.2817, 26.2472),
+    ]
+    for lon, lat in khasab_ships:
+        assert HORMUZ_WATER_MASK.contains(Point(lon, lat)), f"Expected Khasab point ({lat}, {lon}) in mask"
+
+    # Land/rock false positives must be excluded
+    excluded_pts = [
+        (56.4507, 26.2949),  # Musandam rock #1
+        (56.3912, 26.2200),  # Musandam land
+        (56.1700, 26.2500),  # Al Harf
+        (56.1900, 26.2100),  # Qida
+        (56.3500, 26.3400),  # Goat Island
+        (55.8500, 26.7800),  # Qeshm Island
+    ]
+    for lon, lat in excluded_pts:
+        assert not HORMUZ_WATER_MASK.contains(Point(lon, lat)), f"Expected land/rock ({lat}, {lon}) excluded"
+
+
+@pytest.mark.asyncio
+async def test_fetch_sar_tile_sends_orbit_multitemporal_and_falls_back_to_simple():
+    import io
+    import httpx
+    import tifffile
+    from app.services.sentinel1_sar_detector import HORMUZ_BBOX, Sentinel1SARDetector
+
+    detector = Sentinel1SARDetector()
+    acq_morning = datetime(2026, 12, 3, 2, 6, 39, tzinfo=timezone.utc)
+
+    arr5 = np.zeros((4, 4, 5), dtype=np.float32)
+    buf5 = io.BytesIO()
+    tifffile.imwrite(buf5, arr5)
+
+    arr3 = np.ones((4, 4, 3), dtype=np.float32)
+    buf3 = io.BytesIO()
+    tifffile.imwrite(buf3, arr3)
+
+    posted_payloads: list[dict] = []
+
+    class _MockClientOK:
+        async def post(self, url, headers=None, json=None):
+            posted_payloads.append(json)
+            return httpx.Response(200, content=buf5.getvalue(), request=httpx.Request("POST", url))
+
+    out5 = await detector._fetch_sar_tile(_MockClientOK(), "tok", HORMUZ_BBOX, acq_morning)
+    assert out5 is not None and out5.shape == (4, 4, 5)
+    mt_filter = posted_payloads[0]["input"]["data"][0]["dataFilter"]
+    assert mt_filter["orbitDirection"] == "DESCENDING"
+    assert mt_filter["mosaickingOrder"] == "mostRecent"
+    assert 'mosaicking: "ORBIT"' in posted_payloads[0]["evalscript"]
+
+    # Non-429 error on multi-temporal must fall back cleanly to 3-band single-scene
+    fallback_payloads: list[dict] = []
+
+    class _MockClientFallback:
+        async def post(self, url, headers=None, json=None):
+            fallback_payloads.append(json)
+            req = httpx.Request("POST", url)
+            if len(fallback_payloads) == 1:
+                return httpx.Response(400, text="Bad Request", request=req)
+            return httpx.Response(200, content=buf3.getvalue(), request=req)
+
+    acq_afternoon = datetime(2026, 11, 29, 14, 24, 20, tzinfo=timezone.utc)
+    out3 = await detector._fetch_sar_tile(_MockClientFallback(), "tok", HORMUZ_BBOX, acq_afternoon)
+    assert out3 is not None and out3.shape == (4, 4, 3)
+    assert len(fallback_payloads) == 2
+    assert fallback_payloads[0]["input"]["data"][0]["dataFilter"]["orbitDirection"] == "ASCENDING"
+    assert 'mosaicking: "ORBIT"' not in fallback_payloads[1]["evalscript"]
+
+
+
 

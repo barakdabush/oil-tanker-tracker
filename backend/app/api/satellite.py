@@ -17,7 +17,7 @@ from app.schemas.satellite import (
     SatelliteSceneResponse,
     SatelliteSummaryResponse,
 )
-from app.services.sentinel1_sar_detector import fetch_sar_overlay_png
+from app.services.sentinel1_sar_detector import Sentinel1SARDetector, fetch_sar_overlay_png
 
 router = APIRouter()
 
@@ -178,4 +178,21 @@ async def get_satellite_overlay(
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+@router.post("/reprocess")
+async def reprocess_satellite_scenes(
+    scene_id: Optional[str] = Query(None, description="Optional specific Sentinel-1 scene_id to reprocess"),
+    days: int = Query(14, ge=1, le=60, description="Lookback window when scene_id is omitted"),
+    limit: int = Query(6, ge=1, le=20, description="Max scenes to reprocess when scene_id is omitted"),
+):
+    """Re-run Sentinel-1 SAR detection on an explicit scene or recent Hormuz overpasses."""
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
+
+    result = await Sentinel1SARDetector().reprocess_scenes(scene_id=scene_id, days=days, limit=limit)
+    if scene_id and result.get("error") == "scene_not_found":
+        raise HTTPException(status_code=404, detail="Satellite scene not found")
+    return result
+
 

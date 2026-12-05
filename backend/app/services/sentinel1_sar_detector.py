@@ -27,7 +27,7 @@ import numpy as np
 import tifffile
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import settings
@@ -49,36 +49,50 @@ HORMUZ_BBOX = (55.0, 25.5, 57.5, 27.0)
 HORMUZ_WKT = "POLYGON((55.0 25.5,57.5 25.5,57.5 27.0,55.0 27.0,55.0 25.5))"
 
 # Open-water shipping corridor in Strait of Hormuz + approaches,
-# staying offshore from Iranian coast, UAE/Musandam Peninsula, and major islands.
+# hugging Musandam anchorage bays (e.g. Khasab) while excluding mainland & rock islets.
 _HORMUZ_WATER_POLYGONS = [
     Polygon([
-        # Southern boundary (west -> east: eastern Persian Gulf -> Musandam -> Gulf of Oman)
-        (55.05, 25.60),
-        (55.85, 25.85),
-        (56.25, 26.25),
-        (56.45, 26.20),
-        (56.55, 25.55),
-        (57.45, 25.55),
-        # Eastern boundary (south -> north: Gulf of Oman)
-        (57.45, 26.35),
-        # Northern boundary (east -> west: south of Iranian coast & Qeshm)
-        (56.85, 26.62),
-        (56.25, 26.62),
-        (55.85, 26.45),
-        (55.05, 26.25),
-        (55.05, 25.60),
+        (55.02, 25.55),
+        (55.65, 25.65),
+        (55.98, 25.90),
+        (56.12, 26.12),
+        (56.16, 26.26),   # west of Al Harf / Ras Shaikh Masud
+        (56.21, 26.26),   # tip of Ras Shaikh Masud
+        (56.24, 26.22),   # Khasab outer anchorage bay
+        (56.295, 26.23),  # east side of Khasab anchorage (west of 56.308 headland)
+        (56.305, 26.34),  # west of Khor ash Shamm / Goat Island
+        (56.37, 26.42),   # north of Goat Island
+        (56.46, 26.42),   # north of Musandam coast
+        (56.52, 26.32),   # east of Musandam / Umm al Fayyarin
+        (56.50, 26.20),
+        (56.46, 26.05),
+        (56.44, 25.85),
+        (56.42, 25.52),
+        (57.48, 25.52),
+        (57.48, 26.40),
+        (57.05, 26.52),
+        (56.85, 26.64),
+        (56.55, 26.72),
+        (56.28, 26.68),
+        (55.90, 26.52),
+        (55.45, 26.38),
+        (55.02, 26.30),
+        (55.02, 25.55),
     ]).buffer(0),
 ]
 
-# Major islands inside the corridor to explicitly mask out (with small coastal buffer)
+# Major islands & coastal rock clusters inside the corridor to explicitly mask out
 _HORMUZ_ISLAND_EXCLUSIONS = [
-    Point(55.85, 26.78).buffer(0.18),  # Qeshm Island
-    Point(56.36, 26.86).buffer(0.08),  # Larak Island
-    Point(56.46, 27.06).buffer(0.08),  # Hormuz Island
-    Point(55.30, 26.26).buffer(0.05),  # Greater Tunb
-    Point(55.14, 26.24).buffer(0.04),  # Lesser Tunb
-    Point(55.03, 25.87).buffer(0.05),  # Abu Musa
-    Point(56.45, 26.38).buffer(0.06),  # Musandam tip / Quoin islands
+    Point(55.85, 26.78).buffer(0.18),   # Qeshm Island
+    Point(56.36, 26.86).buffer(0.08),   # Larak Island
+    Point(56.46, 27.06).buffer(0.08),   # Hormuz Island
+    Point(55.88, 26.64).buffer(0.06),   # Hengam Island
+    Point(55.30, 26.26).buffer(0.04),   # Greater Tunb
+    Point(55.14, 26.24).buffer(0.035),  # Lesser Tunb
+    Point(55.03, 25.87).buffer(0.045),  # Abu Musa
+    Point(56.51, 26.49).buffer(0.035),  # Quoin Islands
+    Point(56.45, 26.36).buffer(0.075),  # Musandam northern tip + Umm al Fayyarin
+    Point(56.35, 26.34).buffer(0.04),   # Jazirat al Ghanam (Goat Island)
 ]
 
 HORMUZ_WATER_MASK = unary_union(_HORMUZ_WATER_POLYGONS).difference(
@@ -95,6 +109,56 @@ function setup() {
 function evaluatePixel(sample) {
   return [sample.VV, sample.VH, sample.dataMask];
 }
+"""
+
+
+def _orbit_direction_for_hormuz(acquired_at: datetime) -> str:
+    """Return Sentinel-1 orbit direction for Strait of Hormuz based on UTC overpass hour."""
+    utc = acquired_at.astimezone(timezone.utc) if acquired_at.tzinfo else acquired_at.replace(tzinfo=timezone.utc)
+    # Morning passes (~02:06-02:15 UTC) are DESCENDING; afternoon passes (~14:16-14:25 UTC) are ASCENDING.
+    return "DESCENDING" if utc.hour < 10 else "ASCENDING"
+
+
+def _build_multitemporal_evalscript(target_date_str: str) -> str:
+    """Build Sentinel Hub ORBIT-mosaicked evalscript returning current VV/VH + prior-pass median baseline."""
+    safe_date = target_date_str[:10]
+    return f"""//VERSION=3
+function setup() {{
+  return {{
+    input: [{{ bands: ["VV", "VH", "dataMask"] }}],
+    output: {{ bands: 5, sampleType: "FLOAT32" }},
+    mosaicking: "ORBIT"
+  }};
+}}
+function lowerMedian(arr) {{
+  if (arr.length === 0) return 0;
+  if (arr.length === 1) return arr[0];
+  arr.sort(function(a, b) {{ return a - b; }});
+  return arr[Math.floor((arr.length - 1) / 2)];
+}}
+function evaluatePixel(samples, scenes) {{
+  var orbits = (scenes && scenes.orbits) ? scenes.orbits : (Array.isArray(scenes) ? scenes : []);
+  var curVV = 0, curVH = 0, curMask = 0;
+  var priorVV = [], priorVH = [];
+  for (var i = 0; i < samples.length; i++) {{
+    var s = samples[i];
+    if (!s || s.dataMask === 0) continue;
+    var o = orbits[i];
+    var dStr = o ? String(o.dateFrom || o.date || "").slice(0, 10) : "";
+    if (dStr === "{safe_date}") {{
+      if (curMask === 0) {{
+        curVV = s.VV;
+        curVH = s.VH;
+        curMask = 1;
+      }}
+    }} else if (dStr !== "") {{
+      priorVV.push(s.VV);
+      priorVH.push(s.VH);
+    }}
+  }}
+  if (curMask === 0) return [0, 0, 0, 0, 0];
+  return [curVV, curVH, 1, lowerMedian(priorVV), lowerMedian(priorVH)];
+}}
 """
 
 SENTINEL1_OVERLAY_EVALSCRIPT = """//VERSION=3
@@ -184,6 +248,28 @@ def match_targets_to_ais(
     return results
 
 
+def _integral_2d(m: np.ndarray) -> np.ndarray:
+    """Compute 2D summed-area table with 1-pixel zero padding on top/left."""
+    h, w = m.shape
+    padded = np.zeros((h + 1, w + 1), dtype=np.float64)
+    padded[1:, 1:] = m
+    return padded.cumsum(axis=0).cumsum(axis=1)
+
+
+def _box_sum_from_integral(integral: np.ndarray, h: int, w: int, radius: int) -> np.ndarray:
+    """Extract (2*radius+1)^2 axis-aligned window sums in O(N) from an integral image."""
+    y0 = np.clip(np.arange(h) - radius, 0, h)
+    y1 = np.clip(np.arange(h) + radius + 1, 0, h)
+    x0 = np.clip(np.arange(w) - radius, 0, w)
+    x1 = np.clip(np.arange(w) + radius + 1, 0, w)
+    return (
+        integral[y1[:, None], x1[None, :]]
+        - integral[y0[:, None], x1[None, :]]
+        - integral[y1[:, None], x0[None, :]]
+        + integral[y0[:, None], x0[None, :]]
+    )
+
+
 def _box_mean_and_std(arr: np.ndarray, valid: np.ndarray, radius: int = 12) -> tuple[np.ndarray, np.ndarray]:
     """Fast O(N) 2D sliding-window mean & std using integral images (pure NumPy)."""
     h, w = arr.shape
@@ -191,43 +277,87 @@ def _box_mean_and_std(arr: np.ndarray, valid: np.ndarray, radius: int = 12) -> t
     clean_sq = clean * clean
     cnt = valid.astype(np.float64)
 
-    def _integral(m: np.ndarray) -> np.ndarray:
-        padded = np.zeros((h + 1, w + 1), dtype=np.float64)
-        padded[1:, 1:] = m
-        return padded.cumsum(axis=0).cumsum(axis=1)
-
-    i_sum = _integral(clean)
-    i_sq = _integral(clean_sq)
-    i_cnt = _integral(cnt)
-
-    y0 = np.clip(np.arange(h) - radius, 0, h)
-    y1 = np.clip(np.arange(h) + radius + 1, 0, h)
-    x0 = np.clip(np.arange(w) - radius, 0, w)
-    x1 = np.clip(np.arange(w) + radius + 1, 0, w)
-
-    win_sum = (
-        i_sum[y1[:, None], x1[None, :]]
-        - i_sum[y0[:, None], x1[None, :]]
-        - i_sum[y1[:, None], x0[None, :]]
-        + i_sum[y0[:, None], x0[None, :]]
-    )
-    win_sq = (
-        i_sq[y1[:, None], x1[None, :]]
-        - i_sq[y0[:, None], x1[None, :]]
-        - i_sq[y1[:, None], x0[None, :]]
-        + i_sq[y0[:, None], x0[None, :]]
-    )
-    win_cnt = (
-        i_cnt[y1[:, None], x1[None, :]]
-        - i_cnt[y0[:, None], x1[None, :]]
-        - i_cnt[y1[:, None], x0[None, :]]
-        + i_cnt[y0[:, None], x0[None, :]]
-    )
+    win_sum = _box_sum_from_integral(_integral_2d(clean), h, w, radius)
+    win_sq = _box_sum_from_integral(_integral_2d(clean_sq), h, w, radius)
+    win_cnt = _box_sum_from_integral(_integral_2d(cnt), h, w, radius)
 
     safe_cnt = np.maximum(win_cnt, 1.0)
     mean = win_sum / safe_cnt
     var = np.maximum((win_sq / safe_cnt) - mean * mean, 0.0)
     return mean, np.sqrt(var)
+
+
+def _annular_mean_and_std(
+    arr: np.ndarray,
+    valid: np.ndarray,
+    outer_radius: int = 16,
+    guard_radius: int = 4,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fast O(N) hollow annular ring CFAR mean, std, and valid sample count."""
+    h, w = arr.shape
+    clean = np.where(valid, arr, 0.0).astype(np.float64)
+    clean_sq = clean * clean
+    cnt = valid.astype(np.float64)
+
+    i_sum = _integral_2d(clean)
+    i_sq = _integral_2d(clean_sq)
+    i_cnt = _integral_2d(cnt)
+
+    ring_sum = _box_sum_from_integral(i_sum, h, w, outer_radius) - _box_sum_from_integral(i_sum, h, w, guard_radius)
+    ring_sq = _box_sum_from_integral(i_sq, h, w, outer_radius) - _box_sum_from_integral(i_sq, h, w, guard_radius)
+    ring_cnt = _box_sum_from_integral(i_cnt, h, w, outer_radius) - _box_sum_from_integral(i_cnt, h, w, guard_radius)
+
+    safe_cnt = np.maximum(ring_cnt, 1.0)
+    mean = ring_sum / safe_cnt
+    var = np.maximum((ring_sq / safe_cnt) - mean * mean, 0.0)
+    return mean, np.sqrt(var), ring_cnt
+
+
+def _dilate_mask(mask: np.ndarray, radius: int = 2) -> np.ndarray:
+    """Fast O(N) square binary dilation via integral image."""
+    if radius <= 0 or not np.any(mask):
+        return mask.astype(bool, copy=True)
+    h, w = mask.shape
+    integral = _integral_2d(mask.astype(np.float64))
+    return _box_sum_from_integral(integral, h, w, radius) > 0.5
+
+
+def _detect_radar_land(
+    vv_db: np.ndarray,
+    vh_db: np.ndarray,
+    valid: np.ndarray,
+    min_land_pixels: int = 60,
+) -> np.ndarray:
+    """Detect connected coastal/island landmass clutter before CFAR background estimation."""
+    bright = valid & ((vh_db > -17.0) | (vv_db > -9.0))
+    h, w = bright.shape
+    visited = np.zeros((h, w), dtype=bool)
+    land = np.zeros((h, w), dtype=bool)
+
+    ys, xs = np.nonzero(bright)
+    for start_y, start_x in zip(ys.tolist(), xs.tolist()):
+        if visited[start_y, start_x]:
+            continue
+        queue = deque([(start_y, start_x)])
+        visited[start_y, start_x] = True
+        pixels: list[tuple[int, int]] = []
+        while queue:
+            cy, cx = queue.popleft()
+            pixels.append((cy, cx))
+            for dy in (-1, 0, 1):
+                ny = cy + dy
+                if ny < 0 or ny >= h:
+                    continue
+                for dx in (-1, 0, 1):
+                    nx = cx + dx
+                    if 0 <= nx < w and not visited[ny, nx] and bright[ny, nx]:
+                        visited[ny, nx] = True
+                        queue.append((ny, nx))
+        if len(pixels) >= min_land_pixels:
+            for py, px in pixels:
+                land[py, px] = True
+
+    return land
 
 
 def detect_sar_targets(
@@ -237,8 +367,10 @@ def detect_sar_targets(
     bbox: tuple[float, float, float, float],
     water_mask=HORMUZ_WATER_MASK,
     cfar_sigma: float = 4.5,
-    min_vh_db: float = -15.5,
-    min_vv_db: float = -6.0,
+    min_vh_db: float = -18.5,
+    min_vv_db: float = -10.0,
+    static_vv: Optional[np.ndarray] = None,
+    static_vh: Optional[np.ndarray] = None,
 ) -> list[dict]:
     """Detect ship targets in calibrated Sentinel-1 linear VV/VH backscatter arrays.
 
@@ -248,6 +380,11 @@ def detect_sar_targets(
         data_mask: 2D float/bool array (>0.5 means valid satellite observation).
         bbox: (min_lon, min_lat, max_lon, max_lat) geographic bounds of the tile.
         water_mask: Optional Shapely geometry restricting detections to open water.
+        cfar_sigma: Minimum background-normalized z-score threshold.
+        min_vh_db: Primary VH backscatter floor in dB.
+        min_vv_db: Primary VV backscatter floor in dB (when VH unavailable or corroborating).
+        static_vv: Optional multi-temporal baseline VV array of fixed clutter/platforms.
+        static_vh: Optional multi-temporal baseline VH array of fixed clutter/platforms.
 
     Returns:
         List of target dicts with latitude, longitude, radar_strength_db,
@@ -261,20 +398,64 @@ def detect_sar_targets(
     if not np.any(valid):
         return []
 
-    vv_db = 10.0 * np.log10(np.maximum(vv, 1e-6))
-    vh_db = 10.0 * np.log10(np.maximum(vh, 1e-6))
+    # Clamp deep thermal-noise dropouts so -60 dB pixels don't inflate local sea std
+    vv_db = np.clip(10.0 * np.log10(np.maximum(vv, 1e-6)), -30.0, 15.0)
+    vh_db = np.clip(10.0 * np.log10(np.maximum(vh, 1e-6)), -32.0, 15.0)
 
-    # Prefer VH (cross-pol has much lower sea clutter); fall back to VV if VH is blank
-    has_vh = bool(np.any(valid & (vh > 1e-5)))
-    primary_db = vh_db if has_vh else vv_db
-    abs_floor = min_vh_db if has_vh else min_vv_db
+    # Mask large connected land masses + multi-temporal static platforms/rocks before CFAR
+    radar_land = _detect_radar_land(vv_db, vh_db, valid, min_land_pixels=60)
+    excluded = _dilate_mask(radar_land, radius=2) if np.any(radar_land) else np.zeros((h, w), dtype=bool)
 
-    bg_mean, bg_std = _box_mean_and_std(primary_db, valid, radius=12)
-    z_score = (primary_db - bg_mean) / np.maximum(bg_std, 1.0)
+    if static_vv is not None and static_vh is not None and static_vv.shape == vv.shape and static_vh.shape == vh.shape:
+        if np.any(static_vh > 1e-6) or np.any(static_vv > 1e-6):
+            static_vh_db = np.where(static_vh > 1e-6, 10.0 * np.log10(np.maximum(static_vh, 1e-6)), -99.0)
+            static_vv_db = np.where(static_vv > 1e-6, 10.0 * np.log10(np.maximum(static_vv, 1e-6)), -99.0)
+            static_clutter = (static_vh_db > -20.5) | (static_vv_db > -12.5)
+            if np.any(static_clutter):
+                excluded |= _dilate_mask(static_clutter, radius=2)
 
-    candidates = valid & (primary_db > abs_floor) & (z_score > cfar_sigma)
+    sea_valid = valid & (~excluded)
+    if not np.any(sea_valid):
+        return []
+
+    # Adaptive annular window radii so small unit-test patches and full tiles both work
+    r_out = min(16, max(6, min(h, w) // 8))
+    r_in = min(4, max(2, r_out // 4))
+    min_bg_cnt = min(30, max(8, (r_out * r_out) // 4))
+
+    has_vh = bool(np.any(sea_valid & (vh > 1e-5)))
+
+    # 2-pass truncated annular CFAR on VV (strips outliers/neighbor ships from bg stats)
+    mv0, sv0, _ = _annular_mean_and_std(vv_db, sea_valid, outer_radius=r_out, guard_radius=r_in)
+    bgv_clean = sea_valid & (vv_db < (mv0 + 2.5 * np.maximum(sv0, 1.5)))
+    mv1, sv1, vv_cnt = _annular_mean_and_std(vv_db, bgv_clean, outer_radius=r_out, guard_radius=r_in)
+    z_vv = (vv_db - mv1) / np.maximum(sv1, 1.2)
+
     if has_vh:
-        candidates |= valid & (vv_db > min_vv_db) & (vh_db > (min_vh_db - 2.0)) & (z_score > (cfar_sigma - 0.5))
+        mh0, sh0, _ = _annular_mean_and_std(vh_db, sea_valid, outer_radius=r_out, guard_radius=r_in)
+        bgh_clean = sea_valid & (vh_db < (mh0 + 2.5 * np.maximum(sh0, 1.5)))
+        mh1, sh1, vh_cnt = _annular_mean_and_std(vh_db, bgh_clean, outer_radius=r_out, guard_radius=r_in)
+        z_vh = (vh_db - mh1) / np.maximum(sh1, 1.2)
+
+        primary_db = vh_db
+        z_score = z_vh
+        candidates = (
+            sea_valid
+            & (vh_cnt >= min_bg_cnt)
+            & (
+                ((vh_db > min_vh_db) & (z_vh > cfar_sigma))
+                | (
+                    (vh_db > (min_vh_db - 3.5))
+                    & (z_vh > (cfar_sigma - 0.5))
+                    & (vv_db > (min_vv_db - 4.5))
+                    & (z_vv > 3.5)
+                )
+            )
+        )
+    else:
+        primary_db = vv_db
+        z_score = z_vv
+        candidates = sea_valid & (vv_cnt >= min_bg_cnt) & (vv_db > min_vv_db) & (z_vv > cfar_sigma)
 
     ys, xs = np.nonzero(candidates)
     if len(ys) == 0:
@@ -323,6 +504,7 @@ def detect_sar_targets(
         # Intensity-weighted centroid
         peak_db = -99.0
         peak_z = 0.0
+        peak_z_vv = 0.0
         w_sum = 0.0
         y_sum = 0.0
         x_sum = 0.0
@@ -332,10 +514,13 @@ def detect_sar_targets(
         for py, px in pixels:
             val_db = float(primary_db[py, px])
             val_z = float(z_score[py, px])
+            val_z_vv = float(z_vv[py, px])
             if val_db > peak_db:
                 peak_db = val_db
             if val_z > peak_z:
                 peak_z = val_z
+            if val_z_vv > peak_z_vv:
+                peak_z_vv = val_z_vv
             weight = max(val_z, 1.0)
             w_sum += weight
             y_sum += py * weight
@@ -349,9 +534,12 @@ def detect_sar_targets(
             if px > max_px:
                 max_px = px
 
-        # Reject weak 1-pixel speckle
-        if len(pixels) == 1 and peak_z < (cfar_sigma + 1.5):
-            continue
+        # Reject weak 1-pixel speckle unless dual-pol corroborated or high SNR
+        if len(pixels) == 1:
+            strong_single = peak_z >= (cfar_sigma + 1.5)
+            dual_pol_confirmed = has_vh and peak_z >= cfar_sigma and peak_z_vv >= 4.0
+            if not (strong_single or dual_pol_confirmed):
+                continue
 
         cy_f = y_sum / w_sum
         cx_f = x_sum / w_sum
@@ -594,20 +782,95 @@ class Sentinel1SARDetector:
                 return None
             return resp.json().get("access_token")
 
+    async def _post_process_tiff(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        payload: dict,
+    ) -> tuple[bool, Optional[np.ndarray]]:
+        """Post a Sentinel Hub Process API request, returning (rate_limited, array)."""
+        resp = await client.post(
+            CDSE_PROCESS_URL,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "image/tiff",
+            },
+            json=payload,
+        )
+        if resp.status_code == 429:
+            retry_ms = int(resp.headers.get("Retry-After", "60000"))
+            await asyncio.sleep(min(max(retry_ms / 1000.0, 5.0), 120.0))
+            return True, None
+        resp.raise_for_status()
+        arr = tifffile.imread(io.BytesIO(resp.content))
+        return False, arr
+
     async def _fetch_sar_tile(
         self,
         client: httpx.AsyncClient,
         token: str,
         bbox: tuple[float, float, float, float],
         acquired_at: datetime,
-        width: int = 1500,
-        height: int = 1000,
+        width: int = 2000,
+        height: int = 1200,
     ) -> Optional[np.ndarray]:
-        """Fetch a 3-band float32 GeoTIFF (VV, VH, dataMask) from Sentinel Hub Process API."""
-        t_from = (acquired_at - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        t_to = (acquired_at + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        """Fetch a float32 GeoTIFF (5-band multi-temporal baseline, falling back to 3-band single-scene)."""
+        acq_utc = (
+            acquired_at.astimezone(timezone.utc)
+            if acquired_at.tzinfo
+            else acquired_at.replace(tzinfo=timezone.utc)
+        )
+        t_from_mt = (acq_utc - timedelta(days=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_to_mt = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        orbit_dir = _orbit_direction_for_hormuz(acq_utc)
 
-        payload = {
+        mt_payload = {
+            "input": {
+                "bounds": {
+                    "bbox": list(bbox),
+                    "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/4326"},
+                },
+                "data": [
+                    {
+                        "type": "sentinel-1-grd",
+                        "dataFilter": {
+                            "timeRange": {"from": t_from_mt, "to": t_to_mt},
+                            "mosaickingOrder": "mostRecent",
+                            "acquisitionMode": "IW",
+                            "polarization": "DV",
+                            "orbitDirection": orbit_dir,
+                        },
+                        "processing": {
+                            "backCoeff": "SIGMA0_ELLIPSOID",
+                            "orthorectify": False,
+                        },
+                    }
+                ],
+            },
+            "output": {
+                "width": width,
+                "height": height,
+                "responses": [
+                    {"identifier": "default", "format": {"type": "image/tiff"}}
+                ],
+            },
+            "evalscript": _build_multitemporal_evalscript(acq_utc.strftime("%Y-%m-%d")),
+        }
+
+        try:
+            rate_limited, arr = await self._post_process_tiff(client, token, mt_payload)
+            if rate_limited:
+                return None
+            if arr is not None and arr.ndim == 3 and arr.shape[2] >= 5:
+                return arr
+            logger.warning("Multi-temporal Sentinel-1 response missing 5 bands; falling back to single-scene.")
+        except Exception as exc:
+            logger.warning(f"Multi-temporal Sentinel-1 fetch failed ({exc}); falling back to 3-band single-scene.")
+
+        t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fallback_payload = {
             "input": {
                 "bounds": {
                     "bbox": list(bbox),
@@ -638,33 +901,22 @@ class Sentinel1SARDetector:
             "evalscript": SENTINEL1_EVALSCRIPT,
         }
 
-        resp = await client.post(
-            CDSE_PROCESS_URL,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "image/tiff",
-            },
-            json=payload,
-        )
-        if resp.status_code == 429:
-            retry_ms = int(resp.headers.get("Retry-After", "60000"))
-            await asyncio.sleep(min(max(retry_ms / 1000.0, 5.0), 120.0))
+        rate_limited, arr = await self._post_process_tiff(client, token, fallback_payload)
+        if rate_limited:
             return None
-        resp.raise_for_status()
-        arr = tifffile.imread(io.BytesIO(resp.content))
         return arr
 
     async def _process_scene(self, scene: SatelliteScene, token: str) -> int:
-        """Tile the Hormuz AOI (2x2), run CFAR target detection, and fuse with AIS positions."""
+        """Tile the Hormuz AOI (2x2 with interior seam overlap), run CFAR target detection, and fuse with AIS."""
         min_lon, min_lat, max_lon, max_lat = HORMUZ_BBOX
         mid_lon = (min_lon + max_lon) / 2.0
         mid_lat = (min_lat + max_lat) / 2.0
+        pad = 0.02
         sub_boxes = [
-            (min_lon, min_lat, mid_lon, mid_lat),
-            (mid_lon, min_lat, max_lon, mid_lat),
-            (min_lon, mid_lat, mid_lon, max_lat),
-            (mid_lon, mid_lat, max_lon, max_lat),
+            (min_lon, min_lat, min(max_lon, mid_lon + pad), min(max_lat, mid_lat + pad)),
+            (max(min_lon, mid_lon - pad), min_lat, max_lon, min(max_lat, mid_lat + pad)),
+            (min_lon, max(min_lat, mid_lat - pad), min(max_lon, mid_lon + pad), max_lat),
+            (max(min_lon, mid_lon - pad), max(min_lat, mid_lat - pad), max_lon, max_lat),
         ]
 
         raw_targets: list[dict] = []
@@ -676,7 +928,11 @@ class Sentinel1SARDetector:
                 vv = arr[:, :, 0]
                 vh = arr[:, :, 1]
                 mask = arr[:, :, 2]
-                raw_targets.extend(detect_sar_targets(vv, vh, mask, tile_box))
+                static_vv = arr[:, :, 3] if arr.shape[2] >= 5 else None
+                static_vh = arr[:, :, 4] if arr.shape[2] >= 5 else None
+                raw_targets.extend(
+                    detect_sar_targets(vv, vh, mask, tile_box, static_vv=static_vv, static_vh=static_vh)
+                )
 
         # Deduplicate targets near tile seams (within 0.4 km)
         deduped_targets: list[dict] = []
@@ -720,6 +976,13 @@ class Sentinel1SARDetector:
             })
 
         async with async_session() as session:
+            # Remove prior detections for this scene so reprocessing atomically refreshes it
+            await session.execute(
+                delete(SatelliteDetection).where(
+                    SatelliteDetection.scene_id == scene.scene_id,
+                    SatelliteDetection.source == "copernicus_s1",
+                )
+            )
             if rows_to_insert:
                 stmt = pg_insert(SatelliteDetection).values(rows_to_insert).on_conflict_do_nothing(
                     index_elements=["dedup_key"]
@@ -741,6 +1004,78 @@ class Sentinel1SARDetector:
             f"{len(rows_to_insert)} targets ({dark_count} dark, {len(rows_to_insert) - dark_count} AIS-matched)"
         )
         return len(rows_to_insert)
+
+    async def reprocess_scenes(
+        self,
+        scene_id: Optional[str] = None,
+        days: int = 14,
+        limit: int = 6,
+    ) -> dict:
+        """Re-run Sentinel-1 CFAR detection on an explicit scene or recent Hormuz overpasses."""
+        token = await self._get_cdse_token()
+        if not token:
+            return {
+                "reprocessed": 0,
+                "total_detections": 0,
+                "scenes": [],
+                "error": "cdse_token_unavailable",
+            }
+
+        target_scenes: list[SatelliteScene] = []
+        async with async_session() as session:
+            if scene_id:
+                row = await session.get(SatelliteScene, scene_id)
+                if row is None:
+                    return {
+                        "reprocessed": 0,
+                        "total_detections": 0,
+                        "scenes": [],
+                        "error": "scene_not_found",
+                    }
+                target_scenes = [
+                    SatelliteScene(
+                        scene_id=row.scene_id,
+                        satellite=row.satellite,
+                        chokepoint_name=row.chokepoint_name,
+                        acquired_at=row.acquired_at,
+                    )
+                ]
+            else:
+                cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+                rows = (
+                    await session.execute(
+                        select(SatelliteScene)
+                        .where(
+                            SatelliteScene.chokepoint_name == "Strait of Hormuz",
+                            SatelliteScene.acquired_at >= cutoff,
+                            SatelliteScene.status != "merged_into_pass",
+                        )
+                        .order_by(SatelliteScene.acquired_at.desc())
+                        .limit(limit)
+                    )
+                ).scalars().all()
+                target_scenes = [
+                    SatelliteScene(
+                        scene_id=r.scene_id,
+                        satellite=r.satellite,
+                        chokepoint_name=r.chokepoint_name,
+                        acquired_at=r.acquired_at,
+                    )
+                    for r in rows
+                ]
+
+        results = []
+        total_detections = 0
+        for sc in target_scenes:
+            count = await self._process_scene(sc, token)
+            total_detections += count
+            results.append({"scene_id": sc.scene_id, "detections": count})
+
+        return {
+            "reprocessed": len(results),
+            "total_detections": total_detections,
+            "scenes": results,
+        }
 
     async def _load_ais_candidates(self, acquired_at: datetime) -> list[dict]:
         """Load AIS vessel positions in Hormuz around the satellite overpass timestamp."""
