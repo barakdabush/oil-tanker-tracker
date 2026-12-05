@@ -346,10 +346,10 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
           )}
         </div>
 
-        {/* Right: Risk Signals (Volatility + Upside Spike) */}
+        {/* Right: Risk Signal (Verified Volatility Alert) */}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-            Price Swing &amp; Spike Risks ({horizon})
+            Price Swing Risk ({horizon})
           </div>
           {activeH.volatility_alert ? (
             <div
@@ -427,72 +427,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
             </div>
           ) : null}
 
-          {activeH.spike_radar ? (
-            <div
-              style={{
-                padding: compact ? "7px 9px" : "9px 11px",
-                borderRadius: 8,
-                background:
-                  activeH.spike_radar.alert_state === "Spike Risk Elevated"
-                    ? "rgba(239, 68, 68, 0.14)"
-                    : "rgba(15, 23, 42, 0.65)",
-                border:
-                  activeH.spike_radar.alert_state === "Spike Risk Elevated"
-                    ? "1px solid rgba(239, 68, 68, 0.35)"
-                    : "1px solid rgba(148, 163, 184, 0.18)",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: "#f8fafc", whiteSpace: "nowrap" }}>
-                  🚀 Upside Spike ({activeH.spike_radar.threshold_pct != null ? `+${activeH.spike_radar.threshold_pct}%` : "Jump"})
-                </span>
-                <span
-                  data-testid="spike-alert-pill"
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    padding: "2px 8px",
-                    borderRadius: 999,
-                    whiteSpace: "nowrap",
-                    background:
-                      activeH.spike_radar.alert_state === "Spike Risk Elevated"
-                        ? "rgba(239, 68, 68, 0.22)"
-                        : "rgba(148, 163, 184, 0.18)",
-                    color:
-                      activeH.spike_radar.alert_state === "Spike Risk Elevated"
-                        ? "#f87171"
-                        : "#cbd5e1",
-                  }}
-                >
-                  {activeH.spike_radar.alert_state}
-                  {activeH.spike_radar.live_spike_prob_pct != null
-                    ? ` · ${activeH.spike_radar.live_spike_prob_pct.toFixed(0)}%`
-                    : ""}
-                </span>
-              </div>
-              {!compact && (
-                <div
-                  style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}
-                  title={`Supply-Shock Radar out-of-sample lift${
-                    activeH.spike_radar.indep_p_value != null
-                      ? ` (p=${activeH.spike_radar.indep_p_value.toFixed(3)})`
-                      : ""
-                  }`}
-                >
-                  <strong style={{ color: (activeH.spike_radar.lift_x ?? 0) >= 1.1 ? "#38bdf8" : "#fbbf24" }}>
-                    {activeH.spike_radar.lift_x != null ? `${activeH.spike_radar.lift_x.toFixed(1)}×` : "—"}
-                  </strong>{" "}
-                  more likely than normal (
-                  {activeH.spike_radar.base_rate_pct != null
-                    ? `${activeH.spike_radar.base_rate_pct.toFixed(0)}% baseline`
-                    : "—"}
-                  )
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {!activeH.volatility_alert && !activeH.spike_radar && !compact && (
+          {!activeH.volatility_alert && !compact && (
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
               Combining physical tanker, news, and market signals (risk breakdown loading).
             </div>
@@ -500,7 +435,7 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
         </div>
       </div>
 
-      {/* 4-Pillar Score Bars */}
+      {/* 4-Pillar Score Bars (-100 Bearish to +100 Bullish) */}
       <div
         style={{
           display: "grid",
@@ -511,10 +446,20 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
       >
         {forecast.pillars.map((p: ForecastPillar) => {
           const pc = directionColors(p.direction);
-          const barWidth = Math.min(100, Math.abs(p.score));
+          const clampedScore = Math.max(-100, Math.min(100, p.score));
+          const roundedScore = Math.round(clampedScore);
+          const scoreLabel = roundedScore > 0 ? `+${roundedScore}` : `${roundedScore}`;
+          const dirLabel =
+            p.direction === "bullish"
+              ? "Bullish"
+              : p.direction === "bearish"
+              ? "Bearish"
+              : "Neutral";
+          const halfWidthPct = Math.abs(clampedScore) / 2;
           return (
             <div
               key={p.key}
+              title="Directional pressure score from -100 (Bearish) to +100 (Bullish); 0 is neutral"
               style={{
                 padding: "10px 12px",
                 borderRadius: 8,
@@ -522,17 +467,18 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                 border: "1px solid var(--border)",
               }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 4 }}>
                 <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
                   {p.label}
                 </span>
-                <span style={{ fontSize: 12, fontWeight: 700, color: pc.text }}>
-                  {p.score >= 0 ? "+" : ""}
-                  {p.score.toFixed(0)}
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: pc.text, whiteSpace: "nowrap" }}>
+                  {dirLabel} · {scoreLabel}
+                  <span style={{ fontSize: 10, fontWeight: 500, color: "var(--text-muted)" }}>/100</span>
                 </span>
               </div>
               <div
                 style={{
+                  position: "relative",
                   height: 5,
                   borderRadius: 999,
                   background: "rgba(148, 163, 184, 0.16)",
@@ -542,8 +488,21 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
               >
                 <div
                   style={{
-                    width: `${barWidth}%`,
-                    height: "100%",
+                    position: "absolute",
+                    left: "50%",
+                    top: 0,
+                    bottom: 0,
+                    width: 1,
+                    background: "rgba(255, 255, 255, 0.28)",
+                  }}
+                />
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    bottom: 0,
+                    left: clampedScore >= 0 ? "50%" : `${50 - halfWidthPct}%`,
+                    width: `${Math.max(halfWidthPct, roundedScore === 0 ? 0 : 1.5)}%`,
                     background: pc.text,
                     borderRadius: 999,
                   }}
@@ -777,29 +736,6 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
                   {activeH.volatility_alert?.explanation ? (
                     <div style={{ marginTop: 6, color: "#e2e8f0", fontSize: 11 }}>
                       <strong>Live readout:</strong> {activeH.volatility_alert.explanation}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: "11px 13px",
-                  borderRadius: 9,
-                  background: "rgba(15, 23, 42, 0.72)",
-                  border: "1px solid rgba(239, 68, 68, 0.24)",
-                }}
-              >
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#f87171", marginBottom: 5 }}>
-                  3. 🚀 Supply-Shock Upside Spike Radar ({horizon})
-                </div>
-                <div style={{ fontSize: 11.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-                  <strong>What it tells you:</strong> Asymmetric risk of a sudden upward jump (≥ +{activeH.spike_radar?.threshold_pct ?? "—"}%) driven by physical supply stress.
-                  <br />
-                  <strong>How it&apos;s calculated:</strong> Non-linear interaction model watching Strait of Hormuz transit anomalies, disruption news volume, diesel/gasoline crack spreads, tanker stocks (FRO/STNG), and futures backwardation. Historically delivers 1.79×–1.94× lift over base rate (p ≤ 0.023).
-                  {activeH.spike_radar?.explanation ? (
-                    <div style={{ marginTop: 6, color: "#e2e8f0", fontSize: 11 }}>
-                      <strong>Live readout:</strong> {activeH.spike_radar.explanation}
                     </div>
                   ) : null}
                 </div>

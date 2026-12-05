@@ -46,14 +46,13 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
       await expect(page.getByTestId('deep-model-card')).toHaveCount(0);
       await expect(page.getByText(/Wave GBT/i)).toHaveCount(0);
 
-      for (const testId of ['volatility-alert-pill', 'spike-alert-pill']) {
-        const pill = page.getByTestId(testId);
-        if ((await pill.count()) > 0 && (await pill.first().isVisible())) {
-          const box = await pill.first().boundingBox();
-          expect(box).not.toBeNull();
-          expect(box!.height).toBeLessThan(38);
-        }
+      const volPill = page.getByTestId('volatility-alert-pill');
+      if ((await volPill.count()) > 0 && (await volPill.first().isVisible())) {
+        const box = await volPill.first().boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.height).toBeLessThan(38);
       }
+      await expect(page.getByTestId('spike-alert-pill')).toHaveCount(0);
 
       guard.assertClean();
     } finally {
