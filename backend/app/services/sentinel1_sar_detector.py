@@ -120,7 +120,7 @@ def _orbit_direction_for_hormuz(acquired_at: datetime) -> str:
 
 
 def _build_multitemporal_evalscript(target_date_str: str) -> str:
-    """Build Sentinel Hub ORBIT-mosaicked evalscript returning current VV/VH + prior-pass median baseline."""
+    """Build Sentinel Hub ORBIT-mosaicked evalscript returning current VV/VH + 2nd-highest prior-pass baseline."""
     safe_date = target_date_str[:10]
     return f"""//VERSION=3
 function setup() {{
@@ -130,11 +130,10 @@ function setup() {{
     mosaicking: "ORBIT"
   }};
 }}
-function lowerMedian(arr) {{
-  if (arr.length === 0) return 0;
-  if (arr.length === 1) return arr[0];
+function secondHighest(arr) {{
+  if (arr.length < 2) return 0;
   arr.sort(function(a, b) {{ return a - b; }});
-  return arr[Math.floor((arr.length - 1) / 2)];
+  return arr[arr.length - 2];
 }}
 function evaluatePixel(samples, scenes) {{
   var orbits = (scenes && scenes.orbits) ? scenes.orbits : (Array.isArray(scenes) ? scenes : []);
@@ -157,7 +156,7 @@ function evaluatePixel(samples, scenes) {{
     }}
   }}
   if (curMask === 0) return [0, 0, 0, 0, 0];
-  return [curVV, curVH, 1, lowerMedian(priorVV), lowerMedian(priorVH)];
+  return [curVV, curVH, 1, secondHighest(priorVV), secondHighest(priorVH)];
 }}
 """
 
@@ -787,24 +786,39 @@ class Sentinel1SARDetector:
         client: httpx.AsyncClient,
         token: str,
         payload: dict,
+        max_retries: int = 4,
     ) -> tuple[bool, Optional[np.ndarray]]:
-        """Post a Sentinel Hub Process API request, returning (rate_limited, array)."""
-        resp = await client.post(
-            CDSE_PROCESS_URL,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "image/tiff",
-            },
-            json=payload,
-        )
-        if resp.status_code == 429:
-            retry_ms = int(resp.headers.get("Retry-After", "60000"))
-            await asyncio.sleep(min(max(retry_ms / 1000.0, 5.0), 120.0))
-            return True, None
-        resp.raise_for_status()
-        arr = tifffile.imread(io.BytesIO(resp.content))
-        return False, arr
+        """Post a Sentinel Hub Process API request, retrying HTTP 429 with Retry-After backoff."""
+        for attempt in range(max_retries):
+            resp = await client.post(
+                CDSE_PROCESS_URL,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Accept": "image/tiff",
+                },
+                json=payload,
+            )
+            if resp.status_code == 429:
+                raw_retry = resp.headers.get("Retry-After", "8000")
+                try:
+                    retry_val = float(raw_retry)
+                except (TypeError, ValueError):
+                    retry_val = 8000.0
+                # CDSE returns Retry-After in milliseconds (e.g. 5000); handle seconds if <= 120
+                wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
+                wait_s = min(max(wait_s, 4.0), 60.0) + 1.5
+                logger.info(
+                    f"CDSE 429 rate-limited (attempt {attempt + 1}/{max_retries}); retrying in {wait_s:.1f}s"
+                )
+                await asyncio.sleep(wait_s)
+                continue
+            resp.raise_for_status()
+            arr = tifffile.imread(io.BytesIO(resp.content))
+            return False, arr
+
+        logger.warning(f"CDSE 429 persisted after {max_retries} attempts; skipping tile.")
+        return True, None
 
     async def _fetch_sar_tile(
         self,
@@ -812,8 +826,8 @@ class Sentinel1SARDetector:
         token: str,
         bbox: tuple[float, float, float, float],
         acquired_at: datetime,
-        width: int = 2000,
-        height: int = 1200,
+        width: int = 1600,
+        height: int = 1000,
     ) -> Optional[np.ndarray]:
         """Fetch a float32 GeoTIFF (5-band multi-temporal baseline, falling back to 3-band single-scene)."""
         acq_utc = (
@@ -921,9 +935,12 @@ class Sentinel1SARDetector:
 
         raw_targets: list[dict] = []
         async with httpx.AsyncClient(timeout=60.0) as client:
-            for tile_box in sub_boxes:
+            for tile_idx, tile_box in enumerate(sub_boxes):
+                if tile_idx > 0:
+                    await asyncio.sleep(2.5)
                 arr = await self._fetch_sar_tile(client, token, tile_box, scene.acquired_at)
                 if arr is None or arr.ndim != 3 or arr.shape[2] < 3:
+                    logger.warning(f"Skipping empty/rate-limited SAR tile {tile_idx} for {scene.scene_id}")
                     continue
                 vv = arr[:, :, 0]
                 vh = arr[:, :, 1]
