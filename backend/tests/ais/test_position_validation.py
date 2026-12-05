@@ -316,3 +316,48 @@ def test_despike_removes_intan_glory_multi_day_danish_straits_v_spike():
     clean_ow, rejected_ow = despike_positions(one_way)
     assert len(rejected_ow) == 0
     assert len(clean_ow) == 3
+
+
+def test_despike_removes_short_range_gps_jamming_boomerang_and_preserves_moving_ships():
+    """Exact prod case for KUN PENG (MMSI 477928800) plus real moving shuttle preservation."""
+    # 1. Exact KUN PENG Hormuz GPS-jamming spike: anchored (0.1 kn) -> 16.2 km east (23.6 kn) -> same anchor (0.1 kn)
+    kun_peng = [
+        SimpleNamespace(time=datetime(2026, 12, 5, 13, 39, 56, tzinfo=timezone.utc), latitude=25.6379, longitude=56.6325, speed=0.1),
+        SimpleNamespace(time=datetime(2026, 12, 5, 14, 34, 43, tzinfo=timezone.utc), latitude=25.6450, longitude=56.7936, speed=23.6),
+        SimpleNamespace(time=datetime(2026, 12, 5, 15, 10, 6, tzinfo=timezone.utc), latitude=25.6380, longitude=56.6347, speed=0.1),
+    ]
+    clean_kp, rej_kp = despike_positions(kun_peng)
+    assert len(rej_kp) == 1
+    assert rej_kp[0].longitude == pytest.approx(56.7936)
+    assert len(clean_kp) == 2
+
+    # 2. Moving vessel with impossible reported speed spike (44.7 kn) -> rejected
+    impossible_sog = [
+        SimpleNamespace(time=datetime(2026, 12, 5, 4, 25, 0, tzinfo=timezone.utc), latitude=25.6400, longitude=56.6300, speed=5.0),
+        SimpleNamespace(time=datetime(2026, 12, 5, 4, 56, 0, tzinfo=timezone.utc), latitude=25.6400, longitude=56.7000, speed=44.7),
+        SimpleNamespace(time=datetime(2026, 12, 5, 5, 27, 0, tzinfo=timezone.utc), latitude=25.6401, longitude=56.6301, speed=5.0),
+    ]
+    clean_sog, rej_sog = despike_positions(impossible_sog)
+    assert len(rej_sog) == 1
+    assert len(clean_sog) == 2
+
+    # 3. Real moving river/shuttle tanker (e.g. CAPARO: 6.9 km out & back, span 0.38 km, steady 7-9 kn) -> MUST KEEP!
+    moving_shuttle = [
+        SimpleNamespace(time=datetime(2026, 11, 30, 2, 18, 0, tzinfo=timezone.utc), latitude=51.9000, longitude=4.2000, speed=7.4),
+        SimpleNamespace(time=datetime(2026, 11, 30, 2, 54, 0, tzinfo=timezone.utc), latitude=51.9000, longitude=4.3000, speed=7.6),
+        SimpleNamespace(time=datetime(2026, 11, 30, 3, 29, 0, tzinfo=timezone.utc), latitude=51.9030, longitude=4.2020, speed=9.8),
+    ]
+    clean_ms, rej_ms = despike_positions(moving_shuttle)
+    assert len(rej_ms) == 0
+    assert len(clean_ms) == 3
+
+    # 4. Multi-point excursion (2 consecutive points away before returning) -> MUST KEEP!
+    two_point_trip = [
+        SimpleNamespace(time=datetime(2026, 12, 5, 10, 0, 0, tzinfo=timezone.utc), latitude=25.6380, longitude=56.6325, speed=0.1),
+        SimpleNamespace(time=datetime(2026, 12, 5, 10, 45, 0, tzinfo=timezone.utc), latitude=25.6450, longitude=56.7500, speed=8.0),
+        SimpleNamespace(time=datetime(2026, 12, 5, 11, 15, 0, tzinfo=timezone.utc), latitude=25.6455, longitude=56.7510, speed=0.2),
+        SimpleNamespace(time=datetime(2026, 12, 5, 12, 0, 0, tzinfo=timezone.utc), latitude=25.6381, longitude=56.6326, speed=0.1),
+    ]
+    clean_tp, rej_tp = despike_positions(two_point_trip)
+    assert len(rej_tp) == 0
+    assert len(clean_tp) == 4

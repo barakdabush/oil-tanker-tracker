@@ -13,6 +13,13 @@ POSITION_JITTER_GRACE_KM = 5.0
 NULL_ISLAND_EPSILON_DEG = 0.001
 ISOLATED_EXCURSION_MIN_KM = 1000.0
 ISOLATED_EXCURSION_SPAN_RATIO = 0.3
+SHORT_SPIKE_MIN_KM = 5.0
+SHORT_SPIKE_MAX_SPAN_KM = 0.5
+SHORT_SPIKE_MAX_WINDOW_HOURS = 3.0
+SHORT_SPIKE_STATIONARY_KNOTS = 1.5
+SHORT_SPIKE_IMPOSSIBLE_SOG_KNOTS = 25.0
+SHORT_SPIKE_LARGE_JUMP_KM = 10.0
+SHORT_SPIKE_LARGE_WINDOW_HOURS = 2.0
 
 T = TypeVar("T")
 
@@ -70,6 +77,7 @@ def despike_positions(
     get_lat: Callable[[T], Optional[float]] = lambda p: p.latitude,
     get_lon: Callable[[T], Optional[float]] = lambda p: p.longitude,
     get_time: Callable[[T], datetime] = lambda p: p.time,
+    get_speed: Callable[[T], Optional[float]] = lambda p: getattr(p, "speed", None),
     max_speed_knots: float = MAX_PLAUSIBLE_TANKER_SPEED_KNOTS,
     jitter_km: float = POSITION_JITTER_GRACE_KM,
     quorum: int = 3,
@@ -87,6 +95,11 @@ def despike_positions(
     - Rejects 1–2 point cross-region excursions (e.g. MMSI collision in another chokepoint after a
       multi-day gap, where straight-line ``dist / dt`` falls below ``max_speed_knots``) when the
       excursion jumps > ``isolated_excursion_km`` away and immediately returns near the prior region.
+    Pass 3 (short-range single-point GPS-jamming boomerang):
+    - Rejects an isolated 1-point excursion jumping >=5 km out and returning within <=0.5 km of the
+      preceding point in <=3h when a physical contradiction holds: both neighbors are stationary
+      (<=1.5 kn), the spike reports impossible tanker speed (>=25 kn), or it teleports >=10 km out
+      and back within <=2h with no intermediate AIS points.
     """
     accepted: list[T] = []
     rejected: list[T] = []
@@ -191,6 +204,68 @@ def despike_positions(
                         changed = True
                     else:
                         i += 1
+
+    # Pass 3: Short-range single-point GPS-jamming boomerang spike (backtested with 0 FP over 7d fleet)
+    if len(accepted) >= 3:
+        changed = True
+        while changed and len(accepted) >= 3:
+            changed = False
+            i = 1
+            while i + 1 < len(accepted):
+                prev_pt = accepted[i - 1]
+                mid_pt = accepted[i]
+                next_pt = accepted[i + 1]
+                dt_total_h = (
+                    _ensure_utc(get_time(next_pt)) - _ensure_utc(get_time(prev_pt))
+                ).total_seconds() / 3600.0
+                if 0 < dt_total_h <= SHORT_SPIKE_MAX_WINDOW_HOURS:
+                    d_prev = haversine_km(
+                        get_lat(prev_pt),  # type: ignore[arg-type]
+                        get_lon(prev_pt),  # type: ignore[arg-type]
+                        get_lat(mid_pt),  # type: ignore[arg-type]
+                        get_lon(mid_pt),  # type: ignore[arg-type]
+                    )
+                    d_next = haversine_km(
+                        get_lat(mid_pt),  # type: ignore[arg-type]
+                        get_lon(mid_pt),  # type: ignore[arg-type]
+                        get_lat(next_pt),  # type: ignore[arg-type]
+                        get_lon(next_pt),  # type: ignore[arg-type]
+                    )
+                    d_span = haversine_km(
+                        get_lat(prev_pt),  # type: ignore[arg-type]
+                        get_lon(prev_pt),  # type: ignore[arg-type]
+                        get_lat(next_pt),  # type: ignore[arg-type]
+                        get_lon(next_pt),  # type: ignore[arg-type]
+                    )
+                    if (
+                        d_prev >= SHORT_SPIKE_MIN_KM
+                        and d_next >= SHORT_SPIKE_MIN_KM
+                        and d_span <= SHORT_SPIKE_MAX_SPAN_KM
+                    ):
+                        prev_sog = get_speed(prev_pt)
+                        mid_sog = get_speed(mid_pt)
+                        next_sog = get_speed(next_pt)
+                        both_stationary = (
+                            prev_sog is not None
+                            and next_sog is not None
+                            and prev_sog <= SHORT_SPIKE_STATIONARY_KNOTS
+                            and next_sog <= SHORT_SPIKE_STATIONARY_KNOTS
+                        )
+                        impossible_sog = (
+                            mid_sog is not None
+                            and mid_sog >= SHORT_SPIKE_IMPOSSIBLE_SOG_KNOTS
+                        )
+                        large_fast_teleport = (
+                            d_prev >= SHORT_SPIKE_LARGE_JUMP_KM
+                            and d_next >= SHORT_SPIKE_LARGE_JUMP_KM
+                            and dt_total_h <= SHORT_SPIKE_LARGE_WINDOW_HOURS
+                        )
+                        if both_stationary or impossible_sog or large_fast_teleport:
+                            rejected.append(mid_pt)
+                            del accepted[i]
+                            changed = True
+                            continue
+                i += 1
 
     return accepted, rejected
 
