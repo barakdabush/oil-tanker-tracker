@@ -154,9 +154,9 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
   test('/market Market formats prices cleanly, omits -0.00, and tucks admin actions in Tools menu', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
-    await page.goto('/market');
+    await page.goto('/market', { waitUntil: 'domcontentloaded' });
     const table = page.locator('table.data-table').first();
-    await expect(table).toBeVisible({ timeout: 25_000 });
+    await expect(table).toBeVisible({ timeout: 35_000 });
     await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 20_000 });
     await expect(table).toContainText(/\$\d+\.\d{2}/);
     await expect(page.getByText('-0.00', { exact: true })).toHaveCount(0);
