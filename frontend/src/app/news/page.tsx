@@ -150,14 +150,10 @@ function computeActionableStance(
       forecast.horizons["5d"] ??
       Object.values(forecast.horizons)[0]
     : null;
-  const h3d = forecast?.horizons["3d"] ?? primaryH;
   const volAlert = primaryH?.volatility_alert ?? null;
-  const spikeRadar = h3d?.spike_radar ?? primaryH?.spike_radar ?? null;
 
   const isHighVol =
     volAlert?.alert_state === "High Volatility Alert" || (volAlert?.live_prob_pct ?? 0) >= 65;
-  const isSpikeElevated =
-    spikeRadar?.alert_state === "Spike Risk Elevated" || (spikeRadar?.live_spike_prob_pct ?? 0) >= 60;
 
   const dir = primaryH?.direction ?? (pressureScore >= 20 ? "bullish" : pressureScore <= -20 ? "bearish" : "neutral");
 
@@ -183,17 +179,14 @@ function computeActionableStance(
         "Easing supply risk and softer macro signals point downward.",
     };
   }
-  if (isHighVol || isSpikeElevated) {
+  if (isHighVol) {
     const swingPct = volAlert?.threshold_pct ? `±${volAlert.threshold_pct}%` : "large";
-    const spikeProb = spikeRadar?.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : null;
     return {
       badge: "⚡ HOLD & HEDGE",
       color: "#fbbf24",
       bg: "rgba(245, 158, 11, 0.16)",
       border: "rgba(245, 158, 11, 0.4)",
-      reason:
-        `Mixed directional signals, but elevated risk of a ${swingPct} swing` +
-        (spikeProb && isSpikeElevated ? ` and a ${spikeProb} chance of an upside supply spike.` : "."),
+      reason: `Mixed directional signals, but elevated risk of a ${swingPct} price swing.`,
     };
   }
   return {
@@ -402,9 +395,7 @@ export default function NewsIntelligencePage() {
       forecast.horizons["5d"] ??
       Object.values(forecast.horizons)[0]
     : null;
-  const h3d = forecast?.horizons["3d"] ?? primaryH;
   const volAlert = primaryH?.volatility_alert ?? null;
-  const spikeRadar = h3d?.spike_radar ?? primaryH?.spike_radar ?? null;
   const symbolShort = symbol === "BZ=F" ? "Brent" : "WTI";
 
   const visibleKeyPoints = briefing
@@ -635,7 +626,7 @@ export default function NewsIntelligencePage() {
                   },
                   {
                     heading: "3. Actionable Stance Badge",
-                    body: "Bullish / Bearish direction sets BUY BIAS or SELL BIAS (appending HIGH VOL when swing risk ≥ 65%). If direction is neutral but Big Swing Risk ≥ 65% or Upside Spike Risk ≥ 60%, stance upgrades to HOLD & HEDGE; otherwise HOLD / WAIT.",
+                    body: "Bullish / Bearish direction sets BUY BIAS or SELL BIAS (appending HIGH VOL when swing risk ≥ 65%). If direction is neutral but Big Swing Risk ≥ 65%, stance upgrades to HOLD & HEDGE; otherwise HOLD / WAIT.",
                   },
                 ]}
                 liveNote={
@@ -716,7 +707,7 @@ export default function NewsIntelligencePage() {
           )}
         </div>
 
-        {/* 3 Clear Gauges with Explicit Scales */}
+        {/* 2 Clear Gauges with Explicit Scales */}
         <div
           style={{
             display: "grid",
@@ -934,110 +925,6 @@ export default function NewsIntelligencePage() {
             )}
           </div>
 
-          {/* Gauge 3: Upside Spike Risk (0–100%) */}
-          <div
-            style={{
-              padding: "11px 13px",
-              borderRadius: 10,
-              background: "rgba(2, 6, 23, 0.5)",
-              border: "1px solid rgba(148, 163, 184, 0.14)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
-                Upside Spike Risk ({h3d?.horizon ?? "3d"})
-                <CalcInfoBadge
-                  title={`Upside Spike Risk — Supply-Shock Radar (${h3d?.horizon ?? "3d"})`}
-                  subtitle="Asymmetric probability of a sudden upward price jump driven by physical supply stress."
-                  rawData={[
-                    "Strait of Hormuz tanker transit anomalies (AIS + IMF PortWatch daily counts).",
-                    "Disruption & chokepoint news volume and severity scores.",
-                    "Refined product crack spreads (diesel/gasoline vs. crude), tanker equities (FRO, STNG), and futures backwardation.",
-                  ]}
-                  steps={[
-                    {
-                      heading: "1. Walk-Forward Supply-Shock Classifier",
-                      body: "A non-linear interaction model trained strictly on historical dates estimates the probability that oil jumps upward by at least the spike threshold.",
-                      formula: `P(return_${h3d?.horizon ?? "3d"} ≥ +${spikeRadar?.threshold_pct ?? "threshold"}%) → 0–100%`,
-                    },
-                    {
-                      heading: "2. Lift vs. Base Rate",
-                      body: "Model quality shows how many times more likely an upside spike is when the radar fires compared to an average day (e.g., 1.8× lift), plus out-of-sample alert precision.",
-                    },
-                  ]}
-                  liveNote={
-                    spikeRadar
-                      ? `Live spike probability ${spikeRadar.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : "—"} (${spikeRadar.alert_state}) for ≥ +${spikeRadar.threshold_pct ?? "—"}% jump.${spikeRadar.explanation ? ` ${spikeRadar.explanation}` : ""}`
-                      : null
-                  }
-                />
-              </span>
-              <span
-                style={{
-                  fontSize: 14,
-                  fontWeight: 800,
-                  color: spikeRadar?.alert_state === "Spike Risk Elevated" ? "#f87171" : "#cbd5e1",
-                }}
-              >
-                {spikeRadar?.live_spike_prob_pct != null ? `${Math.round(spikeRadar.live_spike_prob_pct)}%` : "—"}
-              </span>
-            </div>
-            <div
-              style={{
-                height: 6,
-                borderRadius: 999,
-                background: "rgba(148, 163, 184, 0.18)",
-                overflow: "hidden",
-                marginBottom: 6,
-              }}
-            >
-              <div
-                style={{
-                  width: `${Math.min(100, Math.max(0, spikeRadar?.live_spike_prob_pct ?? 0))}%`,
-                  height: "100%",
-                  background: spikeRadar?.alert_state === "Spike Risk Elevated" ? "#f87171" : "#64748b",
-                  borderRadius: 999,
-                }}
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
-              <span>{spikeRadar?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
-              <span>{spikeRadar?.threshold_pct != null ? `+${spikeRadar.threshold_pct}% jump` : "0–100% chance"}</span>
-            </div>
-            {spikeRadar && (spikeRadar.lift_x != null || spikeRadar.alert_precision_pct != null || spikeRadar.roc_auc != null) && (
-              <div
-                title={spikeRadar.explanation || "Out-of-sample supply-shock spike detector performance"}
-                style={{
-                  marginTop: 5,
-                  paddingTop: 5,
-                  borderTop: "1px solid rgba(148, 163, 184, 0.12)",
-                  fontSize: 10.5,
-                  color: "var(--text-secondary)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  gap: 6,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span>
-                  Model quality:{" "}
-                  <strong style={{ color: spikeRadar.lift_x != null && spikeRadar.lift_x < 1.05 ? "#fbbf24" : "#38bdf8" }}>
-                    {spikeRadar.lift_x != null
-                      ? `${spikeRadar.lift_x.toFixed(2)}× lift${spikeRadar.lift_x < 1.05 ? " (weak signal)" : ""}`
-                      : spikeRadar.roc_auc != null
-                        ? `AUC ${spikeRadar.roc_auc.toFixed(2)}`
-                        : "—"}
-                  </strong>
-                  {spikeRadar.alert_precision_pct != null ? ` · ${Math.round(spikeRadar.alert_precision_pct)}% prec` : ""}
-                </span>
-                {spikeRadar.trained_at && (
-                  <span style={{ color: "var(--text-muted)" }}>
-                    Trained {timeAgoShort(spikeRadar.trained_at)}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
         </div>
 
         <div
@@ -1051,7 +938,7 @@ export default function NewsIntelligencePage() {
             gap: 8,
           }}
         >
-          <span>Scales: News Pressure (-100 Bearish to +100 Bullish) · Swing &amp; Spike Risk (0–100% probability).</span>
+          <span>Scales: News Pressure (-100 Bearish to +100 Bullish) · Big Swing Risk (0–100% probability).</span>
           <span>Signal summary for research &amp; learning — not financial advice.</span>
         </div>
       </div>

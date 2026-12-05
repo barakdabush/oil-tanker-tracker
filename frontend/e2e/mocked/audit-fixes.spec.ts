@@ -266,16 +266,18 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
     await expect(page.getByText(/Wave GBT/i)).toHaveCount(0);
 
-    // Mobile Volatility pill stays single-line (< 36px height)
+    // Mobile Volatility pill stays single-line (< 36px height), and low-edge Upside Spike card is removed
     const volPill = page.getByTestId("volatility-alert-pill");
     await expect(volPill).toBeVisible();
     const pillBox = await volPill.boundingBox();
     expect(pillBox).not.toBeNull();
     expect(pillBox!.height).toBeLessThan(36);
+    await expect(page.getByTestId("spike-alert-pill")).toHaveCount(0);
+    await expect(page.getByText("Neutral · +12/100")).toBeVisible();
     await context.close();
   });
 
-  test("News page omits DeepModelCard, clarifies Tone vs Past analogs, and flags weak spike lift", async ({ page }) => {
+  test("News page omits DeepModelCard and Upside Spike Risk, and clarifies Tone vs Past analogs", async ({ page }) => {
     await page.route("**/api/news/summary*", (route) =>
       route.fulfill({
         json: {
@@ -367,7 +369,7 @@ test.describe("Web App Audit Fixes E2E", () => {
 
     await page.goto("/news");
     await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
-    await expect(page.getByText("0.94× lift (weak signal)")).toBeVisible();
+    await expect(page.getByText(/Upside Spike Risk/i)).toHaveCount(0);
     await expect(page.getByText("Tone: ▲ Bullish")).toBeVisible();
     const banner = page.getByTestId("event-prediction-banner").first();
     await expect(banner).toContainText("Past analogs:");
