@@ -1,5 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const liveBaseUrl =
+  process.env.LIVE_BASE_URL ||
+  (process.env.TEST_ENV === 'live' ? 'http://localhost:3002' : undefined);
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -8,8 +12,9 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: 'html',
   use: {
-    // If running live E2E against docker-compose.test.yml, use 3002. Otherwise 3333 for the local webServer.
-    baseURL: process.env.TEST_ENV === 'live' ? 'http://localhost:3002' : 'http://localhost:3333',
+    // If LIVE_BASE_URL is set, run against that external deployment without launching Next dev.
+    // Otherwise fall back to docker-compose.test.yml (3002) or local mocked dev server (3333).
+    baseURL: liveBaseUrl || 'http://localhost:3333',
     trace: 'on-first-retry',
   },
   projects: [
@@ -18,11 +23,12 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  webServer: {
-    command: 'PLAYWRIGHT_TESTING=1 PORT=3333 npm run dev',
-    url: 'http://localhost:3333',
-    reuseExistingServer: false,
-    timeout: 120 * 1000,
-  },
-
+  webServer: liveBaseUrl
+    ? undefined
+    : {
+        command: 'PLAYWRIGHT_TESTING=1 PORT=3333 npm run dev',
+        url: 'http://localhost:3333',
+        reuseExistingServer: false,
+        timeout: 120 * 1000,
+      },
 });

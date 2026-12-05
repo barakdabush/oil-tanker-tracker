@@ -1981,26 +1981,34 @@ export default function NewsIntelligencePage() {
           padding: "14px 18px",
         }}
       >
-        <button
-          type="button"
-          onClick={() => setShowPlaybook((v) => !v)}
+        <div
           style={{
             width: "100%",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             gap: 12,
-            background: "transparent",
-            border: "none",
-            cursor: "pointer",
-            textAlign: "left",
-            padding: 0,
-            color: "var(--text-primary)",
           }}
         >
-          <div>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 15, fontWeight: 700 }}>
-              <span>📊 Historical Playbook — Which News Categories Move {symbolShort} Most?</span>
+              <button
+                type="button"
+                onClick={() => setShowPlaybook((v) => !v)}
+                aria-expanded={showPlaybook}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  cursor: "pointer",
+                  textAlign: "left",
+                  padding: 0,
+                  color: "var(--text-primary)",
+                  fontSize: "inherit",
+                  fontWeight: "inherit",
+                }}
+              >
+                📊 Historical Playbook — Which News Categories Move {symbolShort} Most?
+              </button>
               <CalcInfoBadge
                 size="md"
                 title={`Historical Playbook — Learned Price-Impact Matrix (${symbolShort})`}
@@ -2039,7 +2047,10 @@ export default function NewsIntelligencePage() {
                 : "See average oil price moves from -24h to +14d after each type of headline."}
             </div>
           </div>
-          <span
+          <button
+            type="button"
+            onClick={() => setShowPlaybook((v) => !v)}
+            aria-expanded={showPlaybook}
             style={{
               fontSize: 12,
               fontWeight: 600,
@@ -2049,11 +2060,12 @@ export default function NewsIntelligencePage() {
               borderRadius: 8,
               background: "rgba(56, 189, 248, 0.1)",
               border: "1px solid rgba(56, 189, 248, 0.25)",
+              cursor: "pointer",
             }}
           >
             {showPlaybook ? "Hide ▲" : "Explore ▼"}
-          </span>
-        </button>
+          </button>
+        </div>
 
         {showPlaybook && (
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
