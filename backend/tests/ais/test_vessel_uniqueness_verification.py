@@ -799,3 +799,286 @@ def test_live_prod_smoke_check_vessel_uniqueness(monkeypatch):
     )
     with pytest.raises(live_prod_smoke.SmokeFailure, match="Vessel uniqueness verification FAIL"):
         live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1)
+
+
+@pytest.mark.asyncio
+async def test_hormuz_mid_match_close_proximity_ignores_corrupted_ais_beam():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 23, 25, 0, tzinfo=timezone.utc)
+
+    # 1. GAZELLE (314 BB, len=98, noisy AIS beam=7 -> aspect 14.0) 23m away
+    ais_ingestion._register_real_vessel_name("GAZELLE", 314195000)
+    ais_ingestion._known_tankers.add(314195000)
+    ais_ingestion._known_lengths[314195000] = 98.0
+    ais_ingestion._known_beams[314195000] = 7.0
+    ais_ingestion._known_dwts[314195000] = 4980.0
+    ais_ingestion._known_flags[314195000] = "BB"
+    ais_ingestion._last_trusted_positions[314195000] = {
+        "lat": 25.5832,
+        "lon": 55.1284,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[314195000] = dict(ais_ingestion._last_trusted_positions[314195000])
+
+    # 2. AL KHWAJA (620 KM, swapped AIS dim len=16, beam=63) 0m away
+    ais_ingestion._register_real_vessel_name("AL KHWAJA", 620999702)
+    ais_ingestion._known_tankers.add(620999702)
+    ais_ingestion._known_lengths[620999702] = 16.0
+    ais_ingestion._known_beams[620999702] = 63.0
+    ais_ingestion._known_dwts[620999702] = 3020.0
+    ais_ingestion._known_flags[620999702] = "KM"
+    ais_ingestion._last_trusted_positions[620999702] = {
+        "lat": 24.8125,
+        "lon": 56.5279,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[620999702] = dict(ais_ingestion._last_trusted_positions[620999702])
+
+    # 3. SARA J (511 PW, len=217, beam=34 vs rec_len=100 -> 100/34=2.94 < 3.6) 5m away
+    ais_ingestion._register_real_vessel_name("SARA J", 511101399)
+    ais_ingestion._known_tankers.add(511101399)
+    ais_ingestion._known_lengths[511101399] = 217.0
+    ais_ingestion._known_beams[511101399] = 34.0
+    ais_ingestion._known_dwts[511101399] = 7005.0
+    ais_ingestion._known_flags[511101399] = "PW"
+    ais_ingestion._last_trusted_positions[511101399] = {
+        "lat": 25.527825,
+        "lon": 55.219953,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[511101399] = dict(ais_ingestion._last_trusted_positions[511101399])
+
+    # 4. ZORA (649 ML, len=60, beam=20 -> aspect 3.0 < 3.6) 15m away
+    ais_ingestion._register_real_vessel_name("ZORA", 649362000)
+    ais_ingestion._known_tankers.add(649362000)
+    ais_ingestion._known_lengths[649362000] = 60.0
+    ais_ingestion._known_beams[649362000] = 20.0
+    ais_ingestion._known_flags[649362000] = "ML"
+    ais_ingestion._last_trusted_positions[649362000] = {
+        "lat": 25.2500,
+        "lon": 56.3500,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[649362000] = dict(ais_ingestion._last_trusted_positions[649362000])
+
+    # 5. Cross-flag distant RASHEEDA in Singapore (461 OM != GM) must still be rejected
+    ais_ingestion._register_real_vessel_name("RASHEEDA", 461001013)
+    ais_ingestion._known_tankers.add(461001013)
+    ais_ingestion._known_lengths[461001013] = 114.0
+    ais_ingestion._known_beams[461001013] = 52.0
+    ais_ingestion._known_flags[461001013] = "OM"
+    ais_ingestion._last_trusted_positions[461001013] = {
+        "lat": 1.25,
+        "lon": 104.06,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    tankers = [
+        {
+            "ext_id": "566835", "name": "GAZELLE", "lat": 25.5833, "lon": 55.1282,
+            "speed": 0.1, "course": 0.0, "heading": 0.0, "ship_type": 80,
+            "length": 98.0, "dwt": 4980.0, "flag": "BB", "destination": "SHARJAH",
+            "timestamp": ts + timedelta(minutes=1),
+        },
+        {
+            "ext_id": "593717", "name": "AL KHWAJA", "lat": 24.8125, "lon": 56.5279,
+            "speed": 0.1, "course": 0.0, "heading": 0.0, "ship_type": 80,
+            "length": 16.0, "dwt": 3020.0, "flag": "KM", "destination": "FUJAIRAH",
+            "timestamp": ts + timedelta(minutes=1),
+        },
+        {
+            "ext_id": "680907", "name": "SARA J", "lat": 25.5278, "lon": 55.2200,
+            "speed": 0.1, "course": 0.0, "heading": 0.0, "ship_type": 80,
+            "length": 100.0, "dwt": 7005.0, "flag": "PW", "destination": "UAE",
+            "timestamp": ts + timedelta(minutes=1),
+        },
+        {
+            "ext_id": "1183722", "name": "ZORA", "lat": 25.2501, "lon": 56.3501,
+            "speed": 0.1, "course": 0.0, "heading": 0.0, "ship_type": 80,
+            "length": 60.0, "dwt": None, "flag": "ML", "destination": "FUJAIRAH",
+            "timestamp": ts + timedelta(minutes=1),
+        },
+        {
+            "ext_id": "880011", "name": "RASHEEDA", "lat": 24.84, "lon": 56.51,
+            "speed": 0.1, "course": 0.0, "heading": 0.0, "ship_type": 80,
+            "length": 114.0, "dwt": 6612.0, "flag": "GM", "destination": "FUJAIRAH",
+            "timestamp": ts + timedelta(minutes=1),
+        },
+    ]
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot(tankers)
+
+    assert 314195000 in ais_ingestion._vessel_batch
+    assert 620999702 in ais_ingestion._vessel_batch
+    assert 511101399 in ais_ingestion._vessel_batch
+    assert 649362000 in ais_ingestion._vessel_batch
+    for syn_id in ("566835", "593717", "680907", "1183722"):
+        assert synthetic_mmsi_for_hormuz_id(syn_id) not in ais_ingestion._vessel_batch
+
+    assert 461001013 not in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("880011") in ais_ingestion._vessel_batch
+
+
+@pytest.mark.asyncio
+async def test_start_ais_ingestion_seeds_hormuz_real_ais_provenance_for_shadow_tankers(monkeypatch):
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 23, 18, 0, tzinfo=timezone.utc)
+
+    marser_row = SimpleNamespace(
+        mmsi=350635000,
+        imo=9031519,
+        flag="HT",
+        draft=11.0,
+        length=224.0,
+        beam=36.0,
+        dwt=49242.0,
+        name="MARSER",
+        last_lat=24.8202,
+        last_lon=56.5573,
+        last_seen=ts,
+        last_source="hormuz_now",
+    )
+    marser_real_pos = SimpleNamespace(
+        mmsi=350635000,
+        latitude=24.8202,
+        longitude=56.5573,
+        time=ts - timedelta(minutes=25),
+        speed=1.0,
+        course=100.0,
+        source="openwaters:aishub",
+    )
+
+    seed_session = MagicMock()
+    seed_session.execute = AsyncMock(
+        side_effect=[
+            _rows_res([marser_row]),
+            _rows_res([marser_real_pos]),
+        ]
+    )
+    seed_ctx = MagicMock()
+    seed_ctx.__aenter__ = AsyncMock(return_value=seed_session)
+    seed_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    monkeypatch.setattr(ais_ingestion, "cleanup_duplicate_vessels", AsyncMock(return_value={"total_resolved": 0}))
+    monkeypatch.setattr(ais_ingestion, "async_session", lambda: seed_ctx)
+    monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
+    monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+
+    await ais_ingestion.start_ais_ingestion()
+
+    assert 350635000 in ais_ingestion._last_real_ais_positions
+    assert ais_ingestion._last_real_ais_positions[350635000]["source"] == "openwaters:aishub"
+
+    rec = {
+        "ext_id": "407448",
+        "name": "MARSER",
+        "lat": 24.8202,
+        "lon": 56.5573,
+        "speed": 0.2,
+        "course": 90.0,
+        "heading": 90.0,
+        "ship_type": 80,
+        "length": 224.0,
+        "dwt": 49242.0,
+        "flag": "HT",
+        "destination": "FUJAIRAH",
+        "timestamp": ts + timedelta(minutes=5),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 350635000 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("407448") not in ais_ingestion._vessel_batch
+
+
+@pytest.mark.asyncio
+async def test_static_data_blocks_simultaneous_cross_ocean_imo_clone_while_retiring_local_reflag():
+    _reset_ais_ingestion_state()
+    now = datetime.now(timezone.utc)
+
+    # Case A: MUSA DZHALIL active in Turkey (352002518) while cloned 8,000+ km away in Malacca (352002526)
+    ais_ingestion._imo_to_active_mmsi[9766140] = 352002518
+    ais_ingestion._known_tankers.update({352002518, 352002526})
+    ais_ingestion._last_real_ais_positions[352002518] = {
+        "lat": 40.6239,
+        "lon": 28.7158,
+        "time": now - timedelta(minutes=5),
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[352002526] = {
+        "lat": 1.7792,
+        "lon": 102.4806,
+        "time": now - timedelta(minutes=1),
+        "source": "openwaters:aishub",
+    }
+
+    clone_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {
+            "MMSI": 352002526,
+            "ShipName": "MUSA DZHALIL",
+            "Source": "openwaters:aishub",
+        },
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 352002526,
+                "Type": 80,
+                "ImoNumber": 9766140,
+                "Name": "MUSA DZHALIL",
+                "Dimension": {"A": 110, "B": 30, "C": 9, "D": 8},
+            }
+        },
+    }
+    await ais_ingestion._handle_static_data(clone_msg, "ShipStaticData")
+
+    assert ais_ingestion._imo_to_active_mmsi[9766140] == 352002518
+    assert 352002518 not in ais_ingestion._retire_vessel_mmsis
+    assert "imo" not in ais_ingestion._vessel_batch[352002526]
+
+    # Case B: Genuine local reflagging at the same coordinates MUST still retire the superseded MMSI
+    ais_ingestion._imo_to_active_mmsi[9235892] = 304993000
+    ais_ingestion._known_tankers.add(304993000)
+    ais_ingestion._last_real_ais_positions[304993000] = {
+        "lat": 40.84,
+        "lon": 29.27,
+        "time": now - timedelta(minutes=10),
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[273123250] = {
+        "lat": 40.84,
+        "lon": 29.27,
+        "time": now - timedelta(minutes=1),
+        "source": "openwaters:udp",
+    }
+
+    reflag_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {
+            "MMSI": 273123250,
+            "ShipName": "STUZHA",
+            "Source": "openwaters:udp",
+        },
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 273123250,
+                "Type": 80,
+                "ImoNumber": 9235892,
+                "Name": "STUZHA",
+                "Dimension": {"A": 200, "B": 52, "C": 22, "D": 22},
+            }
+        },
+    }
+    await ais_ingestion._handle_static_data(reflag_msg, "ShipStaticData")
+
+    assert 304993000 in ais_ingestion._retire_vessel_mmsis
+    assert ais_ingestion._imo_to_active_mmsi[9235892] == 273123250
+    assert ais_ingestion._vessel_batch[273123250]["imo"] == 9235892
+
