@@ -1,9 +1,26 @@
 import React, { useMemo } from "react";
-import { Marker, Popup, Tooltip, useMap, Polyline, Pane } from "react-leaflet";
+import { CircleMarker, Marker, Popup, Tooltip, useMap, Polyline, Pane } from "react-leaflet";
 import L from "leaflet";
 import type { STSEvent, TrailResponse, Vessel } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
-import { STS_COLOR_A, STS_COLOR_B } from "./utils";
+import {
+  STS_COLOR_A,
+  STS_COLOR_B,
+  STS_COLOR_CONTACT,
+  STS_COLOR_CONTACT_CASING,
+  STS_COLOR_CONTACT_GLOW,
+  STS_CLOSE_CONTACT_ENTER_M,
+  computeSTSCloseContact,
+  type STSContactAnalysis,
+} from "./utils";
+
+function isValidCoord(p: { latitude?: number; longitude?: number } | null | undefined): boolean {
+  if (!p) return false;
+  const { latitude: lat, longitude: lon } = p;
+  if (typeof lat !== "number" || typeof lon !== "number") return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  return Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001;
+}
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -159,6 +176,7 @@ export const STSLayer = React.memo(function STSLayer({
   onLoadingChange,
   onHighlightVessels,
   onEnsureVessels,
+  onContactAnalysisChange,
 }: {
   events: STSEvent[];
   selectedStsEvent?: STSEvent | null;
@@ -166,12 +184,14 @@ export const STSLayer = React.memo(function STSLayer({
   onLoadingChange?: (loading: boolean) => void;
   onHighlightVessels?: (mmsis: number[] | null) => void;
   onEnsureVessels?: (vessels: Vessel[]) => void;
+  onContactAnalysisChange?: (analysis: STSContactAnalysis | null) => void;
 }) {
   const map = useMap();
   const [investigation, setInvestigation] = React.useState<{
     id: string;
     vesselA: TrailResponse;
     vesselB: TrailResponse;
+    contact: STSContactAnalysis;
     windowStartMs: number;
     windowEndMs: number;
     contextStartMs: number;
@@ -184,9 +204,10 @@ export const STSLayer = React.memo(function STSLayer({
       latestRequestRef.current = null;
       setInvestigation(null);
       onHighlightVessels?.(null);
+      onContactAnalysisChange?.(null);
       onLoadingChange?.(false);
     }
-  }, [selectedStsEvent, onHighlightVessels, onLoadingChange]);
+  }, [selectedStsEvent, onHighlightVessels, onLoadingChange, onContactAnalysisChange]);
 
   const fetchVessel = async (mmsi: number): Promise<Vessel | null> => {
     try {
@@ -210,6 +231,7 @@ export const STSLayer = React.memo(function STSLayer({
     onSelectSts?.(event);
     onLoadingChange?.(true);
     onHighlightVessels?.([event.vessel_a_mmsi, event.vessel_b_mmsi]);
+    onContactAnalysisChange?.(null);
 
     if (event.lat != null && event.lon != null) {
       map.flyTo([event.lat, event.lon], Math.max(map.getZoom(), 12), { duration: 0.5 });
@@ -255,18 +277,29 @@ export const STSLayer = React.memo(function STSLayer({
       ]);
       if (latestRequestRef.current !== event.id) return;
 
+      const inContextWindow = (p: any) => {
+        if (!isValidCoord(p)) return false;
+        const ms = Date.parse(p.time);
+        return Number.isFinite(ms) && ms >= contextStartMs && ms <= contextEndMs;
+      };
+      const ctxPositionsA = vA.positions.filter(inContextWindow);
+      const ctxPositionsB = vB.positions.filter(inContextWindow);
+      const contact = computeSTSCloseContact(ctxPositionsA, ctxPositionsB);
+
       setInvestigation({
         id: event.id,
         vesselA: vA,
         vesselB: vB,
+        contact,
         windowStartMs,
         windowEndMs,
         contextStartMs,
         contextEndMs,
       });
+      onContactAnalysisChange?.(contact);
 
       const inEncounterWindow = (p: any) => {
-        if (!p.latitude || !p.longitude) return false;
+        if (!isValidCoord(p)) return false;
         const ms = Date.parse(p.time);
         return Number.isFinite(ms) && ms >= windowStartMs && ms <= windowEndMs;
       };
@@ -341,14 +374,13 @@ export const STSLayer = React.memo(function STSLayer({
       })}
 
       {investigation && (() => {
-        const isValid = (p: any) => Boolean(p.latitude && p.longitude);
         const inWindow = (p: any) => {
-          if (!isValid(p)) return false;
+          if (!isValidCoord(p)) return false;
           const ms = Date.parse(p.time);
           return Number.isFinite(ms) && ms >= investigation.windowStartMs && ms <= investigation.windowEndMs;
         };
         const inContextWindow = (p: any) => {
-          if (!isValid(p)) return false;
+          if (!isValidCoord(p)) return false;
           const ms = Date.parse(p.time);
           return Number.isFinite(ms) && ms >= investigation.contextStartMs && ms <= investigation.contextEndMs;
         };
@@ -367,27 +399,113 @@ export const STSLayer = React.memo(function STSLayer({
               {ctxA.length > 1 && (
                 <Polyline
                   positions={ctxA}
-                  pathOptions={{ color: STS_COLOR_A, weight: 3, opacity: 0.5, dashArray: "6, 8" }}
+                  pathOptions={{ color: STS_COLOR_A, weight: 2.5, opacity: 0.45, dashArray: "6, 8" }}
                 />
               )}
               {ctxB.length > 1 && (
                 <Polyline
                   positions={ctxB}
-                  pathOptions={{ color: STS_COLOR_B, weight: 3, opacity: 0.5, dashArray: "6, 8" }}
+                  pathOptions={{ color: STS_COLOR_B, weight: 2.5, opacity: 0.45, dashArray: "6, 8" }}
                 />
               )}
               {encA.length > 1 && (
                 <Polyline
                   positions={encA}
-                  pathOptions={{ color: STS_COLOR_A, weight: 5, opacity: 1 }}
+                  pathOptions={{ color: STS_COLOR_A, weight: 4, opacity: 0.9, className: "sts-trail-a" }}
                 />
               )}
               {encB.length > 1 && (
                 <Polyline
                   positions={encB}
-                  pathOptions={{ color: STS_COLOR_B, weight: 5, opacity: 1 }}
+                  pathOptions={{ color: STS_COLOR_B, weight: 4, opacity: 0.9, className: "sts-trail-b" }}
                 />
               )}
+
+              {investigation.contact.segments.map((seg, idx) => {
+                const segLabel = `STS Close Contact (≤${STS_CLOSE_CONTACT_ENTER_M}m) · min ${Math.round(seg.minDistanceM)} m · ${formatDuration(new Date(seg.startMs).toISOString(), new Date(seg.endMs).toISOString())}`;
+                return (
+                  <React.Fragment key={`sts-contact-seg-${idx}`}>
+                    <Polyline
+                      positions={seg.midpoints}
+                      pathOptions={{
+                        color: STS_COLOR_CONTACT_GLOW,
+                        weight: 16,
+                        opacity: 0.28,
+                        lineCap: "round",
+                        lineJoin: "round",
+                        interactive: false,
+                        className: "sts-contact-halo",
+                      }}
+                    />
+                    <Polyline
+                      positions={seg.midpoints}
+                      pathOptions={{
+                        color: STS_COLOR_CONTACT_CASING,
+                        weight: 8,
+                        opacity: 0.72,
+                        lineCap: "round",
+                        lineJoin: "round",
+                        interactive: false,
+                      }}
+                    />
+                    <Polyline
+                      positions={seg.coordsA}
+                      pathOptions={{
+                        color: STS_COLOR_CONTACT,
+                        weight: 4.5,
+                        opacity: 0.95,
+                        lineCap: "round",
+                        lineJoin: "round",
+                        interactive: false,
+                        className: "sts-contact-track",
+                      }}
+                    />
+                    <Polyline
+                      positions={seg.coordsB}
+                      pathOptions={{
+                        color: STS_COLOR_CONTACT,
+                        weight: 4.5,
+                        opacity: 0.95,
+                        lineCap: "round",
+                        lineJoin: "round",
+                        interactive: false,
+                        className: "sts-contact-track",
+                      }}
+                    />
+                    <Polyline
+                      positions={seg.midpoints}
+                      pathOptions={{
+                        color: STS_COLOR_CONTACT,
+                        weight: 5,
+                        opacity: 1,
+                        lineCap: "round",
+                        lineJoin: "round",
+                        className: "sts-contact-line",
+                      }}
+                    >
+                      <Tooltip sticky>{segLabel}</Tooltip>
+                    </Polyline>
+                  </React.Fragment>
+                );
+              })}
+
+              {investigation.contact.segments.length === 0 &&
+                investigation.contact.singlePoints.map((pt, idx) => (
+                  <CircleMarker
+                    key={`sts-contact-pt-${idx}`}
+                    center={pt.midpoint}
+                    radius={10}
+                    pathOptions={{
+                      color: STS_COLOR_CONTACT_CASING,
+                      fillColor: STS_COLOR_CONTACT,
+                      fillOpacity: 0.85,
+                      weight: 3,
+                      className: "sts-contact-point",
+                    }}
+                  >
+                    <Tooltip>{`STS Close Contact · ${Math.round(pt.distanceM)} m`}</Tooltip>
+                  </CircleMarker>
+                ))}
             </Pane>
 
             {entryA && (

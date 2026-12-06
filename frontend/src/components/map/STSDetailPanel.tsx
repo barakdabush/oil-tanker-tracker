@@ -1,6 +1,12 @@
 import React from "react";
 import type { STSEvent, Vessel } from "@/lib/types";
-import { STS_COLOR_A, STS_COLOR_B } from "./utils";
+import {
+  STS_COLOR_A,
+  STS_COLOR_B,
+  STS_COLOR_CONTACT,
+  STS_CLOSE_CONTACT_ENTER_M,
+  type STSContactAnalysis,
+} from "./utils";
 
 function formatDuration(start: string, end: string | null): string {
   const s = new Date(start).getTime();
@@ -10,6 +16,19 @@ function formatDuration(start: string, end: string | null): string {
   const hrs = Math.floor(mins / 60);
   const rem = mins % 60;
   return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+function formatContactDuration(mins: number): string {
+  if (mins < 1) return "Brief";
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function formatSeparation(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
+  return `${Math.round(meters)} m`;
 }
 
 function confidenceColor(c: number): string {
@@ -47,6 +66,7 @@ interface STSDetailPanelProps {
   event: STSEvent;
   vesselA?: Vessel | null;
   vesselB?: Vessel | null;
+  contactAnalysis?: STSContactAnalysis | null;
   loading: boolean;
   onClose: () => void;
   dockSize?: DockSize;
@@ -57,6 +77,7 @@ export function STSDetailPanel({
   event,
   vesselA,
   vesselB,
+  contactAnalysis,
   loading,
   onClose,
   dockSize = "compact",
@@ -147,6 +168,43 @@ export function STSDetailPanel({
       </div>
 
       <div
+        data-testid="sts-trail-legend"
+        style={{
+          padding: "6px 16px",
+          borderBottom: "1px solid var(--border)",
+          display: "flex",
+          alignItems: "center",
+          gap: "8px 14px",
+          flexWrap: "wrap",
+          fontSize: 11,
+          color: "var(--text-muted)",
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span style={{ width: 12, height: 3, borderRadius: 2, background: STS_COLOR_A, display: "inline-block" }} />
+          <span>Vessel A</span>
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span style={{ width: 12, height: 3, borderRadius: 2, background: STS_COLOR_B, display: "inline-block" }} />
+          <span>Vessel B</span>
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: STS_COLOR_CONTACT, fontWeight: 600 }}>
+          <span
+            style={{
+              width: 14,
+              height: 4,
+              borderRadius: 2,
+              background: STS_COLOR_CONTACT,
+              boxShadow: `0 0 6px ${STS_COLOR_CONTACT}`,
+              display: "inline-block",
+            }}
+          />
+          <span>{`STS Contact (≤${STS_CLOSE_CONTACT_ENTER_M}m)`}</span>
+        </span>
+      </div>
+
+      <div
         className="detail-panel-body detail-stats-grid"
         style={{
           padding: "12px 16px",
@@ -164,6 +222,28 @@ export function STSDetailPanel({
             {!event.end_time && " (ongoing)"}
           </div>
         </div>
+
+        {(loading || contactAnalysis) && (
+          <div data-testid="sts-close-contact-stat">
+            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Close Contact</div>
+            {loading ? (
+              <div style={{ color: "var(--text-muted)", fontWeight: 500 }}>Analyzing…</div>
+            ) : contactAnalysis && (contactAnalysis.segments.length > 0 || contactAnalysis.singlePoints.length > 0) ? (
+              <div style={{ fontWeight: 700, color: STS_COLOR_CONTACT }}>
+                {contactAnalysis.segments.length > 0
+                  ? formatContactDuration(contactAnalysis.contactDurationMin)
+                  : "Brief"}
+                {" · min "}
+                {formatSeparation(contactAnalysis.minDistanceM ?? 0)}
+              </div>
+            ) : contactAnalysis && contactAnalysis.minDistanceM != null ? (
+              <div style={{ color: "var(--text-muted)", fontWeight: 500 }}>
+                {"None · min "}
+                {formatSeparation(contactAnalysis.minDistanceM)}
+              </div>
+            ) : null}
+          </div>
+        )}
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel A</div>
