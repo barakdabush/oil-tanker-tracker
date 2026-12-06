@@ -14,7 +14,10 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition
-from app.services.vessel_dedup_audit import cleanup_duplicate_vessels
+from app.services.vessel_dedup_audit import (
+    _fetch_hormuz_real_ais_provenance,
+    cleanup_duplicate_vessels,
+)
 from app.services.vessel_writer import flush_vessels_and_positions, run_with_deadlock_retry
 from app.utils.geo import _ensure_utc, haversine_km, is_plausible_move, is_valid_coordinate
 from app.utils.mmsi_mid import (
@@ -323,6 +326,7 @@ async def start_ais_ingestion():
             seeded_positions = 0
             excluded_short = 0
             imo_best_seen: dict[int, float] = {}
+            hormuz_mid_mismatch_mmsis: list[int] = []
             for row in result.all():
                 if row.dwt is not None and row.dwt > 0:
                     _known_dwts[row.mmsi] = row.dwt
@@ -339,9 +343,10 @@ async def start_ais_ingestion():
                 if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
                     _known_drafts[row.mmsi] = row.draft
 
+                raw_flag = getattr(row, "flag", None)
                 row_flag = (
                     (None if is_synthetic_mmsi(row.mmsi) else flag_from_mmsi(row.mmsi))
-                    or normalize_flag_code(getattr(row, "flag", None))
+                    or normalize_flag_code(raw_flag)
                 )
                 if row_flag:
                     _known_flags[row.mmsi] = row_flag
@@ -387,7 +392,26 @@ async def start_ais_ingestion():
                             "time": ts,
                             "source": row_source,
                         }
+                    elif (
+                        not is_synthetic_mmsi(row.mmsi)
+                        and row_source == "hormuz_now"
+                        and not is_mmsi_flag_compatible(row.mmsi, raw_flag)
+                    ):
+                        hormuz_mid_mismatch_mmsis.append(row.mmsi)
                     seeded_positions += 1
+
+            if hormuz_mid_mismatch_mmsis:
+                provenance = await _fetch_hormuz_real_ais_provenance(session, hormuz_mid_mismatch_mmsis)
+                for mmsi, prov in provenance.items():
+                    latest = prov.get("latest_real_pos")
+                    if prov.get("has_real_in_hormuz") and latest is not None:
+                        latest_ts = getattr(latest, "time", None)
+                        _last_real_ais_positions[mmsi] = {
+                            "lat": latest.latitude,
+                            "lon": latest.longitude,
+                            "time": _ensure_utc(latest_ts) if isinstance(latest_ts, datetime) else datetime.now(timezone.utc),
+                            "source": getattr(latest, "source", None) or "ais",
+                        }
         logger.info(
             f"Loaded {len(_known_tankers)} known tankers into whitelist "
             f"({seeded_positions} with trusted last positions, "
@@ -673,7 +697,7 @@ def _resolve_hormuz_mmsi(
                     ):
                         continue
                 known_beam = _known_beams.get(cand)
-                if rec_len is not None and known_beam is not None:
+                if rec_len is not None and known_beam is not None and not (mid_match and dist_km <= 2.0):
                     if not is_plausible_tanker_aspect_ratio(rec_len, known_beam):
                         continue
                 known_len = _known_lengths.get(cand)
@@ -1317,10 +1341,38 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     if is_valid_imo(imo) and not is_synthetic_mmsi(mmsi):
         prev_mmsi = _imo_to_active_mmsi.get(imo)
         if prev_mmsi is not None and prev_mmsi != mmsi:
-            retired_prev_mmsi = prev_mmsi
-            _unregister_mmsi_from_caches(prev_mmsi)
-            _known_tankers.discard(prev_mmsi)
-        _imo_to_active_mmsi[imo] = mmsi
+            tp_prev = _last_real_ais_positions.get(prev_mmsi) or _last_trusted_positions.get(prev_mmsi)
+            tp_curr = _last_real_ais_positions.get(mmsi) or _last_trusted_positions.get(mmsi)
+            is_simultaneous_clone = False
+            if (
+                tp_prev
+                and tp_curr
+                and tp_prev.get("lat") is not None
+                and tp_prev.get("lon") is not None
+                and tp_prev.get("time") is not None
+                and tp_curr.get("lat") is not None
+                and tp_curr.get("lon") is not None
+            ):
+                prev_age_h = (now - _ensure_utc(tp_prev["time"])).total_seconds() / 3600.0
+                sep_km = haversine_km(tp_prev["lat"], tp_prev["lon"], tp_curr["lat"], tp_curr["lon"])
+                if prev_age_h < 6.0 and sep_km > 500.0:
+                    is_simultaneous_clone = True
+                    logger.warning(
+                        "Simultaneous cross-ocean IMO %s collision: keeping active MMSI %s and ignoring cloned IMO on MMSI %s (%.1f km apart)",
+                        imo,
+                        prev_mmsi,
+                        mmsi,
+                        sep_km,
+                    )
+            if is_simultaneous_clone:
+                imo = None
+            else:
+                retired_prev_mmsi = prev_mmsi
+                _unregister_mmsi_from_caches(prev_mmsi)
+                _known_tankers.discard(prev_mmsi)
+                _imo_to_active_mmsi[imo] = mmsi
+        else:
+            _imo_to_active_mmsi[imo] = mmsi
 
     async with _batch_lock:
         if retired_prev_mmsi is not None:
