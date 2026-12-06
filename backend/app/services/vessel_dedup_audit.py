@@ -1,0 +1,981 @@
+"""Continuous vessel uniqueness verification, duplicate/hijack cleanup, and self-healing worker."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import async_session
+from app.models import AISGap, ChokepointTransit, STSEvent, Vessel, VesselPosition
+from app.services.hormuz_now_ingestion import (
+    SYNTHETIC_MMSI_BASE,
+    are_lengths_compatible,
+    is_self_sts_pair,
+    is_synthetic_mmsi,
+    normalize_vessel_name,
+)
+from app.services.position_cleanup import (
+    _delete_rejected_times,
+    _ensure_utc,
+    _is_compressed_chunk_error,
+)
+from app.services.vessel_writer import run_with_deadlock_retry
+from app.utils.geo import haversine_km, is_valid_coordinate
+from app.utils.mmsi_mid import (
+    flag_from_mmsi,
+    is_in_hormuz_region,
+    is_mmsi_flag_compatible,
+    is_plausible_tanker_aspect_ratio,
+    is_valid_imo,
+    normalize_flag_code,
+)
+from app.utils.port_zones import commercial_tanker_filter
+
+logger = logging.getLogger(__name__)
+
+
+def _vessel_summary(v: Vessel) -> dict[str, Any]:
+    """Serialize a Vessel row into a compact JSON-safe audit summary."""
+    last_seen = getattr(v, "last_seen", None)
+    return {
+        "mmsi": v.mmsi,
+        "name": getattr(v, "name", None),
+        "imo": getattr(v, "imo", None),
+        "flag": getattr(v, "flag", None),
+        "length": getattr(v, "length", None),
+        "beam": getattr(v, "beam", None),
+        "dwt": getattr(v, "dwt", None),
+        "last_lat": getattr(v, "last_lat", None),
+        "last_lon": getattr(v, "last_lon", None),
+        "last_seen": last_seen.isoformat() if isinstance(last_seen, datetime) else None,
+        "last_source": getattr(v, "last_source", None),
+    }
+
+
+def _canonical_vessel_rank(v: Vessel, has_real_ais: bool) -> tuple:
+    """Return a comparison tuple where higher ranks denote the canonical hull record."""
+    is_real_mmsi = not is_synthetic_mmsi(v.mmsi)
+    norm_flag = normalize_flag_code(getattr(v, "flag", None))
+    mid_matches_stored_flag = bool(
+        is_real_mmsi and norm_flag is not None and is_mmsi_flag_compatible(v.mmsi, norm_flag)
+    )
+    last_seen = getattr(v, "last_seen", None)
+    last_seen_ts = _ensure_utc(last_seen).timestamp() if isinstance(last_seen, datetime) else 0.0
+    return (
+        1 if (is_real_mmsi and has_real_ais) else 0,
+        1 if is_real_mmsi else 0,
+        1 if mid_matches_stored_flag else 0,
+        1 if is_valid_imo(getattr(v, "imo", None)) else 0,
+        last_seen_ts,
+        v.mmsi,
+    )
+
+
+async def _fetch_hormuz_real_ais_provenance(
+    db: AsyncSession,
+    mmsis: list[int],
+) -> dict[int, dict[str, Any]]:
+    """Query non-hormuz_now position history strictly for suspect hijacked MMSIs."""
+    unique_mmsis = sorted(set(mmsis))
+    if not unique_mmsis:
+        return {}
+
+    rows = (
+        await db.execute(
+            select(
+                VesselPosition.mmsi,
+                VesselPosition.latitude,
+                VesselPosition.longitude,
+                VesselPosition.time,
+                VesselPosition.speed,
+                VesselPosition.course,
+                VesselPosition.source,
+            )
+            .where(
+                VesselPosition.mmsi.in_(unique_mmsis),
+                or_(VesselPosition.source.is_(None), VesselPosition.source != "hormuz_now"),
+            )
+            .order_by(VesselPosition.mmsi.asc(), VesselPosition.time.desc())
+        )
+    ).all()
+
+    provenance: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        lat = getattr(row, "latitude", None)
+        lon = getattr(row, "longitude", None)
+        ts = getattr(row, "time", None)
+        if not is_valid_coordinate(lat, lon):
+            continue
+        entry = provenance.setdefault(
+            row.mmsi,
+            {"has_real_in_hormuz": False, "latest_real_pos": None},
+        )
+        if is_in_hormuz_region(lat, lon):
+            entry["has_real_in_hormuz"] = True
+        latest = entry["latest_real_pos"]
+        if latest is None:
+            entry["latest_real_pos"] = row
+        elif isinstance(ts, datetime) and isinstance(getattr(latest, "time", None), datetime):
+            if _ensure_utc(ts) > _ensure_utc(latest.time):
+                entry["latest_real_pos"] = row
+
+    return provenance
+
+
+async def _delete_hormuz_positions_for_mmsi(
+    db: AsyncSession,
+    mmsi: int,
+) -> tuple[int, int]:
+    """Delete hormuz_now positions for a hijacked MMSI, handling compressed chunks safely."""
+    times = list(
+        (
+            await db.execute(
+                select(VesselPosition.time).where(
+                    VesselPosition.mmsi == mmsi,
+                    VesselPosition.source == "hormuz_now",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not times:
+        return 0, 0
+    return await _delete_rejected_times(db, mmsi, times)
+
+
+def _has_real_ais_source(v: Vessel, provenance: dict[int, dict[str, Any]]) -> bool:
+    if is_synthetic_mmsi(v.mmsi):
+        return False
+    src = getattr(v, "last_source", None)
+    if src is not None and src != "hormuz_now":
+        return True
+    prov = provenance.get(v.mmsi)
+    if prov and (prov.get("has_real_in_hormuz") or prov.get("latest_real_pos") is not None):
+        return True
+    return False
+
+
+def _is_hijacked_real_vessel(v: Vessel, provenance: dict[int, dict[str, Any]]) -> bool:
+    """Return True when a real ITU MMSI appears hijacked in Hormuz by hormuz_now."""
+    if is_synthetic_mmsi(v.mmsi):
+        return False
+    if getattr(v, "last_source", None) != "hormuz_now":
+        return False
+    if is_mmsi_flag_compatible(v.mmsi, getattr(v, "flag", None)):
+        return False
+    prov = provenance.get(v.mmsi, {})
+    if not prov.get("has_real_in_hormuz"):
+        return True
+    return not is_plausible_tanker_aspect_ratio(getattr(v, "length", None), getattr(v, "beam", None))
+
+
+def _compatible_dwt(dwt_a: Optional[float], dwt_b: Optional[float]) -> bool:
+    if dwt_a is None or dwt_b is None or dwt_a <= 0 or dwt_b <= 0:
+        return False
+    return abs(dwt_a - dwt_b) <= max(500.0, 0.15 * max(dwt_a, dwt_b))
+
+
+def _pair_distance_and_max_km(
+    a: Vessel,
+    b: Vessel,
+    *,
+    max_cap_km: float = 1500.0,
+) -> tuple[float, float]:
+    lat_a, lon_a = getattr(a, "last_lat", None), getattr(a, "last_lon", None)
+    lat_b, lon_b = getattr(b, "last_lat", None), getattr(b, "last_lon", None)
+    if not (is_valid_coordinate(lat_a, lon_a) and is_valid_coordinate(lat_b, lon_b)):
+        return 0.0, float("inf")
+    dist_km = haversine_km(lat_a, lon_a, lat_b, lon_b)
+    seen_a, seen_b = getattr(a, "last_seen", None), getattr(b, "last_seen", None)
+    dt_hours = (
+        abs((_ensure_utc(seen_a) - _ensure_utc(seen_b)).total_seconds()) / 3600.0
+        if isinstance(seen_a, datetime) and isinstance(seen_b, datetime)
+        else 0.0
+    )
+    max_km = max(150.0, min(dt_hours * 30.0, max_cap_km))
+    return dist_km, max_km
+
+
+def _is_same_name_proximity_pair(a: Vessel, b: Vessel, dist_km: float) -> bool:
+    if dist_km > 5.0:
+        return False
+    norm_a = normalize_vessel_name(getattr(a, "name", None))
+    norm_b = normalize_vessel_name(getattr(b, "name", None))
+    if not (norm_a and norm_b and norm_a == norm_b):
+        return False
+    at_least_one_syn_or_hn = (
+        is_synthetic_mmsi(a.mmsi)
+        or is_synthetic_mmsi(b.mmsi)
+        or getattr(a, "last_source", None) == "hormuz_now"
+        or getattr(b, "last_source", None) == "hormuz_now"
+    )
+    imo_a, imo_b = getattr(a, "imo", None), getattr(b, "imo", None)
+    two_distinct_valid_imos = is_valid_imo(imo_a) and is_valid_imo(imo_b) and imo_a != imo_b
+    return at_least_one_syn_or_hn or (not two_distinct_valid_imos)
+
+
+def _match_synthetic_to_real(
+    syn: Vessel,
+    real_vessels: list[Vessel],
+) -> tuple[Optional[Vessel], float]:
+    """Return `(best_real, dist_km)` if synthetic 990M+ vessel duplicates a real vessel."""
+    syn_valid = is_valid_coordinate(getattr(syn, "last_lat", None), getattr(syn, "last_lon", None))
+    syn_norm = normalize_vessel_name(getattr(syn, "name", None))
+    best_real: Optional[Vessel] = None
+    best_dist_km = float("inf")
+
+    for real in real_vessels:
+        same_valid_imo = (
+            is_valid_imo(getattr(syn, "imo", None))
+            and is_valid_imo(getattr(real, "imo", None))
+            and syn.imo == real.imo
+        )
+        real_norm = normalize_vessel_name(getattr(real, "name", None))
+        same_name = bool(syn_norm and real_norm and syn_norm == real_norm)
+        if not (same_valid_imo or same_name):
+            continue
+
+        real_valid = is_valid_coordinate(getattr(real, "last_lat", None), getattr(real, "last_lon", None))
+        dist_km = 0.0
+        if syn_valid and real_valid:
+            dist_km, max_km = _pair_distance_and_max_km(syn, real, max_cap_km=1500.0)
+            if not same_valid_imo and dist_km > max_km:
+                continue
+
+        if not same_valid_imo:
+            mid_compat = is_mmsi_flag_compatible(real.mmsi, getattr(syn, "flag", None))
+            len_compat = are_lengths_compatible(
+                getattr(syn, "length", None),
+                getattr(real, "length", None),
+                min_tol_m=15.0,
+                rel_tol=0.15,
+            )
+            dwt_compat = _compatible_dwt(getattr(syn, "dwt", None), getattr(real, "dwt", None))
+            close_enough = syn_valid and real_valid and dist_km <= 2.0
+            cond_a = len_compat and (mid_compat or close_enough)
+            cond_b = close_enough and (mid_compat or dwt_compat)
+            if not (cond_a or cond_b):
+                continue
+
+        if best_real is None or dist_km < best_dist_km:
+            best_real = real
+            best_dist_km = dist_km
+
+    return best_real, best_dist_km
+
+
+async def _load_positioned_commercial_vessels(
+    db: AsyncSession,
+    *,
+    active_within_hours: int,
+    now: datetime,
+) -> list[Vessel]:
+    stmt = select(Vessel).where(
+        Vessel.last_lat.isnot(None),
+        Vessel.last_lon.isnot(None),
+        commercial_tanker_filter(Vessel),
+    )
+    if active_within_hours > 0:
+        stmt = stmt.where(Vessel.last_seen >= now - timedelta(hours=active_within_hours))
+    stmt = stmt.order_by(Vessel.mmsi.asc())
+    vessels = list((await db.execute(stmt)).scalars().all())
+    return [
+        v for v in vessels if is_valid_coordinate(getattr(v, "last_lat", None), getattr(v, "last_lon", None))
+    ]
+
+
+async def verify_vessel_uniqueness(
+    db: AsyncSession,
+    *,
+    active_within_hours: int = 24,
+) -> dict[str, Any]:
+    """Audit active vessels and STS events for all 6 duplicate/hijack integrity invariants."""
+    now = datetime.now(timezone.utc)
+    active_vessels = await _load_positioned_commercial_vessels(
+        db, active_within_hours=active_within_hours, now=now
+    )
+
+    suspect_mmsis = [
+        v.mmsi
+        for v in active_vessels
+        if not is_synthetic_mmsi(v.mmsi)
+        and getattr(v, "last_source", None) == "hormuz_now"
+        and not is_mmsi_flag_compatible(v.mmsi, getattr(v, "flag", None))
+    ]
+    provenance = await _fetch_hormuz_real_ais_provenance(db, suspect_mmsis)
+
+    # 1. Duplicate valid IMOs
+    by_imo: dict[int, list[Vessel]] = {}
+    for v in active_vessels:
+        if is_valid_imo(getattr(v, "imo", None)):
+            by_imo.setdefault(int(v.imo), []).append(v)
+
+    duplicate_imos: list[dict[str, Any]] = []
+    covered_pairs: set[frozenset[int]] = set()
+    for imo, group in sorted(by_imo.items()):
+        if len(group) < 2:
+            continue
+        ranked = sorted(
+            group,
+            key=lambda v: _canonical_vessel_rank(v, _has_real_ais_source(v, provenance)),
+            reverse=True,
+        )
+        duplicate_imos.append(
+            {
+                "imo": imo,
+                "canonical_mmsi": ranked[0].mmsi,
+                "duplicate_mmsis": [item.mmsi for item in ranked[1:]],
+                "vessels": [_vessel_summary(item) for item in ranked],
+            }
+        )
+        for i in range(len(ranked)):
+            for j in range(i + 1, len(ranked)):
+                covered_pairs.add(frozenset((ranked[i].mmsi, ranked[j].mmsi)))
+
+    # 2. Zombie hormuz_now-hijacked real MMSIs
+    hijacked_mmsis: set[int] = set()
+    mmsi_flag_hijacks: list[dict[str, Any]] = []
+    for v in active_vessels:
+        if _is_hijacked_real_vessel(v, provenance):
+            hijacked_mmsis.add(v.mmsi)
+            prov = provenance.get(v.mmsi, {})
+            mmsi_flag_hijacks.append(
+                {
+                    "mmsi": v.mmsi,
+                    "name": getattr(v, "name", None),
+                    "expected_flag": flag_from_mmsi(v.mmsi),
+                    "stored_flag": normalize_flag_code(getattr(v, "flag", None)),
+                    "aspect_ratio_plausible": is_plausible_tanker_aspect_ratio(
+                        getattr(v, "length", None), getattr(v, "beam", None)
+                    ),
+                    "has_real_ais_outside_hormuz": prov.get("latest_real_pos") is not None,
+                    "vessel": _vessel_summary(v),
+                }
+            )
+
+    # 3. Synthetic 990M+ duplicating a non-hijacked real vessel
+    syn_vessels = [v for v in active_vessels if is_synthetic_mmsi(v.mmsi)]
+    real_non_hijacked = [
+        v for v in active_vessels if not is_synthetic_mmsi(v.mmsi) and v.mmsi not in hijacked_mmsis
+    ]
+    synthetic_real_duplicates: list[dict[str, Any]] = []
+    for syn in syn_vessels:
+        best_real, dist_km = _match_synthetic_to_real(syn, real_non_hijacked)
+        if best_real is None:
+            continue
+        covered_pairs.add(frozenset((syn.mmsi, best_real.mmsi)))
+        synthetic_real_duplicates.append(
+            {
+                "synthetic_mmsi": syn.mmsi,
+                "real_mmsi": best_real.mmsi,
+                "name": getattr(syn, "name", None),
+                "distance_km": round(dist_km, 3),
+                "synthetic": _vessel_summary(syn),
+                "real": _vessel_summary(best_real),
+            }
+        )
+
+    # 4. Synthetic-to-synthetic duplicates with same canonical name & compatible flag/length
+    syn_by_name: dict[str, list[Vessel]] = {}
+    for syn in syn_vessels:
+        norm = normalize_vessel_name(getattr(syn, "name", None))
+        if norm:
+            syn_by_name.setdefault(norm, []).append(syn)
+
+    synthetic_synthetic_duplicates: list[dict[str, Any]] = []
+    for _, group in sorted(syn_by_name.items()):
+        if len(group) < 2:
+            continue
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                fa = normalize_flag_code(getattr(a, "flag", None))
+                fb = normalize_flag_code(getattr(b, "flag", None))
+                if fa and fb and fa != fb:
+                    continue
+                if not are_lengths_compatible(getattr(a, "length", None), getattr(b, "length", None)):
+                    continue
+                dist_km, max_km = _pair_distance_and_max_km(a, b, max_cap_km=1500.0)
+                if dist_km > max_km:
+                    continue
+                covered_pairs.add(frozenset((a.mmsi, b.mmsi)))
+                ranked = sorted(
+                    (a, b),
+                    key=lambda v: _canonical_vessel_rank(v, False),
+                    reverse=True,
+                )
+                synthetic_synthetic_duplicates.append(
+                    {
+                        "name": a.name,
+                        "canonical_mmsi": ranked[0].mmsi,
+                        "duplicate_mmsi": ranked[1].mmsi,
+                        "distance_km": round(dist_km, 3),
+                        "vessels": [_vessel_summary(ranked[0]), _vessel_summary(ranked[1])],
+                    }
+                )
+
+    # 5. Same canonical name within <= 5 km (not already reported above or involving a hijack)
+    by_name: dict[str, list[Vessel]] = {}
+    for v in active_vessels:
+        if v.mmsi in hijacked_mmsis:
+            continue
+        norm = normalize_vessel_name(getattr(v, "name", None))
+        if norm:
+            by_name.setdefault(norm, []).append(v)
+
+    same_name_proximity_duplicates: list[dict[str, Any]] = []
+    for _, group in sorted(by_name.items()):
+        if len(group) < 2:
+            continue
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                pair = frozenset((a.mmsi, b.mmsi))
+                if pair in covered_pairs:
+                    continue
+                dist_km = haversine_km(a.last_lat, a.last_lon, b.last_lat, b.last_lon)
+                if not _is_same_name_proximity_pair(a, b, dist_km):
+                    continue
+                ranked = sorted(
+                    (a, b),
+                    key=lambda v: _canonical_vessel_rank(v, _has_real_ais_source(v, provenance)),
+                    reverse=True,
+                )
+                same_name_proximity_duplicates.append(
+                    {
+                        "name": ranked[0].name,
+                        "canonical_mmsi": ranked[0].mmsi,
+                        "duplicate_mmsi": ranked[1].mmsi,
+                        "distance_km": round(dist_km, 3),
+                        "vessels": [_vessel_summary(ranked[0]), _vessel_summary(ranked[1])],
+                    }
+                )
+
+    # 6. Phantom self-STS or Hormuz hijack STS events
+    all_sts = list((await db.execute(select(STSEvent))).scalars().all())
+    vessel_map: dict[int, Vessel] = {v.mmsi: v for v in active_vessels}
+    missing_mmsis = sorted(
+        {
+            m
+            for evt in all_sts
+            for m in (evt.vessel_a_mmsi, evt.vessel_b_mmsi)
+            if m and m not in vessel_map
+        }
+    )
+    if missing_mmsis:
+        extra_vessels = (await db.execute(select(Vessel).where(Vessel.mmsi.in_(missing_mmsis)))).scalars().all()
+        for v in extra_vessels:
+            vessel_map[v.mmsi] = v
+
+    self_sts_events: list[dict[str, Any]] = []
+    for evt in all_sts:
+        va = vessel_map.get(evt.vessel_a_mmsi)
+        vb = vessel_map.get(evt.vessel_b_mmsi)
+        involves_hijack = (
+            evt.vessel_a_mmsi in hijacked_mmsis or evt.vessel_b_mmsi in hijacked_mmsis
+        ) and is_in_hormuz_region(getattr(evt, "lat", None), getattr(evt, "lon", None))
+        is_self = is_self_sts_pair(
+            evt.vessel_a_mmsi,
+            evt.vessel_b_mmsi,
+            imo_a=getattr(va, "imo", None),
+            imo_b=getattr(vb, "imo", None),
+            name_a=getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+            name_b=getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+            length_a=getattr(va, "length", None),
+            length_b=getattr(vb, "length", None),
+            dwt_a=getattr(va, "dwt", None),
+            dwt_b=getattr(vb, "dwt", None),
+            flag_a=getattr(va, "flag", None),
+            flag_b=getattr(vb, "flag", None),
+        )
+        if is_self or involves_hijack:
+            self_sts_events.append(
+                {
+                    "id": str(evt.id),
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                    "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                    "lat": getattr(evt, "lat", None),
+                    "lon": getattr(evt, "lon", None),
+                    "status": getattr(evt, "status", None),
+                }
+            )
+
+    counts = {
+        "duplicate_imos": len(duplicate_imos),
+        "mmsi_flag_hijacks": len(mmsi_flag_hijacks),
+        "synthetic_real_duplicates": len(synthetic_real_duplicates),
+        "synthetic_synthetic_duplicates": len(synthetic_synthetic_duplicates),
+        "same_name_proximity_duplicates": len(same_name_proximity_duplicates),
+        "self_sts_events": len(self_sts_events),
+    }
+    total_violations = sum(counts.values())
+    status = "PASS" if total_violations == 0 else "FAIL"
+
+    return {
+        "status": status,
+        "checked_at": now.isoformat(),
+        "active_within_hours": active_within_hours,
+        "active_vessels_checked": len(active_vessels),
+        "total_violations": total_violations,
+        "counts": counts,
+        "duplicate_imos": duplicate_imos,
+        "mmsi_flag_hijacks": mmsi_flag_hijacks,
+        "synthetic_real_duplicates": synthetic_real_duplicates,
+        "synthetic_synthetic_duplicates": synthetic_synthetic_duplicates,
+        "same_name_proximity_duplicates": same_name_proximity_duplicates,
+        "self_sts_events": self_sts_events,
+    }
+
+
+def _backfill_winner_metadata(winner: Vessel, loser: Vessel) -> None:
+    """Copy non-conflicting missing metadata from a retired duplicate onto the canonical hull."""
+    is_real_winner = not is_synthetic_mmsi(winner.mmsi)
+    loser_flag = getattr(loser, "flag", None)
+    flag_ok = (not is_real_winner) or is_mmsi_flag_compatible(winner.mmsi, loser_flag)
+    if not getattr(winner, "flag", None) and loser_flag and flag_ok:
+        winner.flag = loser_flag
+    if not getattr(winner, "dwt", None) and getattr(loser, "dwt", None) and flag_ok:
+        winner.dwt = loser.dwt
+    if not getattr(winner, "length", None) and getattr(loser, "length", None):
+        winner.length = loser.length
+
+
+async def cleanup_duplicate_vessels(
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+    active_within_hours: int = 0,
+) -> dict[str, Any]:
+    """Repair hijacked real MMSIs, retire all duplicate classes safely, and delete self-STS rows."""
+    now = datetime.now(timezone.utc)
+    positioned = await _load_positioned_commercial_vessels(
+        db, active_within_hours=active_within_hours, now=now
+    )
+    all_real_named = list(
+        (
+            await db.execute(
+                select(Vessel).where(
+                    Vessel.mmsi < SYNTHETIC_MMSI_BASE,
+                    Vessel.name.isnot(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    vessel_by_mmsi: dict[int, Vessel] = {v.mmsi: v for v in all_real_named}
+    for v in positioned:
+        vessel_by_mmsi[v.mmsi] = v
+
+    suspect_mmsis = [
+        v.mmsi
+        for v in positioned
+        if not is_synthetic_mmsi(v.mmsi)
+        and getattr(v, "last_source", None) == "hormuz_now"
+        and not is_mmsi_flag_compatible(v.mmsi, getattr(v, "flag", None))
+    ]
+    provenance = await _fetch_hormuz_real_ais_provenance(db, suspect_mmsis)
+
+    retired_set: set[int] = set()
+    hijacked_mmsis: set[int] = set()
+    hormuz_positions_deleted = 0
+    hormuz_positions_skipped_compressed = 0
+
+    # Pass 1: Repair / retire hormuz_now-hijacked real MMSIs
+    repaired_hijacked_vessels: list[dict[str, Any]] = []
+    for v in positioned:
+        if not _is_hijacked_real_vessel(v, provenance):
+            continue
+        hijacked_mmsis.add(v.mmsi)
+        prev_flag = normalize_flag_code(getattr(v, "flag", None))
+        prov = provenance.get(v.mmsi, {})
+        latest_real = prov.get("latest_real_pos")
+
+        if not dry_run:
+            deleted, skipped = await _delete_hormuz_positions_for_mmsi(db, v.mmsi)
+            hormuz_positions_deleted += deleted
+            hormuz_positions_skipped_compressed += skipped
+
+        if latest_real is not None:
+            action = "restored_to_real_ais"
+            if not dry_run:
+                v.last_lat = latest_real.latitude
+                v.last_lon = latest_real.longitude
+                v.last_seen = latest_real.time
+                v.last_speed = getattr(latest_real, "speed", None)
+                v.last_course = getattr(latest_real, "course", None)
+                v.last_source = getattr(latest_real, "source", None)
+                v.flag = flag_from_mmsi(v.mmsi)
+                v.dwt = None
+                if not is_plausible_tanker_aspect_ratio(getattr(v, "length", None), getattr(v, "beam", None)):
+                    v.length = None
+        else:
+            action = "retired_phantom_hijack"
+            retired_set.add(v.mmsi)
+            if not dry_run:
+                v.last_lat = None
+                v.last_lon = None
+                v.operational_state = None
+                v.last_source = None
+                v.flag = flag_from_mmsi(v.mmsi)
+                v.dwt = None
+                if not is_plausible_tanker_aspect_ratio(getattr(v, "length", None), getattr(v, "beam", None)):
+                    v.length = None
+
+        repaired_hijacked_vessels.append(
+            {
+                "mmsi": v.mmsi,
+                "name": getattr(v, "name", None),
+                "action": action,
+                "expected_flag": flag_from_mmsi(v.mmsi),
+                "stored_flag": prev_flag,
+            }
+        )
+
+    # Pass 2: Retire duplicate valid-IMO losers among remaining active positioned vessels
+    retired_duplicate_imo_vessels: list[dict[str, Any]] = []
+    by_imo: dict[int, list[Vessel]] = {}
+    for v in positioned:
+        if v.mmsi in retired_set:
+            continue
+        if is_valid_imo(getattr(v, "imo", None)):
+            by_imo.setdefault(int(v.imo), []).append(v)
+
+    for imo, group in sorted(by_imo.items()):
+        if len(group) < 2:
+            continue
+        ranked = sorted(
+            group,
+            key=lambda v: _canonical_vessel_rank(v, _has_real_ais_source(v, provenance)),
+            reverse=True,
+        )
+        winner = ranked[0]
+        for loser in ranked[1:]:
+            retired_set.add(loser.mmsi)
+            retired_duplicate_imo_vessels.append(
+                {
+                    "imo": imo,
+                    "retired_mmsi": loser.mmsi,
+                    "retired_name": getattr(loser, "name", None),
+                    "canonical_mmsi": winner.mmsi,
+                    "canonical_name": getattr(winner, "name", None),
+                }
+            )
+            if not dry_run:
+                _backfill_winner_metadata(winner, loser)
+                loser.last_lat = None
+                loser.last_lon = None
+                loser.operational_state = None
+
+    # Pass 3: Retire synthetic 990M+ duplicates of real vessels (including DWT/proximity override)
+    retired_synthetic_vessels: list[dict[str, Any]] = []
+    syn_active = [v for v in positioned if is_synthetic_mmsi(v.mmsi) and v.mmsi not in retired_set]
+    real_candidates = [
+        v
+        for v in all_real_named
+        if v.mmsi not in retired_set and v.mmsi not in hijacked_mmsis
+    ]
+    real_seen = {v.mmsi for v in real_candidates}
+    for v in positioned:
+        if not is_synthetic_mmsi(v.mmsi) and v.mmsi not in retired_set and v.mmsi not in hijacked_mmsis:
+            if v.mmsi not in real_seen:
+                real_candidates.append(v)
+                real_seen.add(v.mmsi)
+
+    for syn in syn_active:
+        best_real, best_dist_km = _match_synthetic_to_real(syn, real_candidates)
+        if best_real is None:
+            continue
+        retired_set.add(syn.mmsi)
+        retired_synthetic_vessels.append(
+            {
+                "synthetic_mmsi": syn.mmsi,
+                "synthetic_name": getattr(syn, "name", None),
+                "real_mmsi": best_real.mmsi,
+                "real_name": getattr(best_real, "name", None),
+                "distance_km": round(best_dist_km, 3),
+            }
+        )
+        if not dry_run:
+            _backfill_winner_metadata(best_real, syn)
+            syn.last_lat = None
+            syn.last_lon = None
+            syn.operational_state = None
+
+    # Pass 4: Retire synthetic-to-synthetic duplicates (e.g. NEEMO rotated MarineTraffic IDs)
+    retired_duplicate_synthetic_vessels: list[dict[str, Any]] = []
+    syn_by_name: dict[str, list[Vessel]] = {}
+    for syn in positioned:
+        if not is_synthetic_mmsi(syn.mmsi) or syn.mmsi in retired_set:
+            continue
+        norm = normalize_vessel_name(getattr(syn, "name", None))
+        if norm:
+            syn_by_name.setdefault(norm, []).append(syn)
+
+    for _, group in sorted(syn_by_name.items()):
+        if len(group) < 2:
+            continue
+        ranked = sorted(group, key=lambda v: _canonical_vessel_rank(v, False), reverse=True)
+        for idx, anchor in enumerate(ranked):
+            if anchor.mmsi in retired_set:
+                continue
+            fa = normalize_flag_code(getattr(anchor, "flag", None))
+            for cand in ranked[idx + 1 :]:
+                if cand.mmsi in retired_set:
+                    continue
+                fb = normalize_flag_code(getattr(cand, "flag", None))
+                if fa and fb and fa != fb:
+                    continue
+                if not are_lengths_compatible(getattr(anchor, "length", None), getattr(cand, "length", None)):
+                    continue
+                dist_km, max_km = _pair_distance_and_max_km(anchor, cand, max_cap_km=1500.0)
+                if dist_km > max_km:
+                    continue
+                retired_set.add(cand.mmsi)
+                retired_duplicate_synthetic_vessels.append(
+                    {
+                        "name": getattr(anchor, "name", None),
+                        "retired_mmsi": cand.mmsi,
+                        "canonical_mmsi": anchor.mmsi,
+                        "distance_km": round(dist_km, 3),
+                    }
+                )
+                if not dry_run:
+                    _backfill_winner_metadata(anchor, cand)
+                    cand.last_lat = None
+                    cand.last_lon = None
+                    cand.operational_state = None
+
+    # Pass 5: Retire remaining <= 5 km same-name proximity duplicates
+    retired_proximity_duplicates: list[dict[str, Any]] = []
+    remaining_by_name: dict[str, list[Vessel]] = {}
+    for v in positioned:
+        if v.mmsi in retired_set or v.mmsi in hijacked_mmsis:
+            continue
+        norm = normalize_vessel_name(getattr(v, "name", None))
+        if norm:
+            remaining_by_name.setdefault(norm, []).append(v)
+
+    for _, group in sorted(remaining_by_name.items()):
+        if len(group) < 2:
+            continue
+        ranked = sorted(
+            group,
+            key=lambda v: _canonical_vessel_rank(v, _has_real_ais_source(v, provenance)),
+            reverse=True,
+        )
+        for idx, anchor in enumerate(ranked):
+            if anchor.mmsi in retired_set:
+                continue
+            for cand in ranked[idx + 1 :]:
+                if cand.mmsi in retired_set:
+                    continue
+                dist_km = haversine_km(anchor.last_lat, anchor.last_lon, cand.last_lat, cand.last_lon)
+                if not _is_same_name_proximity_pair(anchor, cand, dist_km):
+                    continue
+                retired_set.add(cand.mmsi)
+                retired_proximity_duplicates.append(
+                    {
+                        "name": getattr(anchor, "name", None),
+                        "retired_mmsi": cand.mmsi,
+                        "canonical_mmsi": anchor.mmsi,
+                        "distance_km": round(dist_km, 3),
+                    }
+                )
+                if not dry_run:
+                    _backfill_winner_metadata(anchor, cand)
+                    cand.last_lat = None
+                    cand.last_lon = None
+                    cand.operational_state = None
+
+    # Pass 6: Resolve open AISGap / ChokepointTransit rows for retired MMSIs
+    retired_mmsis = sorted(retired_set)
+    if not dry_run and retired_mmsis:
+        await db.execute(
+            update(AISGap)
+            .where(
+                AISGap.mmsi.in_(retired_mmsis),
+                AISGap.status.in_(("monitoring", "dark", "extended_dark")),
+            )
+            .values(status="resolved", gap_end=now)
+        )
+        try:
+            async with db.begin_nested():
+                await db.execute(
+                    update(ChokepointTransit)
+                    .where(
+                        ChokepointTransit.mmsi.in_(retired_mmsis),
+                        ChokepointTransit.exit_time.is_(None),
+                    )
+                    .values(exit_time=now)
+                )
+        except DBAPIError as exc:
+            if not _is_compressed_chunk_error(exc):
+                raise
+
+    # Pass 7: Delete self-STS and Hormuz hijack STS rows
+    all_sts = list((await db.execute(select(STSEvent))).scalars().all())
+    missing_mmsis = sorted(
+        {
+            m
+            for evt in all_sts
+            for m in (evt.vessel_a_mmsi, evt.vessel_b_mmsi)
+            if m and m not in vessel_by_mmsi
+        }
+    )
+    if missing_mmsis:
+        extra_vessels = (await db.execute(select(Vessel).where(Vessel.mmsi.in_(missing_mmsis)))).scalars().all()
+        for v in extra_vessels:
+            vessel_by_mmsi[v.mmsi] = v
+
+    deleted_self_sts_events: list[dict[str, Any]] = []
+    deleted_sts_ids: list[Any] = []
+    for evt in all_sts:
+        va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
+        vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
+        involves_hijack = (
+            evt.vessel_a_mmsi in hijacked_mmsis or evt.vessel_b_mmsi in hijacked_mmsis
+        ) and is_in_hormuz_region(getattr(evt, "lat", None), getattr(evt, "lon", None))
+        is_self = is_self_sts_pair(
+            evt.vessel_a_mmsi,
+            evt.vessel_b_mmsi,
+            imo_a=getattr(va, "imo", None),
+            imo_b=getattr(vb, "imo", None),
+            name_a=getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+            name_b=getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+            length_a=getattr(va, "length", None),
+            length_b=getattr(vb, "length", None),
+            dwt_a=getattr(va, "dwt", None),
+            dwt_b=getattr(vb, "dwt", None),
+            flag_a=getattr(va, "flag", None),
+            flag_b=getattr(vb, "flag", None),
+        )
+        if is_self or involves_hijack:
+            deleted_sts_ids.append(evt.id)
+            deleted_self_sts_events.append(
+                {
+                    "id": str(evt.id),
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                    "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                }
+            )
+
+    if not dry_run and deleted_sts_ids:
+        await db.execute(
+            delete(STSEvent)
+            .where(STSEvent.id.in_(deleted_sts_ids))
+            .execution_options(synchronize_session=False)
+        )
+
+    total_resolved = (
+        len(repaired_hijacked_vessels)
+        + len(retired_duplicate_imo_vessels)
+        + len(retired_synthetic_vessels)
+        + len(retired_duplicate_synthetic_vessels)
+        + len(retired_proximity_duplicates)
+        + len(deleted_self_sts_events)
+    )
+
+    if not dry_run and (
+        repaired_hijacked_vessels
+        or retired_mmsis
+        or deleted_sts_ids
+        or hormuz_positions_deleted > 0
+    ):
+        await db.commit()
+
+    summary = {
+        "dry_run": dry_run,
+        "retired_count": len(retired_synthetic_vessels),
+        "deleted_sts_count": len(deleted_self_sts_events),
+        "retired_synthetic_vessels": retired_synthetic_vessels,
+        "deleted_self_sts_events": deleted_self_sts_events,
+        "repaired_hijacked_count": len(repaired_hijacked_vessels),
+        "repaired_hijacked_vessels": repaired_hijacked_vessels,
+        "retired_duplicate_imo_count": len(retired_duplicate_imo_vessels),
+        "retired_duplicate_imo_vessels": retired_duplicate_imo_vessels,
+        "retired_duplicate_synthetic_count": len(retired_duplicate_synthetic_vessels),
+        "retired_duplicate_synthetic_vessels": retired_duplicate_synthetic_vessels,
+        "retired_proximity_count": len(retired_proximity_duplicates),
+        "retired_proximity_duplicates": retired_proximity_duplicates,
+        "hormuz_positions_deleted": hormuz_positions_deleted,
+        "hormuz_positions_skipped_compressed": hormuz_positions_skipped_compressed,
+        "total_retired_mmsis": len(retired_mmsis),
+        "total_resolved": total_resolved,
+    }
+    logger.info(
+        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d sts=%d",
+        dry_run,
+        len(repaired_hijacked_vessels),
+        len(retired_duplicate_imo_vessels),
+        len(retired_synthetic_vessels),
+        len(retired_duplicate_synthetic_vessels),
+        len(retired_proximity_duplicates),
+        len(deleted_self_sts_events),
+    )
+    return summary
+
+
+class VesselDedupAuditWorker:
+    """Periodic self-healing worker that cleans duplicate/hijacked vessels and audits uniqueness."""
+
+    async def run_once(self) -> dict[str, Any]:
+        """Run one cleanup + verification cycle with bounded deadlock retries."""
+
+        async def _cleanup() -> dict[str, Any]:
+            async with async_session() as session:
+                return await cleanup_duplicate_vessels(session, dry_run=False)
+
+        cleanup_summary = await run_with_deadlock_retry(
+            _cleanup,
+            label="vessel_dedup_audit_cleanup",
+        )
+        async with async_session() as session:
+            audit_report = await verify_vessel_uniqueness(session, active_within_hours=24)
+
+        if audit_report["status"] == "PASS":
+            logger.info(
+                "Vessel uniqueness audit PASS: checked=%d total_resolved=%d",
+                audit_report["active_vessels_checked"],
+                cleanup_summary["total_resolved"],
+            )
+        else:
+            logger.warning(
+                "Vessel uniqueness audit FAIL: violations=%d counts=%s resolved=%d",
+                audit_report["total_violations"],
+                audit_report["counts"],
+                cleanup_summary["total_resolved"],
+            )
+        return {"cleanup": cleanup_summary, "audit": audit_report}
+
+    async def run_periodic(
+        self,
+        interval_seconds: int = 1800,
+        initial_delay_seconds: int = 120,
+    ) -> None:
+        """Run periodic vessel uniqueness audit and cleanup every 30 minutes."""
+        try:
+            if initial_delay_seconds > 0:
+                await asyncio.sleep(initial_delay_seconds)
+            while True:
+                try:
+                    await self.run_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.error(f"Vessel dedup audit cycle failed: {exc}")
+                await asyncio.sleep(interval_seconds)
+        except asyncio.CancelledError:
+            logger.info("Vessel dedup audit worker cancelled")

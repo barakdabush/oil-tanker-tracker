@@ -14,8 +14,16 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition
-from app.services.vessel_writer import flush_vessels_and_positions
+from app.services.vessel_dedup_audit import cleanup_duplicate_vessels
+from app.services.vessel_writer import flush_vessels_and_positions, run_with_deadlock_retry
 from app.utils.geo import _ensure_utc, haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.mmsi_mid import (
+    flag_from_mmsi,
+    is_mmsi_flag_compatible,
+    is_plausible_tanker_aspect_ratio,
+    is_valid_imo,
+    normalize_flag_code,
+)
 from app.utils.port_zones import is_small_barge_or_harbor_craft
 from app.ws_manager import manager
 
@@ -113,7 +121,8 @@ from app.services.hormuz_now_ingestion import (
 
 # In-memory caches to avoid excessive DB writes and UI updates
 _last_saved_positions = {}
-_last_trusted_positions = {}  # MMSI -> {"lat", "lon", "time"} of latest accepted position
+_last_trusted_positions = {}  # MMSI -> {"lat", "lon", "time", "source"} of latest accepted position
+_last_real_ais_positions: dict[int, dict] = {}  # MMSI -> latest non-hormuz_now position
 _suspect_positions = {}       # MMSI -> list[{"lat", "lon", "time"}] awaiting quorum
 _last_vessel_db_updates = {}
 _last_ui_updates = {}
@@ -121,12 +130,16 @@ _last_seen_timestamps = {}
 _known_drafts = {}
 _known_dwts: dict[int, float] = {}     # MMSI -> positive DWT for small-craft guard
 _known_lengths: dict[int, float] = {}  # MMSI -> positive hull length (m)
+_known_beams: dict[int, float] = {}    # MMSI -> positive hull beam (m)
+_known_flags: dict[int, str] = {}      # MMSI -> canonical ISO2 flag code
 _known_tankers = set()         # MMSIs confirmed to be commercial tankers
 _known_non_tankers = set()     # MMSIs confirmed to be non-tankers
 _known_short_vessels = set()   # MMSIs confirmed to be <MIN_TANKER_LENGTH_M harbor/barge craft
 _pending_positions = {}        # MMSI -> (msg, pos_key) buffered while awaiting static data
-_vessel_name_to_mmsi: dict[str, set[int]] = {}  # Canonical vessel name -> set of real ITU MMSIs
-_real_mmsi_names: dict[int, str] = {}           # Real ITU MMSI -> latest clean vessel name
+_vessel_name_to_mmsi: dict[str, set[int]] = {}     # Canonical vessel name -> set of real ITU MMSIs
+_synthetic_name_to_mmsi: dict[str, set[int]] = {}  # Canonical vessel name -> set of synthetic 990M+ MMSIs
+_real_mmsi_names: dict[int, str] = {}              # Real ITU MMSI -> latest clean vessel name
+_imo_to_active_mmsi: dict[int, int] = {}           # Valid 7-digit IMO -> canonical active real MMSI
 
 
 def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
@@ -148,6 +161,45 @@ def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
         existing.add(mmsi)
 
 
+def _register_synthetic_vessel_name(name: Optional[str], mmsi: int) -> None:
+    """Index a synthetic 990M+ MMSI by canonical vessel name."""
+    if not is_synthetic_mmsi(mmsi) or not name:
+        return
+    norm = normalize_vessel_name(name)
+    if not norm:
+        return
+    existing = _synthetic_name_to_mmsi.get(norm)
+    if isinstance(existing, int):
+        _synthetic_name_to_mmsi[norm] = {existing, mmsi}
+    elif existing is None:
+        _synthetic_name_to_mmsi[norm] = {mmsi}
+    else:
+        existing.add(mmsi)
+
+
+def _unregister_mmsi_from_caches(mmsi: int) -> None:
+    """Remove a superseded/retired MMSI from active routing and position caches."""
+    _last_trusted_positions.pop(mmsi, None)
+    _last_real_ais_positions.pop(mmsi, None)
+    _last_saved_positions.pop(mmsi, None)
+    _last_seen_timestamps.pop(mmsi, None)
+    _last_vessel_db_updates.pop(mmsi, None)
+    _last_ui_updates.pop(mmsi, None)
+    _suspect_positions.pop(mmsi, None)
+    _real_mmsi_names.pop(mmsi, None)
+    for index in (_vessel_name_to_mmsi, _synthetic_name_to_mmsi):
+        empty_keys: list[str] = []
+        for norm, members in index.items():
+            if isinstance(members, set):
+                members.discard(mmsi)
+                if not members:
+                    empty_keys.append(norm)
+            elif members == mmsi:
+                empty_keys.append(norm)
+        for key in empty_keys:
+            index.pop(key, None)
+
+
 def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Optional[float]]:
     """Extract (length_m, beam_m) from an AIS Dimension dict ({A, B, C, D})."""
     if not isinstance(dimension, dict) or not dimension:
@@ -167,6 +219,7 @@ def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Opt
 _vessel_batch = {}
 _position_batch = []
 _short_vessel_dim_updates: dict[int, dict] = {}
+_retire_vessel_mmsis: set[int] = set()
 _batch_lock = asyncio.Lock()
 
 # One-time structure logging
@@ -231,6 +284,22 @@ def get_ingestion_stats() -> dict:
 async def start_ais_ingestion():
     """Main AIS ingestion loop — connects to configured AIS streams and processes messages."""
 
+    try:
+        async def _startup_dedup():
+            async with async_session() as cleanup_session:
+                return await cleanup_duplicate_vessels(cleanup_session, dry_run=False)
+
+        dedup_summary = await run_with_deadlock_retry(
+            _startup_dedup,
+            label="startup_cleanup_duplicate_vessels",
+        )
+        logger.info(
+            "Startup duplicate/hijack cleanup resolved %d items",
+            dedup_summary.get("total_resolved", 0),
+        )
+    except Exception as e:
+        logger.warning(f"Startup duplicate/hijack cleanup skipped: {e}")
+
     # ── Seed Whitelist & Last Trusted Positions ──
     logger.info("Seeding known tankers whitelist from database...")
     try:
@@ -238,6 +307,8 @@ async def start_ais_ingestion():
             result = await session.execute(
                 select(
                     Vessel.mmsi,
+                    Vessel.imo,
+                    Vessel.flag,
                     Vessel.draft,
                     Vessel.length,
                     Vessel.beam,
@@ -246,15 +317,19 @@ async def start_ais_ingestion():
                     Vessel.last_lat,
                     Vessel.last_lon,
                     Vessel.last_seen,
+                    Vessel.last_source,
                 ).where(Vessel.ship_type.in_(TANKER_TYPES))
             )
             seeded_positions = 0
             excluded_short = 0
+            imo_best_seen: dict[int, float] = {}
             for row in result.all():
                 if row.dwt is not None and row.dwt > 0:
                     _known_dwts[row.mmsi] = row.dwt
                 if row.length is not None and row.length > 0:
                     _known_lengths[row.mmsi] = row.length
+                if row.beam is not None and row.beam > 0:
+                    _known_beams[row.mmsi] = row.beam
                 if is_small_barge_or_harbor_craft(row.length, row.dwt, row.beam):
                     if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
                         _known_short_vessels.add(row.mmsi)
@@ -263,16 +338,55 @@ async def start_ais_ingestion():
                 _known_tankers.add(row.mmsi)
                 if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
                     _known_drafts[row.mmsi] = row.draft
+
+                row_flag = (
+                    (None if is_synthetic_mmsi(row.mmsi) else flag_from_mmsi(row.mmsi))
+                    or normalize_flag_code(getattr(row, "flag", None))
+                )
+                if row_flag:
+                    _known_flags[row.mmsi] = row_flag
+
                 _register_real_vessel_name(row.name, row.mmsi)
+                if is_synthetic_mmsi(row.mmsi) and is_valid_coordinate(row.last_lat, row.last_lon):
+                    _register_synthetic_vessel_name(row.name, row.mmsi)
+
+                row_imo = getattr(row, "imo", None)
+                if (
+                    is_valid_imo(row_imo)
+                    and not is_synthetic_mmsi(row.mmsi)
+                    and is_valid_coordinate(row.last_lat, row.last_lon)
+                ):
+                    seen_score = (
+                        _ensure_utc(row.last_seen).timestamp()
+                        if isinstance(row.last_seen, datetime)
+                        else 0.0
+                    )
+                    if row_imo not in imo_best_seen or seen_score >= imo_best_seen[row_imo]:
+                        imo_best_seen[row_imo] = seen_score
+                        _imo_to_active_mmsi[row_imo] = row.mmsi
+
                 if row.last_seen is not None and is_valid_coordinate(row.last_lat, row.last_lon):
                     ts = row.last_seen
                     if ts.tzinfo is None:
                         ts = ts.replace(tzinfo=timezone.utc)
+                    row_source = getattr(row, "last_source", None)
                     _last_trusted_positions[row.mmsi] = {
                         "lat": row.last_lat,
                         "lon": row.last_lon,
                         "time": ts,
+                        "source": row_source,
                     }
+                    if (
+                        not is_synthetic_mmsi(row.mmsi)
+                        and row_source is not None
+                        and row_source != "hormuz_now"
+                    ):
+                        _last_real_ais_positions[row.mmsi] = {
+                            "lat": row.last_lat,
+                            "lon": row.last_lon,
+                            "time": ts,
+                            "source": row_source,
+                        }
                     seeded_positions += 1
         logger.info(
             f"Loaded {len(_known_tankers)} known tankers into whitelist "
@@ -528,28 +642,60 @@ def _resolve_hormuz_mmsi(
     rec_lon = rec["lon"]
     rec_ts = rec.get("timestamp") or datetime.now(timezone.utc)
     rec_len = rec.get("length")
+    rec_dwt = rec.get("dwt")
+    rec_flag = normalize_flag_code(rec.get("flag"))
 
     if norm_name:
         raw_cands = _vessel_name_to_mmsi.get(norm_name)
         if raw_cands is not None:
             cands = [raw_cands] if isinstance(raw_cands, int) else list(raw_cands)
             best_mmsi: Optional[int] = None
-            best_dist = float("inf")
+            best_rank: Optional[tuple[int, int, float, int]] = None
             for cand in cands:
                 if is_synthetic_mmsi(cand):
                     continue
-                if not are_lengths_compatible(rec_len, _known_lengths.get(cand)):
+                mid_match = is_mmsi_flag_compatible(cand, rec_flag)
+                tp = _last_trusted_positions.get(cand)
+                tp_source = tp.get("source") if tp else None
+                has_real_ais = (cand in _last_real_ais_positions) or (
+                    tp_source is not None and tp_source != "hormuz_now"
+                )
+                geo_ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
+                if not geo_ok:
                     continue
-                ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
-                if not ok:
+                if dist_km == float("inf") and not mid_match:
                     continue
-                if best_mmsi is None or dist_km < best_dist:
+                if not mid_match:
+                    if not (
+                        has_real_ais
+                        and dist_km <= 5.0
+                        and are_lengths_compatible(rec_len, _known_lengths.get(cand))
+                    ):
+                        continue
+                known_beam = _known_beams.get(cand)
+                if rec_len is not None and known_beam is not None:
+                    if not is_plausible_tanker_aspect_ratio(rec_len, known_beam):
+                        continue
+                known_len = _known_lengths.get(cand)
+                if not are_lengths_compatible(rec_len, known_len):
+                    known_dwt = _known_dwts.get(cand)
+                    dwt_ok = (
+                        known_dwt is None
+                        or rec_dwt is None
+                        or rec_dwt <= 0
+                        or known_dwt <= 0
+                        or abs(rec_dwt - known_dwt) <= max(500.0, 0.15 * max(rec_dwt, known_dwt))
+                    )
+                    if not (mid_match and dist_km <= 2.0 and dwt_ok):
+                        continue
+                rank = (0 if has_real_ais else 1, 0 if mid_match else 1, dist_km, cand)
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
                     best_mmsi = cand
-                    best_dist = dist_km
             if best_mmsi is not None:
                 return best_mmsi
 
-    # Spatial fallback (<=150m & <=30min & compatible length): only merge unnamed or containment-matched names
+    # Spatial fallback (<=150m & <=30min & compatible hull/MID): merge unnamed or verified same-hull targets
     lat_idx = int(rec_lat * 100)
     lon_idx = int(rec_lon * 100)
     synth_probe = synthetic_mmsi_for_hormuz_id(rec["ext_id"])
@@ -563,10 +709,12 @@ def _resolve_hormuz_mmsi(
                 dist_km = haversine_km(rec_lat, rec_lon, rlat, rlon)
                 if dist_km > 0.15:
                     continue
+                real_name = _real_mmsi_names.get(real_mmsi)
+                if rec_flag and not real_name and not is_mmsi_flag_compatible(real_mmsi, rec_flag):
+                    continue
                 known_len = _known_lengths.get(real_mmsi)
                 if not are_lengths_compatible(rec_len, known_len, min_tol_m=15.0, rel_tol=0.15):
                     continue
-                real_name = _real_mmsi_names.get(real_mmsi)
                 if real_name and name and not are_likely_same_vessel(
                     synth_probe,
                     real_mmsi,
@@ -574,6 +722,10 @@ def _resolve_hormuz_mmsi(
                     name_b=real_name,
                     length_a=rec_len,
                     length_b=known_len,
+                    dwt_a=rec_dwt,
+                    dwt_b=_known_dwts.get(real_mmsi),
+                    flag_a=rec_flag,
+                    flag_b=_known_flags.get(real_mmsi),
                 ):
                     continue
                 if dist_km < best_spatial_dist:
@@ -582,6 +734,36 @@ def _resolve_hormuz_mmsi(
 
     if best_spatial_mmsi is not None:
         return best_spatial_mmsi
+
+    # Pass 3: Reuse an existing synthetic 990M+ MMSI when ext_id rotates for the same tanker (e.g. NEEMO)
+    if synth_probe not in _last_trusted_positions and norm_name:
+        raw_syn_cands = _synthetic_name_to_mmsi.get(norm_name)
+        if raw_syn_cands is not None:
+            syn_cands = [raw_syn_cands] if isinstance(raw_syn_cands, int) else list(raw_syn_cands)
+            best_syn: Optional[int] = None
+            best_syn_dist = float("inf")
+            for syn_cand in syn_cands:
+                if not is_synthetic_mmsi(syn_cand):
+                    continue
+                known_flag = normalize_flag_code(_known_flags.get(syn_cand))
+                if rec_flag and known_flag and rec_flag != known_flag:
+                    continue
+                if not are_lengths_compatible(rec_len, _known_lengths.get(syn_cand)):
+                    continue
+                tp = _last_trusted_positions.get(syn_cand)
+                if tp and tp.get("lat") is not None and tp.get("lon") is not None and tp.get("time") is not None:
+                    dist_km = haversine_km(tp["lat"], tp["lon"], rec_lat, rec_lon)
+                    dt_hours = abs((_ensure_utc(rec_ts) - _ensure_utc(tp["time"])).total_seconds()) / 3600.0
+                    max_km = max(150.0, min(dt_hours * 30.0, 1500.0))
+                    if dist_km > max_km:
+                        continue
+                else:
+                    dist_km = float("inf")
+                if best_syn is None or dist_km < best_syn_dist:
+                    best_syn = syn_cand
+                    best_syn_dist = dist_km
+            if best_syn is not None:
+                return best_syn
 
     return synth_probe
 
@@ -595,6 +777,8 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
     hormuz_real_grid: dict[tuple[int, int], list[tuple[int, float, float, datetime]]] = {}
     for r_mmsi, tp in list(_last_trusted_positions.items()):
         if is_synthetic_mmsi(r_mmsi):
+            continue
+        if tp.get("source") == "hormuz_now":
             continue
         rlat = tp.get("lat")
         rlon = tp.get("lon")
@@ -616,24 +800,97 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
         if mmsi in _known_short_vessels:
             continue
 
-        if rec.get("dwt") is not None and rec["dwt"] > 0:
-            _known_dwts[mmsi] = rec["dwt"]
-        if rec.get("length") is not None and rec["length"] > 0:
-            _known_lengths.setdefault(mmsi, rec["length"])
+        rec_flag = normalize_flag_code(rec.get("flag"))
+        rec_ts = rec.get("timestamp") or datetime.now(timezone.utc)
 
-        # Enrich vessel metadata (flag, length, dwt, destination) without overwriting newer real AIS
-        async with _batch_lock:
-            v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
-            if name and not v_data.get("name"):
-                v_data["name"] = name
-            if rec.get("flag") and not v_data.get("flag"):
-                v_data["flag"] = rec["flag"]
-            if rec.get("length") is not None and v_data.get("length") is None:
-                v_data["length"] = rec["length"]
-            if rec.get("dwt") is not None and v_data.get("dwt") is None:
-                v_data["dwt"] = rec["dwt"]
-            if rec.get("destination") and not v_data.get("destination"):
-                v_data["destination"] = rec["destination"]
+        if not is_synthetic_mmsi(mmsi):
+            # Retire any prior synthetic ghost superseded once a real MMSI becomes active
+            norm_name = normalize_vessel_name(name)
+            synth_probe = synthetic_mmsi_for_hormuz_id(rec["ext_id"])
+            syn_to_check = set(_synthetic_name_to_mmsi.get(norm_name, ())) if norm_name else set()
+            if is_synthetic_mmsi(synth_probe):
+                syn_to_check.add(synth_probe)
+            for syn_cand in list(syn_to_check):
+                if not is_synthetic_mmsi(syn_cand):
+                    continue
+                in_trusted = syn_cand in _last_trusted_positions
+                in_whitelist = (syn_cand == synth_probe) and (syn_cand in _known_tankers)
+                if not (in_trusted or in_whitelist):
+                    continue
+                known_syn_flag = normalize_flag_code(_known_flags.get(syn_cand))
+                if rec_flag and known_syn_flag and rec_flag != known_syn_flag:
+                    continue
+                if not are_lengths_compatible(rec.get("length"), _known_lengths.get(syn_cand)):
+                    continue
+                tp_syn = _last_trusted_positions.get(syn_cand)
+                if (
+                    tp_syn
+                    and tp_syn.get("lat") is not None
+                    and tp_syn.get("lon") is not None
+                    and tp_syn.get("time") is not None
+                ):
+                    dist_km = haversine_km(tp_syn["lat"], tp_syn["lon"], rec["lat"], rec["lon"])
+                    dt_hours = abs((_ensure_utc(rec_ts) - _ensure_utc(tp_syn["time"])).total_seconds()) / 3600.0
+                    if dist_km > max(150.0, min(dt_hours * 30.0, 1500.0)):
+                        continue
+                _unregister_mmsi_from_caches(syn_cand)
+                _known_tankers.discard(syn_cand)
+                async with _batch_lock:
+                    _vessel_batch.pop(syn_cand, None)
+                    _retire_vessel_mmsis.add(syn_cand)
+
+            was_length_known = mmsi in _known_lengths
+            was_dwt_known = mmsi in _known_dwts
+            dwt_allowed = is_mmsi_flag_compatible(mmsi, rec.get("flag"))
+            if not was_dwt_known and rec.get("dwt") is not None and rec["dwt"] > 0 and dwt_allowed:
+                _known_dwts[mmsi] = rec["dwt"]
+            if rec.get("length") is not None and rec["length"] > 0:
+                _known_lengths.setdefault(mmsi, rec["length"])
+
+            mid_flag = flag_from_mmsi(mmsi)
+            async with _batch_lock:
+                v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
+                if name and not v_data.get("name"):
+                    v_data["name"] = name
+                if mid_flag:
+                    if mmsi not in _known_flags and not v_data.get("flag"):
+                        v_data["flag"] = mid_flag
+                        _known_flags[mmsi] = mid_flag
+                elif rec_flag and not v_data.get("flag"):
+                    v_data["flag"] = rec_flag
+                    _known_flags.setdefault(mmsi, rec_flag)
+                if not was_length_known and rec.get("length") is not None and v_data.get("length") is None:
+                    v_data["length"] = rec["length"]
+                if (
+                    not was_dwt_known
+                    and dwt_allowed
+                    and rec.get("dwt") is not None
+                    and v_data.get("dwt") is None
+                ):
+                    v_data["dwt"] = rec["dwt"]
+                if rec.get("destination") and not v_data.get("destination"):
+                    v_data["destination"] = rec["destination"]
+        else:
+            _register_synthetic_vessel_name(name, mmsi)
+            if rec_flag:
+                _known_flags[mmsi] = rec_flag
+            if rec.get("dwt") is not None and rec["dwt"] > 0:
+                _known_dwts[mmsi] = rec["dwt"]
+            if rec.get("length") is not None and rec["length"] > 0:
+                _known_lengths.setdefault(mmsi, rec["length"])
+
+            async with _batch_lock:
+                v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
+                if name and not v_data.get("name"):
+                    v_data["name"] = name
+                if rec.get("flag") and not v_data.get("flag"):
+                    v_data["flag"] = rec["flag"]
+                if rec.get("length") is not None and v_data.get("length") is None:
+                    v_data["length"] = rec["length"]
+                if rec.get("dwt") is not None and v_data.get("dwt") is None:
+                    v_data["dwt"] = rec["dwt"]
+                if rec.get("destination") and not v_data.get("destination"):
+                    v_data["destination"] = rec["destination"]
 
         msg = {
             "MessageType": "PositionReport",
@@ -792,7 +1049,12 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
     if trusted is not None:
         if is_plausible_move(trusted["lat"], trusted["lon"], trusted["time"], lat, lon, timestamp):
             _suspect_positions.pop(mmsi, None)
-            _last_trusted_positions[mmsi] = {"lat": lat, "lon": lon, "time": timestamp}
+            _last_trusted_positions[mmsi] = {
+                "lat": lat,
+                "lon": lon,
+                "time": timestamp,
+                "source": source,
+            }
         else:
             suspects = _suspect_positions.get(mmsi, [])
             if suspects and is_plausible_move(
@@ -808,7 +1070,12 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
                     f"Position quorum reached for MMSI {mmsi}: relocating from "
                     f"({trusted['lat']:.4f}, {trusted['lon']:.4f}) to ({lat:.4f}, {lon:.4f})"
                 )
-                _last_trusted_positions[mmsi] = {"lat": lat, "lon": lon, "time": timestamp}
+                _last_trusted_positions[mmsi] = {
+                    "lat": lat,
+                    "lon": lon,
+                    "time": timestamp,
+                    "source": source,
+                }
                 _suspect_positions.pop(mmsi, None)
             else:
                 _suspect_positions[mmsi] = suspects
@@ -823,9 +1090,21 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
                 )
                 return
     else:
-        _last_trusted_positions[mmsi] = {"lat": lat, "lon": lon, "time": timestamp}
+        _last_trusted_positions[mmsi] = {
+            "lat": lat,
+            "lon": lon,
+            "time": timestamp,
+            "source": source,
+        }
 
     _last_seen_timestamps[mmsi] = timestamp
+    if source and source != "hormuz_now" and not is_synthetic_mmsi(mmsi):
+        _last_real_ais_positions[mmsi] = {
+            "lat": lat,
+            "lon": lon,
+            "time": timestamp,
+            "source": source,
+        }
 
     # ── Smart Position Save Logic ──
     last_saved = _last_saved_positions.get(mmsi)
@@ -1030,7 +1309,23 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     eta_data = static.get("Eta", {})
     eta = parse_ais_eta(eta_data, now) if eta_data else None
 
+    flag = meta.get("country", None)
+    if not flag and not is_synthetic_mmsi(mmsi):
+        flag = flag_from_mmsi(mmsi)
+
+    retired_prev_mmsi: Optional[int] = None
+    if is_valid_imo(imo) and not is_synthetic_mmsi(mmsi):
+        prev_mmsi = _imo_to_active_mmsi.get(imo)
+        if prev_mmsi is not None and prev_mmsi != mmsi:
+            retired_prev_mmsi = prev_mmsi
+            _unregister_mmsi_from_caches(prev_mmsi)
+            _known_tankers.discard(prev_mmsi)
+        _imo_to_active_mmsi[imo] = mmsi
+
     async with _batch_lock:
+        if retired_prev_mmsi is not None:
+            _vessel_batch.pop(retired_prev_mmsi, None)
+            _retire_vessel_mmsis.add(retired_prev_mmsi)
         v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
         if imo: v_data["imo"] = imo
         if name:
@@ -1038,13 +1333,19 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
             _register_real_vessel_name(name, mmsi)
         if ship_type is not None: v_data["ship_type"] = ship_type
         if callsign: v_data["callsign"] = callsign
-        flag = meta.get("country", None)
-        if flag: v_data["flag"] = flag
+        if flag:
+            v_data["flag"] = flag
+            norm_flag = normalize_flag_code(flag)
+            if norm_flag:
+                _known_flags[mmsi] = norm_flag
         if length is not None:
             v_data["length"] = length
             if length > 0:
                 _known_lengths[mmsi] = length
-        if beam is not None: v_data["beam"] = beam
+        if beam is not None:
+            v_data["beam"] = beam
+            if beam > 0:
+                _known_beams[mmsi] = beam
         if draft is not None:
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft
@@ -1063,20 +1364,30 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
 
 async def flush_batch():
     """Flush accumulated vessels and positions to DB."""
-    global _vessel_batch, _position_batch, _short_vessel_dim_updates
+    global _vessel_batch, _position_batch, _short_vessel_dim_updates, _retire_vessel_mmsis
 
     async with _batch_lock:
-        if not _vessel_batch and not _position_batch and not _short_vessel_dim_updates:
+        if (
+            not _vessel_batch
+            and not _position_batch
+            and not _short_vessel_dim_updates
+            and not _retire_vessel_mmsis
+        ):
             return
 
         current_vessels = _vessel_batch
         current_positions = _position_batch
         current_dim_updates = _short_vessel_dim_updates
+        current_retire_mmsis = _retire_vessel_mmsis
+
+        for retired_mmsi in current_retire_mmsis:
+            current_vessels.pop(retired_mmsi, None)
 
         # Reset current accumulators
         _vessel_batch = {}
         _position_batch = []
         _short_vessel_dim_updates = {}
+        _retire_vessel_mmsis = set()
 
     now = datetime.now(timezone.utc)
 
@@ -1086,6 +1397,7 @@ async def flush_batch():
             current_vessels.values(),
             current_positions,
             dim_updates=current_dim_updates.values(),
+            retire_mmsis=current_retire_mmsis,
             now=now,
         )
         logger.info(

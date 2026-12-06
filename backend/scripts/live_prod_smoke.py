@@ -222,6 +222,41 @@ def check_ports_congestion(base: str, timeout: int, retries: int) -> str:
     return f"ports={len(data)} top={first.get('name')}"
 
 
+def check_vessel_uniqueness(base: str, timeout: int, retries: int) -> str:
+    status, data = fetch_json(
+        f"{base}/api/vessels/verify-uniqueness?active_within_hours=24",
+        timeout=timeout,
+        retries=retries,
+    )
+    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/vessels/verify-uniqueness")
+    checked = data.get("active_vessels_checked")
+    require(
+        isinstance(checked, int) and not isinstance(checked, bool) and checked > 0,
+        f"Expected active_vessels_checked > 0, got {checked!r}",
+    )
+    audit_status = data.get("status")
+    total_violations = data.get("total_violations")
+    counts = data.get("counts") or {}
+    if audit_status != "PASS" or total_violations != 0:
+        samples = {
+            key: data.get(key, [])[:3]
+            for key in (
+                "duplicate_imos",
+                "mmsi_flag_hijacks",
+                "synthetic_real_duplicates",
+                "synthetic_synthetic_duplicates",
+                "same_name_proximity_duplicates",
+                "self_sts_events",
+            )
+            if data.get(key)
+        }
+        raise SmokeFailure(
+            f"Vessel uniqueness verification FAIL: status={audit_status!r} total_violations={total_violations} "
+            f"counts={counts} samples={samples}"
+        )
+    return f"status=PASS checked={checked} violations=0"
+
+
 def check_debug_health(
     base: str,
     token: str,
@@ -293,6 +328,7 @@ def main() -> int:
         ("forecast_bottom_line", lambda: check_forecast_bottom_line(base, args.timeout, args.retries)),
         ("satellite_scenes", lambda: check_satellite_scenes(base, args.timeout, args.retries)),
         ("ports_congestion", lambda: check_ports_congestion(base, args.timeout, args.retries)),
+        ("vessel_uniqueness", lambda: check_vessel_uniqueness(base, args.timeout, args.retries)),
     ]
 
     if args.debug_token:
