@@ -59,7 +59,7 @@ export const VesselLayer = React.memo(function VesselLayer({
             ? (highlightIdx === 0 ? STS_COLOR_A : STS_COLOR_B)
             : getVesselColor(v);
           style = {
-            color: "#ffffff",
+            color: isHighlighted && v.is_sanctioned ? "#ef4444" : "#ffffff",
             fillColor: highlightColor,
             opacity: 1,
             fillOpacity: 1,

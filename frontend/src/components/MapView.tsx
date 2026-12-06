@@ -765,6 +765,8 @@ export default function MapView() {
           ) : showStsDock && selectedStsEvent ? (
             <STSDetailPanel
               event={selectedStsEvent}
+              vesselA={vessels.find((v) => v.mmsi === selectedStsEvent.vessel_a_mmsi) ?? null}
+              vesselB={vessels.find((v) => v.mmsi === selectedStsEvent.vessel_b_mmsi) ?? null}
               loading={stsLoading}
               onClose={() => {
                 setSelectedStsEvent(null);
