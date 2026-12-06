@@ -12,12 +12,17 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
-from app.models import Vessel, VesselPosition
+from app.models import AISGap, ChokepointTransit, STSEvent, Vessel, VesselPosition
+from app.services.hormuz_now_ingestion import (
+    SYNTHETIC_MMSI_BASE,
+    are_likely_same_vessel,
+    normalize_vessel_name,
+)
 from app.utils.geo import (
     MAX_PLAUSIBLE_TANKER_SPEED_KNOTS,
     POSITION_JITTER_GRACE_KM,
@@ -230,6 +235,210 @@ async def cleanup_corrupted_positions(
         "affected_mmsis_sample": affected_mmsis,
     }
     logger.info(f"Position cleanup complete: {summary}")
+    return summary
+
+
+async def cleanup_synthetic_duplicates(
+    db: AsyncSession,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Retire synthetic 990M+ ghost vessels that duplicate a real vessel and remove self-STS rows.
+
+    Does NOT delete rows from ``vessels`` (which is FK-referenced by compressed TimescaleDB chunks
+    on ``vessel_positions``). Instead clears ``last_lat`` / ``last_lon`` / ``operational_state`` on
+    matched synthetic records and backfills missing ``flag`` / ``dwt`` / ``length`` onto the real hull.
+    """
+    syn_vessels = list(
+        (
+            await db.execute(
+                select(Vessel).where(
+                    Vessel.mmsi >= SYNTHETIC_MMSI_BASE,
+                    Vessel.last_lat.isnot(None),
+                    Vessel.last_lon.isnot(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    real_vessels = list(
+        (
+            await db.execute(
+                select(Vessel).where(
+                    Vessel.mmsi < SYNTHETIC_MMSI_BASE,
+                    Vessel.name.isnot(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    vessel_by_mmsi: dict[int, Vessel] = {v.mmsi: v for v in real_vessels}
+    for v in syn_vessels:
+        vessel_by_mmsi[v.mmsi] = v
+
+    retired_list: list[dict[str, Any]] = []
+    retired_mmsis: list[int] = []
+    real_entries = [(real, normalize_vessel_name(real.name)) for real in real_vessels]
+
+    for syn in syn_vessels:
+        best_real: Optional[Vessel] = None
+        best_dist_km = float("inf")
+        syn_valid = is_valid_coordinate(syn.last_lat, syn.last_lon)
+        syn_norm = normalize_vessel_name(syn.name)
+
+        for real, real_norm in real_entries:
+            same_imo = bool(syn.imo and real.imo and syn.imo == real.imo)
+            name_candidate = bool(syn_norm and real_norm) and (
+                syn_norm == real_norm
+                or (
+                    min(len(syn_norm), len(real_norm)) >= 4
+                    and (syn_norm in real_norm or real_norm in syn_norm)
+                )
+            )
+            if not (same_imo or name_candidate):
+                continue
+
+            if not are_likely_same_vessel(
+                syn.mmsi,
+                real.mmsi,
+                imo_a=syn.imo,
+                imo_b=real.imo,
+                name_a=syn.name,
+                name_b=real.name,
+                length_a=syn.length,
+                length_b=real.length,
+            ):
+                continue
+
+            dist_km = 0.0
+            if syn_valid and is_valid_coordinate(real.last_lat, real.last_lon):
+                dist_km = haversine_km(syn.last_lat, syn.last_lon, real.last_lat, real.last_lon)
+                dt_hours = (
+                    abs((_ensure_utc(syn.last_seen) - _ensure_utc(real.last_seen)).total_seconds()) / 3600.0
+                    if syn.last_seen and real.last_seen
+                    else 0.0
+                )
+                max_km = max(150.0, min(dt_hours * 30.0, 3500.0))
+                if dist_km > max_km:
+                    continue
+
+            if best_real is None or dist_km < best_dist_km:
+                best_real = real
+                best_dist_km = dist_km
+
+        if best_real is None:
+            continue
+
+        retired_mmsis.append(syn.mmsi)
+        retired_list.append(
+            {
+                "synthetic_mmsi": syn.mmsi,
+                "synthetic_name": syn.name,
+                "real_mmsi": best_real.mmsi,
+                "real_name": best_real.name,
+                "distance_km": round(best_dist_km, 3),
+            }
+        )
+
+        if not dry_run:
+            if not getattr(best_real, "flag", None) and getattr(syn, "flag", None):
+                best_real.flag = syn.flag
+            if not getattr(best_real, "dwt", None) and getattr(syn, "dwt", None):
+                best_real.dwt = syn.dwt
+            if not getattr(best_real, "length", None) and getattr(syn, "length", None):
+                best_real.length = syn.length
+            syn.last_lat = None
+            syn.last_lon = None
+            syn.operational_state = None
+
+    if not dry_run and retired_mmsis:
+        now_utc = datetime.now(timezone.utc)
+        await db.execute(
+            update(AISGap)
+            .where(
+                AISGap.mmsi.in_(retired_mmsis),
+                AISGap.status.in_(("monitoring", "dark", "extended_dark")),
+            )
+            .values(status="resolved", gap_end=now_utc)
+        )
+        try:
+            async with db.begin_nested():
+                await db.execute(
+                    update(ChokepointTransit)
+                    .where(
+                        ChokepointTransit.mmsi.in_(retired_mmsis),
+                        ChokepointTransit.exit_time.is_(None),
+                    )
+                    .values(exit_time=now_utc)
+                )
+        except DBAPIError as exc:
+            if not _is_compressed_chunk_error(exc):
+                raise
+
+    all_sts = list((await db.execute(select(STSEvent))).scalars().all())
+    missing_mmsis = {
+        m
+        for evt in all_sts
+        for m in (evt.vessel_a_mmsi, evt.vessel_b_mmsi)
+        if m and m not in vessel_by_mmsi
+    }
+    if missing_mmsis:
+        extra_vessels = (
+            await db.execute(select(Vessel).where(Vessel.mmsi.in_(missing_mmsis)))
+        ).scalars().all()
+        for v in extra_vessels:
+            vessel_by_mmsi[v.mmsi] = v
+
+    deleted_sts_list: list[dict[str, Any]] = []
+    deleted_sts_ids: list[Any] = []
+    for evt in all_sts:
+        va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
+        vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
+        if are_likely_same_vessel(
+            evt.vessel_a_mmsi,
+            evt.vessel_b_mmsi,
+            imo_a=getattr(va, "imo", None),
+            imo_b=getattr(vb, "imo", None),
+            name_a=getattr(va, "name", None),
+            name_b=getattr(vb, "name", None),
+            length_a=getattr(va, "length", None),
+            length_b=getattr(vb, "length", None),
+        ):
+            deleted_sts_ids.append(evt.id)
+            deleted_sts_list.append(
+                {
+                    "id": str(evt.id),
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None),
+                    "vessel_b_name": getattr(vb, "name", None),
+                }
+            )
+
+    if not dry_run and deleted_sts_ids:
+        await db.execute(
+            delete(STSEvent)
+            .where(STSEvent.id.in_(deleted_sts_ids))
+            .execution_options(synchronize_session=False)
+        )
+
+    if not dry_run and (retired_mmsis or deleted_sts_ids):
+        await db.commit()
+
+    summary = {
+        "dry_run": dry_run,
+        "retired_count": len(retired_list),
+        "deleted_sts_count": len(deleted_sts_list),
+        "retired_synthetic_vessels": retired_list,
+        "deleted_self_sts_events": deleted_sts_list,
+    }
+    logger.info(
+        f"Synthetic duplicate cleanup complete (dry_run={dry_run}): "
+        f"retired={len(retired_list)}, deleted_sts={len(deleted_sts_list)}"
+    )
     return summary
 
 

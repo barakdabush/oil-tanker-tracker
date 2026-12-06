@@ -15,7 +15,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition
 from app.services.vessel_writer import flush_vessels_and_positions
-from app.utils.geo import haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.geo import _ensure_utc, haversine_km, is_plausible_move, is_valid_coordinate
 from app.utils.port_zones import is_small_barge_or_harbor_craft
 from app.ws_manager import manager
 
@@ -103,6 +103,9 @@ def sanitize_ais_draft(raw_draft: object) -> Optional[float]:
 
 from app.services.hormuz_now_ingestion import (
     SYNTHETIC_MMSI_BASE,
+    are_lengths_compatible,
+    are_likely_same_vessel,
+    is_synthetic_mmsi,
     normalize_vessel_name,
     poll_hormuz_now_forever,
     synthetic_mmsi_for_hormuz_id,
@@ -116,12 +119,33 @@ _last_vessel_db_updates = {}
 _last_ui_updates = {}
 _last_seen_timestamps = {}
 _known_drafts = {}
-_known_dwts: dict[int, float] = {}  # MMSI -> positive DWT for small-craft guard
+_known_dwts: dict[int, float] = {}     # MMSI -> positive DWT for small-craft guard
+_known_lengths: dict[int, float] = {}  # MMSI -> positive hull length (m)
 _known_tankers = set()         # MMSIs confirmed to be commercial tankers
 _known_non_tankers = set()     # MMSIs confirmed to be non-tankers
 _known_short_vessels = set()   # MMSIs confirmed to be <MIN_TANKER_LENGTH_M harbor/barge craft
 _pending_positions = {}        # MMSI -> (msg, pos_key) buffered while awaiting static data
-_vessel_name_to_mmsi: dict[str, int] = {}  # Normalized vessel name -> real ITU MMSI
+_vessel_name_to_mmsi: dict[str, set[int]] = {}  # Canonical vessel name -> set of real ITU MMSIs
+_real_mmsi_names: dict[int, str] = {}           # Real ITU MMSI -> latest clean vessel name
+
+
+def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
+    """Index a real (non-synthetic) MMSI by canonical vessel name."""
+    if is_synthetic_mmsi(mmsi) or not name:
+        return
+    clean_name = name.strip()
+    if clean_name:
+        _real_mmsi_names[mmsi] = clean_name
+    norm = normalize_vessel_name(clean_name)
+    if not norm:
+        return
+    existing = _vessel_name_to_mmsi.get(norm)
+    if isinstance(existing, int):
+        _vessel_name_to_mmsi[norm] = {existing, mmsi}
+    elif existing is None:
+        _vessel_name_to_mmsi[norm] = {mmsi}
+    else:
+        existing.add(mmsi)
 
 
 def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Optional[float]]:
@@ -229,6 +253,8 @@ async def start_ais_ingestion():
             for row in result.all():
                 if row.dwt is not None and row.dwt > 0:
                     _known_dwts[row.mmsi] = row.dwt
+                if row.length is not None and row.length > 0:
+                    _known_lengths[row.mmsi] = row.length
                 if is_small_barge_or_harbor_craft(row.length, row.dwt, row.beam):
                     if len(_known_short_vessels) < MAX_KNOWN_NON_TANKERS:
                         _known_short_vessels.add(row.mmsi)
@@ -237,10 +263,7 @@ async def start_ais_ingestion():
                 _known_tankers.add(row.mmsi)
                 if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
                     _known_drafts[row.mmsi] = row.draft
-                if row.name and row.mmsi < SYNTHETIC_MMSI_BASE:
-                    norm = normalize_vessel_name(row.name)
-                    if norm:
-                        _vessel_name_to_mmsi[norm] = row.mmsi
+                _register_real_vessel_name(row.name, row.mmsi)
                 if row.last_seen is not None and is_valid_coordinate(row.last_lat, row.last_lon):
                     ts = row.last_seen
                     if ts.tzinfo is None:
@@ -478,27 +501,125 @@ async def _connect_and_consume_openwaters():
                 logger.error(f"Error processing Open Waters AIS message: {e}")
 
 
+def _is_geographically_plausible_match(
+    cand_mmsi: int,
+    lat: float,
+    lon: float,
+    rec_ts: datetime,
+) -> tuple[bool, float]:
+    """Reject cross-ocean name collisions (e.g. Rotterdam ALMIRA vs Hormuz ALMIRA)."""
+    tp = _last_trusted_positions.get(cand_mmsi)
+    if not tp or tp.get("lat") is None or tp.get("lon") is None or tp.get("time") is None:
+        return True, float("inf")
+    dist_km = haversine_km(tp["lat"], tp["lon"], lat, lon)
+    dt_hours = abs((_ensure_utc(rec_ts) - _ensure_utc(tp["time"])).total_seconds()) / 3600.0
+    max_km = max(150.0, min(dt_hours * 30.0, 3500.0))
+    return dist_km <= max_km, dist_km
+
+
+def _resolve_hormuz_mmsi(
+    rec: dict,
+    hormuz_real_grid: dict[tuple[int, int], list[tuple[int, float, float, datetime]]],
+) -> int:
+    """Resolve a hormuz.now record to its real ITU MMSI when safely verifiable, else synthetic 990M+."""
+    name = rec.get("name")
+    norm_name = normalize_vessel_name(name)
+    rec_lat = rec["lat"]
+    rec_lon = rec["lon"]
+    rec_ts = rec.get("timestamp") or datetime.now(timezone.utc)
+    rec_len = rec.get("length")
+
+    if norm_name:
+        raw_cands = _vessel_name_to_mmsi.get(norm_name)
+        if raw_cands is not None:
+            cands = [raw_cands] if isinstance(raw_cands, int) else list(raw_cands)
+            best_mmsi: Optional[int] = None
+            best_dist = float("inf")
+            for cand in cands:
+                if is_synthetic_mmsi(cand):
+                    continue
+                if not are_lengths_compatible(rec_len, _known_lengths.get(cand)):
+                    continue
+                ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
+                if not ok:
+                    continue
+                if best_mmsi is None or dist_km < best_dist:
+                    best_mmsi = cand
+                    best_dist = dist_km
+            if best_mmsi is not None:
+                return best_mmsi
+
+    # Spatial fallback (<=150m & <=30min & compatible length): only merge unnamed or containment-matched names
+    lat_idx = int(rec_lat * 100)
+    lon_idx = int(rec_lon * 100)
+    synth_probe = synthetic_mmsi_for_hormuz_id(rec["ext_id"])
+    best_spatial_mmsi: Optional[int] = None
+    best_spatial_dist = float("inf")
+    for dlat in (-1, 0, 1):
+        for dlon in (-1, 0, 1):
+            for real_mmsi, rlat, rlon, rts in hormuz_real_grid.get((lat_idx + dlat, lon_idx + dlon), ()):
+                if abs((_ensure_utc(rec_ts) - _ensure_utc(rts)).total_seconds()) > 1800:
+                    continue
+                dist_km = haversine_km(rec_lat, rec_lon, rlat, rlon)
+                if dist_km > 0.15:
+                    continue
+                known_len = _known_lengths.get(real_mmsi)
+                if not are_lengths_compatible(rec_len, known_len, min_tol_m=15.0, rel_tol=0.15):
+                    continue
+                real_name = _real_mmsi_names.get(real_mmsi)
+                if real_name and name and not are_likely_same_vessel(
+                    synth_probe,
+                    real_mmsi,
+                    name_a=name,
+                    name_b=real_name,
+                    length_a=rec_len,
+                    length_b=known_len,
+                ):
+                    continue
+                if dist_km < best_spatial_dist:
+                    best_spatial_dist = dist_km
+                    best_spatial_mmsi = real_mmsi
+
+    if best_spatial_mmsi is not None:
+        return best_spatial_mmsi
+
+    return synth_probe
+
+
 async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
     """Ingest a batch of tanker rows from hormuz.now into the shared AIS pipeline."""
     now_iso = datetime.now(timezone.utc).isoformat()
     _source_stats["hormuz_now"]["messages_received"] += len(tankers)
     _source_stats["hormuz_now"]["last_message_at"] = now_iso
 
+    hormuz_real_grid: dict[tuple[int, int], list[tuple[int, float, float, datetime]]] = {}
+    for r_mmsi, tp in list(_last_trusted_positions.items()):
+        if is_synthetic_mmsi(r_mmsi):
+            continue
+        rlat = tp.get("lat")
+        rlon = tp.get("lon")
+        rts = tp.get("time")
+        if rlat is None or rlon is None or rts is None:
+            continue
+        if 23.0 <= rlat <= 29.5 and 53.0 <= rlon <= 60.0:
+            hormuz_real_grid.setdefault((int(rlat * 100), int(rlon * 100)), []).append(
+                (r_mmsi, float(rlat), float(rlon), rts)
+            )
+
     for rec in tankers:
         if is_small_barge_or_harbor_craft(rec.get("length"), rec.get("dwt")):
             continue
 
         name = rec.get("name")
-        norm_name = normalize_vessel_name(name)
-        mmsi = _vessel_name_to_mmsi.get(norm_name) if norm_name else None
-        if mmsi is None:
-            mmsi = synthetic_mmsi_for_hormuz_id(rec["ext_id"])
+        mmsi = _resolve_hormuz_mmsi(rec, hormuz_real_grid)
 
         if mmsi in _known_short_vessels:
             continue
 
         if rec.get("dwt") is not None and rec["dwt"] > 0:
             _known_dwts[mmsi] = rec["dwt"]
+        if rec.get("length") is not None and rec["length"] > 0:
+            _known_lengths.setdefault(mmsi, rec["length"])
 
         # Enrich vessel metadata (flag, length, dwt, destination) without overwriting newer real AIS
         async with _batch_lock:
@@ -914,15 +1035,15 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         if imo: v_data["imo"] = imo
         if name:
             v_data["name"] = name
-            if mmsi < SYNTHETIC_MMSI_BASE:
-                norm = normalize_vessel_name(name)
-                if norm:
-                    _vessel_name_to_mmsi[norm] = mmsi
+            _register_real_vessel_name(name, mmsi)
         if ship_type is not None: v_data["ship_type"] = ship_type
         if callsign: v_data["callsign"] = callsign
         flag = meta.get("country", None)
         if flag: v_data["flag"] = flag
-        if length is not None: v_data["length"] = length
+        if length is not None:
+            v_data["length"] = length
+            if length > 0:
+                _known_lengths[mmsi] = length
         if beam is not None: v_data["beam"] = beam
         if draft is not None:
             v_data["draft"] = draft

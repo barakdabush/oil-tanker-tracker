@@ -140,3 +140,239 @@ def test_sts_requires_hull_to_hull_proximity():
     # 250 m / 2 km apart (the old false-positive range) must no longer qualify
     assert is_sts_proximity(250.0) is False
     assert is_sts_proximity(2000.0) is False
+
+
+def test_are_likely_same_vessel_blocks_surrogate_self_sts_and_preserves_distinct_pairs():
+    from app.services.hormuz_now_ingestion import are_likely_same_vessel
+
+    assert are_likely_same_vessel(
+        750907000,
+        996928383,
+        name_a="MT. SHELIF",
+        name_b="SHELIF",
+        length_a=340.0,
+        length_b=340.0,
+    ) is True
+    assert are_likely_same_vessel(
+        355201000,
+        990712876,
+        name_a="MT RI CHU   !",
+        name_b="RI CHU",
+        length_a=115.0,
+        length_b=115.0,
+    ) is True
+    assert are_likely_same_vessel(
+        750907000,
+        996928383,
+        imo_a=9102241,
+        imo_b=9102241,
+    ) is True
+    # Distinct valid IMOs prove different vessels even if names resemble each other
+    assert are_likely_same_vessel(
+        357299000,
+        996991515,
+        imo_a=9102241,
+        imo_b=9441245,
+        name_a="SHELIF",
+        name_b="SHELIF",
+        length_a=340.0,
+        length_b=340.0,
+    ) is False
+    assert are_likely_same_vessel(
+        357299000,
+        996991515,
+        name_a="AMELIA",
+        name_b="LAHORE",
+        length_a=129.0,
+        length_b=237.0,
+    ) is False
+    assert are_likely_same_vessel(
+        538001111,
+        538002222,
+        name_a="NORDIC PRIDE",
+        name_b="NORDIC STAR",
+        length_a=250.0,
+        length_b=245.0,
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_list_sts_events_filters_self_sts_surrogate_duplicates():
+    now = datetime(2026, 12, 6, 6, 0, 0, tzinfo=timezone.utc)
+    shelif_self_evt = SimpleNamespace(
+        id=uuid.uuid4(),
+        vessel_a_mmsi=750907000,
+        vessel_b_mmsi=996928383,
+        start_time=now,
+        end_time=now,
+        lat=25.7154,
+        lon=55.0933,
+        distance_from_port_km=42.0,
+        vessel_a_draft_change=None,
+        vessel_b_draft_change=None,
+        estimated_volume_barrels=None,
+        status="detected",
+        confidence=0.4,
+    )
+    real_offshore_evt = SimpleNamespace(
+        id=uuid.uuid4(),
+        vessel_a_mmsi=538001111,
+        vessel_b_mmsi=538002222,
+        start_time=now,
+        end_time=now,
+        lat=36.45,
+        lon=22.85,
+        distance_from_port_km=14.5,
+        vessel_a_draft_change=0.8,
+        vessel_b_draft_change=-0.7,
+        estimated_volume_barrels=450000.0,
+        status="confirmed",
+        confidence=0.85,
+    )
+
+    events_result = MagicMock()
+    events_result.scalars.return_value.all.return_value = [shelif_self_evt, real_offshore_evt]
+
+    ports_result = MagicMock()
+    ports_result.all.return_value = []
+
+    vessels_result = MagicMock()
+    vessels_result.all.return_value = [
+        SimpleNamespace(mmsi=750907000, name="MT. SHELIF", imo=9102241, length=340.0),
+        SimpleNamespace(mmsi=996928383, name="SHELIF", imo=None, length=340.0),
+        SimpleNamespace(mmsi=538001111, name="NORDIC PRIDE", imo=9300001, length=250.0),
+        SimpleNamespace(mmsi=538002222, name="NORDIC STAR", imo=9300002, length=245.0),
+    ]
+
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=[events_result, ports_result, vessels_result])
+
+    res = await list_sts_events(status=None, days=30, limit=50, deduplicate=True, db=db)
+
+    assert len(res) == 1
+    assert res[0].vessel_a_mmsi == 538001111
+    assert res[0].vessel_b_mmsi == 538002222
+    assert res[0].vessel_a_name == "NORDIC PRIDE"
+    assert res[0].vessel_b_name == "NORDIC STAR"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_synthetic_duplicates_retires_ghost_and_deletes_self_sts():
+    from contextlib import asynccontextmanager
+    from app.services.position_cleanup import cleanup_synthetic_duplicates
+
+    @asynccontextmanager
+    async def _nested_cm():
+        yield
+
+    now = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    shelif_real = SimpleNamespace(
+        mmsi=750907000,
+        name="MT. SHELIF",
+        imo=9102241,
+        length=340.0,
+        dwt=None,
+        flag=None,
+        last_lat=25.7161,
+        last_lon=55.0935,
+        last_seen=now,
+    )
+    shelif_syn = SimpleNamespace(
+        mmsi=996928383,
+        name="SHELIF",
+        imo=None,
+        length=340.0,
+        dwt=300361.0,
+        flag="GY",
+        last_lat=25.7161,
+        last_lon=55.0935,
+        last_seen=now,
+        operational_state="idle_drifting",
+    )
+    rotterdam_almira = SimpleNamespace(
+        mmsi=244670433,
+        name="ALMIRA",
+        imo=None,
+        length=110.0,
+        dwt=None,
+        flag="KN",
+        last_lat=51.87,
+        last_lon=4.32,
+        last_seen=now,
+    )
+    hormuz_almira_syn = SimpleNamespace(
+        mmsi=995555555,
+        name="ALMIRA",
+        imo=None,
+        length=110.0,
+        dwt=11000.0,
+        flag="KM",
+        last_lat=25.34,
+        last_lon=56.56,
+        last_seen=now,
+        operational_state="idle_drifting",
+    )
+    nordic_a = SimpleNamespace(
+        mmsi=538001111, name="NORDIC PRIDE", imo=9300001, length=250.0,
+        dwt=None, flag=None, last_lat=36.45, last_lon=22.85, last_seen=now,
+    )
+    nordic_b = SimpleNamespace(
+        mmsi=538002222, name="NORDIC STAR", imo=9300002, length=245.0,
+        dwt=None, flag=None, last_lat=36.45, last_lon=22.85, last_seen=now,
+    )
+
+    self_sts_evt = SimpleNamespace(id=uuid.uuid4(), vessel_a_mmsi=750907000, vessel_b_mmsi=996928383)
+    real_sts_evt = SimpleNamespace(id=uuid.uuid4(), vessel_a_mmsi=538001111, vessel_b_mmsi=538002222)
+
+    def _scal_res(items):
+        r = MagicMock()
+        r.scalars.return_value.all.return_value = items
+        return r
+
+    # Dry run: reports duplicate ghost + self-STS without modifying DB or committing
+    db_dry = MagicMock()
+    db_dry.execute = AsyncMock(
+        side_effect=[
+            _scal_res([shelif_syn, hormuz_almira_syn]),
+            _scal_res([shelif_real, rotterdam_almira, nordic_a, nordic_b]),
+            _scal_res([self_sts_evt, real_sts_evt]),
+        ]
+    )
+    db_dry.commit = AsyncMock()
+
+    dry = await cleanup_synthetic_duplicates(db_dry, dry_run=True)
+    assert dry["retired_count"] == 1
+    assert dry["deleted_sts_count"] == 1
+    assert dry["retired_synthetic_vessels"][0]["synthetic_mmsi"] == 996928383
+    assert dry["deleted_self_sts_events"][0]["vessel_a_mmsi"] == 750907000
+    assert shelif_syn.last_lat == 25.7161
+    assert shelif_real.dwt is None
+    db_dry.commit.assert_not_awaited()
+
+    # Real run: retires SHELIF ghost, backfills dwt/flag, leaves Rotterdam/Hormuz ALMIRA untouched, deletes self-STS
+    db_real = MagicMock()
+    db_real.begin_nested = MagicMock(side_effect=_nested_cm)
+    db_real.execute = AsyncMock(
+        side_effect=[
+            _scal_res([shelif_syn, hormuz_almira_syn]),
+            _scal_res([shelif_real, rotterdam_almira, nordic_a, nordic_b]),
+            MagicMock(),  # AISGap update
+            MagicMock(),  # ChokepointTransit update
+            _scal_res([self_sts_evt, real_sts_evt]),
+            MagicMock(),  # STSEvent delete
+        ]
+    )
+    db_real.commit = AsyncMock()
+
+    real = await cleanup_synthetic_duplicates(db_real, dry_run=False)
+    assert real["retired_count"] == 1
+    assert real["deleted_sts_count"] == 1
+    assert shelif_syn.last_lat is None
+    assert shelif_syn.last_lon is None
+    assert shelif_syn.operational_state is None
+    assert shelif_real.dwt == 300361.0
+    assert shelif_real.flag == "GY"
+    assert hormuz_almira_syn.last_lat == pytest.approx(25.34)
+    db_real.commit.assert_awaited_once()
+

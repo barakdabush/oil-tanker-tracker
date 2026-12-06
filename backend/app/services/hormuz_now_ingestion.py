@@ -28,13 +28,75 @@ MAX_BACKOFF_SECONDS = 600
 FORBIDDEN_BACKOFF_SECONDS = 600
 
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
+_SHIP_PREFIX_RE = re.compile(
+    r"^\s*(?:M\s*[./-]\s*[TV](?:[./-]|\s+)|M[TV](?:[./-]|\s+)|S\s*[./-]\s*T(?:[./-]|\s+)|TANKER\s+)+",
+    re.IGNORECASE,
+)
 
 
 def normalize_vessel_name(name: Optional[str]) -> str:
-    """Normalize a vessel name for cross-source matching (uppercase alphanumerics only)."""
+    """Normalize a vessel name for cross-source matching (strip ship prefixes, keep upper alphanumerics)."""
     if not name:
         return ""
-    return _NON_ALNUM_RE.sub("", name.upper()).strip()
+    upper = name.upper()
+    stripped = _NON_ALNUM_RE.sub("", _SHIP_PREFIX_RE.sub("", upper)).strip()
+    if len(stripped) >= 2:
+        return stripped
+    return _NON_ALNUM_RE.sub("", upper).strip()
+
+
+def is_synthetic_mmsi(mmsi: Optional[int]) -> bool:
+    """Return True if mmsi falls in the synthetic/surrogate 990M+ range."""
+    return mmsi is not None and mmsi >= SYNTHETIC_MMSI_BASE
+
+
+def are_lengths_compatible(
+    length_a: Optional[float],
+    length_b: Optional[float],
+    *,
+    min_tol_m: float = 20.0,
+    rel_tol: float = 0.25,
+) -> bool:
+    """Return True if two vessel lengths are compatible (or if either length is unknown)."""
+    if length_a is None or length_b is None or length_a <= 0 or length_b <= 0:
+        return True
+    return abs(length_a - length_b) <= max(min_tol_m, rel_tol * max(length_a, length_b))
+
+
+def are_likely_same_vessel(
+    mmsi_a: int,
+    mmsi_b: int,
+    *,
+    imo_a: Optional[int] = None,
+    imo_b: Optional[int] = None,
+    name_a: Optional[str] = None,
+    name_b: Optional[str] = None,
+    length_a: Optional[float] = None,
+    length_b: Optional[float] = None,
+) -> bool:
+    """Return True if two MMSI records almost certainly represent the same physical hull."""
+    if mmsi_a == mmsi_b:
+        return True
+    if imo_a and imo_b and imo_a > 0 and imo_b > 0:
+        return imo_a == imo_b
+
+    norm_a = normalize_vessel_name(name_a)
+    norm_b = normalize_vessel_name(name_b)
+    one_synthetic = is_synthetic_mmsi(mmsi_a) != is_synthetic_mmsi(mmsi_b)
+
+    if norm_a and norm_b:
+        if norm_a == norm_b:
+            return are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
+        if one_synthetic:
+            shorter, longer = (norm_a, norm_b) if len(norm_a) <= len(norm_b) else (norm_b, norm_a)
+            if (
+                len(shorter) >= 4
+                and shorter in longer
+                and are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
+            ):
+                return True
+
+    return False
 
 
 def synthetic_mmsi_for_hormuz_id(ext_id: str) -> int:
