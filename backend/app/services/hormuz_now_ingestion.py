@@ -29,7 +29,7 @@ FORBIDDEN_BACKOFF_SECONDS = 600
 
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 _SHIP_PREFIX_RE = re.compile(
-    r"^\s*(?:M\s*[./-]\s*[TV](?:[./-]|\s+)|M[TV](?:[./-]|\s+)|S\s*[./-]\s*T(?:[./-]|\s+)|TANKER\s+)+",
+    r"^\s*(?:M(?:\s+|\s*[./-]\s*)[TV](?:[./-]|\s+)|M[TV](?:[./-]|\s+)|S(?:\s+|\s*[./-]\s*)T(?:[./-]|\s+)|TANKER\s+)+",
     re.IGNORECASE,
 )
 
@@ -82,19 +82,9 @@ def are_likely_same_vessel(
 
     norm_a = normalize_vessel_name(name_a)
     norm_b = normalize_vessel_name(name_b)
-    one_synthetic = is_synthetic_mmsi(mmsi_a) != is_synthetic_mmsi(mmsi_b)
 
-    if norm_a and norm_b:
-        if norm_a == norm_b:
-            return are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
-        if one_synthetic:
-            shorter, longer = (norm_a, norm_b) if len(norm_a) <= len(norm_b) else (norm_b, norm_a)
-            if (
-                len(shorter) >= 4
-                and shorter in longer
-                and are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
-            ):
-                return True
+    if norm_a and norm_b and norm_a == norm_b:
+        return are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
 
     return False
 

@@ -291,13 +291,7 @@ async def cleanup_synthetic_duplicates(
 
         for real, real_norm in real_entries:
             same_imo = bool(syn.imo and real.imo and syn.imo == real.imo)
-            name_candidate = bool(syn_norm and real_norm) and (
-                syn_norm == real_norm
-                or (
-                    min(len(syn_norm), len(real_norm)) >= 4
-                    and (syn_norm in real_norm or real_norm in syn_norm)
-                )
-            )
+            name_candidate = bool(syn_norm and real_norm and syn_norm == real_norm)
             if not (same_imo or name_candidate):
                 continue
 
@@ -321,7 +315,7 @@ async def cleanup_synthetic_duplicates(
                     if syn.last_seen and real.last_seen
                     else 0.0
                 )
-                max_km = max(150.0, min(dt_hours * 30.0, 3500.0))
+                max_km = max(150.0, min(dt_hours * 30.0, 1500.0))
                 if dist_km > max_km:
                     continue
 
