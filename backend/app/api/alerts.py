@@ -88,7 +88,7 @@ async def list_sts_events(
     from sqlalchemy.orm import aliased
 
     from app.models import Port
-    from app.services.hormuz_now_ingestion import are_likely_same_vessel
+    from app.services.hormuz_now_ingestion import is_self_sts_pair
     from app.services.sts_detector import is_in_or_near_port
     from app.utils.port_zones import commercial_tanker_filter, parse_geojson_zone
 
@@ -186,7 +186,7 @@ async def list_sts_events(
             try:
                 vessel_rows = (
                     await db.execute(
-                        select(Vessel.mmsi, Vessel.name, Vessel.imo, Vessel.length).where(
+                        select(Vessel.mmsi, Vessel.name, Vessel.imo, Vessel.length, Vessel.dwt, Vessel.flag).where(
                             Vessel.mmsi.in_(mmsis)
                         )
                     )
@@ -202,7 +202,7 @@ async def list_sts_events(
                         item.vessel_a_name = va_meta.name
                     if vb_meta is not None:
                         item.vessel_b_name = vb_meta.name
-                    if are_likely_same_vessel(
+                    if is_self_sts_pair(
                         item.vessel_a_mmsi,
                         item.vessel_b_mmsi,
                         imo_a=getattr(va_meta, "imo", None),
@@ -211,6 +211,10 @@ async def list_sts_events(
                         name_b=item.vessel_b_name,
                         length_a=getattr(va_meta, "length", None),
                         length_b=getattr(vb_meta, "length", None),
+                        dwt_a=getattr(va_meta, "dwt", None),
+                        dwt_b=getattr(vb_meta, "dwt", None),
+                        flag_a=getattr(va_meta, "flag", None),
+                        flag_b=getattr(vb_meta, "flag", None),
                     ):
                         continue
                     cleaned_events.append(item)

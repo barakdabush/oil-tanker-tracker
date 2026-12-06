@@ -17,8 +17,9 @@ from sqlalchemy import select, and_, or_, func
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, STSEvent, Port, AISGap
-from app.services.hormuz_now_ingestion import are_likely_same_vessel
+from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.utils.geo import haversine_km
+from app.utils.mmsi_mid import is_mmsi_flag_compatible
 from app.utils.port_zones import (
     ParsedZone,
     commercial_tanker_filter,
@@ -190,7 +191,15 @@ class STSDetector:
             ]
 
             # Find pairs of tankers alongside each other (within STS_PROXIMITY_M)
-            slow_vessels = [v for v in vessels if (v.last_speed or 0) < 3]
+            slow_vessels = [
+                v
+                for v in vessels
+                if (v.last_speed or 0) < 3
+                and not (
+                    getattr(v, "last_source", None) == "hormuz_now"
+                    and not is_mmsi_flag_compatible(v.mmsi, getattr(v, "flag", None))
+                )
+            ]
 
             found_pairs = set()
 
@@ -218,7 +227,7 @@ class STSDetector:
                                 if va.mmsi >= vb.mmsi:
                                     continue  # Ensure we only check each combo once
 
-                                if are_likely_same_vessel(
+                                if is_self_sts_pair(
                                     va.mmsi,
                                     vb.mmsi,
                                     imo_a=va.imo,
@@ -227,6 +236,10 @@ class STSDetector:
                                     name_b=vb.name,
                                     length_a=va.length,
                                     length_b=vb.length,
+                                    dwt_a=getattr(va, "dwt", None),
+                                    dwt_b=getattr(vb, "dwt", None),
+                                    flag_a=getattr(va, "flag", None),
+                                    flag_b=getattr(vb, "flag", None),
                                 ):
                                     continue  # Same hull across AIS & surrogate feeds
 

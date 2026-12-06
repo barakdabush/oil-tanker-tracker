@@ -1,0 +1,801 @@
+"""Unit tests for MMSI MID validation, hormuz.now dedup rules, vessel uniqueness audit, cleanup, and smoke check."""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from sqlalchemy.exc import DBAPIError
+
+from app.services import ais_ingestion
+from app.services.hormuz_now_ingestion import is_self_sts_pair, synthetic_mmsi_for_hormuz_id
+from app.services.vessel_dedup_audit import cleanup_duplicate_vessels, verify_vessel_uniqueness
+from app.utils.mmsi_mid import (
+    flag_from_mmsi,
+    is_in_hormuz_region,
+    is_mmsi_flag_compatible,
+    is_plausible_tanker_aspect_ratio,
+    is_valid_imo,
+    normalize_flag_code,
+)
+
+
+def _reset_ais_ingestion_state() -> None:
+    ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._synthetic_name_to_mmsi.clear()
+    ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._imo_to_active_mmsi.clear()
+    ais_ingestion._known_lengths.clear()
+    ais_ingestion._known_beams.clear()
+    ais_ingestion._known_dwts.clear()
+    ais_ingestion._known_flags.clear()
+    ais_ingestion._known_drafts.clear()
+    ais_ingestion._known_tankers.clear()
+    ais_ingestion._known_non_tankers.clear()
+    ais_ingestion._known_short_vessels.clear()
+    ais_ingestion._pending_positions.clear()
+    ais_ingestion._vessel_batch.clear()
+    ais_ingestion._position_batch.clear()
+    ais_ingestion._short_vessel_dim_updates.clear()
+    ais_ingestion._retire_vessel_mmsis.clear()
+    ais_ingestion._last_saved_positions.clear()
+    ais_ingestion._last_seen_timestamps.clear()
+    ais_ingestion._last_vessel_db_updates.clear()
+    ais_ingestion._last_ui_updates.clear()
+    ais_ingestion._last_trusted_positions.clear()
+    ais_ingestion._last_real_ais_positions.clear()
+    ais_ingestion._suspect_positions.clear()
+
+
+def _scal_res(items: list):
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = items
+    res.all.return_value = items
+    return res
+
+
+def _rows_res(rows: list):
+    res = MagicMock()
+    res.all.return_value = rows
+    res.scalars.return_value.all.return_value = rows
+    return res
+
+
+@asynccontextmanager
+async def _nested_cm():
+    yield
+
+
+def test_mmsi_mid_flag_imo_and_aspect_ratio_helpers():
+    assert flag_from_mmsi(620800524) == "KM"
+    assert flag_from_mmsi(538003850) == "MH"
+    assert flag_from_mmsi(629009828) == "GM"
+    assert flag_from_mmsi(314302000) == "BB"
+    assert flag_from_mmsi(268268001) == "SM"
+    assert flag_from_mmsi(422000102) == "IR"
+    assert flag_from_mmsi(750907000) == "GY"
+    assert flag_from_mmsi(511101399) == "PW"
+    assert flag_from_mmsi(996928383) is None
+    assert flag_from_mmsi(123456) is None
+
+    assert normalize_flag_code("km") == "KM"
+    assert normalize_flag_code(" pa ") == "PA"
+    assert normalize_flag_code("--") is None
+    assert normalize_flag_code("USA") is None
+    assert normalize_flag_code(None) is None
+
+    assert is_mmsi_flag_compatible(620800524, "KM") is True
+    assert is_mmsi_flag_compatible(538003850, "KM") is False
+    assert is_mmsi_flag_compatible(996928383, "KM") is True
+    assert is_mmsi_flag_compatible(620800524, None) is True
+
+    # Real IMOs pass check digit; junk/all-same/invalid range fail
+    for valid_imo in (9211664, 9102241, 9134361, 9515163, 9235892):
+        assert is_valid_imo(valid_imo) is True
+    for bad_imo in (0, 1014228, 1234567, 5555555, 9999999, 9211665, None, True):
+        assert is_valid_imo(bad_imo) is False
+
+    # Tanker aspect ratio catches hijacked foreign length/beam mismatches
+    assert is_plausible_tanker_aspect_ratio(114.0, 17.0) is True
+    assert is_plausible_tanker_aspect_ratio(340.0, 60.0) is True
+    assert is_plausible_tanker_aspect_ratio(None, 32.0) is True
+    for bad_l, bad_b in ((114.0, 52.0), (86.0, 48.0), (88.0, 44.0), (333.0, 27.0), (227.0, 17.0), (114.0, 32.0)):
+        assert is_plausible_tanker_aspect_ratio(bad_l, bad_b) is False
+
+    assert is_in_hormuz_region(25.56, 55.14) is True
+    assert is_in_hormuz_region(51.90, 4.37) is False
+    assert is_in_hormuz_region(None, 55.14) is False
+
+
+@pytest.mark.asyncio
+async def test_hormuz_rejects_mid_hijack_zainab_and_prefers_real_ais():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    # Real KM ZAINAB seen via live openwaters AIS
+    ais_ingestion._register_real_vessel_name("ZAINAB", 620800524)
+    ais_ingestion._known_tankers.add(620800524)
+    ais_ingestion._known_lengths[620800524] = 114.0
+    ais_ingestion._known_beams[620800524] = 17.0
+    ais_ingestion._known_flags[620800524] = "KM"
+    ais_ingestion._last_trusted_positions[620800524] = {
+        "lat": 25.5643,
+        "lon": 55.1357,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[620800524] = {
+        "lat": 25.5643,
+        "lon": 55.1357,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    # Previously hijacked MH vessel sitting 0m from hormuz_now point
+    ais_ingestion._register_real_vessel_name("ZAINAB", 538003850)
+    ais_ingestion._known_tankers.add(538003850)
+    ais_ingestion._known_lengths[538003850] = 114.0
+    ais_ingestion._known_beams[538003850] = 32.0
+    ais_ingestion._known_flags[538003850] = "MH"
+    ais_ingestion._last_trusted_positions[538003850] = {
+        "lat": 25.5644,
+        "lon": 55.1357,
+        "time": ts,
+        "source": "hormuz_now",
+    }
+
+    rec = {
+        "ext_id": "6601001",
+        "name": "ZAINAB",
+        "lat": 25.5644,
+        "lon": 55.1357,
+        "speed": 0.1,
+        "course": 180.0,
+        "heading": 180.0,
+        "ship_type": 80,
+        "length": 115.0,
+        "dwt": 6712.0,
+        "flag": "KM",
+        "destination": "SHARJAH",
+        "timestamp": ts + timedelta(minutes=1),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 620800524 in ais_ingestion._vessel_batch
+    assert 538003850 not in ais_ingestion._vessel_batch
+    assert ais_ingestion._vessel_batch[620800524].get("flag") in (None, "KM")
+    assert ais_ingestion._known_flags[620800524] == "KM"
+    assert ais_ingestion._vessel_batch[620800524].get("length") is None  # real AIS length preserved
+
+
+@pytest.mark.asyncio
+async def test_hormuz_allows_real_ais_reflagged_shadow_tanker_maris():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    ais_ingestion._register_real_vessel_name("MARIS", 422000102)
+    ais_ingestion._known_tankers.add(422000102)
+    ais_ingestion._known_lengths[422000102] = 144.0
+    ais_ingestion._known_beams[422000102] = 20.0
+    ais_ingestion._known_flags[422000102] = "IR"
+    ais_ingestion._last_trusted_positions[422000102] = {
+        "lat": 25.6200,
+        "lon": 56.9400,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[422000102] = {
+        "lat": 25.6200,
+        "lon": 56.9400,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    rec = {
+        "ext_id": "9001",
+        "name": "MARIS",
+        "lat": 25.6210,
+        "lon": 56.9410,
+        "speed": 2.0,
+        "course": 90.0,
+        "heading": 90.0,
+        "ship_type": 80,
+        "length": 144.0,
+        "dwt": 18736.0,
+        "flag": "GN",
+        "destination": "FUJAIRAH",
+        "timestamp": ts + timedelta(minutes=2),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 422000102 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("9001") not in ais_ingestion._vessel_batch
+    assert ais_ingestion._vessel_batch[422000102].get("flag") in (None, "IR")
+    assert ais_ingestion._known_flags[422000102] == "IR"
+
+
+@pytest.mark.asyncio
+async def test_hormuz_sara_j_corrupted_ais_length_override():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    # Real PW SARA J broadcasting bogus AIS length 217m for a 7,005 DWT hull
+    ais_ingestion._register_real_vessel_name("SARA J", 511101399)
+    ais_ingestion._known_tankers.add(511101399)
+    ais_ingestion._known_lengths[511101399] = 217.0
+    ais_ingestion._known_dwts[511101399] = 7005.0
+    ais_ingestion._known_flags[511101399] = "PW"
+    ais_ingestion._last_trusted_positions[511101399] = {
+        "lat": 25.528865,
+        "lon": 55.221003,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[511101399] = {
+        "lat": 25.528865,
+        "lon": 55.221003,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    rec = {
+        "ext_id": "680907",
+        "name": "SARA J",
+        "lat": 25.528900,
+        "lon": 55.221000,
+        "speed": 0.1,
+        "course": 45.0,
+        "heading": 45.0,
+        "ship_type": 80,
+        "length": 100.0,
+        "dwt": 7005.0,
+        "flag": "PW",
+        "destination": "UAE",
+        "timestamp": ts + timedelta(minutes=1),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 511101399 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("680907") not in ais_ingestion._vessel_batch
+
+
+@pytest.mark.asyncio
+async def test_hormuz_reuses_existing_synthetic_mmsi_neemo():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    syn_existing = 990733832
+    ais_ingestion._register_synthetic_vessel_name("NEEMO", syn_existing)
+    ais_ingestion._known_tankers.add(syn_existing)
+    ais_ingestion._known_lengths[syn_existing] = 84.0
+    ais_ingestion._known_flags[syn_existing] = "MN"
+    ais_ingestion._last_trusted_positions[syn_existing] = {
+        "lat": 25.40,
+        "lon": 55.20,
+        "time": ts,
+        "source": "hormuz_now",
+    }
+
+    rec = {
+        "ext_id": "1272663",
+        "name": "NEEMO",
+        "lat": 25.41,
+        "lon": 55.20,
+        "speed": 0.5,
+        "course": 110.0,
+        "heading": 110.0,
+        "ship_type": 80,
+        "length": 88.0,
+        "dwt": 3500.0,
+        "flag": "MN",
+        "destination": "FUJAIRAH",
+        "timestamp": ts + timedelta(minutes=5),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert syn_existing in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("1272663") not in ais_ingestion._vessel_batch
+
+
+@pytest.mark.asyncio
+async def test_hormuz_retires_superseded_synthetic_ghost_ateela2(monkeypatch):
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    syn_ghost = 990657920
+    ais_ingestion._register_synthetic_vessel_name("ATEELA 2", syn_ghost)
+    ais_ingestion._known_tankers.add(syn_ghost)
+    ais_ingestion._known_lengths[syn_ghost] = 99.0
+    ais_ingestion._known_flags[syn_ghost] = "IR"
+    ais_ingestion._last_trusted_positions[syn_ghost] = {
+        "lat": 25.45,
+        "lon": 55.30,
+        "time": ts,
+        "source": "hormuz_now",
+    }
+
+    # Real AIS vessel ATEELA 2 now arrives
+    ais_ingestion._register_real_vessel_name("ATEELA 2", 422044900)
+    ais_ingestion._known_tankers.add(422044900)
+    ais_ingestion._known_lengths[422044900] = 99.0
+    ais_ingestion._known_flags[422044900] = "IR"
+    ais_ingestion._last_trusted_positions[422044900] = {
+        "lat": 25.46,
+        "lon": 55.31,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+    ais_ingestion._last_real_ais_positions[422044900] = {
+        "lat": 25.46,
+        "lon": 55.31,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    rec = {
+        "ext_id": "657920",
+        "name": "ATEELA 2",
+        "lat": 25.46,
+        "lon": 55.31,
+        "speed": 0.2,
+        "course": 270.0,
+        "heading": 270.0,
+        "ship_type": 80,
+        "length": 99.0,
+        "dwt": 5500.0,
+        "flag": "IR",
+        "destination": "BANDAR ABBAS",
+        "timestamp": ts + timedelta(minutes=2),
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 422044900 in ais_ingestion._vessel_batch
+    assert syn_ghost in ais_ingestion._retire_vessel_mmsis
+    assert syn_ghost not in ais_ingestion._last_trusted_positions
+    assert "ATEELA2" not in ais_ingestion._synthetic_name_to_mmsi
+
+    captured_retire: list[int] = []
+
+    async def fake_flush(*args, retire_mmsis=(), **kwargs):
+        captured_retire.extend(retire_mmsis)
+        return len(args[1]), len(args[2])
+
+    monkeypatch.setattr(ais_ingestion, "flush_vessels_and_positions", fake_flush)
+    await ais_ingestion.flush_batch()
+    assert captured_retire == [syn_ghost]
+    assert ais_ingestion._retire_vessel_mmsis == set()
+
+
+@pytest.mark.asyncio
+async def test_static_data_retires_superseded_reflagged_mmsi():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+
+    ais_ingestion._imo_to_active_mmsi[9235892] = 304993000
+    ais_ingestion._known_tankers.add(304993000)
+    ais_ingestion._register_real_vessel_name("IN", 304993000)
+    ais_ingestion._last_trusted_positions[304993000] = {
+        "lat": 40.84,
+        "lon": 29.27,
+        "time": ts,
+        "source": "openwaters:aishub",
+    }
+
+    msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {
+            "MMSI": 273123250,
+            "ShipName": "STUZHA",
+            "Source": "openwaters:udp:292546cb8e93",
+        },
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 273123250,
+                "Type": 80,
+                "ImoNumber": 9235892,
+                "Name": "STUZHA",
+                "CallSign": "UBCD",
+                "Dimension": {"A": 200, "B": 52, "C": 22, "D": 22},
+                "Destination": "TUAPSE",
+            }
+        },
+    }
+
+    await ais_ingestion._handle_static_data(msg, "ShipStaticData")
+
+    assert 304993000 in ais_ingestion._retire_vessel_mmsis
+    assert 304993000 not in ais_ingestion._last_trusted_positions
+    assert "IN" not in ais_ingestion._vessel_name_to_mmsi
+    assert ais_ingestion._imo_to_active_mmsi[9235892] == 273123250
+    assert ais_ingestion._vessel_batch[273123250]["flag"] == "RU"
+
+
+@pytest.mark.asyncio
+async def test_verify_vessel_uniqueness_detects_all_violation_classes_without_false_positives():
+    now = datetime(2026, 12, 6, 13, 45, 0, tzinfo=timezone.utc)
+
+    # 1. Duplicate valid IMO (STUZHA / IN)
+    stuzha_a = SimpleNamespace(
+        mmsi=273123250, imo=9235892, name="STUZHA", flag=None, length=252.0, beam=44.0, dwt=None,
+        last_lat=40.84, last_lon=29.27, last_seen=now, last_source="openwaters:udp",
+    )
+    stuzha_b = SimpleNamespace(
+        mmsi=304993000, imo=9235892, name="IN", flag=None, length=252.0, beam=44.0, dwt=None,
+        last_lat=40.84, last_lon=29.27, last_seen=now - timedelta(hours=3), last_source="openwaters:aishub",
+    )
+
+    # 2. Zombie hormuz_now MID hijack (ZAINAB 538003850 MH != KM) next to real KM ZAINAB
+    zainab_real = SimpleNamespace(
+        mmsi=620800524, imo=9211664, name="ZAINAB", flag="KM", length=114.0, beam=17.0, dwt=6712.0,
+        last_lat=25.5643, last_lon=55.1357, last_seen=now, last_source="openwaters:aishub",
+    )
+    zainab_hijack = SimpleNamespace(
+        mmsi=538003850, imo=9489089, name="ZAINAB", flag="KM", length=114.0, beam=32.0, dwt=6712.0,
+        last_lat=25.5644, last_lon=55.1357, last_seen=now - timedelta(minutes=10), last_source="hormuz_now",
+    )
+
+    # 3. Synthetic 990M+ duplicating real vessel with corrupted length (SARA J)
+    saraj_real = SimpleNamespace(
+        mmsi=511101399, imo=9438200, name="SARA J", flag="PW", length=217.0, beam=17.0, dwt=7005.0,
+        last_lat=25.5288, last_lon=55.2210, last_seen=now, last_source="openwaters:aishub",
+    )
+    saraj_syn = SimpleNamespace(
+        mmsi=990680907, imo=None, name="SARA J", flag="PW", length=100.0, beam=None, dwt=7005.0,
+        last_lat=25.5289, last_lon=55.2210, last_seen=now, last_source="hormuz_now",
+    )
+
+    # 4. Synthetic-to-synthetic duplicate (NEEMO)
+    neemo_a = SimpleNamespace(
+        mmsi=990733832, imo=None, name="NEEMO", flag="MN", length=84.0, beam=None, dwt=3500.0,
+        last_lat=25.40, last_lon=55.20, last_seen=now, last_source="hormuz_now",
+    )
+    neemo_b = SimpleNamespace(
+        mmsi=991272663, imo=None, name="NEEMO", flag="MN", length=88.0, beam=None, dwt=3500.0,
+        last_lat=25.41, last_lon=55.20, last_seen=now - timedelta(minutes=5), last_source="hormuz_now",
+    )
+
+    # 5. Close same-name proximity duplicate without IMO
+    pearl_a = SimpleNamespace(
+        mmsi=422111222, imo=None, name="PEARL", flag="IR", length=120.0, beam=18.0, dwt=None,
+        last_lat=25.30, last_lon=56.10, last_seen=now, last_source="openwaters:aishub",
+    )
+    pearl_b = SimpleNamespace(
+        mmsi=422111333, imo=None, name="PEARL", flag="IR", length=120.0, beam=18.0, dwt=None,
+        last_lat=25.31, last_lon=56.10, last_seen=now, last_source="hormuz_now",
+    )
+
+    # Legitimate homonym pair & reflagged real-AIS tanker (MUST NOT trigger false positives)
+    fortuna_eu = SimpleNamespace(
+        mmsi=244111000, imo=None, name="FORTUNA", flag="NL", length=110.0, beam=14.0, dwt=None,
+        last_lat=51.90, last_lon=4.40, last_seen=now, last_source="aisstream",
+    )
+    fortuna_hg = SimpleNamespace(
+        mmsi=422222000, imo=None, name="FORTUNA", flag="IR", length=110.0, beam=14.0, dwt=None,
+        last_lat=25.50, last_lon=56.50, last_seen=now, last_source="openwaters:aishub",
+    )
+    maris = SimpleNamespace(
+        mmsi=422000102, imo=9353905, name="MARIS", flag="GN", length=144.0, beam=20.0, dwt=18736.0,
+        last_lat=25.62, last_lon=56.94, last_seen=now, last_source="hormuz_now",
+    )
+
+    # 6. Phantom self-STS + legitimate offshore STS
+    self_sts_zainab = SimpleNamespace(
+        id=uuid.uuid4(), vessel_a_mmsi=538003850, vessel_b_mmsi=620800524,
+        lat=25.5644, lon=55.1357, status="detected",
+    )
+    self_sts_zeus = SimpleNamespace(
+        id=uuid.uuid4(), vessel_a_mmsi=244780380, vessel_b_mmsi=538012152,
+        lat=25.4612, lon=55.2414, status="detected",
+    )
+    real_sts = SimpleNamespace(
+        id=uuid.uuid4(), vessel_a_mmsi=538001111, vessel_b_mmsi=538002222,
+        lat=36.45, lon=22.85, status="confirmed",
+    )
+    extra_sts_vessels = [
+        SimpleNamespace(mmsi=244780380, name="ZEUS", imo=None, length=60.0, dwt=48539.0, flag="MH"),
+        SimpleNamespace(mmsi=538012152, name="ZEUS", imo=9310692, length=173.0, dwt=48539.0, flag="MH"),
+        SimpleNamespace(mmsi=538001111, name="NORDIC PRIDE", imo=9300001, length=250.0, dwt=105000.0, flag="MH"),
+        SimpleNamespace(mmsi=538002222, name="NORDIC STAR", imo=9300002, length=245.0, dwt=105000.0, flag="MH"),
+    ]
+
+    maris_real_pos = SimpleNamespace(
+        mmsi=422000102,
+        latitude=25.62,
+        longitude=56.94,
+        time=now - timedelta(minutes=15),
+        speed=2.0,
+        course=90.0,
+        source="openwaters:aishub",
+    )
+
+    db_fail = MagicMock()
+    db_fail.execute = AsyncMock(
+        side_effect=[
+            _scal_res([
+                stuzha_a, stuzha_b, zainab_real, zainab_hijack,
+                saraj_real, saraj_syn, neemo_a, neemo_b,
+                pearl_a, pearl_b, fortuna_eu, fortuna_hg, maris,
+            ]),
+            _rows_res([maris_real_pos]),
+            _scal_res([self_sts_zainab, self_sts_zeus, real_sts]),
+            _scal_res(extra_sts_vessels),
+        ]
+    )
+
+    report = await verify_vessel_uniqueness(db_fail, active_within_hours=24)
+    assert report["status"] == "FAIL"
+    assert report["active_vessels_checked"] == 13
+    assert report["counts"] == {
+        "duplicate_imos": 1,
+        "mmsi_flag_hijacks": 1,
+        "synthetic_real_duplicates": 1,
+        "synthetic_synthetic_duplicates": 1,
+        "same_name_proximity_duplicates": 1,
+        "self_sts_events": 2,
+    }
+    assert report["total_violations"] == 7
+    assert report["mmsi_flag_hijacks"][0]["mmsi"] == 538003850
+    assert report["synthetic_real_duplicates"][0]["synthetic_mmsi"] == 990680907
+    assert report["synthetic_synthetic_duplicates"][0]["duplicate_mmsi"] == 991272663
+    assert report["same_name_proximity_duplicates"][0]["duplicate_mmsi"] == 422111333
+    flagged_sts_ids = {evt["id"] for evt in report["self_sts_events"]}
+    assert flagged_sts_ids == {str(self_sts_zainab.id), str(self_sts_zeus.id)}
+
+    # Clean state must return PASS with 0 violations
+    db_pass = MagicMock()
+    db_pass.execute = AsyncMock(
+        side_effect=[
+            _scal_res([zainab_real, fortuna_eu, fortuna_hg, maris]),
+            _rows_res([maris_real_pos]),
+            _scal_res([real_sts]),
+            _scal_res(extra_sts_vessels[2:]),
+        ]
+    )
+    clean_report = await verify_vessel_uniqueness(db_pass, active_within_hours=24)
+    assert clean_report["status"] == "PASS"
+    assert clean_report["total_violations"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cleanup_duplicate_vessels_repairs_and_retires_all_classes():
+    now = datetime(2026, 12, 6, 13, 45, 0, tzinfo=timezone.utc)
+
+    def make_state():
+        # Hijacked NL MONARCH with real AIS position back in Rotterdam
+        monarch_hijack = SimpleNamespace(
+            mmsi=244830512, imo=None, name="MONARCH", flag="VN", length=135.0, beam=18.0, dwt=54707.0,
+            last_lat=25.10, last_lon=56.60, last_seen=now, last_speed=0.0, last_course=90.0,
+            last_source="hormuz_now", operational_state="anchored",
+        )
+        # Phantom Hormuz hijack ZAINAB with no real AIS history
+        zainab_hijack = SimpleNamespace(
+            mmsi=538003850, imo=9489089, name="ZAINAB", flag="KM", length=114.0, beam=32.0, dwt=6712.0,
+            last_lat=25.5644, last_lon=55.1357, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="hormuz_now", operational_state="idle_drifting",
+        )
+        zainab_real = SimpleNamespace(
+            mmsi=620800524, imo=9211664, name="ZAINAB", flag="KM", length=114.0, beam=17.0, dwt=6712.0,
+            last_lat=25.5643, last_lon=55.1357, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="openwaters:aishub", operational_state="anchored",
+        )
+        # Duplicate IMO (SU GAS)
+        su_winner = SimpleNamespace(
+            mmsi=629009828, imo=9134361, name="SU GAS", flag="GM", length=71.0, beam=12.0, dwt=None,
+            last_lat=25.51, last_lon=55.22, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="openwaters:aishub", operational_state="anchored",
+        )
+        su_loser = SimpleNamespace(
+            mmsi=620999435, imo=9134361, name="SU GAS", flag=None, length=71.0, beam=12.0, dwt=1271.0,
+            last_lat=25.5101, last_lon=55.2201, last_seen=now - timedelta(minutes=20), last_speed=0.0,
+            last_course=0.0, last_source="openwaters:aishub", operational_state="anchored",
+        )
+        # Corrupted length real+synthetic (SARA J)
+        saraj_real = SimpleNamespace(
+            mmsi=511101399, imo=9438200, name="SARA J", flag="PW", length=217.0, beam=17.0, dwt=7005.0,
+            last_lat=25.5288, last_lon=55.2210, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="openwaters:aishub", operational_state="anchored",
+        )
+        saraj_syn = SimpleNamespace(
+            mmsi=990680907, imo=None, name="SARA J", flag="PW", length=100.0, beam=None, dwt=7005.0,
+            last_lat=25.5289, last_lon=55.2210, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="hormuz_now", operational_state="idle_drifting",
+        )
+        # Duplicate synthetic pair (NEEMO; 990733832 newer -> kept, 991272663 older -> retired)
+        neemo_keep = SimpleNamespace(
+            mmsi=990733832, imo=None, name="NEEMO", flag="MN", length=84.0, beam=None, dwt=3500.0,
+            last_lat=25.40, last_lon=55.20, last_seen=now, last_speed=0.0, last_course=0.0,
+            last_source="hormuz_now", operational_state="idle_drifting",
+        )
+        neemo_drop = SimpleNamespace(
+            mmsi=991272663, imo=None, name="NEEMO", flag="MN", length=88.0, beam=None, dwt=3500.0,
+            last_lat=25.41, last_lon=55.20, last_seen=now - timedelta(minutes=10), last_speed=0.0,
+            last_course=0.0, last_source="hormuz_now", operational_state="idle_drifting",
+        )
+        positioned = [
+            monarch_hijack, zainab_hijack, zainab_real, su_winner, su_loser,
+            saraj_real, saraj_syn, neemo_keep, neemo_drop,
+        ]
+        real_named = [monarch_hijack, zainab_hijack, zainab_real, su_winner, su_loser, saraj_real]
+        monarch_real_pos = SimpleNamespace(
+            mmsi=244830512, latitude=52.30, longitude=5.02, time=now - timedelta(hours=6),
+            speed=8.5, course=120.0, source="aisstream",
+        )
+        sts_zainab = SimpleNamespace(
+            id=uuid.uuid4(), vessel_a_mmsi=538003850, vessel_b_mmsi=620800524,
+            lat=25.5644, lon=55.1357, status="detected",
+        )
+        sts_zeus = SimpleNamespace(
+            id=uuid.uuid4(), vessel_a_mmsi=244780380, vessel_b_mmsi=538012152,
+            lat=25.4612, lon=55.2414, status="detected",
+        )
+        sts_real = SimpleNamespace(
+            id=uuid.uuid4(), vessel_a_mmsi=538001111, vessel_b_mmsi=538002222,
+            lat=36.45, lon=22.85, status="confirmed",
+        )
+        extra_sts = [
+            SimpleNamespace(mmsi=244780380, name="ZEUS", imo=None, length=60.0, dwt=48539.0, flag="MH"),
+            SimpleNamespace(mmsi=538012152, name="ZEUS", imo=9310692, length=173.0, dwt=48539.0, flag="MH"),
+            SimpleNamespace(mmsi=538001111, name="NORDIC PRIDE", imo=9300001, length=250.0, dwt=105000.0, flag="MH"),
+            SimpleNamespace(mmsi=538002222, name="NORDIC STAR", imo=9300002, length=245.0, dwt=105000.0, flag="MH"),
+        ]
+        return {
+            "positioned": positioned,
+            "real_named": real_named,
+            "monarch": monarch_hijack,
+            "zainab_hijack": zainab_hijack,
+            "su_winner": su_winner,
+            "su_loser": su_loser,
+            "saraj_syn": saraj_syn,
+            "neemo_keep": neemo_keep,
+            "neemo_drop": neemo_drop,
+            "monarch_real_pos": monarch_real_pos,
+            "sts": [sts_zainab, sts_zeus, sts_real],
+            "extra_sts": extra_sts,
+        }
+
+    # Dry run: computes full plan without mutations or commits
+    dry_state = make_state()
+    db_dry = MagicMock()
+    db_dry.execute = AsyncMock(
+        side_effect=[
+            _scal_res(dry_state["positioned"]),
+            _scal_res(dry_state["real_named"]),
+            _rows_res([dry_state["monarch_real_pos"]]),
+            _scal_res(dry_state["sts"]),
+            _scal_res(dry_state["extra_sts"]),
+        ]
+    )
+    db_dry.commit = AsyncMock()
+    dry = await cleanup_duplicate_vessels(db_dry, dry_run=True)
+    assert dry["dry_run"] is True
+    assert dry["repaired_hijacked_count"] == 2
+    assert dry["retired_duplicate_imo_count"] == 1
+    assert dry["retired_count"] == 1
+    assert dry["retired_duplicate_synthetic_count"] == 1
+    assert dry["deleted_sts_count"] == 2
+    assert dry_state["monarch"].last_lat == 25.10
+    assert dry_state["zainab_hijack"].last_lat == 25.5644
+    db_dry.commit.assert_not_awaited()
+
+    # Real run: exercises compressed-chunk fallback on both VesselPosition delete & ChokepointTransit update
+    real_state = make_state()
+    compressed_err = DBAPIError("DELETE", {}, Exception("cannot update/delete tuples in a compressed chunk"))
+    t_old = now - timedelta(days=10)
+    t_new = now - timedelta(hours=1)
+
+    db_real = MagicMock()
+    db_real.begin_nested = MagicMock(side_effect=_nested_cm)
+    db_real.commit = AsyncMock()
+    db_real.execute = AsyncMock(
+        side_effect=[
+            _scal_res(real_state["positioned"]),
+            _scal_res(real_state["real_named"]),
+            _rows_res([real_state["monarch_real_pos"]]),
+            # Pass 1 for monarch (244830512): times -> bulk compressed error -> row1 compressed error, row2 ok
+            _scal_res([t_old, t_new]),
+            compressed_err,
+            compressed_err,
+            MagicMock(),
+            # Pass 1 for zainab (538003850): times -> bulk delete ok
+            _scal_res([t_new]),
+            MagicMock(),
+            # Pass 6: AISGap update -> ChokepointTransit update (compressed chunk handled!)
+            MagicMock(),
+            compressed_err,
+            # Pass 7: STSEvent query -> extra vessels query -> STSEvent delete
+            _scal_res(real_state["sts"]),
+            _scal_res(real_state["extra_sts"]),
+            MagicMock(),
+        ]
+    )
+
+    real = await cleanup_duplicate_vessels(db_real, dry_run=False)
+    assert real["repaired_hijacked_count"] == 2
+    assert real["retired_duplicate_imo_count"] == 1
+    assert real["retired_count"] == 1
+    assert real["retired_duplicate_synthetic_count"] == 1
+    assert real["deleted_sts_count"] == 2
+    assert real["hormuz_positions_deleted"] == 2
+    assert real["hormuz_positions_skipped_compressed"] == 1
+
+    # MONARCH restored to Rotterdam real AIS position with NL flag
+    assert real_state["monarch"].last_lat == pytest.approx(52.30)
+    assert real_state["monarch"].last_lon == pytest.approx(5.02)
+    assert real_state["monarch"].last_source == "aisstream"
+    assert real_state["monarch"].flag == "NL"
+    assert real_state["monarch"].dwt is None
+
+    # Phantom hijack ZAINAB retired with MH flag and invalid 114x32 length cleared
+    assert real_state["zainab_hijack"].last_lat is None
+    assert real_state["zainab_hijack"].last_lon is None
+    assert real_state["zainab_hijack"].operational_state is None
+    assert real_state["zainab_hijack"].flag == "MH"
+    assert real_state["zainab_hijack"].length is None
+
+    # SU GAS duplicate-IMO loser, SARA J synthetic, and NEEMO duplicate retired
+    assert real_state["su_loser"].last_lat is None
+    assert real_state["saraj_syn"].last_lat is None
+    assert real_state["neemo_drop"].last_lat is None
+    assert real_state["neemo_keep"].last_lat == pytest.approx(25.40)
+    assert real_state["su_winner"].last_lat == pytest.approx(25.51)
+
+    db_real.commit.assert_awaited_once()
+    assert is_self_sts_pair(244780380, 538012152, name_a="ZEUS", name_b="ZEUS") is True
+
+
+def test_live_prod_smoke_check_vessel_uniqueness(monkeypatch):
+    from scripts import live_prod_smoke
+
+    monkeypatch.setattr(
+        live_prod_smoke,
+        "fetch_json",
+        lambda url, timeout=20, retries=3: (
+            200,
+            {
+                "status": "PASS",
+                "active_vessels_checked": 2500,
+                "total_violations": 0,
+                "counts": {
+                    "duplicate_imos": 0,
+                    "mmsi_flag_hijacks": 0,
+                    "synthetic_real_duplicates": 0,
+                    "synthetic_synthetic_duplicates": 0,
+                    "same_name_proximity_duplicates": 0,
+                    "self_sts_events": 0,
+                },
+            },
+        ),
+    )
+    msg = live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1)
+    assert "status=PASS" in msg and "checked=2500" in msg
+
+    monkeypatch.setattr(
+        live_prod_smoke,
+        "fetch_json",
+        lambda url, timeout=20, retries=3: (
+            200,
+            {
+                "status": "FAIL",
+                "active_vessels_checked": 2500,
+                "total_violations": 1,
+                "counts": {"mmsi_flag_hijacks": 1},
+                "mmsi_flag_hijacks": [{"mmsi": 538003850, "name": "ZAINAB"}],
+            },
+        ),
+    )
+    with pytest.raises(live_prod_smoke.SmokeFailure, match="Vessel uniqueness verification FAIL"):
+        live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1)

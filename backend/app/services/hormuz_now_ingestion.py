@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from app.config import settings
+from app.utils.mmsi_mid import flag_from_mmsi, normalize_flag_code
 from app.utils.port_zones import is_small_barge_or_harbor_craft
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,10 @@ def are_likely_same_vessel(
     name_b: Optional[str] = None,
     length_a: Optional[float] = None,
     length_b: Optional[float] = None,
+    dwt_a: Optional[float] = None,
+    dwt_b: Optional[float] = None,
+    flag_a: Optional[str] = None,
+    flag_b: Optional[str] = None,
 ) -> bool:
     """Return True if two MMSI records almost certainly represent the same physical hull."""
     if mmsi_a == mmsi_b:
@@ -84,7 +89,61 @@ def are_likely_same_vessel(
     norm_b = normalize_vessel_name(name_b)
 
     if norm_a and norm_b and norm_a == norm_b:
-        return are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15)
+        if are_lengths_compatible(length_a, length_b, min_tol_m=15.0, rel_tol=0.15):
+            return True
+        if (
+            dwt_a is not None
+            and dwt_b is not None
+            and dwt_a > 0
+            and dwt_b > 0
+            and abs(dwt_a - dwt_b) <= max(500.0, 0.15 * max(dwt_a, dwt_b))
+        ):
+            fa = flag_from_mmsi(mmsi_a) or normalize_flag_code(flag_a)
+            fb = flag_from_mmsi(mmsi_b) or normalize_flag_code(flag_b)
+            if (is_synthetic_mmsi(mmsi_a) or is_synthetic_mmsi(mmsi_b)) and (
+                not fa or not fb or fa == fb
+            ):
+                return True
+
+    return False
+
+
+def is_self_sts_pair(
+    mmsi_a: int,
+    mmsi_b: int,
+    *,
+    imo_a: Optional[int] = None,
+    imo_b: Optional[int] = None,
+    name_a: Optional[str] = None,
+    name_b: Optional[str] = None,
+    length_a: Optional[float] = None,
+    length_b: Optional[float] = None,
+    dwt_a: Optional[float] = None,
+    dwt_b: Optional[float] = None,
+    flag_a: Optional[str] = None,
+    flag_b: Optional[str] = None,
+) -> bool:
+    """Return True if an STS pair represents the same vessel or a same-name hijacked duplicate."""
+    if are_likely_same_vessel(
+        mmsi_a,
+        mmsi_b,
+        imo_a=imo_a,
+        imo_b=imo_b,
+        name_a=name_a,
+        name_b=name_b,
+        length_a=length_a,
+        length_b=length_b,
+        dwt_a=dwt_a,
+        dwt_b=dwt_b,
+        flag_a=flag_a,
+        flag_b=flag_b,
+    ):
+        return True
+
+    norm_a = normalize_vessel_name(name_a)
+    norm_b = normalize_vessel_name(name_b)
+    if norm_a and norm_b and norm_a == norm_b:
+        return True
 
     return False
 

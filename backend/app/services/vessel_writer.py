@@ -190,12 +190,44 @@ async def update_existing_vessel_dimensions(
     return count
 
 
+async def retire_vessels(
+    session: AsyncSession,
+    mmsis: Iterable[int],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Retire duplicate/superseded vessels by clearing active position in ascending MMSI order.
+
+    Never deletes rows from ``vessels`` because compressed TimescaleDB chunks on
+    ``vessel_positions`` hold foreign keys referencing ``vessels.mmsi``.
+    """
+    sorted_mmsis = sorted(set(mmsis))
+    if not sorted_mmsis:
+        return 0
+    ts = now or datetime.now(timezone.utc)
+    count = 0
+    for target_mmsi in sorted_mmsis:
+        await session.execute(
+            update(Vessel)
+            .where(Vessel.mmsi == target_mmsi)
+            .values(
+                last_lat=None,
+                last_lon=None,
+                operational_state=None,
+                updated_at=ts,
+            )
+        )
+        count += 1
+    return count
+
+
 async def flush_vessels_and_positions(
     session_factory: Callable[[], object],
     vessels: Iterable[dict],
     positions: Iterable[dict] = (),
     *,
     dim_updates: Iterable[dict] = (),
+    retire_mmsis: Iterable[int] = (),
     now: datetime | None = None,
     max_attempts: int = DEFAULT_DEADLOCK_MAX_ATTEMPTS,
 ) -> tuple[int, int]:
@@ -203,6 +235,7 @@ async def flush_vessels_and_positions(
     vessel_rows = list(vessels)
     position_rows = list(positions)
     dim_update_rows = list(dim_updates)
+    retire_mmsi_list = sorted(set(retire_mmsis))
     ts = now or datetime.now(timezone.utc)
 
     async def _attempt() -> tuple[int, int]:
@@ -219,6 +252,12 @@ async def flush_vessels_and_positions(
                     dim_update_rows,
                     now=ts,
                 )
+            if retire_mmsi_list:
+                await retire_vessels(
+                    session,
+                    retire_mmsi_list,
+                    now=ts,
+                )
             await session.commit()
             return counts
 
@@ -227,3 +266,4 @@ async def flush_vessels_and_positions(
         max_attempts=max_attempts,
         label="flush_vessels_and_positions",
     )
+
