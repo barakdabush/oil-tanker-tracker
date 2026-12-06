@@ -88,6 +88,8 @@ def test_synthetic_mmsi_and_name_normalization():
     assert normalize_vessel_name("M.V. PACIFIC") == "PACIFIC"
     assert normalize_vessel_name("ST. HELENA") == "STHELENA"
     assert normalize_vessel_name("MTN STAR") == "MTNSTAR"
+    assert normalize_vessel_name("M T PAHAL") == "PAHAL"
+    assert normalize_vessel_name("MT AL SHAFFIAH") == "ALSHAFFIAH"
     m1 = synthetic_mmsi_for_hormuz_id("6928383")
     m2 = synthetic_mmsi_for_hormuz_id("6928383")
     assert m1 == m2

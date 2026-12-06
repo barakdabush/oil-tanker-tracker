@@ -187,6 +187,14 @@ def test_are_likely_same_vessel_blocks_surrogate_self_sts_and_preserves_distinct
         length_b=237.0,
     ) is False
     assert are_likely_same_vessel(
+        511101659,
+        999302246,
+        name_a="M T PAHAL",
+        name_b="PAHAL",
+        length_a=180.0,
+        length_b=180.0,
+    ) is True
+    assert are_likely_same_vessel(
         538001111,
         538002222,
         name_a="NORDIC PRIDE",
@@ -194,6 +202,23 @@ def test_are_likely_same_vessel_blocks_surrogate_self_sts_and_preserves_distinct
         length_a=250.0,
         length_b=245.0,
     ) is False
+    # Substring containment alone must NEVER match unrelated vessels
+    for syn_name, real_name in (
+        ("AL BATEEN", "ALBA"),
+        ("DANDELION", "LION"),
+        ("CHAI", "KING CHAIN"),
+        ("LOYALTY", "CARIBBEAN LOYALTY"),
+        ("FORT", "DRAGON FORTUNE"),
+        ("YASA STARLING", "STARLING"),
+    ):
+        assert are_likely_same_vessel(
+            996160848,
+            650000125,
+            name_a=syn_name,
+            name_b=real_name,
+            length_a=180.0,
+            length_b=180.0,
+        ) is False
 
 
 @pytest.mark.asyncio
