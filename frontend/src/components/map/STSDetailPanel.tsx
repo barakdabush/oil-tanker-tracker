@@ -1,5 +1,6 @@
 import React from "react";
-import type { STSEvent } from "@/lib/types";
+import type { STSEvent, Vessel } from "@/lib/types";
+import { STS_COLOR_A, STS_COLOR_B } from "./utils";
 
 function formatDuration(start: string, end: string | null): string {
   const s = new Date(start).getTime();
@@ -19,8 +20,33 @@ function confidenceColor(c: number): string {
 
 import type { DockSize } from "./VesselDetailPanel";
 
+function SanctionBadge({ vessel }: { vessel?: Vessel | null }) {
+  if (!vessel?.is_sanctioned) return null;
+  return (
+    <span
+      title={`OFAC SDN List (${vessel.sanctions_program || "Sanctioned"})`}
+      data-testid="sts-sanctioned-badge"
+      style={{
+        background: "rgba(239, 68, 68, 0.18)",
+        color: "#f87171",
+        border: "1px solid rgba(239, 68, 68, 0.45)",
+        borderRadius: 9999,
+        padding: "1px 7px",
+        fontSize: 10,
+        fontWeight: 700,
+        marginLeft: 6,
+        whiteSpace: "nowrap",
+      }}
+    >
+      ⛔ OFAC{vessel.sanctions_program ? ` · ${vessel.sanctions_program}` : ""}
+    </span>
+  );
+}
+
 interface STSDetailPanelProps {
   event: STSEvent;
+  vesselA?: Vessel | null;
+  vesselB?: Vessel | null;
   loading: boolean;
   onClose: () => void;
   dockSize?: DockSize;
@@ -29,6 +55,8 @@ interface STSDetailPanelProps {
 
 export function STSDetailPanel({
   event,
+  vesselA,
+  vesselB,
   loading,
   onClose,
   dockSize = "compact",
@@ -139,15 +167,17 @@ export function STSDetailPanel({
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel A</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: "#60a5fa" }}>
+          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_A }}>
             {event.vessel_a_mmsi}
+            <SanctionBadge vessel={vesselA} />
           </div>
         </div>
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel B</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: "#34d399" }}>
+          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_B }}>
             {event.vessel_b_mmsi}
+            <SanctionBadge vessel={vesselB} />
           </div>
         </div>
 

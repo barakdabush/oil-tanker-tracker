@@ -181,18 +181,15 @@ export function MapUpdater({
 }) {
   const map = useMap();
   const focusedMmsiRef = React.useRef<number | null>(null);
-  const fittedTrailKeyRef = React.useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedVessel) {
       focusedMmsiRef.current = null;
-      fittedTrailKeyRef.current = null;
       return;
     }
 
     if (focusedMmsiRef.current !== selectedVessel.mmsi) {
       focusedMmsiRef.current = selectedVessel.mmsi;
-      fittedTrailKeyRef.current = null;
 
       if (selectedVessel.last_lat != null && selectedVessel.last_lon != null) {
         const targetZoom = Math.max(map.getZoom(), 10);
@@ -200,22 +197,6 @@ export function MapUpdater({
       }
     }
   }, [selectedVessel, map]);
-
-  useEffect(() => {
-    if (!selectedVessel || loadingTrail || trailLatLngs.length < 2) return;
-    const fitKey = `${selectedVessel.mmsi}:${trailHours}`;
-    if (fittedTrailKeyRef.current !== fitKey) {
-      fittedTrailKeyRef.current = fitKey;
-      const bounds = L.latLngBounds(trailLatLngs);
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, {
-          padding: [50, 50],
-          maxZoom: Math.max(map.getZoom(), 12),
-          animate: true,
-        });
-      }
-    }
-  }, [selectedVessel, trailLatLngs, trailHours, loadingTrail, map]);
 
   return null;
 }

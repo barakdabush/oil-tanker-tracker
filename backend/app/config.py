@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     DARK_FLEET_SUSPICIOUS_MIN: int = 240
     DARK_FLEET_DARK_HOURS: int = 6
     DARK_FLEET_EXTENDED_HOURS: int = 24
-    STS_PROXIMITY_M: float = 250.0
+    STS_PROXIMITY_M: float = 50.0  # Hull-to-hull: AIS GPS error is ~10 m, so >50 m apart is not a transfer
+    STS_MAX_POSITION_AGE_S: int = 300  # Both AIS fixes must be fresh and near-simultaneous
     STS_MIN_DURATION_MIN: int = 30
     STS_PORT_DISTANCE_KM: float = 20.0
     STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port

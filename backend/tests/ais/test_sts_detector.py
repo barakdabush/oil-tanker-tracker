@@ -128,3 +128,15 @@ async def test_list_sts_events_filters_in_port_rows_and_corrects_port_distance()
     sql_str = str(executed_queries[0])
     assert "LEFT OUTER JOIN vessels" in sql_str
     assert "length IS NULL" in sql_str
+
+
+def test_sts_requires_hull_to_hull_proximity():
+    from app.config import settings
+    from app.services.sts_detector import is_sts_proximity
+
+    assert settings.STS_PROXIMITY_M <= 50.0
+    assert is_sts_proximity(15.0) is True
+    assert is_sts_proximity(49.0) is True
+    # 250 m / 2 km apart (the old false-positive range) must no longer qualify
+    assert is_sts_proximity(250.0) is False
+    assert is_sts_proximity(2000.0) is False
