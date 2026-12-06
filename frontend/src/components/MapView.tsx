@@ -16,7 +16,7 @@ import { ViewportFetcher } from "./map/ViewportFetcher";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
-import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey } from "./map/utils";
+import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
@@ -90,6 +90,7 @@ export default function MapView() {
   const [showProjectedRoute, setShowProjectedRoute] = useState(true);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
   const [stsHighlightedMmsis, setStsHighlightedMmsis] = useState<number[] | null>(null);
+  const [stsContactAnalysis, setStsContactAnalysis] = useState<STSContactAnalysis | null>(null);
   const [loadingTrail, setLoadingTrail] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [measureEnabled, setMeasureEnabled] = useState(false);
@@ -685,6 +686,7 @@ export default function MapView() {
               onLoadingChange={setStsLoading}
               onHighlightVessels={setStsHighlightedMmsis}
               onEnsureVessels={mergeVessels}
+              onContactAnalysisChange={setStsContactAnalysis}
             />
             {showSatellite && (
               <SatelliteLayer
@@ -767,9 +769,11 @@ export default function MapView() {
               event={selectedStsEvent}
               vesselA={vessels.find((v) => v.mmsi === selectedStsEvent.vessel_a_mmsi) ?? null}
               vesselB={vessels.find((v) => v.mmsi === selectedStsEvent.vessel_b_mmsi) ?? null}
+              contactAnalysis={stsContactAnalysis}
               loading={stsLoading}
               onClose={() => {
                 setSelectedStsEvent(null);
+                setStsContactAnalysis(null);
                 setActiveDetail(selectedVessel ? "vessel" : null);
               }}
               dockSize={dockSize}
