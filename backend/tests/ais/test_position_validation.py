@@ -361,3 +361,62 @@ def test_despike_removes_short_range_gps_jamming_boomerang_and_preserves_moving_
     clean_tp, rej_tp = despike_positions(two_point_trip)
     assert len(rej_tp) == 0
     assert len(clean_tp) == 4
+
+
+def test_despike_removes_long_gap_boomerang_with_impossible_sog():
+    """MT SHELIF (750907000): 100 km excursion at 46.8 kn between two anchored fixes 3h05m apart."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from app.utils.geo import despike_positions
+
+    t0 = datetime(2026, 12, 5, 2, 35, tzinfo=timezone.utc)
+
+    def pt(minutes, lat, lon, sog):
+        return SimpleNamespace(time=t0 + timedelta(minutes=minutes), latitude=lat, longitude=lon, speed=sog)
+
+    track = [
+        pt(0, 25.7152, 55.0933, 0.6),
+        pt(104, 26.0292, 55.9648, 46.8),
+        pt(185, 25.7144, 55.0932, 1.1),
+        pt(243, 25.7153, 55.0934, 0.0),
+    ]
+    clean, rejected = despike_positions(track)
+    assert [p.latitude for p in rejected] == [26.0292]
+    assert len(clean) == 3
+
+
+def test_despike_resolves_interleaved_duplicate_mmsi_tracks():
+    """ALMIRA (244670433): Rotterdam feed interleaved with a Hormuz feed sharing the same MMSI."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from app.utils.geo import despike_positions
+
+    t0 = datetime(2026, 12, 5, 20, 0, tzinfo=timezone.utc)
+
+    def pt(minutes, lat, lon):
+        return SimpleNamespace(time=t0 + timedelta(minutes=minutes), latitude=lat, longitude=lon, speed=0.0)
+
+    rtm, hrm = (51.87, 4.32), (25.34, 56.56)
+    seq = [rtm, rtm, rtm, hrm, hrm, rtm, rtm, hrm, rtm, rtm]
+    track = [pt(i * 30, *p) for i, p in enumerate(seq)]
+    clean, rejected = despike_positions(track)
+    assert all(abs(p.latitude - 51.87) < 0.01 for p in clean)
+    assert len(rejected) == 3 and len(clean) == 7
+
+
+def test_despike_keeps_long_legitimate_voyage_after_dual_track_pass():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from app.utils.geo import despike_positions
+
+    t0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    # ~12 kn steady westward voyage, one point every 6 h (~133 km)
+    track = [
+        SimpleNamespace(time=t0 + timedelta(hours=6 * i), latitude=25.0, longitude=60.0 - 1.2 * i, speed=12.0)
+        for i in range(10)
+    ]
+    clean, rejected = despike_positions(track)
+    assert len(clean) == 10 and rejected == []

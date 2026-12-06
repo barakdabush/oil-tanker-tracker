@@ -16,6 +16,8 @@ ISOLATED_EXCURSION_SPAN_RATIO = 0.3
 SHORT_SPIKE_MIN_KM = 5.0
 SHORT_SPIKE_MAX_SPAN_KM = 0.5
 SHORT_SPIKE_MAX_WINDOW_HOURS = 3.0
+# A stationary vessel / impossible-SOG boomerang can span a long AIS reporting gap (e.g. 02:35 -> 05:40)
+SHORT_SPIKE_EXTENDED_WINDOW_HOURS = 6.0
 SHORT_SPIKE_STATIONARY_KNOTS = 1.5
 SHORT_SPIKE_IMPOSSIBLE_SOG_KNOTS = 25.0
 SHORT_SPIKE_LARGE_JUMP_KM = 10.0
@@ -218,7 +220,7 @@ def despike_positions(
                 dt_total_h = (
                     _ensure_utc(get_time(next_pt)) - _ensure_utc(get_time(prev_pt))
                 ).total_seconds() / 3600.0
-                if 0 < dt_total_h <= SHORT_SPIKE_MAX_WINDOW_HOURS:
+                if 0 < dt_total_h <= SHORT_SPIKE_EXTENDED_WINDOW_HOURS:
                     d_prev = haversine_km(
                         get_lat(prev_pt),  # type: ignore[arg-type]
                         get_lon(prev_pt),  # type: ignore[arg-type]
@@ -260,12 +262,54 @@ def despike_positions(
                             and d_next >= SHORT_SPIKE_LARGE_JUMP_KM
                             and dt_total_h <= SHORT_SPIKE_LARGE_WINDOW_HOURS
                         )
-                        if both_stationary or impossible_sog or large_fast_teleport:
+                        if impossible_sog or both_stationary or (
+                            large_fast_teleport and dt_total_h <= SHORT_SPIKE_MAX_WINDOW_HOURS
+                        ):
                             rejected.append(mid_pt)
                             del accepted[i]
                             changed = True
                             continue
                 i += 1
+
+    # Pass 4: duplicate-MMSI / interleaved dual-source tracks (two hulls or two feeds sharing one MMSI).
+    # Several impossible-speed transitions mean the track alternates between distant clusters, which the
+    # quorum logic cannot untangle. Keep the chain that is physically consistent with the LATEST fix
+    # (the position shown on the map) by walking backwards and dropping points that cannot connect to it.
+    if len(accepted) >= 4:
+        impossible = 0
+        for prev_pt, cur_pt in zip(accepted, accepted[1:]):
+            if not is_plausible_move(
+                get_lat(prev_pt),  # type: ignore[arg-type]
+                get_lon(prev_pt),  # type: ignore[arg-type]
+                get_time(prev_pt),
+                get_lat(cur_pt),  # type: ignore[arg-type]
+                get_lon(cur_pt),  # type: ignore[arg-type]
+                get_time(cur_pt),
+                max_speed_knots=max_speed_knots,
+                jitter_km=jitter_km,
+            ):
+                impossible += 1
+        if impossible >= 2:
+            chain = [accepted[-1]]
+            dropped: list[T] = []
+            for pt in reversed(accepted[:-1]):
+                anchor = chain[-1]
+                if is_plausible_move(
+                    get_lat(pt),  # type: ignore[arg-type]
+                    get_lon(pt),  # type: ignore[arg-type]
+                    get_time(pt),
+                    get_lat(anchor),  # type: ignore[arg-type]
+                    get_lon(anchor),  # type: ignore[arg-type]
+                    get_time(anchor),
+                    max_speed_knots=max_speed_knots,
+                    jitter_km=jitter_km,
+                ):
+                    chain.append(pt)
+                else:
+                    dropped.append(pt)
+            chain.reverse()
+            rejected.extend(dropped)
+            accepted = chain
 
     return accepted, rejected
 
