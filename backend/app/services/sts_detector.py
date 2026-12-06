@@ -17,6 +17,7 @@ from sqlalchemy import select, and_, or_, func
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, STSEvent, Port, AISGap
+from app.services.hormuz_now_ingestion import are_likely_same_vessel
 from app.utils.geo import haversine_km
 from app.utils.port_zones import (
     ParsedZone,
@@ -216,6 +217,18 @@ class STSDetector:
                             for vb in grid[adj_cell]:
                                 if va.mmsi >= vb.mmsi:
                                     continue  # Ensure we only check each combo once
+
+                                if are_likely_same_vessel(
+                                    va.mmsi,
+                                    vb.mmsi,
+                                    imo_a=va.imo,
+                                    imo_b=vb.imo,
+                                    name_a=va.name,
+                                    name_b=vb.name,
+                                    length_a=va.length,
+                                    length_b=vb.length,
+                                ):
+                                    continue  # Same hull across AIS & surrogate feeds
 
                                 if va.last_seen and vb.last_seen:
                                     if abs((va.last_seen - vb.last_seen).total_seconds()) > settings.STS_MAX_POSITION_AGE_S:

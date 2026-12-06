@@ -82,7 +82,12 @@ def test_parse_hormuz_snapshot_excludes_short_harbor_craft():
 
 
 def test_synthetic_mmsi_and_name_normalization():
-    assert normalize_vessel_name("  M/T Gulf-Star 1 ") == "MTGULFSTAR1"
+    assert normalize_vessel_name("  M/T Gulf-Star 1 ") == "GULFSTAR1"
+    assert normalize_vessel_name("MT. SHELIF") == "SHELIF"
+    assert normalize_vessel_name("MT RI CHU   !") == "RICHU"
+    assert normalize_vessel_name("M.V. PACIFIC") == "PACIFIC"
+    assert normalize_vessel_name("ST. HELENA") == "STHELENA"
+    assert normalize_vessel_name("MTN STAR") == "MTNSTAR"
     m1 = synthetic_mmsi_for_hormuz_id("6928383")
     m2 = synthetic_mmsi_for_hormuz_id("6928383")
     assert m1 == m2
@@ -94,6 +99,8 @@ async def test_ingest_hormuz_now_snapshot_matches_real_mmsi_and_synthetic():
     from app.services import ais_ingestion
 
     ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._known_lengths.clear()
     ais_ingestion._known_tankers.clear()
     ais_ingestion._vessel_batch.clear()
     ais_ingestion._position_batch.clear()
@@ -109,7 +116,7 @@ async def test_ingest_hormuz_now_snapshot_matches_real_mmsi_and_synthetic():
     }
 
     # Register an existing real-MMSI tanker in the name index
-    ais_ingestion._vessel_name_to_mmsi["SHELIF"] = 477123456
+    ais_ingestion._register_real_vessel_name("SHELIF", 477123456)
     ais_ingestion._known_tankers.add(477123456)
 
     ts = datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc)
@@ -665,6 +672,188 @@ async def test_post_process_tiff_retries_on_429_and_succeeds():
     assert out is not None and out.shape == (4, 4, 5)
     assert attempts == 3
     assert sleeps == [6.5, 7.5]
+
+
+@pytest.mark.asyncio
+async def test_ingest_hormuz_now_resolves_prefixed_names_and_rejects_cross_ocean_collisions():
+    from app.services import ais_ingestion
+
+    ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._known_lengths.clear()
+    ais_ingestion._known_tankers.clear()
+    ais_ingestion._vessel_batch.clear()
+    ais_ingestion._position_batch.clear()
+    ais_ingestion._last_saved_positions.clear()
+    ais_ingestion._last_seen_timestamps.clear()
+    ais_ingestion._last_trusted_positions.clear()
+    ais_ingestion._suspect_positions.clear()
+    ais_ingestion._source_stats["hormuz_now"] = {
+        "messages_received": 0,
+        "tanker_positions": 0,
+        "dropped_glitches": 0,
+        "last_message_at": None,
+    }
+
+    ts = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    # 1) MT. SHELIF & MT RI CHU ! should match their real MMSIs via prefix stripping
+    ais_ingestion._register_real_vessel_name("MT. SHELIF", 750907000)
+    ais_ingestion._known_lengths[750907000] = 340.0
+    ais_ingestion._known_tankers.add(750907000)
+    ais_ingestion._last_trusted_positions[750907000] = {"lat": 25.7161, "lon": 55.0935, "time": ts}
+
+    ais_ingestion._register_real_vessel_name("MT RI CHU   !", 355201000)
+    ais_ingestion._known_lengths[355201000] = 115.0
+    ais_ingestion._known_tankers.add(355201000)
+    ais_ingestion._last_trusted_positions[355201000] = {"lat": 25.25, "lon": 56.60, "time": ts}
+
+    # 2) Rotterdam ALMIRA (51.87, 4.32) must NOT match Hormuz ALMIRA (25.34, 56.56)
+    ais_ingestion._register_real_vessel_name("ALMIRA", 244670433)
+    ais_ingestion._known_lengths[244670433] = 110.0
+    ais_ingestion._known_tankers.add(244670433)
+    ais_ingestion._last_trusted_positions[244670433] = {"lat": 51.87, "lon": 4.32, "time": ts}
+
+    # 3) Two real NILE ships (Singapore vs Hormuz): pick the Hormuz one
+    ais_ingestion._register_real_vessel_name("NILE", 314269000)
+    ais_ingestion._known_lengths[314269000] = 228.0
+    ais_ingestion._known_tankers.add(314269000)
+    ais_ingestion._last_trusted_positions[314269000] = {"lat": 1.17, "lon": 103.67, "time": ts}
+
+    ais_ingestion._register_real_vessel_name("NILE", 422123456)
+    ais_ingestion._known_lengths[422123456] = 228.0
+    ais_ingestion._known_tankers.add(422123456)
+    ais_ingestion._last_trusted_positions[422123456] = {"lat": 25.80, "lon": 56.90, "time": ts}
+
+    tankers = [
+        {
+            "ext_id": "6928383",
+            "name": "SHELIF",
+            "lat": 25.7161,
+            "lon": 55.0935,
+            "speed": 0.0,
+            "course": 339.0,
+            "heading": 339.0,
+            "ship_type": 80,
+            "length": 340.0,
+            "dwt": 300361.0,
+            "flag": "GY",
+            "destination": "SHARJAH OPL",
+            "timestamp": ts,
+        },
+        {
+            "ext_id": "712876",
+            "name": "RI CHU",
+            "lat": 25.2505,
+            "lon": 56.6005,
+            "speed": 0.1,
+            "course": 120.0,
+            "heading": 120.0,
+            "ship_type": 80,
+            "length": 115.0,
+            "dwt": 12000.0,
+            "flag": "PA",
+            "destination": "FUJAIRAH",
+            "timestamp": ts,
+        },
+        {
+            "ext_id": "5555555",
+            "name": "ALMIRA",
+            "lat": 25.34,
+            "lon": 56.56,
+            "speed": 0.1,
+            "course": 90.0,
+            "heading": 90.0,
+            "ship_type": 80,
+            "length": 110.0,
+            "dwt": 11000.0,
+            "flag": "KM",
+            "destination": "FUJAIRAH",
+            "timestamp": ts,
+        },
+        {
+            "ext_id": "6666666",
+            "name": "NILE",
+            "lat": 25.81,
+            "lon": 56.91,
+            "speed": 11.2,
+            "course": 140.0,
+            "heading": 140.0,
+            "ship_type": 80,
+            "length": 228.0,
+            "dwt": 75000.0,
+            "flag": "IR",
+            "destination": "BANDAR ABBAS",
+            "timestamp": ts,
+        },
+    ]
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot(tankers)
+
+    # SHELIF -> 750907000 (not 996928383)
+    assert 750907000 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("6928383") not in ais_ingestion._vessel_batch
+    # RI CHU -> 355201000 (not 990712876)
+    assert 355201000 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("712876") not in ais_ingestion._vessel_batch
+    # Hormuz ALMIRA -> synthetic (did NOT hijack Rotterdam 244670433)
+    almira_syn = synthetic_mmsi_for_hormuz_id("5555555")
+    assert almira_syn in ais_ingestion._vessel_batch
+    assert 244670433 not in ais_ingestion._vessel_batch
+    # Hormuz NILE -> Hormuz 422123456 (not Singapore 314269000 or synthetic)
+    assert 422123456 in ais_ingestion._vessel_batch
+    assert 314269000 not in ais_ingestion._vessel_batch
+
+
+def test_resolve_hormuz_mmsi_spatial_fallback_and_sts_partner_protection():
+    from app.services import ais_ingestion
+
+    ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._known_lengths.clear()
+    ais_ingestion._last_trusted_positions.clear()
+
+    ts = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    # Unnamed real vessel at (25.50, 56.50), length 250m
+    unnamed_mmsi = 477888999
+    ais_ingestion._known_lengths[unnamed_mmsi] = 250.0
+
+    # Differently named real vessel performing an STS 30m away at (25.60, 56.60)
+    sts_partner_mmsi = 538001234
+    ais_ingestion._register_real_vessel_name("NORDIC PRIDE", sts_partner_mmsi)
+    ais_ingestion._known_lengths[sts_partner_mmsi] = 250.0
+
+    grid = {
+        (2550, 5650): [(unnamed_mmsi, 25.50, 56.50, ts)],
+        (2560, 5660): [(sts_partner_mmsi, 25.60, 56.60, ts)],
+    }
+
+    # Unnamed real vessel within 150m + compatible length resolves to unnamed_mmsi
+    rec_unnamed = {
+        "ext_id": "777001",
+        "name": "GULF PHANTOM",
+        "lat": 25.5003,
+        "lon": 56.5003,
+        "length": 250.0,
+        "timestamp": ts,
+    }
+    assert ais_ingestion._resolve_hormuz_mmsi(rec_unnamed, grid) == unnamed_mmsi
+
+    # Differently named vessel 30m away (real STS partner!) MUST NOT merge
+    rec_sts_partner = {
+        "ext_id": "777002",
+        "name": "OCEAN QUEEN",
+        "lat": 25.6002,
+        "lon": 56.6002,
+        "length": 250.0,
+        "timestamp": ts,
+    }
+    resolved_partner = ais_ingestion._resolve_hormuz_mmsi(rec_sts_partner, grid)
+    assert resolved_partner == synthetic_mmsi_for_hormuz_id("777002")
+    assert resolved_partner != sts_partner_mmsi
+
 
 
 

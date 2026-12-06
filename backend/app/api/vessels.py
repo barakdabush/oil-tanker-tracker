@@ -27,7 +27,10 @@ from app.schemas import (
     VesselScheduleDetailResponse,
 )
 from app.services.destination_resolver import get_destination_resolver
-from app.services.position_cleanup import cleanup_corrupted_positions
+from app.services.position_cleanup import (
+    cleanup_corrupted_positions,
+    cleanup_synthetic_duplicates,
+)
 from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
@@ -239,6 +242,15 @@ async def cleanup_positions(
         dry_run=dry_run,
         max_speed_knots=max_speed_knots,
     )
+
+
+@router.post("/cleanup-synthetic-duplicates")
+async def cleanup_synthetic_duplicates_endpoint(
+    dry_run: bool = Query(False, description="If true, report synthetic duplicate ghosts and self-STS events without modifying the DB"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retire synthetic 990M+ duplicate vessels matching real tankers and remove phantom self-STS events."""
+    return await cleanup_synthetic_duplicates(db, dry_run=dry_run)
 
 
 @router.get("/{mmsi}", response_model=VesselResponse)

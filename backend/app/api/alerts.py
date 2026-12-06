@@ -88,6 +88,7 @@ async def list_sts_events(
     from sqlalchemy.orm import aliased
 
     from app.models import Port
+    from app.services.hormuz_now_ingestion import are_likely_same_vessel
     from app.services.sts_detector import is_in_or_near_port
     from app.utils.port_zones import commercial_tanker_filter, parse_geojson_zone
 
@@ -171,7 +172,7 @@ async def list_sts_events(
         ):
             resp.distance_from_port_km = true_dist
         filtered_events.append(resp)
-        if len(filtered_events) >= limit:
+        if len(filtered_events) >= limit * 2:
             break
 
     if filtered_events:
@@ -183,19 +184,41 @@ async def list_sts_events(
         }
         if mmsis:
             try:
-                name_rows = (
+                vessel_rows = (
                     await db.execute(
-                        select(Vessel.mmsi, Vessel.name).where(Vessel.mmsi.in_(mmsis))
+                        select(Vessel.mmsi, Vessel.name, Vessel.imo, Vessel.length).where(
+                            Vessel.mmsi.in_(mmsis)
+                        )
                     )
                 ).all()
-                name_map = {int(r.mmsi): r.name for r in name_rows if hasattr(r, "mmsi")}
+                meta_map = {
+                    int(r.mmsi): r for r in vessel_rows if hasattr(r, "mmsi")
+                }
+                cleaned_events: list[STSEventResponse] = []
                 for item in filtered_events:
-                    item.vessel_a_name = name_map.get(item.vessel_a_mmsi)
-                    item.vessel_b_name = name_map.get(item.vessel_b_mmsi)
+                    va_meta = meta_map.get(item.vessel_a_mmsi)
+                    vb_meta = meta_map.get(item.vessel_b_mmsi)
+                    if va_meta is not None:
+                        item.vessel_a_name = va_meta.name
+                    if vb_meta is not None:
+                        item.vessel_b_name = vb_meta.name
+                    if are_likely_same_vessel(
+                        item.vessel_a_mmsi,
+                        item.vessel_b_mmsi,
+                        imo_a=getattr(va_meta, "imo", None),
+                        imo_b=getattr(vb_meta, "imo", None),
+                        name_a=item.vessel_a_name,
+                        name_b=item.vessel_b_name,
+                        length_a=getattr(va_meta, "length", None),
+                        length_b=getattr(vb_meta, "length", None),
+                    ):
+                        continue
+                    cleaned_events.append(item)
+                filtered_events = cleaned_events
             except Exception:
                 pass
 
-    return filtered_events
+    return filtered_events[:limit]
 
 
 @router.get("/sts-events/{event_id}", response_model=STSEventResponse)
