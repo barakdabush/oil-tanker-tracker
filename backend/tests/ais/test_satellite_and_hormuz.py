@@ -101,14 +101,21 @@ async def test_ingest_hormuz_now_snapshot_matches_real_mmsi_and_synthetic():
     from app.services import ais_ingestion
 
     ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._synthetic_name_to_mmsi.clear()
     ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._imo_to_active_mmsi.clear()
     ais_ingestion._known_lengths.clear()
+    ais_ingestion._known_beams.clear()
+    ais_ingestion._known_dwts.clear()
+    ais_ingestion._known_flags.clear()
     ais_ingestion._known_tankers.clear()
     ais_ingestion._vessel_batch.clear()
     ais_ingestion._position_batch.clear()
+    ais_ingestion._retire_vessel_mmsis.clear()
     ais_ingestion._last_saved_positions.clear()
     ais_ingestion._last_seen_timestamps.clear()
     ais_ingestion._last_trusted_positions.clear()
+    ais_ingestion._last_real_ais_positions.clear()
     ais_ingestion._suspect_positions.clear()
     ais_ingestion._source_stats["hormuz_now"] = {
         "messages_received": 0,
@@ -117,9 +124,9 @@ async def test_ingest_hormuz_now_snapshot_matches_real_mmsi_and_synthetic():
         "last_message_at": None,
     }
 
-    # Register an existing real-MMSI tanker in the name index
-    ais_ingestion._register_real_vessel_name("SHELIF", 477123456)
-    ais_ingestion._known_tankers.add(477123456)
+    # Register an existing real-MMSI tanker (Guyana MID 750 matching flag GY) in the name index
+    ais_ingestion._register_real_vessel_name("SHELIF", 750123456)
+    ais_ingestion._known_tankers.add(750123456)
 
     ts = datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc)
     tankers = [
@@ -159,7 +166,7 @@ async def test_ingest_hormuz_now_snapshot_matches_real_mmsi_and_synthetic():
         await ais_ingestion._ingest_hormuz_now_snapshot(tankers)
 
     # SHELIF matched to real MMSI; TSURUGIDAKE got deterministic synthetic MMSI
-    assert 477123456 in ais_ingestion._vessel_batch
+    assert 750123456 in ais_ingestion._vessel_batch
     expected_syn = synthetic_mmsi_for_hormuz_id("10760411")
     assert expected_syn in ais_ingestion._vessel_batch
     assert ais_ingestion._source_stats["hormuz_now"]["tanker_positions"] == 2
@@ -681,14 +688,21 @@ async def test_ingest_hormuz_now_resolves_prefixed_names_and_rejects_cross_ocean
     from app.services import ais_ingestion
 
     ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._synthetic_name_to_mmsi.clear()
     ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._imo_to_active_mmsi.clear()
     ais_ingestion._known_lengths.clear()
+    ais_ingestion._known_beams.clear()
+    ais_ingestion._known_dwts.clear()
+    ais_ingestion._known_flags.clear()
     ais_ingestion._known_tankers.clear()
     ais_ingestion._vessel_batch.clear()
     ais_ingestion._position_batch.clear()
+    ais_ingestion._retire_vessel_mmsis.clear()
     ais_ingestion._last_saved_positions.clear()
     ais_ingestion._last_seen_timestamps.clear()
     ais_ingestion._last_trusted_positions.clear()
+    ais_ingestion._last_real_ais_positions.clear()
     ais_ingestion._suspect_positions.clear()
     ais_ingestion._source_stats["hormuz_now"] = {
         "messages_received": 0,
@@ -812,9 +826,15 @@ def test_resolve_hormuz_mmsi_spatial_fallback_and_sts_partner_protection():
     from app.services import ais_ingestion
 
     ais_ingestion._vessel_name_to_mmsi.clear()
+    ais_ingestion._synthetic_name_to_mmsi.clear()
     ais_ingestion._real_mmsi_names.clear()
+    ais_ingestion._imo_to_active_mmsi.clear()
     ais_ingestion._known_lengths.clear()
+    ais_ingestion._known_beams.clear()
+    ais_ingestion._known_dwts.clear()
+    ais_ingestion._known_flags.clear()
     ais_ingestion._last_trusted_positions.clear()
+    ais_ingestion._last_real_ais_positions.clear()
 
     ts = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
 

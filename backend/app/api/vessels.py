@@ -27,9 +27,10 @@ from app.schemas import (
     VesselScheduleDetailResponse,
 )
 from app.services.destination_resolver import get_destination_resolver
-from app.services.position_cleanup import (
-    cleanup_corrupted_positions,
-    cleanup_synthetic_duplicates,
+from app.services.position_cleanup import cleanup_corrupted_positions
+from app.services.vessel_dedup_audit import (
+    cleanup_duplicate_vessels,
+    verify_vessel_uniqueness,
 )
 from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
@@ -244,13 +245,46 @@ async def cleanup_positions(
     )
 
 
-@router.post("/cleanup-synthetic-duplicates")
-async def cleanup_synthetic_duplicates_endpoint(
-    dry_run: bool = Query(False, description="If true, report synthetic duplicate ghosts and self-STS events without modifying the DB"),
+@router.get("/verify-uniqueness")
+async def verify_vessel_uniqueness_endpoint(
+    active_within_hours: int = Query(
+        24,
+        ge=0,
+        le=720,
+        description="Verify vessels seen within this many hours (0 to scan all positioned commercial tankers)",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retire synthetic 990M+ duplicate vessels matching real tankers and remove phantom self-STS events."""
-    return await cleanup_synthetic_duplicates(db, dry_run=dry_run)
+    """Verify database vessel uniqueness invariants and absence of phantom self-STS events."""
+    return await verify_vessel_uniqueness(db, active_within_hours=active_within_hours)
+
+
+@router.post("/cleanup-duplicates")
+async def cleanup_duplicates_endpoint(
+    dry_run: bool = Query(False, description="If true, report duplicate/hijacked vessels and self-STS events without modifying the DB"),
+    active_within_hours: int = Query(
+        0,
+        ge=0,
+        le=720,
+        description="Optional recency window in hours (0 scans all positioned commercial vessels)",
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Repair hijacked real MMSIs, retire all duplicate vessel classes, and delete phantom self-STS events."""
+    return await cleanup_duplicate_vessels(
+        db,
+        dry_run=dry_run,
+        active_within_hours=active_within_hours,
+    )
+
+
+@router.post("/cleanup-synthetic-duplicates")
+async def cleanup_synthetic_duplicates_endpoint(
+    dry_run: bool = Query(False, description="If true, report duplicate/hijacked vessels and self-STS events without modifying the DB"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retire duplicate/hijacked vessels (including synthetic 990M+ ghosts) and remove phantom self-STS events."""
+    return await cleanup_duplicate_vessels(db, dry_run=dry_run)
 
 
 @router.get("/{mmsi}", response_model=VesselResponse)
