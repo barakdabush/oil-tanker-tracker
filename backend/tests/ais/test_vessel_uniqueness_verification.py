@@ -719,11 +719,13 @@ async def test_cleanup_duplicate_vessels_repairs_and_retires_all_classes():
             _scal_res(real_state["sts"]),
             _scal_res(real_state["extra_sts"]),
             _scal_res([]),
-            # Downstream purge: AISGap delete, ChokepointTransit delete (compressed!), fallback update (compressed!),
+            # Downstream purge: AISGap delete, ChokepointTransit delete (compressed!),
+            # recent ChokepointTransit delete (ok), fallback update (compressed!),
             # VesselSchedule, VesselScheduleHistory, VesselStateHistory, CargoEvent, VoyageLeg, SatelliteDetection,
-            # synthetic VesselPosition delete (compressed!)
+            # synthetic VesselPosition bulk delete (compressed!), recent synthetic VesselPosition delete (ok!)
             MagicMock(rowcount=1),
             compressed_err,
+            MagicMock(rowcount=2),
             compressed_err,
             MagicMock(rowcount=0),
             MagicMock(rowcount=0),
@@ -732,6 +734,7 @@ async def test_cleanup_duplicate_vessels_repairs_and_retires_all_classes():
             MagicMock(rowcount=0),
             MagicMock(rowcount=0),
             compressed_err,
+            MagicMock(rowcount=5),
             # STSEvent delete
             MagicMock(),
         ]

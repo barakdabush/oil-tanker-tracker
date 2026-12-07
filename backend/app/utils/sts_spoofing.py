@@ -647,10 +647,19 @@ def verify_sts_event_tracks(
     for track in (positions_a, positions_b):
         if not track:
             continue
-        ordered = sorted(track, key=lambda p: _ensure_utc(p.time))
+        # Slice to +/-context_hours around the event BEFORE despiking so unrelated glitches
+        # weeks later cannot activate Pass-4 backward chaining on an earlier genuine STS.
+        windowed = [
+            pt
+            for pt in track
+            if (start_ts - eff_context_s) <= _ensure_utc(pt.time).timestamp() <= (end_ts + eff_context_s)
+        ]
+        if not windowed:
+            continue
+        ordered = sorted(windowed, key=lambda p: _ensure_utc(p.time))
         clean, rejected = despike_positions(ordered)
 
-        def _in_event_window(pt: Any) -> bool:
+        def _in_confirm_window(pt: Any) -> bool:
             ts = _ensure_utc(pt.time).timestamp()
             return (start_ts - pad_s) <= ts <= (end_ts + pad_s)
 
@@ -661,29 +670,29 @@ def verify_sts_event_tracks(
                 return False
             return haversine_km(evt_lat, evt_lon, float(p_lat), float(p_lon)) * 1000.0 <= eff_radius_m
 
-        clean_near_sts = any(_in_event_window(pt) and _near_event(pt) for pt in clean)
+        clean_near_sts = any(_in_confirm_window(pt) and _near_event(pt) for pt in clean)
         if clean_near_sts:
             continue
 
-        rejected_near_sts = any(_in_event_window(pt) and _near_event(pt) for pt in rejected)
+        rejected_near_sts = any(_in_confirm_window(pt) and _near_event(pt) for pt in rejected)
         if rejected_near_sts:
             return False, "despiked_teleport_fix"
 
-        # If the vessel's clean track has fixes bracketing the STS window (or inside it)
-        # and NONE are within verify_radius_m of the STS coordinate, the vessel was elsewhere.
-        has_before_or_during = False
-        has_during_or_after = False
+        # Use strict [start_ts, end_ts] bounds for rejection evidence (fail-open for dark-fleet
+        # vessels that reported approaching 60 min before start_time and then went dark).
         has_during = False
+        has_before = False
+        has_after = False
         for pt in clean:
             ts = _ensure_utc(pt.time).timestamp()
-            if (start_ts - pad_s) <= ts <= (end_ts + pad_s):
+            if start_ts <= ts <= end_ts:
                 has_during = True
-            if (start_ts - eff_context_s) <= ts <= (end_ts + pad_s):
-                has_before_or_during = True
-            if (start_ts - pad_s) <= ts <= (end_ts + eff_context_s):
-                has_during_or_after = True
+            elif (start_ts - eff_context_s) <= ts < start_ts:
+                has_before = True
+            elif end_ts < ts <= (end_ts + eff_context_s):
+                has_after = True
 
-        if has_during or (has_before_or_during and has_during_or_after):
+        if has_during or (has_before and has_after):
             return False, "clean_track_absent_from_sts"
 
     return True, "ok"

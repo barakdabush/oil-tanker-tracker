@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     STS_SPOOFING_SINK_WINDOW_MIN_VESSELS: int = 4  # >=4 distinct tankers within tight radius over window = spoofing sink
     STS_SPOOFING_SINK_WINDOW_HOURS: float = 6.0  # Time window for rolling spoofing-sink accumulation
     STS_SPOOFING_SINK_OVERLAP_PAD_S: int = 600  # Time-overlap pad (10 min = 1 scan cycle) for concurrent STS event clusters
-    STS_TRACK_VERIFY_RADIUS_M: float = 500.0  # Max distance from STS coordinate for clean despiked track confirmation
+    STS_TRACK_VERIFY_RADIUS_M: float = 2500.0  # Max distance from STS coordinate for clean despiked track confirmation (allows drifting STS + 30-min throttle)
     STS_TRACK_VERIFY_CONTEXT_HOURS: float = 6.0  # Track context window (+/- hours) for STS GNSS teleport verification
     CHOKEPOINT_MAX_CROSSING_GAP_HOURS: int = 720
     CHOKEPOINT_MAX_CROSSING_DISTANCE_KM: float = 2500.0

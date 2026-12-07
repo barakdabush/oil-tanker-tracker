@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -665,6 +665,7 @@ async def _purge_bad_mmsi_downstream_data(
         res = await db.execute(delete(AISGap).where(AISGap.mmsi.in_(chunk)))
         counts["ais_gaps_deleted"] += int(getattr(res, "rowcount", 0) or 0)
 
+        uncompressed_cutoff = now - timedelta(days=3)
         try:
             async with db.begin_nested():
                 res = await db.execute(
@@ -674,6 +675,20 @@ async def _purge_bad_mmsi_downstream_data(
         except DBAPIError as exc:
             if not _is_compressed_chunk_error(exc):
                 raise
+            # Bulk delete hit an older compressed chunk; delete recent uncompressed transits
+            # and resolve any remaining open transits.
+            try:
+                async with db.begin_nested():
+                    res = await db.execute(
+                        delete(ChokepointTransit).where(
+                            ChokepointTransit.mmsi.in_(chunk),
+                            ChokepointTransit.entry_time >= uncompressed_cutoff,
+                        )
+                    )
+                    counts["chokepoint_transits_deleted"] += int(getattr(res, "rowcount", 0) or 0)
+            except DBAPIError as exc2:
+                if not _is_compressed_chunk_error(exc2):
+                    raise
             try:
                 async with db.begin_nested():
                     await db.execute(
@@ -684,8 +699,8 @@ async def _purge_bad_mmsi_downstream_data(
                         )
                         .values(exit_time=now)
                     )
-            except DBAPIError as exc2:
-                if not _is_compressed_chunk_error(exc2):
+            except DBAPIError as exc3:
+                if not _is_compressed_chunk_error(exc3):
                     raise
 
         for model, key in (
@@ -718,6 +733,22 @@ async def _purge_bad_mmsi_downstream_data(
             except DBAPIError as exc:
                 if not _is_compressed_chunk_error(exc):
                     raise
+                # Older retired synthetic MMSIs may have >3d compressed chunks; still purge
+                # recent uncompressed rows (<3d) so newly retired synthetic ghosts are cleaned.
+                try:
+                    async with db.begin_nested():
+                        res = await db.execute(
+                            delete(VesselPosition)
+                            .where(
+                                VesselPosition.mmsi.in_(syn_chunk),
+                                VesselPosition.time >= uncompressed_cutoff,
+                            )
+                            .execution_options(synchronize_session=False)
+                        )
+                        counts["synthetic_positions_deleted"] += int(getattr(res, "rowcount", 0) or 0)
+                except DBAPIError as exc2:
+                    if not _is_compressed_chunk_error(exc2):
+                        raise
 
     return counts
 
@@ -1121,43 +1152,41 @@ async def cleanup_duplicate_vessels(
     ]
     if recent_remaining_sts:
         context_delta = timedelta(hours=settings.STS_TRACK_VERIFY_CONTEXT_HOURS)
-        track_mmsis = sorted(
-            {
-                m
-                for evt in recent_remaining_sts
-                for m in (evt.vessel_a_mmsi, evt.vessel_b_mmsi)
-                if m
-            }
-        )
-        min_start = min(_ensure_utc(evt.start_time) for evt in recent_remaining_sts)
-        max_end = max(
-            _ensure_utc(getattr(evt, "end_time", None) or evt.start_time)
-            for evt in recent_remaining_sts
-        )
-        pos_rows = (
-            await db.execute(
-                select(
-                    VesselPosition.mmsi,
-                    VesselPosition.time,
-                    VesselPosition.latitude,
-                    VesselPosition.longitude,
-                    VesselPosition.speed,
+        batch_size = 20
+        for batch_start in range(0, len(recent_remaining_sts), batch_size):
+            batch_evts = recent_remaining_sts[batch_start : batch_start + batch_size]
+            evt_filters = []
+            for evt in batch_evts:
+                ev_start = _ensure_utc(evt.start_time)
+                ev_end = _ensure_utc(getattr(evt, "end_time", None) or evt.start_time)
+                evt_filters.append(
+                    and_(
+                        VesselPosition.mmsi.in_((evt.vessel_a_mmsi, evt.vessel_b_mmsi)),
+                        VesselPosition.time >= ev_start - context_delta,
+                        VesselPosition.time <= ev_end + context_delta,
+                    )
                 )
-                .where(
-                    VesselPosition.mmsi.in_(track_mmsis),
-                    VesselPosition.time >= min_start - context_delta,
-                    VesselPosition.time <= max_end + context_delta,
+            pos_rows = (
+                await db.execute(
+                    select(
+                        VesselPosition.mmsi,
+                        VesselPosition.time,
+                        VesselPosition.latitude,
+                        VesselPosition.longitude,
+                        VesselPosition.speed,
+                    )
+                    .where(or_(*evt_filters))
+                    .order_by(VesselPosition.time.asc())
                 )
-                .order_by(VesselPosition.time.asc())
-            )
-        ).all()
-        pos_by_mmsi: dict[int, list] = {}
-        for row in pos_rows:
-            if hasattr(row, "mmsi") and hasattr(row, "time") and hasattr(row, "latitude"):
-                pos_by_mmsi.setdefault(int(row.mmsi), []).append(row)
+            ).all()
+            pos_by_mmsi: dict[int, list] = {}
+            for row in pos_rows:
+                if hasattr(row, "mmsi") and hasattr(row, "time") and hasattr(row, "latitude"):
+                    pos_by_mmsi.setdefault(int(row.mmsi), []).append(row)
 
-        if pos_by_mmsi:
-            for evt in recent_remaining_sts:
+            if not pos_by_mmsi:
+                continue
+            for evt in batch_evts:
                 is_valid, reason = verify_sts_event_tracks(
                     evt,
                     pos_by_mmsi.get(evt.vessel_a_mmsi, ()),

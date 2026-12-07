@@ -102,11 +102,12 @@ def despike_positions(
     - Rejects 1–2 point cross-region excursions (e.g. MMSI collision in another chokepoint after a
       multi-day gap, where straight-line ``dist / dt`` falls below ``max_speed_knots``) when the
       excursion jumps > ``isolated_excursion_km`` away and immediately returns near the prior region.
-    Pass 3 (short-range single-point GPS-jamming boomerang):
+    Pass 3 (short- and medium-range single-point GPS-jamming boomerang):
     - Rejects an isolated 1-point excursion jumping >=5 km out and returning within <=0.5 km of the
-      preceding point in <=3h when a physical contradiction holds: both neighbors are stationary
-      (<=1.5 kn), the spike reports impossible tanker speed (>=25 kn), or it teleports >=10 km out
-      and back within <=2h with no intermediate AIS points.
+      preceding point in <=3h (or <=6h if stationary/impossible SOG) when a physical contradiction
+      holds, or a medium-range >=15 km out-and-back teleport returning within <=20% of the jump
+      distance in <=6h that requires >=20 kn average speed (or >=10 kn while reporting <=1.5 kn at
+      the spoofed apex).
     """
     accepted: list[T] = []
     rejected: list[T] = []

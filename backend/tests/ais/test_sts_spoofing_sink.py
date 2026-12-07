@@ -1120,9 +1120,28 @@ def test_verify_sts_event_tracks_rejects_gnss_teleport_ghosts_and_preserves_genu
     ]
     assert verify_sts_event_tracks(real_sts, track_a, track_b) == (True, "ok")
 
-    # 4. Sparse / dark-fleet STS (vessel went dark after arriving, no history during/after) -> PRESERVED (fail-open)!
-    sparse_before_only = [_pos(305043000, real_start - timedelta(hours=4), 34.1000, 33.1000, 11.0)]
-    assert verify_sts_event_tracks(real_sts, sparse_before_only, []) == (True, "ok")
+    # 4. Drifting 30-min-throttled genuine STS (1,100 m from start midpoint at <2 kn) -> PRESERVED!
+    drifting_a = [
+        _pos(305043000, real_start - timedelta(hours=2), 34.3000, 33.2000, 9.0),
+        _pos(305043000, real_start + timedelta(minutes=25), 34.4685, 33.3255, 1.8),  # ~1.09 km N drift
+        _pos(305043000, real_end + timedelta(hours=2), 34.6000, 33.4500, 10.0),
+    ]
+    assert verify_sts_event_tracks(real_sts, drifting_a, track_b) == (True, "ok")
+
+    # 5. Dark-fleet STS: last AIS fix 60 min before start_time (inside 90m pad, outside [start, end]) -> PRESERVED!
+    dark_approach_only = [
+        _pos(305043000, real_start - timedelta(minutes=60), 34.3500, 33.2500, 10.0),  # 14 km away approaching, then dark
+    ]
+    assert verify_sts_event_tracks(real_sts, dark_approach_only, []) == (True, "ok")
+
+    # 6. Unrelated glitches weeks later MUST NOT break verification of an earlier genuine STS (track sliced to +/-6h)
+    weeks_later_glitches = [
+        *track_a,
+        _pos(305043000, real_end + timedelta(days=10), 51.9000, 4.2000, 0.1),
+        _pos(305043000, real_end + timedelta(days=10, minutes=10), 25.0000, 56.0000, 0.1),
+        _pos(305043000, real_end + timedelta(days=10, minutes=20), 51.9000, 4.2000, 0.1),
+    ]
+    assert verify_sts_event_tracks(real_sts, weeks_later_glitches, track_b) == (True, "ok")
 
 
 @pytest.mark.asyncio
