@@ -248,16 +248,30 @@ export function STSDetailPanel({
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel A</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_A }}>
-            {event.vessel_a_mmsi}
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2px 6px" }}>
+            <span style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_A }}>
+              {event.vessel_a_mmsi}
+            </span>
+            {(vesselA?.name || event.vessel_a_name) && (
+              <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                · {vesselA?.name || event.vessel_a_name}
+              </span>
+            )}
             <SanctionBadge vessel={vesselA} />
           </div>
         </div>
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Vessel B</div>
-          <div style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_B }}>
-            {event.vessel_b_mmsi}
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2px 6px" }}>
+            <span style={{ fontFamily: "monospace", fontWeight: 600, color: STS_COLOR_B }}>
+              {event.vessel_b_mmsi}
+            </span>
+            {(vesselB?.name || event.vessel_b_name) && (
+              <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                · {vesselB?.name || event.vessel_b_name}
+              </span>
+            )}
             <SanctionBadge vessel={vesselB} />
           </div>
         </div>
