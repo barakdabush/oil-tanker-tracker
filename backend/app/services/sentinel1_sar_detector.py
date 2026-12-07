@@ -13,14 +13,17 @@ Pipeline:
 """
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
 import logging
 import math
+import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from weakref import WeakKeyDictionary
 
 import httpx
 import numpy as np
@@ -205,11 +208,53 @@ _SAR_OVERLAY_CACHE_MAX = 16
 _SAR_OVERLAY_CACHE: OrderedDict[str, bytes] = OrderedDict()
 _SAR_CHIP_CACHE_MAX = 64
 _SAR_CHIP_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_SAR_TILE_CACHE_MAX = 256
+_SAR_TILE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+
+# 1x1 transparent RGBA PNG returned immediately for out-of-AOI tile requests
+TRANSPARENT_1X1_PNG: bytes = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+_CDSE_TOKEN_CACHE: dict[str, object] = {"client_id": None, "token": None, "expires_at": 0.0}
+_CDSE_TOKEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+_CDSE_PNG_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+_CDSE_IN_FLIGHT: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future]] = WeakKeyDictionary()
+_CDSE_MAX_CONCURRENT_PNG = 4
+
+_WEB_MERCATOR_HALF_WORLD = 20037508.342789244
+
+
+def _get_token_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _CDSE_TOKEN_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CDSE_TOKEN_LOCKS[loop] = lock
+    return lock
+
+
+def _get_png_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _CDSE_PNG_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_CDSE_MAX_CONCURRENT_PNG)
+        _CDSE_PNG_SEMAPHORES[loop] = sem
+    return sem
+
+
+def _get_in_flight_map() -> dict[str, asyncio.Future]:
+    loop = asyncio.get_running_loop()
+    mapping = _CDSE_IN_FLIGHT.get(loop)
+    if mapping is None:
+        mapping = {}
+        _CDSE_IN_FLIGHT[loop] = mapping
+    return mapping
 
 
 def _bbox_4326_to_3857(bbox: tuple[float, float, float, float]) -> list[float]:
     """Convert an EPSG:4326 (min_lon, min_lat, max_lon, max_lat) bbox to EPSG:3857 meters."""
-    r = 20037508.342789244
+    r = _WEB_MERCATOR_HALF_WORLD
     min_lon, min_lat, max_lon, max_lat = bbox
 
     def _x(lon: float) -> float:
@@ -219,6 +264,29 @@ def _bbox_4326_to_3857(bbox: tuple[float, float, float, float]) -> list[float]:
         return math.log(math.tan((90.0 + lat) * math.pi / 360.0)) * r / math.pi
 
     return [_x(min_lon), _y(min_lat), _x(max_lon), _y(max_lat)]
+
+
+def tile_xyz_to_bbox_3857(z: int, x: int, y: int) -> list[float]:
+    """Convert a Web Mercator slippy-map tile (z, x, y) to its exact EPSG:3857 bbox."""
+    n = 1 << z
+    span = (2.0 * _WEB_MERCATOR_HALF_WORLD) / float(n)
+    min_x = -_WEB_MERCATOR_HALF_WORLD + x * span
+    max_x = -_WEB_MERCATOR_HALF_WORLD + (x + 1) * span
+    max_y = _WEB_MERCATOR_HALF_WORLD - y * span
+    min_y = _WEB_MERCATOR_HALF_WORLD - (y + 1) * span
+    return [min_x, min_y, max_x, max_y]
+
+
+def tile_intersects_bbox(
+    z: int,
+    x: int,
+    y: int,
+    bbox: tuple[float, float, float, float] = HORMUZ_BBOX,
+) -> bool:
+    """Return True when slippy-map tile (z, x, y) intersects the given EPSG:4326 bbox."""
+    t_min_x, t_min_y, t_max_x, t_max_y = tile_xyz_to_bbox_3857(z, x, y)
+    b_min_x, b_min_y, b_max_x, b_max_y = _bbox_4326_to_3857(bbox)
+    return not (t_max_x <= b_min_x or t_min_x >= b_max_x or t_max_y <= b_min_y or t_min_y >= b_max_y)
 
 
 def filter_persistent_static_targets(
@@ -811,25 +879,56 @@ class Sentinel1SARDetector:
 
         return records
 
-    async def _get_cdse_token(self) -> Optional[str]:
-        """Obtain an OAuth2 access token from Copernicus Data Space Ecosystem."""
+    async def _get_cdse_token(self, force_refresh: bool = False) -> Optional[str]:
+        """Obtain (and cache) an OAuth2 access token from Copernicus Data Space Ecosystem."""
         if not settings.CDSE_CLIENT_ID or not settings.CDSE_CLIENT_SECRET:
             return None
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                CDSE_TOKEN_URL,
-                data={
-                    "grant_type": "client_credentials",
-                    "client_id": settings.CDSE_CLIENT_ID,
-                    "client_secret": settings.CDSE_CLIENT_SECRET,
-                },
-            )
-            if resp.status_code != 200:
-                logger.warning(
-                    f"CDSE OAuth token request failed ({resp.status_code}): {resp.text[:200]}"
+
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and _CDSE_TOKEN_CACHE.get("token")
+            and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID
+            and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now
+        ):
+            return str(_CDSE_TOKEN_CACHE["token"])
+
+        async with _get_token_lock():
+            now = time.monotonic()
+            if (
+                not force_refresh
+                and _CDSE_TOKEN_CACHE.get("token")
+                and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID
+                and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now
+            ):
+                return str(_CDSE_TOKEN_CACHE["token"])
+
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    CDSE_TOKEN_URL,
+                    data={
+                        "grant_type": "client_credentials",
+                        "client_id": settings.CDSE_CLIENT_ID,
+                        "client_secret": settings.CDSE_CLIENT_SECRET,
+                    },
                 )
-                return None
-            return resp.json().get("access_token")
+                if resp.status_code != 200:
+                    logger.warning(
+                        f"CDSE OAuth token request failed ({resp.status_code}): {resp.text[:200]}"
+                    )
+                    return None
+                body = resp.json()
+                token = body.get("access_token")
+                if not token:
+                    return None
+                try:
+                    expires_in = float(body.get("expires_in", 600))
+                except (TypeError, ValueError):
+                    expires_in = 600.0
+                _CDSE_TOKEN_CACHE["client_id"] = settings.CDSE_CLIENT_ID
+                _CDSE_TOKEN_CACHE["token"] = token
+                _CDSE_TOKEN_CACHE["expires_at"] = time.monotonic() + max(expires_in - 60.0, 30.0)
+                return str(token)
 
     async def _post_process_tiff(
         self,
@@ -1227,112 +1326,153 @@ async def _fetch_sar_png(
     cache_key: str,
     cache_max: int,
     acquired_at: datetime,
-    bbox: tuple[float, float, float, float],
+    bbox: Optional[tuple[float, float, float, float]] = None,
+    bbox_3857: Optional[list[float]] = None,
     width: int,
     height: int,
     speckle_window: int = 0,
 ) -> Optional[bytes]:
-    """Fetch a Sentinel-1 orthorectified RGBA PNG in EPSG:3857 with LRU caching."""
+    """Fetch a Sentinel-1 orthorectified RGBA PNG in EPSG:3857 with LRU caching & deduplication."""
     cached = cache.get(cache_key)
     if cached is not None:
         cache.move_to_end(cache_key)
         return cached
 
-    token = await Sentinel1SARDetector()._get_cdse_token()
-    if not token:
-        return None
+    if bbox_3857 is None:
+        if bbox is None:
+            raise ValueError("Either bbox or bbox_3857 must be provided")
+        bbox_3857 = _bbox_4326_to_3857(bbox)
 
-    acq_utc = acquired_at.astimezone(timezone.utc) if acquired_at.tzinfo else acquired_at.replace(tzinfo=timezone.utc)
-    t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    in_flight = _get_in_flight_map()
+    flight_key = f"{id(cache)}:{cache_key}"
+    existing = in_flight.get(flight_key)
+    if existing is not None:
+        return await asyncio.shield(existing)
 
-    processing: dict = {
-        "backCoeff": "SIGMA0_ELLIPSOID",
-        "orthorectify": True,
-        "demInstance": "COPERNICUS_30",
-    }
-    if speckle_window >= 3:
-        processing["speckleFilter"] = {
-            "type": "LEE",
-            "windowSizeX": speckle_window,
-            "windowSizeY": speckle_window,
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[Optional[bytes]] = loop.create_future()
+    in_flight[flight_key] = fut
+
+    try:
+        token = await Sentinel1SARDetector()._get_cdse_token()
+        if not token:
+            fut.set_result(None)
+            return None
+
+        acq_utc = (
+            acquired_at.astimezone(timezone.utc)
+            if acquired_at.tzinfo
+            else acquired_at.replace(tzinfo=timezone.utc)
+        )
+        t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        processing: dict = {
+            "backCoeff": "SIGMA0_ELLIPSOID",
+            "orthorectify": True,
+            "demInstance": "COPERNICUS_30",
+        }
+        if speckle_window >= 3:
+            processing["speckleFilter"] = {
+                "type": "LEE",
+                "windowSizeX": speckle_window,
+                "windowSizeY": speckle_window,
+            }
+
+        payload = {
+            "input": {
+                "bounds": {
+                    "bbox": bbox_3857,
+                    "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
+                },
+                "data": [
+                    {
+                        "type": "sentinel-1-grd",
+                        "dataFilter": {
+                            "timeRange": {"from": t_from, "to": t_to},
+                            "acquisitionMode": "IW",
+                            "polarization": "DV",
+                        },
+                        "processing": processing,
+                    }
+                ],
+            },
+            "output": {
+                "width": width,
+                "height": height,
+                "responses": [
+                    {"identifier": "default", "format": {"type": "image/png"}}
+                ],
+            },
+            "evalscript": SENTINEL1_OVERLAY_EVALSCRIPT,
         }
 
-    payload = {
-        "input": {
-            "bounds": {
-                "bbox": _bbox_4326_to_3857(bbox),
-                "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
-            },
-            "data": [
-                {
-                    "type": "sentinel-1-grd",
-                    "dataFilter": {
-                        "timeRange": {"from": t_from, "to": t_to},
-                        "acquisitionMode": "IW",
-                        "polarization": "DV",
-                    },
-                    "processing": processing,
-                }
-            ],
-        },
-        "output": {
-            "width": width,
-            "height": height,
-            "responses": [
-                {"identifier": "default", "format": {"type": "image/png"}}
-            ],
-        },
-        "evalscript": SENTINEL1_OVERLAY_EVALSCRIPT,
-    }
+        png_bytes: Optional[bytes] = None
+        refreshed_token = False
+        async with _get_png_semaphore():
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                for attempt in range(3):
+                    resp = await client.post(
+                        CDSE_PROCESS_URL,
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Content-Type": "application/json",
+                            "Accept": "image/png",
+                        },
+                        json=payload,
+                    )
+                    if resp.status_code == 401 and not refreshed_token:
+                        refreshed_token = True
+                        fresh = await Sentinel1SARDetector()._get_cdse_token(force_refresh=True)
+                        if fresh:
+                            token = fresh
+                            continue
+                    if resp.status_code == 429:
+                        if attempt < 2:
+                            raw_retry = resp.headers.get("Retry-After", "1500")
+                            try:
+                                retry_val = float(raw_retry)
+                            except (TypeError, ValueError):
+                                retry_val = 1500.0
+                            wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
+                            wait_s = min(max(wait_s, 1.0), 4.0)
+                            logger.info(
+                                f"CDSE PNG 429 for {cache_key} (attempt {attempt + 1}/3); retrying in {wait_s:.1f}s"
+                            )
+                            await asyncio.sleep(wait_s)
+                            continue
+                        logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key} after 3 attempts")
+                        fut.set_result(None)
+                        return None
+                    resp.raise_for_status()
+                    png_bytes = resp.content
+                    break
 
-    png_bytes: Optional[bytes] = None
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        for attempt in range(3):
-            resp = await client.post(
-                CDSE_PROCESS_URL,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                    "Accept": "image/png",
-                },
-                json=payload,
-            )
-            if resp.status_code == 429:
-                if attempt < 2:
-                    raw_retry = resp.headers.get("Retry-After", "1500")
-                    try:
-                        retry_val = float(raw_retry)
-                    except (TypeError, ValueError):
-                        retry_val = 1500.0
-                    wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
-                    wait_s = min(max(wait_s, 1.0), 4.0)
-                    logger.info(f"CDSE PNG 429 for {cache_key} (attempt {attempt + 1}/3); retrying in {wait_s:.1f}s")
-                    await asyncio.sleep(wait_s)
-                    continue
-                logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key} after 3 attempts")
-                return None
-            resp.raise_for_status()
-            png_bytes = resp.content
-            break
+        if not png_bytes:
+            fut.set_result(None)
+            return None
 
-    if not png_bytes:
-        return None
+        cache[cache_key] = png_bytes
+        cache.move_to_end(cache_key)
+        while len(cache) > cache_max:
+            cache.popitem(last=False)
 
-    cache[cache_key] = png_bytes
-    cache.move_to_end(cache_key)
-    while len(cache) > cache_max:
-        cache.popitem(last=False)
-
-    return png_bytes
+        fut.set_result(png_bytes)
+        return png_bytes
+    except BaseException as exc:
+        if not fut.done():
+            fut.set_exception(exc)
+        raise
+    finally:
+        in_flight.pop(flight_key, None)
 
 
 async def fetch_sar_overlay_png(
     scene_id: str,
     acquired_at: datetime,
     bbox: tuple[float, float, float, float] = HORMUZ_BBOX,
-    width: int = 2000,
-    height: int = 1338,
+    width: int = 2500,
+    height: int = 1672,
 ) -> Optional[bytes]:
     """Render a speckle-filtered, orthorectified Sentinel-1 SAR RGBA PNG overlay in EPSG:3857."""
     return await _fetch_sar_png(
@@ -1344,6 +1484,34 @@ async def fetch_sar_overlay_png(
         width=width,
         height=height,
         speckle_window=3,
+    )
+
+
+async def fetch_sar_tile_png(
+    scene_id: str,
+    acquired_at: datetime,
+    z: int,
+    x: int,
+    y: int,
+    tile_size: int = 512,
+) -> Optional[bytes]:
+    """Render a high-resolution orthorectified Sentinel-1 SAR RGBA PNG slippy tile in EPSG:3857."""
+    if not tile_intersects_bbox(z, x, y, HORMUZ_BBOX):
+        return TRANSPARENT_1X1_PNG
+    bbox_3857 = tile_xyz_to_bbox_3857(z, x, y)
+    cache_key = f"{scene_id}:{z}:{x}:{y}:{tile_size}"
+    # Keep native unblurred radar (speckle_window=0) when zoomed in (z >= 10, <= 68 m/px)
+    # so ships on the map match the crisp popup chip; keep Lee 3x3 for wide overview tiles.
+    speckle_window = 0 if z >= 10 else 3
+    return await _fetch_sar_png(
+        cache=_SAR_TILE_CACHE,
+        cache_key=cache_key,
+        cache_max=_SAR_TILE_CACHE_MAX,
+        acquired_at=acquired_at,
+        bbox_3857=bbox_3857,
+        width=tile_size,
+        height=tile_size,
+        speckle_window=speckle_window,
     )
 
 
@@ -1370,5 +1538,6 @@ async def fetch_sar_chip_png(
         height=size,
         speckle_window=0,
     )
+
 
 

@@ -206,6 +206,9 @@ export const getSatelliteScenes = (chokepoint = "Strait of Hormuz", limit = 20, 
 export const getSatelliteOverlayUrl = (sceneId: string) =>
   `${getApiUrl()}/api/satellite/overlay?scene_id=${encodeURIComponent(sceneId)}`;
 
+export const getSatelliteTileUrlTemplate = (sceneId: string) =>
+  `${getApiUrl()}/api/satellite/tile/{z}/{x}/{y}.png?scene_id=${encodeURIComponent(sceneId)}`;
+
 export const getSatelliteChipUrl = (sceneId: string, lat: number, lon: number, radiusKm = 2) =>
   `${getApiUrl()}/api/satellite/chip?scene_id=${encodeURIComponent(sceneId)}&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&radius_km=${radiusKm}`;
 

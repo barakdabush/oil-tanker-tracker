@@ -120,6 +120,13 @@ test.describe('Map Satellite SAR Layer', () => {
         body: TINY_PNG,
       })
     );
+    await page.route('**/api/satellite/tile/**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: TINY_PNG,
+      })
+    );
     await page.route('**/api/satellite/chip*', (route) =>
       route.fulfill({
         status: 200,

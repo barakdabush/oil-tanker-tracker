@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ImageOverlay, Marker, Pane, Popup } from "react-leaflet";
+import { ImageOverlay, Marker, Pane, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { getSatelliteChipUrl } from "@/lib/api";
 import type { SatelliteDetection } from "@/lib/types";
@@ -12,9 +12,14 @@ export const HORMUZ_SAR_BOUNDS: [[number, number], [number, number]] = [
   [27.0, 57.5],
 ];
 
+// Switch from the single wide-area overview overlay (~100 m/px) to native-resolution
+// 512px slippy tiles (68 m/px down to 8.6 m/px) once the user zooms into Hormuz.
+export const HIGH_RES_SAR_MIN_ZOOM = 11;
+
 interface SatelliteLayerProps {
   detections: SatelliteDetection[];
   overlayUrl?: string | null;
+  tileUrl?: string | null;
   overlayOpacity?: number;
   overlayBounds?: [[number, number], [number, number]];
 }
@@ -65,28 +70,56 @@ function createSarIcon(isDark: boolean): L.DivIcon {
 export function SatelliteLayer({
   detections,
   overlayUrl,
+  tileUrl,
   overlayOpacity = 0.78,
   overlayBounds = HORMUZ_SAR_BOUNDS,
 }: SatelliteLayerProps) {
+  const map = useMap();
+  const [mapZoom, setMapZoom] = useState<number>(() => map.getZoom());
   const darkIcon = useMemo(() => createSarIcon(true), []);
   const matchedIcon = useMemo(() => createSarIcon(false), []);
   const [openPopupId, setOpenPopupId] = useState<string | null>(null);
   const [failedChipIds, setFailedChipIds] = useState<Record<string, boolean>>({});
 
+  useMapEvents({
+    zoomend: () => setMapZoom(map.getZoom()),
+  });
+
   const hasDetections = Boolean(detections && detections.length > 0);
-  if (!overlayUrl && !hasDetections) return null;
+  const hasImagery = Boolean(overlayUrl || tileUrl);
+  if (!hasImagery && !hasDetections) return null;
+
+  const useHighResTiles = Boolean(tileUrl) && mapZoom >= HIGH_RES_SAR_MIN_ZOOM;
 
   return (
     <>
-      {overlayUrl && (
+      {hasImagery && (
         <Pane name="satellite-sar-overlay-pane" style={{ zIndex: 350 }}>
-          <ImageOverlay
-            key={overlayUrl}
-            url={overlayUrl}
-            bounds={overlayBounds}
-            opacity={overlayOpacity}
-            zIndex={350}
-          />
+          {useHighResTiles && tileUrl ? (
+            <TileLayer
+              key={tileUrl}
+              url={tileUrl}
+              bounds={overlayBounds}
+              opacity={overlayOpacity}
+              tileSize={512}
+              zoomOffset={-1}
+              minZoom={HIGH_RES_SAR_MIN_ZOOM}
+              maxNativeZoom={14}
+              maxZoom={18}
+              keepBuffer={1}
+              updateWhenZooming={false}
+              updateWhenIdle={true}
+              zIndex={350}
+            />
+          ) : overlayUrl ? (
+            <ImageOverlay
+              key={overlayUrl}
+              url={overlayUrl}
+              bounds={overlayBounds}
+              opacity={overlayOpacity}
+              zIndex={350}
+            />
+          ) : null}
         </Pane>
       )}
       {hasDetections && (

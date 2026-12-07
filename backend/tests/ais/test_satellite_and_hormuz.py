@@ -1063,6 +1063,140 @@ async def test_fetch_sar_chip_retries_on_429_and_succeeds():
     assert sleeps == [1.5]
 
 
+@pytest.mark.asyncio
+async def test_sar_tile_route_geometry_processing_and_caching():
+    import asyncio
+    import math
+    import httpx
+    from app.main import app
+    from app.services import sentinel1_sar_detector as s1
+
+    route_paths = {route.path for route in app.routes}
+    assert "/api/satellite/tile/{z}/{x}/{y}.png" in route_paths
+
+    # Compute the exact z=12 slippy tile containing Strait of Hormuz (26.35°N, 56.55°E)
+    z_hi = 12
+    n_hi = 1 << z_hi
+    x_hi = int((56.55 + 180.0) / 360.0 * n_hi)
+    lat_rad = math.radians(26.35)
+    y_hi = int((1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * n_hi)
+
+    assert s1.tile_intersects_bbox(z_hi, x_hi, y_hi) is True
+    assert s1.tile_intersects_bbox(z_hi, 0, 0) is False
+
+    z_lo = 8
+    n_lo = 1 << z_lo
+    x_lo = int((56.55 + 180.0) / 360.0 * n_lo)
+    y_lo = int((1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * n_lo)
+    assert s1.tile_intersects_bbox(z_lo, x_lo, y_lo) is True
+
+    s1._SAR_TILE_CACHE.clear()
+    fake_png = b"\x89PNG\r\n\x1a\nTILE_OK"
+    posts: list[dict] = []
+
+    class _FakeTileClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            await asyncio.sleep(0.01)
+            posts.append(json)
+            req = httpx.Request("POST", url)
+            return httpx.Response(200, content=fake_png, request=req)
+
+    acq = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
+    scene_id = "S1C_IW_GRDH_TILE_TEST"
+
+    with (
+        patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok")),
+        patch.object(s1.httpx, "AsyncClient", _FakeTileClient),
+    ):
+        # Out-of-bounds tile returns transparent 1x1 PNG without touching CDSE
+        oob = await s1.fetch_sar_tile_png(scene_id, acq, z=z_hi, x=0, y=0)
+        assert oob == s1.TRANSPARENT_1X1_PNG
+        assert len(posts) == 0
+
+        # Concurrent requests for the same high-zoom tile deduplicate to 1 CDSE call
+        t1, t2 = await asyncio.gather(
+            s1.fetch_sar_tile_png(scene_id, acq, z=z_hi, x=x_hi, y=y_hi),
+            s1.fetch_sar_tile_png(scene_id, acq, z=z_hi, x=x_hi, y=y_hi),
+        )
+        assert t1 == fake_png and t2 == fake_png
+        assert len(posts) == 1
+
+        # Subsequent request served from LRU cache
+        t3 = await s1.fetch_sar_tile_png(scene_id, acq, z=z_hi, x=x_hi, y=y_hi)
+        assert t3 == fake_png
+        assert len(posts) == 1
+
+        # Coarse overview tile (z < 10) still uses Lee 3x3 speckle filter
+        t_lo = await s1.fetch_sar_tile_png(scene_id, acq, z=z_lo, x=x_lo, y=y_lo)
+        assert t_lo == fake_png
+        assert len(posts) == 2
+
+    hi_proc = posts[0]["input"]["data"][0]["processing"]
+    assert hi_proc["orthorectify"] is True
+    assert hi_proc["demInstance"] == "COPERNICUS_30"
+    assert "speckleFilter" not in hi_proc
+    assert posts[0]["output"]["width"] == 512
+    assert posts[0]["output"]["height"] == 512
+    assert posts[0]["input"]["bounds"]["bbox"] == s1.tile_xyz_to_bbox_3857(z_hi, x_hi, y_hi)
+
+    lo_proc = posts[1]["input"]["data"][0]["processing"]
+    assert lo_proc["speckleFilter"] == {"type": "LEE", "windowSizeX": 3, "windowSizeY": 3}
+
+
+@pytest.mark.asyncio
+async def test_cdse_oauth_token_cached_across_requests():
+    import httpx
+    from app.services import sentinel1_sar_detector as s1
+
+    s1._CDSE_TOKEN_CACHE.update({"client_id": None, "token": None, "expires_at": 0.0})
+    calls = 0
+
+    class _TokenClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, data=None):
+            nonlocal calls
+            calls += 1
+            req = httpx.Request("POST", url)
+            return httpx.Response(
+                200,
+                json={"access_token": f"tok-{calls}", "expires_in": 600},
+                request=req,
+            )
+
+    with (
+        patch.object(s1.settings, "CDSE_CLIENT_ID", "cid-test"),
+        patch.object(s1.settings, "CDSE_CLIENT_SECRET", "csec-test"),
+        patch.object(s1.httpx, "AsyncClient", _TokenClient),
+    ):
+        det = s1.Sentinel1SARDetector()
+        tok1 = await det._get_cdse_token()
+        tok2 = await det._get_cdse_token()
+        tok3 = await det._get_cdse_token(force_refresh=True)
+
+    assert tok1 == "tok-1"
+    assert tok2 == "tok-1"
+    assert tok3 == "tok-2"
+    assert calls == 2
+
+
+
 
 
 

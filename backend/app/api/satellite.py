@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,9 +18,12 @@ from app.schemas.satellite import (
     SatelliteSummaryResponse,
 )
 from app.services.sentinel1_sar_detector import (
+    TRANSPARENT_1X1_PNG,
     Sentinel1SARDetector,
     fetch_sar_chip_png,
     fetch_sar_overlay_png,
+    fetch_sar_tile_png,
+    tile_intersects_bbox,
 )
 
 router = APIRouter()
@@ -176,6 +179,48 @@ async def get_satellite_overlay(
 
     if not png_bytes:
         raise HTTPException(status_code=503, detail="Copernicus SAR overlay unavailable")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/tile/{z}/{x}/{y}.png")
+async def get_satellite_tile(
+    z: int = Path(..., ge=6, le=14, description="Slippy map tile zoom level (6-14)"),
+    x: int = Path(..., ge=0, description="Slippy map tile X coordinate"),
+    y: int = Path(..., ge=0, description="Slippy map tile Y coordinate"),
+    scene_id: str = Query(..., description="Sentinel-1 scene_id to render as high-res SAR tile"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Render a high-resolution orthorectified Sentinel-1 SAR RGBA PNG slippy tile."""
+    max_coord = 1 << z
+    if x >= max_coord or y >= max_coord:
+        raise HTTPException(status_code=400, detail="Tile coordinates out of range for zoom level")
+
+    if not tile_intersects_bbox(z, x, y):
+        return Response(
+            content=TRANSPARENT_1X1_PNG,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    scene = await db.get(SatelliteScene, scene_id)
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Satellite scene not found")
+
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
+
+    try:
+        png_bytes = await fetch_sar_tile_png(scene.scene_id, scene.acquired_at, z=z, x=x, y=y)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch Copernicus SAR tile: {exc}") from exc
+
+    if not png_bytes:
+        raise HTTPException(status_code=503, detail="Copernicus SAR tile unavailable")
 
     return Response(
         content=png_bytes,

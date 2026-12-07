@@ -743,6 +743,11 @@ export default function MapView() {
       ? `${API}/api/satellite/overlay?scene_id=${encodeURIComponent(selectedSceneId)}`
       : null;
 
+  const sarTileUrl =
+    showSatellite && showSarOverlay && selectedSceneId && selectedSceneId !== "all"
+      ? `${API}/api/satellite/tile/{z}/{x}/{y}.png?scene_id=${encodeURIComponent(selectedSceneId)}`
+      : null;
+
   const totalVessels = useMemo(
     () => Object.values(vesselStateCounts).reduce((a, b) => a + b, 0),
     [vesselStateCounts]
@@ -998,6 +1003,7 @@ export default function MapView() {
               <SatelliteLayer
                 detections={satelliteDetections}
                 overlayUrl={sarOverlayUrl}
+                tileUrl={sarTileUrl}
                 overlayOpacity={sarOverlayOpacity}
               />
             )}
