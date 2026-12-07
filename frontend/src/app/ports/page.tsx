@@ -798,7 +798,10 @@ export default function PortsPage() {
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <h3 style={{ margin: 0 }}>
                     🔍 {selectedPort.name}
-                    {selectedPort.country ? ` · ${selectedPort.country}` : ""}
+                    {selectedPort.country &&
+                    selectedPort.country.trim().toLowerCase() !== selectedPort.name.trim().toLowerCase()
+                      ? ` · ${selectedPort.country}`
+                      : ""}
                   </h3>
                   <StatusBadge status={deriveFallbackStatus(selectedPort)} />
                 </div>
