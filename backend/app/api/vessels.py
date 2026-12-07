@@ -23,6 +23,7 @@ from app.schemas import (
     VesselListResponse,
     PositionResponse,
     TrailResponse,
+    VesselReplayResponse,
     CargoEventResponse,
     VesselScheduleDetailResponse,
 )
@@ -31,6 +32,13 @@ from app.services.position_cleanup import cleanup_corrupted_positions
 from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
     verify_vessel_uniqueness,
+)
+from app.services.vessel_replay import (
+    DEFAULT_MAX_VESSELS,
+    HARD_MAX_VESSELS,
+    MAX_REPLAY_HOURS,
+    MIN_REPLAY_HOURS,
+    fetch_area_vessel_replay,
 )
 from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
@@ -285,6 +293,43 @@ async def cleanup_synthetic_duplicates_endpoint(
 ):
     """Retire duplicate/hijacked vessels (including synthetic 990M+ ghosts) and remove phantom self-STS events."""
     return await cleanup_duplicate_vessels(db, dry_run=dry_run)
+
+
+@router.get("/replay", response_model=VesselReplayResponse)
+async def get_area_vessel_replay(
+    lat_min: float = Query(..., ge=-90.0, le=90.0, description="Viewport south bound"),
+    lon_min: float = Query(..., description="Viewport west bound"),
+    lat_max: float = Query(..., ge=-90.0, le=90.0, description="Viewport north bound"),
+    lon_max: float = Query(..., description="Viewport east bound"),
+    start_time: datetime = Query(..., description="Replay window start timestamp (ISO 8601 UTC)"),
+    hours: float = Query(
+        24.0,
+        ge=MIN_REPLAY_HOURS,
+        le=MAX_REPLAY_HOURS,
+        description="Replay duration in hours (1 to 168 / 7 days)",
+    ),
+    max_vessels: int = Query(
+        DEFAULT_MAX_VESSELS,
+        ge=1,
+        le=HARD_MAX_VESSELS,
+        description="Maximum number of vessels to include in the replay payload",
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return despiked historical vessel movement tracks inside a viewport for fast-forward playback."""
+    try:
+        return await fetch_area_vessel_replay(
+            db,
+            lat_min=lat_min,
+            lon_min=lon_min,
+            lat_max=lat_max,
+            lon_max=lon_max,
+            start_time=start_time,
+            hours=hours,
+            max_vessels=max_vessels,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{mmsi}", response_model=VesselResponse)

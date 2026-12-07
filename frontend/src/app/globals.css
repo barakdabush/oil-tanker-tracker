@@ -718,6 +718,13 @@ html, body {
   box-shadow: 0 0 14px rgba(14, 165, 233, 0.45);
 }
 
+.map-layer-btn.active-replay {
+  background: #8b5cf6;
+  color: #fff;
+  border-color: #a78bfa;
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.45);
+}
+
 .map-nav-controls {
   position: absolute;
   bottom: 32px;
@@ -1385,3 +1392,253 @@ html, body {
     display: none;
   }
 }
+
+/* ─── Area Vessel Movement Replay HUD ───────────────────────── */
+.replay-hud {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1002;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(139, 92, 246, 0.48);
+  border-radius: 12px;
+  padding: 10px 14px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6);
+  width: min(880px, calc(100% - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+}
+
+.replay-hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.replay-hud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.replay-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #a78bfa;
+  box-shadow: 0 0 8px rgba(167, 139, 250, 0.85);
+}
+
+.replay-input-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.replay-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.replay-input {
+  background: rgba(30, 41, 59, 0.95);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color-scheme: dark;
+}
+
+.replay-input-time {
+  width: 92px;
+}
+
+.replay-input-hours {
+  width: 58px;
+  text-align: center;
+}
+
+.replay-duration-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.replay-chip {
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.replay-chip.active {
+  background: rgba(139, 92, 246, 0.28);
+  color: #ede9fe;
+  border-color: #a78bfa;
+}
+
+.replay-config-actions,
+.replay-transport-btns,
+.replay-speed-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.replay-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.replay-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.replay-btn-primary {
+  background: #7c3aed;
+  color: #ffffff;
+  border-color: #a78bfa;
+}
+
+.replay-btn-primary:hover:not(:disabled) {
+  background: #6d28d9;
+}
+
+.replay-btn-emerald {
+  background: #059669;
+  color: #ffffff;
+  border-color: #34d399;
+}
+
+.replay-btn-amber {
+  background: #d97706;
+  color: #ffffff;
+  border-color: #fbbf24;
+}
+
+.replay-btn-ghost {
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-secondary);
+  border-color: var(--border);
+}
+
+.replay-btn-ghost:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: #64748b;
+}
+
+.replay-hud-transport {
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.replay-scrubber-wrap {
+  flex: 1;
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.replay-scrubber {
+  width: 100%;
+  accent-color: #a78bfa;
+  cursor: pointer;
+}
+
+.replay-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.replay-clock {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.replay-vessel-count {
+  color: var(--text-muted);
+}
+
+.replay-speed-select {
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.replay-status-banner {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  line-height: 1.35;
+}
+
+.replay-status-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fecaca;
+}
+
+.replay-status-info {
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+@media (max-width: 768px) {
+  .replay-hud {
+    bottom: 12px;
+    left: 10px;
+    right: 10px;
+    transform: none;
+    width: auto;
+    max-width: none;
+    padding: 8px 10px;
+  }
+
+  .replay-hud-row {
+    gap: 8px;
+  }
+
+  .replay-duration-chips {
+    display: none;
+  }
+}
+
