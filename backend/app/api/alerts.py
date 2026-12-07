@@ -194,36 +194,52 @@ async def list_sts_events(
             settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M,
         )
         fetched_ids = {item.id for item in offshore_events}
-        sibling_filters = []
-        seen_buckets: set[tuple[int, int, int]] = set()
+        # Merge items sharing a coarse (~200 m, 1 h) bucket into a single bounding envelope
+        # so SQL OR fanout stays compact with ZERO spatial or temporal under-coverage.
+        bucket_envelopes: dict[tuple[int, int, int], list] = {}
         for item in offshore_events:
             if item.lat is None or item.lon is None or item.start_time is None:
                 continue
+            item_end = item.end_time or item.start_time
             bucket_key = (
                 round(item.lat * 500),
                 round(item.lon * 500),
                 int(item.start_time.timestamp() // 3600),
             )
-            if bucket_key in seen_buckets:
-                continue
-            seen_buckets.add(bucket_key)
-            lat_d, lon_d = compute_bbox_deltas(item.lat, max_sink_radius_m)
-            lon_clause = or_(
-                *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(item.lon, lon_d))
+            env = bucket_envelopes.get(bucket_key)
+            if env is None:
+                bucket_envelopes[bucket_key] = [
+                    item.lat, item.lat, item.lon, item.lon, item.start_time, item_end
+                ]
+            else:
+                env[0] = min(env[0], item.lat)
+                env[1] = max(env[1], item.lat)
+                env[2] = min(env[2], item.lon)
+                env[3] = max(env[3], item.lon)
+                env[4] = min(env[4], item.start_time)
+                env[5] = max(env[5], item_end)
+
+        sibling_filters = []
+        for min_lat, max_lat, min_lon, max_lon, min_start, max_end in bucket_envelopes.values():
+            lat_d, lon_d = compute_bbox_deltas(max(abs(min_lat), abs(max_lat)), max_sink_radius_m)
+            lon_ranges = (
+                lon_bbox_ranges(min_lon, lon_d)
+                if min_lon == max_lon
+                else lon_bbox_ranges((min_lon + max_lon) / 2.0, ((max_lon - min_lon) / 2.0) + lon_d)
             )
-            item_end = item.end_time or item.start_time
+            lon_clause = or_(*(STSEvent.lon.between(lo, hi) for lo, hi in lon_ranges))
             sibling_filters.append(
                 and_(
-                    STSEvent.lat.between(item.lat - lat_d, item.lat + lat_d),
+                    STSEvent.lat.between(min_lat - lat_d, max_lat + lat_d),
                     lon_clause,
                     or_(
                         STSEvent.start_time.between(
-                            item.start_time - window_delta,
-                            item_end + window_delta,
+                            min_start - window_delta,
+                            max_end + window_delta,
                         ),
                         and_(
-                            STSEvent.end_time >= item.start_time - overlap_pad_delta,
-                            STSEvent.start_time <= item_end + overlap_pad_delta,
+                            STSEvent.end_time >= min_start - overlap_pad_delta,
+                            STSEvent.start_time <= max_end + overlap_pad_delta,
                         ),
                     ),
                 )

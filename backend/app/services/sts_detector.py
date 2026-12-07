@@ -463,7 +463,16 @@ class STSDetector:
                         )
                     )
                 nearby_db_events = (
-                    list((await session.execute(select(STSEvent).where(or_(*nearby_filters)))).scalars().all())
+                    list(
+                        (
+                            await session.execute(
+                                select(STSEvent).where(
+                                    STSEvent.status != "dismissed",
+                                    or_(*nearby_filters),
+                                )
+                            )
+                        ).scalars().all()
+                    )
                     if nearby_filters
                     else []
                 )
