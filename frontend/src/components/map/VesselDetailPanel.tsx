@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
-import { getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
+import { formatUtcDateTime, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
 import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
 
 function timeAgo(dateStr: string): string {
@@ -31,16 +31,7 @@ function formatDurationSince(dateStr?: string | null): string | null {
 const STATIONARY_STATES = new Set(["anchored_waiting", "at_port", "idle_drifting", "floating_storage"]);
 
 function formatEta(dateStr?: string | null): string {
-  if (!dateStr) return "—";
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return formatUtcDateTime(dateStr);
 }
 
 export type DockSize = "peek" | "compact" | "expanded";
@@ -284,7 +275,16 @@ export function VesselDetailPanel({
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Last Seen</div>
             <div style={{ fontWeight: 600 }}>
-              {selectedVessel.last_seen ? `${timeAgo(selectedVessel.last_seen)}` : "—"}
+              {selectedVessel.last_seen ? (
+                <>
+                  <span>{formatUtcDateTime(selectedVessel.last_seen)}</span>
+                  <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11, marginLeft: 5 }}>
+                    ({timeAgo(selectedVessel.last_seen)})
+                  </span>
+                </>
+              ) : (
+                "—"
+              )}
             </div>
           </div>
           <div>
