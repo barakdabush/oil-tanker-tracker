@@ -124,6 +124,9 @@ export const getPortCongestion = (params?: { limit?: number; region?: string; se
   return fetchJSON<PortCongestionItem[]>(`/api/ports/congestion${qs ? `?${qs}` : ""}`);
 };
 
+export const getPortsSummary = (days = 14) =>
+  fetchJSON<import("./types").PortsSummaryResponse>(`/api/ports/summary?days=${days}`);
+
 export const getPortHistory = (id: number, days = 30) =>
   fetchJSON<PortHistoryResponse>(`/api/ports/${id}/history?days=${days}`);
 
