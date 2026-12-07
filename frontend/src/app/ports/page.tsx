@@ -104,11 +104,15 @@ function formatDeltaBadge(
   const isDown = delta < 0;
   const color = isUp ? "#f97316" : isDown ? "#34d399" : "var(--text-muted)";
   const pctStr = deltaPct != null ? ` (${sign}${deltaPct.toFixed(0)}%)` : "";
+  const windowLabel =
+    baselineDays != null && baselineDays > 0 && baselineDays < 7
+      ? `vs ${baselineDays}d`
+      : "vs 7d";
   return (
     <span style={{ fontSize: 11, fontWeight: 600, color, fontVariantNumeric: "tabular-nums" }}>
       {sign}
       {Math.round(delta)}
-      {pctStr} vs 7d
+      {pctStr} {windowLabel}
     </span>
   );
 }
@@ -580,6 +584,20 @@ export default function PortsPage() {
                   <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                     Daily global anchored queue, berthed tankers, and median port wait time
                   </span>
+                  {(() => {
+                    const counts = summary.global_trend
+                      .map((t) => t.active_ports_count)
+                      .filter((n) => n > 0);
+                    if (counts.length < 2) return null;
+                    const minP = Math.min(...counts);
+                    const maxP = Math.max(...counts);
+                    if (maxP - minP < 3) return null;
+                    return (
+                      <div style={{ fontSize: 11, color: "#fbbf24", marginTop: 3 }}>
+                        ℹ Monitored active ports expanded from {minP} → {maxP} during this window (step-ups reflect added coverage, not sudden global congestion).
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="panel-body">
