@@ -420,3 +420,21 @@ def test_despike_keeps_long_legitimate_voyage_after_dual_track_pass():
     ]
     clean, rejected = despike_positions(track)
     assert len(clean) == 10 and rejected == []
+
+
+def test_despike_removes_mirana_medium_range_gnss_boomerang_spike():
+    """Exact prod case for MIRANA (538008784) on Dec 4: anchored off Fujairah, minor 2.27 km
+    drift before a single 48.4 km GNSS teleport spike at 0.0 kn, returning 46.2 km in 2.08 h."""
+    track = [
+        SimpleNamespace(time=datetime(2026, 12, 4, 13, 39, 50, tzinfo=timezone.utc), latitude=25.3958, longitude=56.6004, speed=0.1),
+        SimpleNamespace(time=datetime(2026, 12, 4, 14, 3, 14, tzinfo=timezone.utc), latitude=25.3995, longitude=56.5794, speed=13.8),
+        SimpleNamespace(time=datetime(2026, 12, 4, 15, 8, 36, tzinfo=timezone.utc), latitude=25.2484, longitude=57.0299, speed=0.0),
+        SimpleNamespace(time=datetime(2026, 12, 4, 16, 8, 16, tzinfo=timezone.utc), latitude=25.4014, longitude=56.6019, speed=0.2),
+        SimpleNamespace(time=datetime(2026, 12, 4, 16, 38, 42, tzinfo=timezone.utc), latitude=25.4012, longitude=56.6018, speed=0.1),
+    ]
+    clean, rejected = despike_positions(track)
+    assert len(rejected) == 1
+    assert rejected[0].latitude == pytest.approx(25.2484)
+    assert rejected[0].longitude == pytest.approx(57.0299)
+    assert len(clean) == 4
+

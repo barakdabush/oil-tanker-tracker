@@ -34,6 +34,7 @@ from app.utils.sts_spoofing import (
     find_active_sink_orphan_event_ids,
     find_spoofing_sink_sts_event_ids,
     lon_bbox_ranges,
+    verify_sts_event_tracks,
 )
 
 
@@ -203,6 +204,7 @@ async def test_no_degradation_duplicate_mmsi_on_same_hull_preserved_end_to_end(m
             _scal_res([ship_a_real_after, ship_a_syn_after, ship_b_after]),  # active vessels
             _scal_res([]),                 # ports
             _scal_res([]),                 # nearby recent STSEvent check
+            _scal_res([]),                 # VesselPosition track verification (sparse -> fail-open)
             _one_res(ship_a_real_after), _one_res(ship_b_after), _one_res(None), _one_res(None), _one_res(None),
             _one_res(ship_a_syn_after), _one_res(ship_b_after), _one_res(None), _one_res(None), _one_res(None),
         ]
@@ -424,6 +426,7 @@ async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_
             _scal_res([]),                 # ports
             _scal_res([]),                 # active-sink orphan DB check
             _scal_res([]),                 # nearby recent STSEvent check (none)
+            _scal_res([]),                 # VesselPosition track verification
             _one_res(real_a_after),        # va lookup
             _one_res(real_b_after),        # vb lookup
             _one_res(None),                # AISGap mmsi_a
@@ -542,6 +545,7 @@ async def test_sts_detector_does_not_abort_distant_real_sts_when_vessel_later_hi
             _scal_res([]),                                 # ports
             _scal_res([]),                                 # active-sink orphan check
             _scal_res([]),                                 # nearby recent STSEvent check at Location X
+            _scal_res([]),                                 # VesselPosition track verification
             _one_res(a_spoofed),                           # va lookup
             _one_res(real_b),                              # vb lookup
             _one_res(None),                                # AISGap mmsi_a
@@ -1009,6 +1013,10 @@ async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts
             return _scal_res(vessels)
         if len(executed_cleanup) == 3:
             return _scal_res([spoof_1, spoof_2, spoof_3, real_sts])
+        if len(executed_cleanup) == 4:
+            return _scal_res([])  # already-retired synthetic MMSIs (none)
+        if len(executed_cleanup) == 5:
+            return _scal_res([])  # VesselPosition track verification for real_sts
         return MagicMock()
 
     db_cleanup = MagicMock()
@@ -1024,7 +1032,7 @@ async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts
     deleted_ids = {item["id"] for item in summary["deleted_spoofing_sts_events"]}
     assert deleted_ids == {str(spoof_1.id), str(spoof_2.id), str(spoof_3.id)}
     assert str(real_sts.id) not in deleted_ids
-    assert str(executed_cleanup[3]).upper().startswith("DELETE FROM STS_EVENTS")
+    assert any(str(s).upper().startswith("DELETE FROM STS_EVENTS") for s in executed_cleanup)
     db_cleanup.commit.assert_awaited_once()
 
     for v in vessels:
@@ -1042,3 +1050,278 @@ async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts
     assert audit_pass["status"] == "PASS"
     assert audit_pass["total_violations"] == 0
     assert audit_pass["counts"]["spoofing_sink_sts_events"] == 0
+    assert audit_pass["counts"]["bad_mmsi_sts_events"] == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. 2-SHIP GNSS TELEPORT-GHOST VERIFICATION & FULL BAD-MMSI DB PURGE TESTS
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _pos(mmsi: int, ts: datetime, lat: float, lon: float, speed: float = 0.1) -> SimpleNamespace:
+    return SimpleNamespace(mmsi=mmsi, time=ts, latitude=lat, longitude=lon, speed=speed)
+
+
+def test_verify_sts_event_tracks_rejects_gnss_teleport_ghosts_and_preserves_genuine_and_dark_sts():
+    """Exact live prod cases (MIRANA<->CAMILLA, CRONUS<->ARNAB, PRAGATI<->LOURDAS BAY) MUST be
+    rejected by track verification, while genuine offshore STS and dark-fleet sparse-history STS
+    are preserved with zero degradation."""
+    # 1. Exact MIRANA <-> CAMILLA Dec 4 GNSS teleport ghost at (25.2484, 57.0299)
+    t_start = datetime(2026, 12, 4, 15, 29, 30, tzinfo=timezone.utc)
+    t_end = datetime(2026, 12, 4, 16, 19, 33, tzinfo=timezone.utc)
+    mirana_camilla = _sts_evt(538008784, 990208690, 25.24835, 57.02985, t_start, end_time=t_end)
+    mirana_track = [
+        _pos(538008784, datetime(2026, 12, 4, 13, 39, 50, tzinfo=timezone.utc), 25.3958, 56.6004, 0.1),
+        _pos(538008784, datetime(2026, 12, 4, 14, 3, 14, tzinfo=timezone.utc), 25.3995, 56.5794, 13.8),
+        _pos(538008784, datetime(2026, 12, 4, 15, 8, 36, tzinfo=timezone.utc), 25.2484, 57.0299, 0.0),
+        _pos(538008784, datetime(2026, 12, 4, 16, 8, 16, tzinfo=timezone.utc), 25.4014, 56.6019, 0.2),
+    ]
+    camilla_track = [
+        _pos(990208690, datetime(2026, 12, 4, 13, 59, 14, tzinfo=timezone.utc), 25.4631, 56.6026, 0.1),
+        _pos(990208690, datetime(2026, 12, 4, 15, 8, 36, tzinfo=timezone.utc), 25.2483, 57.0298, 0.0),
+        _pos(990208690, datetime(2026, 12, 4, 16, 19, 40, tzinfo=timezone.utc), 25.4627, 56.6025, 0.1),
+    ]
+    ok, reason = verify_sts_event_tracks(mirana_camilla, mirana_track, camilla_track)
+    assert ok is False
+    assert reason == "despiked_teleport_fix"
+
+    # 2. Exact CRONUS <-> ARNAB Dec 6 teleport ghost: ARNAB stayed anchored 55 km away
+    cronus_arnab = _sts_evt(
+        636023785, 993096456, 25.1424, 56.9824,
+        datetime(2026, 12, 6, 17, 28, 46, tzinfo=timezone.utc),
+        end_time=datetime(2026, 12, 6, 18, 18, 47, tzinfo=timezone.utc),
+    )
+    cronus_track = [
+        _pos(636023785, datetime(2026, 12, 6, 17, 7, 25, tzinfo=timezone.utc), 25.1424, 56.9823, 0.0),
+        _pos(636023785, datetime(2026, 12, 6, 19, 1, 27, tzinfo=timezone.utc), 25.3992, 56.5275, 0.1),
+    ]
+    arnab_track = [
+        _pos(993096456, datetime(2026, 12, 6, 15, 46, 9, tzinfo=timezone.utc), 25.3365, 56.4671, 0.6),
+        _pos(993096456, datetime(2026, 12, 6, 19, 0, 41, tzinfo=timezone.utc), 25.3373, 56.4667, 0.1),
+    ]
+    ok2, reason2 = verify_sts_event_tracks(cronus_arnab, cronus_track, arnab_track)
+    assert ok2 is False
+    assert reason2 == "clean_track_absent_from_sts"
+
+    # 3. Genuine 2-ship offshore STS: both vessels have clean fixes at the STS coordinate -> PRESERVED!
+    real_start = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+    real_end = datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+    real_sts = _sts_evt(305043000, 636013337, 34.4587, 33.3255, real_start, end_time=real_end, status="confirmed", confidence=0.8)
+    track_a = [
+        _pos(305043000, real_start - timedelta(hours=2), 34.3000, 33.2000, 10.0),
+        _pos(305043000, real_start + timedelta(minutes=15), 34.4586, 33.3254, 0.2),
+        _pos(305043000, real_end - timedelta(minutes=15), 34.4588, 33.3256, 0.1),
+        _pos(305043000, real_end + timedelta(hours=2), 34.6000, 33.4500, 10.5),
+    ]
+    track_b = [
+        _pos(636013337, real_start - timedelta(hours=2), 34.4500, 33.3200, 2.0),
+        _pos(636013337, real_start + timedelta(minutes=20), 34.4588, 33.3255, 0.1),
+        _pos(636013337, real_end + timedelta(hours=2), 34.4000, 33.2500, 9.0),
+    ]
+    assert verify_sts_event_tracks(real_sts, track_a, track_b) == (True, "ok")
+
+    # 4. Drifting 30-min-throttled genuine STS (1,100 m from start midpoint at <2 kn) -> PRESERVED!
+    drifting_a = [
+        _pos(305043000, real_start - timedelta(hours=2), 34.3000, 33.2000, 9.0),
+        _pos(305043000, real_start + timedelta(minutes=25), 34.4685, 33.3255, 1.8),  # ~1.09 km N drift
+        _pos(305043000, real_end + timedelta(hours=2), 34.6000, 33.4500, 10.0),
+    ]
+    assert verify_sts_event_tracks(real_sts, drifting_a, track_b) == (True, "ok")
+
+    # 5. Dark-fleet STS: last AIS fix 60 min before start_time (inside 90m pad, outside [start, end]) -> PRESERVED!
+    dark_approach_only = [
+        _pos(305043000, real_start - timedelta(minutes=60), 34.3500, 33.2500, 10.0),  # 14 km away approaching, then dark
+    ]
+    assert verify_sts_event_tracks(real_sts, dark_approach_only, []) == (True, "ok")
+
+    # 6. Unrelated glitches weeks later MUST NOT break verification of an earlier genuine STS (track sliced to +/-6h)
+    weeks_later_glitches = [
+        *track_a,
+        _pos(305043000, real_end + timedelta(days=10), 51.9000, 4.2000, 0.1),
+        _pos(305043000, real_end + timedelta(days=10, minutes=10), 25.0000, 56.0000, 0.1),
+        _pos(305043000, real_end + timedelta(days=10, minutes=20), 51.9000, 4.2000, 0.1),
+    ]
+    assert verify_sts_event_tracks(real_sts, weeks_later_glitches, track_b) == (True, "ok")
+
+
+@pytest.mark.asyncio
+async def test_sts_detector_discards_two_ship_gnss_teleport_ghost_before_persisting(monkeypatch):
+    """End-to-end STSDetector test: a 2-ship GNSS teleport ghost (MIRANA<->CAMILLA) is discarded
+    before persistence while a genuine 2-ship STS ending in the same scan persists cleanly."""
+    now = datetime.now(timezone.utc)
+
+    # Seed two ended encounters: one GNSS teleport ghost, one genuine STS
+    ghost_key = frozenset({538008784, 477223400})
+    sts_mod._active_encounters[ghost_key] = {
+        "vessel_a_mmsi": 477223400,
+        "vessel_b_mmsi": 538008784,
+        "start_time": now - timedelta(minutes=55),
+        "lat": 25.24835,
+        "lon": 57.02985,
+        "distance_from_port_km": 67.9,
+        "va_initial_draft": None,
+        "vb_initial_draft": None,
+    }
+    real_key = frozenset({305043000, 636013337})
+    sts_mod._active_encounters[real_key] = {
+        "vessel_a_mmsi": 305043000,
+        "vessel_b_mmsi": 636013337,
+        "start_time": now - timedelta(hours=3),
+        "lat": 34.4587,
+        "lon": 33.3255,
+        "distance_from_port_km": 28.7,
+        "va_initial_draft": 14.0,
+        "vb_initial_draft": 9.5,
+    }
+
+    # Tracks: ghost vessels bounced 48 km back to Fujairah; real vessels stayed at (34.4587, 33.3255)
+    pos_rows = [
+        _pos(538008784, now - timedelta(hours=2), 25.3995, 56.5794, 0.2),
+        _pos(538008784, now - timedelta(minutes=50), 25.2484, 57.0299, 0.0),
+        _pos(538008784, now - timedelta(minutes=5), 25.4014, 56.6019, 0.1),
+        _pos(477223400, now - timedelta(hours=2), 25.4631, 56.6026, 0.1),
+        _pos(477223400, now - timedelta(minutes=5), 25.4627, 56.6025, 0.1),
+        _pos(305043000, now - timedelta(hours=2), 34.4586, 33.3254, 0.2),
+        _pos(636013337, now - timedelta(hours=2), 34.4588, 33.3256, 0.1),
+    ]
+    real_a = _vessel(305043000, "LOVE", 34.60, 33.40, now, imo=9301111, draft=12.5, speed=11.0)
+    real_b = _vessel(636013337, "CHEM HELEN", 34.30, 33.20, now, imo=9302222, draft=11.0, speed=11.0)
+
+    sess = MagicMock()
+    sess.execute = AsyncMock(
+        side_effect=[
+            _scal_res([real_a, real_b]),  # active vessels
+            _scal_res([]),                # ports
+            _scal_res([]),                # nearby recent STSEvent check
+            _scal_res([]),                # extra vessels lookup for rolling check
+            _scal_res(pos_rows),          # VesselPosition track verification
+            _one_res(real_a),             # va lookup (ONLY for real_sts!)
+            _one_res(real_b),             # vb lookup
+            _one_res(None),               # AISGap a
+            _one_res(None),               # AISGap b
+            _one_res(None),               # existing_sts merge
+        ]
+    )
+    added: list[STSEvent] = []
+    sess.add = MagicMock(side_effect=lambda obj: added.append(obj))
+    sess.commit = AsyncMock()
+    monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess))
+
+    await STSDetector().detect()
+
+    assert len(added) == 1
+    assert {added[0].vessel_a_mmsi, added[0].vessel_b_mmsi} == {305043000, 636013337}
+    assert added[0].status == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_purges_all_downstream_tables_for_bad_mmsis_and_teleport_sts():
+    """Verify full bad-MMSI DB purge + audit parity:
+    1. verify_vessel_uniqueness catches bad_mmsi_sts_events (retired synthetic CAMILLA 990208690).
+    2. cleanup_duplicate_vessels deletes bad-MMSI STS rows, purges all downstream tables
+       (AISGap, ChokepointTransit, schedules, state_history, cargo_events, voyage_legs,
+       SatelliteDetection.matched_mmsi, uncompressed synthetic VesselPosition), AND removes
+       2-ship teleport-ghost STS rows (PRAGATI <-> LOURDAS BAY), while preserving genuine STS."""
+    now = datetime.now(timezone.utc)
+
+    mirana = _vessel(538008784, "MIRANA", 25.4376, 56.5301, now, imo=9302607, flag="MH")
+    camilla_real = _vessel(477223400, "CAMILLA", 25.4957, 56.5934, now, imo=9254850, flag="HK")
+    camilla_retired_syn = SimpleNamespace(
+        mmsi=990208690, imo=None, name="CAMILLA", flag="HK", length=228.0, beam=32.0, dwt=70142.0,
+        last_lat=None, last_lon=None, last_seen=now - timedelta(days=2), last_speed=0.1,
+        last_source="hormuz_now", ship_type=80,
+    )
+    pragati = _vessel(538013135, "PRAGATI", 25.3792, 56.5760, now, imo=9401111, flag="MH")
+    lourdas = _vessel(636026647, "LOURDAS BAY", 25.3332, 56.6394, now, imo=9402222, flag="LR")
+    love = _vessel(305043000, "LOVE", 34.4587, 33.3255, now, imo=9515163, flag="AG")
+    helen = _vessel(636013337, "CHEM HELEN", 34.4589, 33.3256, now, imo=9235892, flag="LR")
+
+    active_vessels = [mirana, camilla_real, pragati, lourdas, love, helen]
+
+    bad_mmsi_sts = _sts_evt(538008784, 990208690, 25.2484, 57.0299, now - timedelta(days=2), confidence=0.5)
+    teleport_sts = _sts_evt(538013135, 636026647, 25.1516, 56.9761, now - timedelta(hours=12), confidence=0.5)
+    real_sts = _sts_evt(305043000, 636013337, 34.4587, 33.3255, now - timedelta(hours=6), status="confirmed", confidence=0.8)
+
+    # 1. verify_vessel_uniqueness catches bad_mmsi_sts_events (FAIL)
+    db_audit = MagicMock()
+    db_audit.execute = AsyncMock(
+        side_effect=[
+            _scal_res(active_vessels),
+            _scal_res([bad_mmsi_sts, real_sts]),
+            _scal_res([camilla_retired_syn]),  # missing_mmsis lookup
+        ]
+    )
+    audit = await verify_vessel_uniqueness(db_audit, active_within_hours=24)
+    assert audit["status"] == "FAIL"
+    assert audit["counts"]["bad_mmsi_sts_events"] == 1
+    assert audit["bad_mmsi_sts_events"][0]["bad_mmsis"] == [990208690]
+
+    # 2. cleanup_duplicate_vessels purges bad_mmsi_sts, all downstream tables, AND teleport_sts
+    pos_rows = [
+        _pos(636026647, now - timedelta(hours=14), 25.3332, 56.6394, 0.0),
+        _pos(636026647, now - timedelta(hours=12), 25.1423, 56.9705, 0.1),  # 1.17 km off STS!
+        _pos(636026647, now - timedelta(hours=10), 25.3332, 56.6394, 0.0),
+        _pos(305043000, now - timedelta(hours=6), 34.4586, 33.3254, 0.1),
+        _pos(636013337, now - timedelta(hours=6), 34.4588, 33.3256, 0.1),
+    ]
+    executed_sql: list[str] = []
+
+    async def fake_cleanup(stmt):
+        executed_sql.append(str(stmt))
+        idx = len(executed_sql)
+        if idx in (1, 2):
+            return _scal_res(active_vessels)
+        if idx == 3:
+            return _scal_res([bad_mmsi_sts, teleport_sts, real_sts])
+        if idx == 4:
+            return _scal_res([camilla_retired_syn])          # missing_mmsis
+        if idx == 5:
+            return _scal_res([990208690])                    # retired synthetic MMSIs
+        if "FROM vessel_positions" in str(stmt):
+            return _scal_res(pos_rows)                       # track verification
+        return MagicMock(rowcount=1)
+
+    db_clean = MagicMock()
+    db_clean.begin_nested = MagicMock(side_effect=_nested_cm)
+    db_clean.execute = AsyncMock(side_effect=fake_cleanup)
+    db_clean.commit = AsyncMock()
+
+    summary = await cleanup_duplicate_vessels(db_clean, dry_run=False)
+    assert summary["deleted_bad_mmsi_sts_count"] == 1
+    assert summary["deleted_teleport_sts_count"] == 1
+    assert summary["bad_mmsi_downstream_purged"]["ais_gaps_deleted"] == 1
+    assert summary["bad_mmsi_downstream_purged"]["chokepoint_transits_deleted"] == 1
+    assert summary["bad_mmsi_downstream_purged"]["synthetic_positions_deleted"] == 1
+    assert summary["bad_mmsi_downstream_purged"]["satellite_detections_unlinked"] == 1
+    assert any("DELETE FROM ais_gaps" in s for s in executed_sql)
+    assert any("DELETE FROM chokepoint_transits" in s for s in executed_sql)
+    assert any("DELETE FROM vessel_positions" in s for s in executed_sql)
+    assert any("DELETE FROM sts_events" in s for s in executed_sql)
+    db_clean.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_list_sts_events_hides_retired_synthetic_mmsi_events():
+    """Read-time defense-in-depth: list_sts_events hides any STS row referencing a retired
+    unpositioned synthetic 990M+ vessel while returning genuine STS events."""
+    now = datetime(2026, 12, 6, 18, 0, 0, tzinfo=timezone.utc)
+    bad_evt = _sts_evt(538008784, 990208690, 25.2484, 57.0299, now, status="detected", confidence=0.5)
+    good_evt = _sts_evt(305043000, 636013337, 34.4587, 33.3255, now - timedelta(hours=1), status="confirmed", confidence=0.8)
+
+    vessel_meta = [
+        SimpleNamespace(mmsi=538008784, name="MIRANA", imo=9302607, length=274.0, dwt=163250.0, flag="MH", last_lat=25.43, last_lon=56.53),
+        SimpleNamespace(mmsi=990208690, name="CAMILLA", imo=None, length=228.0, dwt=70142.0, flag="HK", last_lat=None, last_lon=None),
+        SimpleNamespace(mmsi=305043000, name="LOVE", imo=9301111, length=183.0, dwt=46000.0, flag="AG", last_lat=34.45, last_lon=33.32),
+        SimpleNamespace(mmsi=636013337, name="CHEM HELEN", imo=9302222, length=180.0, dwt=45000.0, flag="LR", last_lat=34.46, last_lon=33.33),
+    ]
+    db = MagicMock()
+    db.execute = AsyncMock(
+        side_effect=[
+            _scal_res([bad_evt, good_evt]),
+            _scal_res([]),
+            _scal_res(vessel_meta),
+        ]
+    )
+    result = await list_sts_events(status=None, days=30, limit=10, deduplicate=True, db=db)
+    assert [item.id for item in result] == [good_evt.id]
+
