@@ -210,7 +210,8 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
 
     await expect(page.getByText('in zone now').first()).toBeVisible({ timeout: 20_000 });
 
-    const vesselLink = page.locator('table.data-table tbody a').first();
+    const darkFleetPanel = page.locator('.panel', { hasText: 'Dark Fleet Monitor' });
+    const vesselLink = darkFleetPanel.locator('table.data-table tbody a').first();
     if ((await vesselLink.count()) > 0) {
       await expect(vesselLink).toHaveAttribute('href', /^\/map\?mmsi=\d+/);
     }

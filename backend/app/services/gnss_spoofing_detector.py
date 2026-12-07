@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
@@ -26,12 +26,14 @@ from app.utils.port_zones import commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
-# Physical impossibility threshold: >= 5 commercial oil tankers (>60m) within 500m radius
-# inside a 60-minute window is a high-confidence GNSS spoofing sink.
-SINK_CELL_DEG = 0.005  # ~550m at equator
-SINK_MERGE_RADIUS_KM = 0.65
+# Physical impossibility threshold: >= 5 commercial oil tankers (>60m) collapsed within 150m
+# of the SAME coordinate (no transitive BFS chaining) inside a 60-minute window.
+# Eliminates dense port/berth/anchorage false positives (e.g. Rotterdam, Singapore) while
+# catching true GNSS spoofing point-sinks (e.g. Fujairah offshore 41+ ships in 110m).
+SINK_CELL_DEG = 0.002  # ~220m at equator
+SINK_MERGE_RADIUS_KM = 0.15
 MIN_SINK_VESSELS = 5
-EVENT_MERGE_RADIUS_KM = 5.0
+EVENT_MERGE_RADIUS_KM = 2.0
 EVENT_MERGE_GAP_HOURS = 3.0
 ACTIVE_STALE_MINUTES = 90
 IMPOSSIBLE_TANKER_SPEED_KN = 35.0
@@ -97,7 +99,11 @@ def detect_spoofing_sinks_in_slice(
     min_vessels: int = MIN_SINK_VESSELS,
     merge_radius_km: float = SINK_MERGE_RADIUS_KM,
 ) -> list[DetectedSinkCluster]:
-    """Identify spatial spoofing-sink clusters (>=min_vessels distinct tankers within merge_radius_km)."""
+    """Identify tight point-sink clusters (>=min_vessels distinct tankers within merge_radius_km of one anchor).
+
+    Uses strict star-clustering (not transitive BFS) so linear berths or crowded anchorages
+    (e.g. Rotterdam, Singapore) never chain together into false spoofing events.
+    """
     # Keep latest fix per MMSI inside this time slice
     by_mmsi: dict[int, tuple[datetime, float, float, dict[str, Any]]] = {}
     for r in rows:
@@ -124,65 +130,49 @@ def detect_spoofing_sinks_in_slice(
     if len(by_mmsi) < min_vessels:
         return []
 
-    # Bucket into ~550m grid cells
+    # Bucket into ~220m grid cells
     grid: dict[tuple[int, int], list[int]] = defaultdict(list)
     for mmsi, (_, lat, lon, _) in by_mmsi.items():
         grid[(int(math.floor(lat / SINK_CELL_DEG)), int(math.floor(lon / SINK_CELL_DEG)))].append(mmsi)
 
-    # Find connected components where vessels are within merge_radius_km
-    visited: set[int] = set()
-    clusters: list[DetectedSinkCluster] = []
-
+    # Compute tight star-neighborhood for every candidate vessel
+    candidates: list[tuple[int, int, list[int]]] = []
     for mmsi, (_, lat, lon, _) in by_mmsi.items():
-        if mmsi in visited:
-            continue
         ci = int(math.floor(lat / SINK_CELL_DEG))
         cj = int(math.floor(lon / SINK_CELL_DEG))
-
-        # Quick neighborhood size check before BFS
-        neighbor_count = 0
+        members: list[int] = []
         for di in (-1, 0, 1):
             for dj in (-1, 0, 1):
-                neighbor_count += len(grid.get((ci + di, cj + dj), ()))
-        if neighbor_count < min_vessels:
-            visited.add(mmsi)
-            continue
+                for other in grid.get((ci + di, cj + dj), ()):
+                    _, olat, olon, _ = by_mmsi[other]
+                    if haversine_km(lat, lon, olat, olon) <= merge_radius_km:
+                        members.append(other)
+        if len(members) >= min_vessels:
+            candidates.append((len(members), mmsi, members))
 
-        # BFS connected component within merge_radius_km
-        queue = [mmsi]
-        comp: list[int] = []
-        visited.add(mmsi)
-        while queue:
-            cur = queue.pop()
-            comp.append(cur)
-            _, clat, clon, _ = by_mmsi[cur]
-            cci = int(math.floor(clat / SINK_CELL_DEG))
-            ccj = int(math.floor(clon / SINK_CELL_DEG))
-            for di in (-1, 0, 1):
-                for dj in (-1, 0, 1):
-                    for nxt in grid.get((cci + di, ccj + dj), ()):
-                        if nxt in visited:
-                            continue
-                        _, nlat, nlon, _ = by_mmsi[nxt]
-                        if haversine_km(clat, clon, nlat, nlon) <= merge_radius_km:
-                            visited.add(nxt)
-                            queue.append(nxt)
+    # Greedily extract densest non-overlapping point sinks
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    assigned: set[int] = set()
+    clusters: list[DetectedSinkCluster] = []
 
+    for _, _, raw_members in candidates:
+        comp = [m for m in raw_members if m not in assigned]
         if len(comp) < min_vessels:
             continue
+        assigned.update(comp)
 
         lats = [by_mmsi[m][1] for m in comp]
         lons = [by_mmsi[m][2] for m in comp]
         times = [by_mmsi[m][0] for m in comp]
         center_lat = sum(lats) / len(lats)
         center_lon = sum(lons) / len(lons)
-        max_r = max((haversine_km(center_lat, center_lon, la, lo) for la, lo in zip(lats, lons)), default=0.5)
+        max_r = max((haversine_km(center_lat, center_lon, la, lo) for la, lo in zip(lats, lons)), default=0.05)
 
         clusters.append(
             DetectedSinkCluster(
                 center_lat=round(center_lat, 5),
                 center_lon=round(center_lon, 5),
-                radius_km=round(max(0.5, max_r), 2),
+                radius_km=round(max(0.05, max_r), 3),
                 started_at=min(times),
                 last_seen_at=max(times),
                 vessel_count=len(comp),
@@ -547,6 +537,20 @@ class GNSSSpoofingDetector:
         stale_cutoff = now - timedelta(minutes=ACTIVE_STALE_MINUTES)
 
         async with async_session() as session:
+            # Purge any legacy wide-chaining rows (radius_km >= 0.45 from pre-150m star-clustering)
+            legacy_count = (
+                await session.execute(
+                    select(func.count(GNSSSpoofingEvent.id)).where(GNSSSpoofingEvent.radius_km >= 0.45)
+                )
+            ).scalar() or 0
+            if legacy_count > 0:
+                await session.execute(delete(GNSSSpoofingEvent))
+                await session.commit()
+                logger.info(
+                    "Purged %d legacy wide-radius GNSS spoofing rows; running strict 150m point-sink backfill",
+                    legacy_count,
+                )
+
             # One-time 7-day backfill if table is completely empty
             existing_count = (await session.execute(select(func.count(GNSSSpoofingEvent.id)))).scalar() or 0
             if existing_count == 0:
