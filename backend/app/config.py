@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     STS_MIN_DURATION_MIN: int = 30
     STS_PORT_DISTANCE_KM: float = 20.0
     STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port
+    STS_SPOOFING_SINK_RADIUS_M: float = 100.0  # Co-location radius for concurrent GNSS spoofing-sink detection
+    STS_SPOOFING_SINK_TIGHT_RADIUS_M: float = 75.0  # Tight radius for staggered/rolling spoofing sinks
+    STS_SPOOFING_SINK_MIN_VESSELS: int = 3  # >=3 distinct tankers stacked concurrently in open water = spoofing sink
+    STS_SPOOFING_SINK_WINDOW_MIN_VESSELS: int = 4  # >=4 distinct tankers within tight radius over window = spoofing sink
+    STS_SPOOFING_SINK_WINDOW_HOURS: float = 6.0  # Time window for rolling spoofing-sink accumulation
+    STS_SPOOFING_SINK_OVERLAP_PAD_S: int = 1800  # Time-overlap pad (30 min) for concurrent STS event clusters
     CHOKEPOINT_MAX_CROSSING_GAP_HOURS: int = 720
     CHOKEPOINT_MAX_CROSSING_DISTANCE_KM: float = 2500.0
     CHOKEPOINT_MAX_IMPLIED_SPEED_KNOTS: float = 35.0

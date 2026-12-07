@@ -36,6 +36,10 @@ from app.utils.mmsi_mid import (
     normalize_flag_code,
 )
 from app.utils.port_zones import commercial_tanker_filter
+from app.utils.sts_spoofing import (
+    classify_spoofing_sink_sts_clusters,
+    find_spoofing_sink_sts_event_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -475,6 +479,7 @@ async def verify_vessel_uniqueness(
             vessel_map[v.mmsi] = v
 
     self_sts_events: list[dict[str, Any]] = []
+    self_sts_id_set: set[Any] = set()
     for evt in all_sts:
         va = vessel_map.get(evt.vessel_a_mmsi)
         vb = vessel_map.get(evt.vessel_b_mmsi)
@@ -496,6 +501,7 @@ async def verify_vessel_uniqueness(
             flag_b=getattr(vb, "flag", None),
         )
         if is_self or involves_hijack:
+            self_sts_id_set.add(evt.id)
             self_sts_events.append(
                 {
                     "id": str(evt.id),
@@ -509,6 +515,21 @@ async def verify_vessel_uniqueness(
                 }
             )
 
+    # 7. GNSS spoofing-sink STS bursts (>=3 concurrent or >=4 tight-window distinct vessels)
+    remaining_sts = [evt for evt in all_sts if evt.id not in self_sts_id_set]
+    spoofing_clusters = classify_spoofing_sink_sts_clusters(remaining_sts)
+    spoofing_sink_sts_events: list[dict[str, Any]] = [
+        {
+            "center_lat": round(cluster.center_lat, 5),
+            "center_lon": round(cluster.center_lon, 5),
+            "event_count": len(cluster.event_ids),
+            "distinct_vessel_count": len(cluster.vessel_mmsis),
+            "is_concurrent_crowd": cluster.is_concurrent_crowd,
+            "sample_event_ids": [str(eid) for eid in cluster.event_ids[:10]],
+        }
+        for cluster in spoofing_clusters
+    ]
+
     counts = {
         "duplicate_imos": len(duplicate_imos),
         "mmsi_flag_hijacks": len(mmsi_flag_hijacks),
@@ -516,6 +537,7 @@ async def verify_vessel_uniqueness(
         "synthetic_synthetic_duplicates": len(synthetic_synthetic_duplicates),
         "same_name_proximity_duplicates": len(same_name_proximity_duplicates),
         "self_sts_events": len(self_sts_events),
+        "spoofing_sink_sts_events": sum(c["event_count"] for c in spoofing_sink_sts_events),
     }
     total_violations = sum(counts.values())
     status = "PASS" if total_violations == 0 else "FAIL"
@@ -533,6 +555,7 @@ async def verify_vessel_uniqueness(
         "synthetic_synthetic_duplicates": synthetic_synthetic_duplicates,
         "same_name_proximity_duplicates": same_name_proximity_duplicates,
         "self_sts_events": self_sts_events,
+        "spoofing_sink_sts_events": spoofing_sink_sts_events,
     }
 
 
@@ -840,6 +863,7 @@ async def cleanup_duplicate_vessels(
 
     deleted_self_sts_events: list[dict[str, Any]] = []
     deleted_sts_ids: list[Any] = []
+    self_sts_id_set: set[Any] = set()
     for evt in all_sts:
         va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
         vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
@@ -861,6 +885,7 @@ async def cleanup_duplicate_vessels(
             flag_b=getattr(vb, "flag", None),
         )
         if is_self or involves_hijack:
+            self_sts_id_set.add(evt.id)
             deleted_sts_ids.append(evt.id)
             deleted_self_sts_events.append(
                 {
@@ -869,6 +894,28 @@ async def cleanup_duplicate_vessels(
                     "vessel_b_mmsi": evt.vessel_b_mmsi,
                     "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
                     "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                }
+            )
+
+    remaining_sts = [evt for evt in all_sts if evt.id not in self_sts_id_set]
+    spoofing_sts_ids = find_spoofing_sink_sts_event_ids(remaining_sts)
+    deleted_spoofing_sts_events: list[dict[str, Any]] = []
+    if spoofing_sts_ids:
+        for evt in remaining_sts:
+            if evt.id not in spoofing_sts_ids:
+                continue
+            deleted_sts_ids.append(evt.id)
+            va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
+            vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
+            deleted_spoofing_sts_events.append(
+                {
+                    "id": str(evt.id),
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                    "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                    "lat": getattr(evt, "lat", None),
+                    "lon": getattr(evt, "lon", None),
                 }
             )
 
@@ -886,6 +933,7 @@ async def cleanup_duplicate_vessels(
         + len(retired_duplicate_synthetic_vessels)
         + len(retired_proximity_duplicates)
         + len(deleted_self_sts_events)
+        + len(deleted_spoofing_sts_events)
     )
 
     if not dry_run and (
@@ -902,6 +950,8 @@ async def cleanup_duplicate_vessels(
         "deleted_sts_count": len(deleted_self_sts_events),
         "retired_synthetic_vessels": retired_synthetic_vessels,
         "deleted_self_sts_events": deleted_self_sts_events,
+        "deleted_spoofing_sts_count": len(deleted_spoofing_sts_events),
+        "deleted_spoofing_sts_events": deleted_spoofing_sts_events[:50],
         "repaired_hijacked_count": len(repaired_hijacked_vessels),
         "repaired_hijacked_vessels": repaired_hijacked_vessels,
         "retired_duplicate_imo_count": len(retired_duplicate_imo_vessels),
@@ -916,7 +966,7 @@ async def cleanup_duplicate_vessels(
         "total_resolved": total_resolved,
     }
     logger.info(
-        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d sts=%d",
+        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d self_sts=%d spoof_sts=%d",
         dry_run,
         len(repaired_hijacked_vessels),
         len(retired_duplicate_imo_vessels),
@@ -924,6 +974,7 @@ async def cleanup_duplicate_vessels(
         len(retired_duplicate_synthetic_vessels),
         len(retired_proximity_duplicates),
         len(deleted_self_sts_events),
+        len(deleted_spoofing_sts_events),
     )
     return summary
 

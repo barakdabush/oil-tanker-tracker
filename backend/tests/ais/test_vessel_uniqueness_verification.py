@@ -546,6 +546,7 @@ async def test_verify_vessel_uniqueness_detects_all_violation_classes_without_fa
         "synthetic_synthetic_duplicates": 1,
         "same_name_proximity_duplicates": 1,
         "self_sts_events": 2,
+        "spoofing_sink_sts_events": 0,
     }
     assert report["total_violations"] == 7
     assert report["mmsi_flag_hijacks"][0]["mmsi"] == 538003850

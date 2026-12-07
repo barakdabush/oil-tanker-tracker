@@ -10,9 +10,10 @@ import logging
 import math
 import time
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from typing import Optional
 
-from sqlalchemy import select, and_, or_, func
+from sqlalchemy import delete, select, and_, or_, func
 
 from app.config import settings
 from app.database import async_session
@@ -25,6 +26,10 @@ from app.utils.port_zones import (
     commercial_tanker_filter,
     parse_geojson_zone,
     point_in_zone,
+)
+from app.utils.sts_spoofing import (
+    detect_spoofing_sink_vessels,
+    find_spoofing_sink_sts_event_ids,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,7 +158,7 @@ class STSDetector:
     async def detect(self):
         """Find tanker pairs in close proximity far from ports."""
         start_time = time.time()
-        stats = {"encounters": 0, "confirmed": 0}
+        stats = {"encounters": 0, "confirmed": 0, "spoofing_sinks": 0, "spoof_suppressed": 0}
         async with async_session() as session:
             # Get all commercial tanker vessels with recent positions that are nearly stationary
             cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -201,13 +206,46 @@ class STSDetector:
                 )
             ]
 
+            # Exclude vessels stacked inside an active GNSS spoofing sink (>=3 distinct hulls within 100 m)
+            sink_detection = detect_spoofing_sink_vessels(
+                slow_vessels,
+                radius_m=settings.STS_SPOOFING_SINK_RADIUS_M,
+                max_time_delta_s=settings.STS_MAX_POSITION_AGE_S,
+                min_vessels=settings.STS_SPOOFING_SINK_MIN_VESSELS,
+            )
+            if sink_detection.clusters:
+                stats["spoofing_sinks"] = len(sink_detection.clusters)
+                logger.info(
+                    "GNSS spoofing sink detected: %d cluster(s) covering %d vessel(s) excluded from STS pairing",
+                    len(sink_detection.clusters),
+                    len(sink_detection.sink_mmsis),
+                )
+                for active_key, active_enc in list(_active_encounters.items()):
+                    if (
+                        active_enc["vessel_a_mmsi"] in sink_detection.sink_mmsis
+                        or active_enc["vessel_b_mmsi"] in sink_detection.sink_mmsis
+                        or sink_detection.is_point_in_sink(
+                            active_enc.get("lat"),
+                            active_enc.get("lon"),
+                            settings.STS_SPOOFING_SINK_RADIUS_M,
+                        )
+                    ):
+                        _active_encounters.pop(active_key, None)
+                        stats["spoof_suppressed"] += 1
+
+            pairable_vessels = (
+                [v for v in slow_vessels if v.mmsi not in sink_detection.sink_mmsis]
+                if sink_detection.sink_mmsis
+                else slow_vessels
+            )
+
             found_pairs = set()
 
             # --- O(N) Spatial Grid Optimization ---
             # Group vessels into ~1.1km integer buckets (1/100th of a degree)
             # This turns a ~80M connection check into fewer than ~2000!
             grid = {}
-            for v in slow_vessels:
+            for v in pairable_vessels:
                 if v.last_lat is None or v.last_lon is None:
                     continue
                 lat_idx = int(v.last_lat * 100)
@@ -293,14 +331,81 @@ class STSDetector:
 
             # Check for encounters that ended (vessels separated)
             ended_pairs = set(_active_encounters.keys()) - found_pairs
+            now_utc = datetime.now(timezone.utc)
+            ended_candidates: list[tuple[object, dict, float]] = []
 
             for pair_key in ended_pairs:
                 encounter = _active_encounters.pop(pair_key)
-                duration = (datetime.now(timezone.utc) - encounter["start_time"]).total_seconds() / 60
+                duration = (now_utc - encounter["start_time"]).total_seconds() / 60
 
                 if duration < settings.STS_MIN_DURATION_MIN:
                     continue  # Too brief
 
+                ended_candidates.append((object(), encounter, duration))
+
+            # Guard against staggered/rolling GNSS spoofing sinks (e.g., vessels snapping onto
+            # the same ~20 m spot across consecutive 10-minute scans) before persisting.
+            if ended_candidates:
+                window_delta = timedelta(hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS)
+                nearby_filters = [
+                    and_(
+                        STSEvent.lat.between(enc["lat"] - 0.003, enc["lat"] + 0.003),
+                        STSEvent.lon.between(enc["lon"] - 0.003, enc["lon"] + 0.003),
+                        STSEvent.start_time >= enc["start_time"] - window_delta,
+                        STSEvent.start_time <= now_utc + window_delta,
+                    )
+                    for _, enc, _ in ended_candidates
+                    if enc.get("lat") is not None and enc.get("lon") is not None
+                ]
+                nearby_db_events = (
+                    list((await session.execute(select(STSEvent).where(or_(*nearby_filters)))).scalars().all())
+                    if nearby_filters
+                    else []
+                )
+                candidate_stubs = [
+                    SimpleNamespace(
+                        id=sentinel_id,
+                        vessel_a_mmsi=enc["vessel_a_mmsi"],
+                        vessel_b_mmsi=enc["vessel_b_mmsi"],
+                        lat=enc["lat"],
+                        lon=enc["lon"],
+                        start_time=enc["start_time"],
+                        end_time=now_utc,
+                    )
+                    for sentinel_id, enc, _ in ended_candidates
+                ]
+                flagged_ids = find_spoofing_sink_sts_event_ids(
+                    [*candidate_stubs, *nearby_db_events],
+                    concurrent_radius_m=settings.STS_SPOOFING_SINK_RADIUS_M,
+                    tight_radius_m=settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M,
+                    overlap_pad_seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S,
+                    window_hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS,
+                    min_concurrent_vessels=settings.STS_SPOOFING_SINK_MIN_VESSELS,
+                    min_window_vessels=settings.STS_SPOOFING_SINK_WINDOW_MIN_VESSELS,
+                )
+                if flagged_ids:
+                    sentinel_set = {sentinel_id for sentinel_id, _, _ in ended_candidates}
+                    stale_db_ids = [evt_id for evt_id in flagged_ids if evt_id not in sentinel_set]
+                    suppressed_candidates = [
+                        item for item in ended_candidates if item[0] in flagged_ids
+                    ]
+                    stats["spoof_suppressed"] += len(suppressed_candidates)
+                    ended_candidates = [
+                        item for item in ended_candidates if item[0] not in flagged_ids
+                    ]
+                    if stale_db_ids:
+                        await session.execute(
+                            delete(STSEvent)
+                            .where(STSEvent.id.in_(stale_db_ids))
+                            .execution_options(synchronize_session=False)
+                        )
+                    logger.info(
+                        "Rolling GNSS spoofing sink suppressed: %d candidate(s) discarded, %d earlier sibling row(s) removed",
+                        len(suppressed_candidates),
+                        len(stale_db_ids),
+                    )
+
+            for _, encounter, duration in ended_candidates:
                 # Calculate confidence
                 confidence = 0.0
                 if encounter["distance_from_port_km"] > 20:
@@ -345,7 +450,6 @@ class STSDetector:
                     stats["confirmed"] += 1
 
                 # Merge with any recent STS event for the same pair (within 6h) to avoid duplicates
-                now_utc = datetime.now(timezone.utc)
                 dedup_cutoff = encounter["start_time"] - timedelta(hours=6)
                 existing_q = (
                     select(STSEvent)
@@ -403,6 +507,10 @@ class STSDetector:
 
         duration = time.time() - start_time
         if any(stats.values()):
-            logger.info(f"STS scan complete in {duration:.1f}s — Active Close Encounters: {len(_active_encounters)}. New Encounters: {stats['encounters']}, New Confirmed STS: {stats['confirmed']}")
+            logger.info(
+                f"STS scan complete in {duration:.1f}s — Active Close Encounters: {len(_active_encounters)}. "
+                f"New Encounters: {stats['encounters']}, New Confirmed STS: {stats['confirmed']}, "
+                f"Spoofing Sinks: {stats['spoofing_sinks']}, Suppressed: {stats['spoof_suppressed']}"
+            )
         else:
-             logger.info(f"STS scan complete in {duration:.1f}s — No new events. Active Encounters: {len(_active_encounters)}")
+            logger.info(f"STS scan complete in {duration:.1f}s — No new events. Active Encounters: {len(_active_encounters)}")

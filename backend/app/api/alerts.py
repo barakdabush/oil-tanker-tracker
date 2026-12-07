@@ -172,8 +172,15 @@ async def list_sts_events(
         ):
             resp.distance_from_port_km = true_dist
         filtered_events.append(resp)
-        if len(filtered_events) >= limit * 2:
-            break
+
+    if len(filtered_events) >= 2:
+        from app.utils.sts_spoofing import find_spoofing_sink_sts_event_ids
+
+        spoofing_ids = find_spoofing_sink_sts_event_ids(filtered_events)
+        if spoofing_ids:
+            filtered_events = [item for item in filtered_events if item.id not in spoofing_ids]
+
+    filtered_events = filtered_events[: limit * 2]
 
     if filtered_events:
         mmsis = {
