@@ -31,13 +31,13 @@ def _rows_res(rows: list):
 def test_detect_spoofing_sinks_in_slice_catches_fujairah_sink_and_ignores_spread_vessels():
     ts = datetime(2026, 12, 6, 13, 45, 0, tzinfo=timezone.utc)
 
-    # 6 distinct tankers snapped within ~150m at Fujairah offshore sink (25.142, 56.971)
+    # 6 distinct tankers snapped within ~100m at Fujairah offshore sink (25.142, 56.971)
     sink_rows = [
         SimpleNamespace(
             mmsi=352003200 + i,
             time=ts + timedelta(minutes=i),
-            latitude=25.142 + (i * 0.0002),
-            longitude=56.971 + (i * 0.0002),
+            latitude=25.142 + (i * 0.0001),
+            longitude=56.971 + (i * 0.0001),
             name=f"SPOOFED {i}",
             flag="PA",
             dwt=50000.0,
@@ -45,25 +45,26 @@ def test_detect_spoofing_sinks_in_slice_catches_fujairah_sink_and_ignores_spread
         for i in range(6)
     ]
 
-    # 4 normal tankers spread 3+ km apart -> must NOT be flagged
-    normal_rows = [
+    # 10 real tankers moored 250m apart along a Rotterdam oil terminal berth -> must NOT chain/trigger!
+    berth_rows = [
         SimpleNamespace(
-            mmsi=629001000 + i,
+            mmsi=244001000 + i,
             time=ts,
-            latitude=24.50 + i * 0.05,
-            longitude=56.80 + i * 0.05,
-            name=f"NORMAL {i}",
-            flag="GM",
+            latitude=51.888 + i * 0.0023,  # ~255m apart
+            longitude=4.318,
+            name=f"ROTTERDAM BERTH {i}",
+            flag="NL",
             dwt=80000.0,
         )
-        for i in range(4)
+        for i in range(10)
     ]
 
-    clusters = detect_spoofing_sinks_in_slice(sink_rows + normal_rows)
+    clusters = detect_spoofing_sinks_in_slice(sink_rows + berth_rows)
     assert len(clusters) == 1
     cl = clusters[0]
     assert cl.vessel_count == 6
     assert cl.mmsis == {352003200 + i for i in range(6)}
+    assert cl.radius_km < 0.2
     assert resolve_maritime_region(cl.center_lat, cl.center_lon) == "Gulf of Oman / Fujairah"
     assert classify_spoofing_severity(6) == "moderate"
     assert classify_spoofing_severity(12) == "high"
