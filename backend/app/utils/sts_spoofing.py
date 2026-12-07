@@ -24,7 +24,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from app.config import settings
 from app.services.hormuz_now_ingestion import is_self_sts_pair
-from app.utils.geo import _ensure_utc, haversine_km, is_valid_coordinate
+from app.utils.geo import _ensure_utc, despike_positions, haversine_km, is_valid_coordinate
 
 _METERS_PER_LAT_DEG = 111_000.0
 _MIN_COS_LAT = 0.05
@@ -609,3 +609,91 @@ def find_spoofing_sink_sts_event_ids(
         min_window_vessels=min_window_vessels,
     )
     return {evt_id for cluster in clusters for evt_id in cluster.event_ids if evt_id is not None}
+
+
+def verify_sts_event_tracks(
+    event: Any,
+    positions_a: Sequence[Any],
+    positions_b: Sequence[Any],
+    *,
+    verify_radius_m: Optional[float] = None,
+    time_pad_minutes: float = 90.0,
+    context_hours: Optional[float] = None,
+) -> tuple[bool, str]:
+    """Verify an STS event against both vessels' despiked position tracks.
+
+    Rejects 2-ship GNSS teleport-ghost STS events (where one or both ships were
+    actually anchored tens of km away and briefly snapped onto a spoofed fix)
+    while remaining fail-open when historical positions are absent or when a
+    vessel goes dark after arriving.
+
+    Returns ``(is_valid, reason)``.
+    """
+    lat = getattr(event, "lat", None)
+    lon = getattr(event, "lon", None)
+    bounds = _event_time_bounds(event)
+    if not is_valid_coordinate(lat, lon) or bounds is None:
+        return True, "missing_metadata"
+
+    eff_radius_m = settings.STS_TRACK_VERIFY_RADIUS_M if verify_radius_m is None else verify_radius_m
+    eff_context_s = float(
+        settings.STS_TRACK_VERIFY_CONTEXT_HOURS if context_hours is None else context_hours
+    ) * 3600.0
+    pad_s = float(time_pad_minutes) * 60.0
+    start_ts, end_ts = bounds
+    evt_lat = float(lat)
+    evt_lon = float(lon)
+
+    for track in (positions_a, positions_b):
+        if not track:
+            continue
+        # Slice to +/-context_hours around the event BEFORE despiking so unrelated glitches
+        # weeks later cannot activate Pass-4 backward chaining on an earlier genuine STS.
+        windowed = [
+            pt
+            for pt in track
+            if (start_ts - eff_context_s) <= _ensure_utc(pt.time).timestamp() <= (end_ts + eff_context_s)
+        ]
+        if not windowed:
+            continue
+        ordered = sorted(windowed, key=lambda p: _ensure_utc(p.time))
+        clean, rejected = despike_positions(ordered)
+
+        def _in_confirm_window(pt: Any) -> bool:
+            ts = _ensure_utc(pt.time).timestamp()
+            return (start_ts - pad_s) <= ts <= (end_ts + pad_s)
+
+        def _near_event(pt: Any) -> bool:
+            p_lat = getattr(pt, "latitude", None)
+            p_lon = getattr(pt, "longitude", None)
+            if not is_valid_coordinate(p_lat, p_lon):
+                return False
+            return haversine_km(evt_lat, evt_lon, float(p_lat), float(p_lon)) * 1000.0 <= eff_radius_m
+
+        clean_near_sts = any(_in_confirm_window(pt) and _near_event(pt) for pt in clean)
+        if clean_near_sts:
+            continue
+
+        rejected_near_sts = any(_in_confirm_window(pt) and _near_event(pt) for pt in rejected)
+        if rejected_near_sts:
+            return False, "despiked_teleport_fix"
+
+        # Use strict [start_ts, end_ts] bounds for rejection evidence (fail-open for dark-fleet
+        # vessels that reported approaching 60 min before start_time and then went dark).
+        has_during = False
+        has_before = False
+        has_after = False
+        for pt in clean:
+            ts = _ensure_utc(pt.time).timestamp()
+            if start_ts <= ts <= end_ts:
+                has_during = True
+            elif (start_ts - eff_context_s) <= ts < start_ts:
+                has_before = True
+            elif end_ts < ts <= (end_ts + eff_context_s):
+                has_after = True
+
+        if has_during or (has_before and has_after):
+            return False, "clean_track_absent_from_sts"
+
+    return True, "ok"
+

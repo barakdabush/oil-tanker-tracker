@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, and_, or_, func
 
 from app.config import settings
 from app.database import async_session
-from app.models import Vessel, STSEvent, Port, AISGap
+from app.models import Vessel, VesselPosition, STSEvent, Port, AISGap
 from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.utils.geo import haversine_km
 from app.utils.mmsi_mid import is_mmsi_flag_compatible
@@ -34,6 +34,7 @@ from app.utils.sts_spoofing import (
     find_active_sink_orphan_event_ids,
     find_spoofing_sink_sts_event_ids,
     lon_bbox_ranges,
+    verify_sts_event_tracks,
 )
 
 logger = logging.getLogger(__name__)
@@ -535,6 +536,67 @@ class STSDetector:
                         len(suppressed_candidates),
                         len(stale_db_ids),
                     )
+
+            # Verify each surviving candidate against both vessels' despiked VesselPosition tracks
+            # to reject 2-ship GNSS teleport-ghost encounters (e.g., anchored tankers briefly
+            # snapped 50 km offshore onto a spoofed coordinate) before persisting.
+            if ended_candidates:
+                context_delta = timedelta(hours=settings.STS_TRACK_VERIFY_CONTEXT_HOURS)
+                cand_mmsis = sorted(
+                    {
+                        m
+                        for _, enc, _ in ended_candidates
+                        for m in (enc["vessel_a_mmsi"], enc["vessel_b_mmsi"])
+                    }
+                )
+                min_cand_start = min(enc["start_time"] for _, enc, _ in ended_candidates)
+                pos_rows = (
+                    await session.execute(
+                        select(
+                            VesselPosition.mmsi,
+                            VesselPosition.time,
+                            VesselPosition.latitude,
+                            VesselPosition.longitude,
+                            VesselPosition.speed,
+                        )
+                        .where(
+                            VesselPosition.mmsi.in_(cand_mmsis),
+                            VesselPosition.time >= min_cand_start - context_delta,
+                            VesselPosition.time <= now_utc + context_delta,
+                        )
+                        .order_by(VesselPosition.time.asc())
+                    )
+                ).all()
+                pos_by_mmsi: dict[int, list] = {}
+                for row in pos_rows:
+                    pos_by_mmsi.setdefault(int(row.mmsi), []).append(row)
+
+                verified_candidates: list[tuple[object, dict, float]] = []
+                for sentinel_id, encounter, duration in ended_candidates:
+                    stub = SimpleNamespace(
+                        lat=encounter["lat"],
+                        lon=encounter["lon"],
+                        start_time=encounter["start_time"],
+                        end_time=now_utc,
+                    )
+                    is_valid, reason = verify_sts_event_tracks(
+                        stub,
+                        pos_by_mmsi.get(encounter["vessel_a_mmsi"], ()),
+                        pos_by_mmsi.get(encounter["vessel_b_mmsi"], ()),
+                        verify_radius_m=settings.STS_TRACK_VERIFY_RADIUS_M,
+                        context_hours=settings.STS_TRACK_VERIFY_CONTEXT_HOURS,
+                    )
+                    if not is_valid:
+                        stats["spoof_suppressed"] += 1
+                        logger.info(
+                            "GNSS teleport-ghost STS discarded before persist: %s + %s (%s)",
+                            encounter["vessel_a_mmsi"],
+                            encounter["vessel_b_mmsi"],
+                            reason,
+                        )
+                        continue
+                    verified_candidates.append((sentinel_id, encounter, duration))
+                ended_candidates = verified_candidates
 
             for _, encounter, duration in ended_candidates:
                 # Calculate confidence

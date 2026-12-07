@@ -248,6 +248,7 @@ def check_vessel_uniqueness(base: str, timeout: int, retries: int) -> str:
                 "same_name_proximity_duplicates",
                 "self_sts_events",
                 "spoofing_sink_sts_events",
+                "bad_mmsi_sts_events",
             )
             if data.get(key)
         }
