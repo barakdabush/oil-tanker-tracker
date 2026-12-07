@@ -120,6 +120,13 @@ test.describe('Map Satellite SAR Layer', () => {
         body: TINY_PNG,
       })
     );
+    await page.route('**/api/satellite/chip*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: TINY_PNG,
+      })
+    );
 
     await page.goto('/map');
     await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
@@ -145,11 +152,12 @@ test.describe('Map Satellite SAR Layer', () => {
     await expect(legend).toContainText('SAR Dark (No AIS)');
     await expect(legend).toContainText('SAR AIS-Matched');
 
-    // Clicking a SAR marker opens popup inside .leaflet-popup-pane (above markers)
+    // Clicking a SAR marker opens popup inside .leaflet-popup-pane (above markers) with zoomed radar chip
     await page.locator('.sar-marker-icon').first().click({ force: true });
     const popup = page.locator('.leaflet-popup-pane .leaflet-popup');
     await expect(popup).toBeVisible();
     await expect(popup).toContainText('ESA Sentinel-1 SAR');
+    await expect(popup.locator('img[alt="Zoomed Sentinel-1 SAR radar chip"]')).toBeVisible();
 
     // Switching the pass dropdown updates markers and overlay image src
     await sceneSelect.selectOption(SCENE_NOV_29);

@@ -17,7 +17,11 @@ from app.schemas.satellite import (
     SatelliteSceneResponse,
     SatelliteSummaryResponse,
 )
-from app.services.sentinel1_sar_detector import Sentinel1SARDetector, fetch_sar_overlay_png
+from app.services.sentinel1_sar_detector import (
+    Sentinel1SARDetector,
+    fetch_sar_chip_png,
+    fetch_sar_overlay_png,
+)
 
 router = APIRouter()
 
@@ -172,6 +176,43 @@ async def get_satellite_overlay(
 
     if not png_bytes:
         raise HTTPException(status_code=503, detail="Copernicus SAR overlay unavailable")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/chip")
+async def get_satellite_chip(
+    scene_id: str = Query(..., description="Sentinel-1 scene_id"),
+    lat: float = Query(..., ge=-90.0, le=90.0, description="Target latitude"),
+    lon: float = Query(..., ge=-180.0, le=180.0, description="Target longitude"),
+    radius_km: float = Query(2.0, ge=0.5, le=10.0, description="Half-width of zoomed radar chip in km"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Render a native-resolution (~15 m/px) zoomed Sentinel-1 SAR verification chip centered on a target."""
+    scene = await db.get(SatelliteScene, scene_id)
+    if scene is None:
+        raise HTTPException(status_code=404, detail="Satellite scene not found")
+
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
+
+    try:
+        png_bytes = await fetch_sar_chip_png(
+            scene.scene_id,
+            scene.acquired_at,
+            lat=lat,
+            lon=lon,
+            radius_km=radius_km,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch Copernicus SAR chip: {exc}") from exc
+
+    if not png_bytes:
+        raise HTTPException(status_code=503, detail="Copernicus SAR chip unavailable")
 
     return Response(
         content=png_bytes,

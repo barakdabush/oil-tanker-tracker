@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { ImageOverlay, Marker, Pane, Popup } from "react-leaflet";
 import L from "leaflet";
+import { getSatelliteChipUrl } from "@/lib/api";
 import type { SatelliteDetection } from "@/lib/types";
 
 export const HORMUZ_SAR_BOUNDS: [[number, number], [number, number]] = [
@@ -28,30 +29,33 @@ function formatSourceLabel(source: string): string {
 
 function createSarIcon(isDark: boolean): L.DivIcon {
   if (isDark) {
-    // High-contrast electric cyan radar crosshair + diamond so dark SAR targets pop on dark basemap
+    // Hollow electric cyan targeting reticle so the bright SAR ship return stays visible at center
     return L.divIcon({
       className: "sar-marker-icon",
-      iconSize: [24, 24],
-      iconAnchor: [12, 12],
-      popupAnchor: [0, -12],
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+      popupAnchor: [0, -13],
       html: `
-        <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;">
-          <div style="position:absolute;inset:0;border-radius:50%;border:2px dashed ${SAR_DARK_COLOR};background:rgba(34,211,238,0.18);box-shadow:0 0 8px rgba(34,211,238,0.65);"></div>
-          <div style="width:10px;height:10px;background:${SAR_DARK_COLOR};border:2px solid #0f172a;transform:rotate(45deg);box-shadow:0 0 4px #22d3ee;"></div>
+        <div style="position:relative;width:26px;height:26px;display:flex;align-items:center;justify-content:center;">
+          <div style="position:absolute;inset:1px;border-radius:50%;border:2px dashed ${SAR_DARK_COLOR};background:transparent;box-shadow:0 0 6px rgba(34,211,238,0.65);"></div>
+          <div style="position:absolute;top:0;left:12px;width:2px;height:5px;background:${SAR_DARK_COLOR};"></div>
+          <div style="position:absolute;bottom:0;left:12px;width:2px;height:5px;background:${SAR_DARK_COLOR};"></div>
+          <div style="position:absolute;left:0;top:12px;width:5px;height:2px;background:${SAR_DARK_COLOR};"></div>
+          <div style="position:absolute;right:0;top:12px;width:5px;height:2px;background:${SAR_DARK_COLOR};"></div>
         </div>
       `,
     });
   }
 
-  // Bright lime diamond for AIS-matched SAR targets
+  // Hollow lime diamond ring for AIS-matched SAR targets (keeps center radar pixel unobstructed)
   return L.divIcon({
     className: "sar-marker-icon",
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
-    popupAnchor: [0, -9],
+    iconSize: [20, 20],
+    iconAnchor: [10, 10],
+    popupAnchor: [0, -10],
     html: `
-      <div style="position:relative;width:18px;height:18px;display:flex;align-items:center;justify-content:center;">
-        <div style="width:10px;height:10px;background:${SAR_MATCHED_COLOR};border:2px solid #0f172a;transform:rotate(45deg);box-shadow:0 0 6px rgba(163,230,53,0.75);"></div>
+      <div style="position:relative;width:20px;height:20px;display:flex;align-items:center;justify-content:center;">
+        <div style="width:12px;height:12px;background:transparent;border:2px solid ${SAR_MATCHED_COLOR};transform:rotate(45deg);box-shadow:0 0 6px rgba(163,230,53,0.75);"></div>
       </div>
     `,
   });
@@ -65,6 +69,8 @@ export function SatelliteLayer({
 }: SatelliteLayerProps) {
   const darkIcon = useMemo(() => createSarIcon(true), []);
   const matchedIcon = useMemo(() => createSarIcon(false), []);
+  const [openPopupId, setOpenPopupId] = useState<string | null>(null);
+  const [failedChipIds, setFailedChipIds] = useState<Record<string, boolean>>({});
 
   const hasDetections = Boolean(detections && detections.length > 0);
   if (!overlayUrl && !hasDetections) return null;
@@ -84,66 +90,127 @@ export function SatelliteLayer({
       )}
       {hasDetections && (
         <Pane name="satellite-sar-pane" style={{ zIndex: 620 }}>
-          {detections.map((det) => (
-            <Marker
-              key={`sat-${det.id}`}
-              position={[det.latitude, det.longitude]}
-              icon={det.is_dark ? darkIcon : matchedIcon}
-              zIndexOffset={det.is_dark ? 200 : 100}
-            >
-              <Popup pane="popupPane">
-            <div style={{ color: "#111", minWidth: 215, fontSize: 12, lineHeight: 1.45 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                <strong>🛰️ {formatSourceLabel(det.source)}</strong>
-                <span
-                  style={{
-                    padding: "2px 6px",
-                    borderRadius: 4,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    background: det.is_dark ? "#cffafe" : "#ecfccb",
-                    color: det.is_dark ? "#155e75" : "#3f6212",
-                  }}
-                >
-                  {det.is_dark ? "DARK (NO AIS)" : "AIS MATCHED"}
-                </span>
-              </div>
-              <div>
-                <strong>Coords:</strong> {det.latitude.toFixed(4)}°N, {det.longitude.toFixed(4)}°E
-              </div>
-              <div>
-                <strong>Detected:</strong> {new Date(det.detected_at).toLocaleString()}
-              </div>
-              {det.chokepoint_name && (
-                <div>
-                  <strong>Zone:</strong> {det.chokepoint_name}
-                </div>
-              )}
-              {det.estimated_length_m != null && (
-                <div>
-                  <strong>Est. Hull Length:</strong> ~{Math.round(det.estimated_length_m)} m
-                </div>
-              )}
-              {det.radar_strength_db != null && (
-                <div>
-                  <strong>Radar Backscatter:</strong> {det.radar_strength_db.toFixed(1)} dB
-                </div>
-              )}
-              {det.matched_mmsi && (
-                <div style={{ marginTop: 4, paddingTop: 4, borderTop: "1px solid #e5e7eb" }}>
-                  <strong>Matched AIS:</strong> {det.matched_vessel_name || `MMSI ${det.matched_mmsi}`}
-                  {det.match_distance_km != null && ` (${det.match_distance_km.toFixed(1)} km)`}
-                </div>
-              )}
-              {det.detection_count > 1 && (
-                <div>
-                  <strong>Cell Detections:</strong> {det.detection_count}
-                </div>
-              )}
-            </div>
-              </Popup>
-            </Marker>
-          ))}
+          {detections.map((det) => {
+            const chipEligible =
+              det.source === "copernicus_s1" &&
+              Boolean(det.scene_id) &&
+              openPopupId === det.id &&
+              !failedChipIds[det.id];
+            const chipUrl =
+              chipEligible && det.scene_id
+                ? getSatelliteChipUrl(det.scene_id, det.latitude, det.longitude, 2)
+                : null;
+
+            return (
+              <Marker
+                key={`sat-${det.id}`}
+                position={[det.latitude, det.longitude]}
+                icon={det.is_dark ? darkIcon : matchedIcon}
+                zIndexOffset={det.is_dark ? 200 : 100}
+                eventHandlers={{
+                  popupopen: () => setOpenPopupId(det.id),
+                  popupclose: () => setOpenPopupId((cur) => (cur === det.id ? null : cur)),
+                }}
+              >
+                <Popup pane="popupPane">
+                  <div style={{ color: "#111", minWidth: 220, fontSize: 12, lineHeight: 1.45 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                      <strong>🛰️ {formatSourceLabel(det.source)}</strong>
+                      <span
+                        style={{
+                          padding: "2px 6px",
+                          borderRadius: 4,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          background: det.is_dark ? "#cffafe" : "#ecfccb",
+                          color: det.is_dark ? "#155e75" : "#3f6212",
+                        }}
+                      >
+                        {det.is_dark ? "DARK (NO AIS)" : "AIS MATCHED"}
+                      </span>
+                    </div>
+                    {chipUrl && (
+                      <div style={{ margin: "6px 0 8px", textAlign: "center" }}>
+                        <div
+                          style={{
+                            position: "relative",
+                            width: 184,
+                            height: 184,
+                            margin: "0 auto",
+                            borderRadius: 6,
+                            overflow: "hidden",
+                            background: "#060e18",
+                            border: "1px solid #334155",
+                          }}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={chipUrl}
+                            alt="Zoomed Sentinel-1 SAR radar chip"
+                            width={184}
+                            height={184}
+                            style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }}
+                            onError={() =>
+                              setFailedChipIds((prev) => ({ ...prev, [det.id]: true }))
+                            }
+                          />
+                          <div
+                            style={{
+                              position: "absolute",
+                              left: "50%",
+                              top: "50%",
+                              width: 24,
+                              height: 24,
+                              marginLeft: -12,
+                              marginTop: -12,
+                              borderRadius: "50%",
+                              border: `1.5px dashed ${det.is_dark ? SAR_DARK_COLOR : SAR_MATCHED_COLOR}`,
+                              pointerEvents: "none",
+                            }}
+                          />
+                        </div>
+                        <div style={{ fontSize: 10, color: "#475569", marginTop: 3 }}>
+                          4 km × 4 km native SAR chip (~15 m/px)
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <strong>Coords:</strong> {det.latitude.toFixed(4)}°N, {det.longitude.toFixed(4)}°E
+                    </div>
+                    <div>
+                      <strong>Detected:</strong> {new Date(det.detected_at).toLocaleString()}
+                    </div>
+                    {det.chokepoint_name && (
+                      <div>
+                        <strong>Zone:</strong> {det.chokepoint_name}
+                      </div>
+                    )}
+                    {det.estimated_length_m != null && (
+                      <div>
+                        <strong>Est. Hull Length:</strong> ~{Math.round(det.estimated_length_m)} m
+                      </div>
+                    )}
+                    {det.radar_strength_db != null && (
+                      <div>
+                        <strong>Radar Backscatter:</strong> {det.radar_strength_db.toFixed(1)} dB
+                      </div>
+                    )}
+                    {det.matched_mmsi && (
+                      <div style={{ marginTop: 4, paddingTop: 4, borderTop: "1px solid #e5e7eb" }}>
+                        <strong>Matched AIS:</strong> {det.matched_vessel_name || `MMSI ${det.matched_mmsi}`}
+                        {det.match_distance_km != null && ` (${det.match_distance_km.toFixed(1)} km)`}
+                      </div>
+                    )}
+                    {det.detection_count > 1 && (
+                      <div>
+                        <strong>Cell Detections:</strong> {det.detection_count}
+                      </div>
+                    )}
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          })}
         </Pane>
       )}
     </>
