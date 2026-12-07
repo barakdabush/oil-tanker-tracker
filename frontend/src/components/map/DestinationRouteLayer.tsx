@@ -28,13 +28,14 @@ function formatShortEta(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString(undefined, {
+  return `${d.toLocaleString("en-US", {
+    timeZone: "UTC",
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  });
+  })} UTC`;
 }
 
 export const DestinationRouteLayer = React.memo(function DestinationRouteLayer({

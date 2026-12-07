@@ -5,6 +5,7 @@ import { ImageOverlay, Marker, Pane, Popup } from "react-leaflet";
 import L from "leaflet";
 import { getSatelliteChipUrl } from "@/lib/api";
 import type { SatelliteDetection } from "@/lib/types";
+import { formatUtcDateTime } from "./utils";
 
 export const HORMUZ_SAR_BOUNDS: [[number, number], [number, number]] = [
   [25.5, 55.0],
@@ -178,7 +179,7 @@ export function SatelliteLayer({
                       <strong>Coords:</strong> {det.latitude.toFixed(4)}°N, {det.longitude.toFixed(4)}°E
                     </div>
                     <div>
-                      <strong>Detected:</strong> {new Date(det.detected_at).toLocaleString()}
+                      <strong>Detected:</strong> {formatUtcDateTime(det.detected_at)}
                     </div>
                     {det.chokepoint_name && (
                       <div>
