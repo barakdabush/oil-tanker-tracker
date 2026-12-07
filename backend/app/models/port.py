@@ -52,5 +52,6 @@ class PortDailyStat(Base):
     berthed_count = Column(Integer, nullable=False, default=0)
     anchored_waiting_count = Column(Integer, nullable=False, default=0)
     avg_wait_hours = Column(Float, nullable=True)
+    median_wait_hours = Column(Float, nullable=True)
     utilization_pct = Column(Float, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"))

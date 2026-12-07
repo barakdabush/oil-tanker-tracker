@@ -11,6 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import Port, CargoEvent, Vessel
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
+from app.utils.port_status import (
+    LONG_STAY_HOURS,
+    build_global_ports_summary,
+    classify_port_status,
+)
 
 router = APIRouter()
 
@@ -73,11 +78,11 @@ async def get_port_congestion(
     search: Optional[str] = Query(None, description="Optional port/country search filter"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return ports ranked by current tanker fullness & anchorage queue."""
+    """Return ports ranked by current tanker fullness & anchorage queue, with 7d median baselines & concrete status."""
     from sqlalchemy import text
 
     filters = []
-    params: dict = {"limit": limit}
+    params: dict = {"limit": limit, "long_stay_hours": LONG_STAY_HOURS}
     if region:
         filters.append("p.region ILIKE :region")
         params["region"] = f"%{region}%"
@@ -98,6 +103,20 @@ async def get_port_congestion(
                     FROM port_daily_stats
                     WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '90 days')
                     GROUP BY port_id
+                ),
+                past_7d AS (
+                    SELECT
+                        port_id,
+                        COUNT(DISTINCT stat_date) AS baseline_days,
+                        ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY anchored_waiting_count))::numeric, 1) AS prev_7d_median_waiting,
+                        ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY berthed_count))::numeric, 1) AS prev_7d_median_berthed,
+                        ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                            ORDER BY COALESCE(median_wait_hours, avg_wait_hours)
+                        ) FILTER (WHERE COALESCE(median_wait_hours, avg_wait_hours) IS NOT NULL))::numeric, 1) AS prev_7d_median_wait_hours
+                    FROM port_daily_stats
+                    WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '7 days')
+                      AND stat_date < (NOW() AT TIME ZONE 'UTC')::date
+                    GROUP BY port_id
                 )
                 SELECT
                     p.id,
@@ -109,6 +128,18 @@ async def get_port_congestion(
                     p.longitude,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'at_port') AS berthed_count,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'anchored_waiting') AS anchored_waiting_count,
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting'
+                          AND (
+                              v.state_since IS NULL
+                              OR GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) < :long_stay_hours
+                          )
+                    ) AS active_waiting_count,
+                    COUNT(v.mmsi) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting'
+                          AND v.state_since IS NOT NULL
+                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) >= :long_stay_hours
+                    ) AS long_stay_count,
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'anchored_waiting' AND v.cargo_status = 'laden'
                     ) AS laden_waiting_count,
@@ -127,6 +158,13 @@ async def get_port_congestion(
                     ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
                         ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
                     ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS median_wait_hours,
+                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                    ) FILTER (
+                        WHERE v.operational_state = 'anchored_waiting'
+                          AND v.state_since IS NOT NULL
+                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) < :long_stay_hours
+                    ))::numeric, 1) AS active_median_wait_hours,
                     ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (
                         ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
                     ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS p90_wait_hours,
@@ -143,6 +181,10 @@ async def get_port_congestion(
                         WHERE v.operational_state = 'at_port' AND v.dwt IS NOT NULL AND v.dwt > 0
                     ) AS dwt_known_berthed_count,
                     COALESCE(phs.history_days, 0) AS history_days,
+                    COALESCE(p7.baseline_days, 0) AS baseline_days,
+                    p7.prev_7d_median_waiting,
+                    p7.prev_7d_median_berthed,
+                    p7.prev_7d_median_wait_hours,
                     COALESCE(
                         pds.utilization_pct,
                         CASE
@@ -161,9 +203,12 @@ async def get_port_congestion(
                    AND pds.stat_date = (NOW() AT TIME ZONE 'UTC')::date
                 LEFT JOIN port_history_stats phs
                     ON phs.port_id = p.id
+                LEFT JOIN past_7d p7
+                    ON p7.port_id = p.id
                 {where_clause}
                 GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude,
-                         pds.utilization_pct, phs.history_days, phs.peak_total
+                         pds.utilization_pct, phs.history_days, phs.peak_total,
+                         p7.baseline_days, p7.prev_7d_median_waiting, p7.prev_7d_median_berthed, p7.prev_7d_median_wait_hours
                 HAVING COUNT(v.mmsi) > 0
                 ORDER BY (
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'anchored_waiting') * 2
@@ -175,35 +220,170 @@ async def get_port_congestion(
         )
     ).all()
 
-    return [
+    results = []
+    for r in rows:
+        berthed = int(r.berthed_count or 0)
+        anchored = int(r.anchored_waiting_count or 0)
+        long_stay = int(getattr(r, "long_stay_count", 0) or 0)
+        active_waiting = int(getattr(r, "active_waiting_count", max(0, anchored - long_stay)) or 0)
+        avg_wait = float(r.avg_wait_hours) if r.avg_wait_hours is not None else None
+        median_wait = float(r.median_wait_hours) if getattr(r, "median_wait_hours", None) is not None else None
+        active_median_wait = (
+            float(r.active_median_wait_hours)
+            if getattr(r, "active_median_wait_hours", None) is not None
+            else median_wait
+        )
+        util_pct = float(r.utilization_pct) if r.utilization_pct is not None else None
+        history_days = int(getattr(r, "history_days", 0) or 0)
+        baseline_days = int(getattr(r, "baseline_days", 0) or 0)
+        prev_7d_wait_cnt = (
+            float(r.prev_7d_median_waiting)
+            if getattr(r, "prev_7d_median_waiting", None) is not None
+            else None
+        )
+        prev_7d_berthed_cnt = (
+            float(r.prev_7d_median_berthed)
+            if getattr(r, "prev_7d_median_berthed", None) is not None
+            else None
+        )
+        prev_7d_wait_h = (
+            float(r.prev_7d_median_wait_hours)
+            if getattr(r, "prev_7d_median_wait_hours", None) is not None
+            else None
+        )
+        dwt_known_waiting = int(getattr(r, "dwt_known_waiting_count", 0) or 0)
+
+        verdict = classify_port_status(
+            berthed_count=berthed,
+            anchored_waiting_count=anchored,
+            active_waiting_count=active_waiting,
+            long_stay_count=long_stay,
+            active_median_wait_hours=active_median_wait,
+            median_wait_hours=median_wait,
+            avg_wait_hours=avg_wait,
+            utilization_pct=util_pct,
+            history_days=history_days,
+            baseline_days=baseline_days,
+            prev_7d_median_waiting=prev_7d_wait_cnt,
+            dwt_known_waiting_count=dwt_known_waiting,
+        )
+
+        results.append(
+            {
+                "port_id": r.id,
+                "name": r.name,
+                "country": r.country,
+                "region": r.region,
+                "port_type": r.port_type,
+                "latitude": float(r.latitude) if r.latitude is not None else None,
+                "longitude": float(r.longitude) if r.longitude is not None else None,
+                "berthed_count": berthed,
+                "anchored_waiting_count": anchored,
+                "active_waiting_count": active_waiting,
+                "long_stay_count": long_stay,
+                "total_count": berthed + anchored,
+                "laden_waiting_count": int(r.laden_waiting_count or 0),
+                "ballast_waiting_count": int(r.ballast_waiting_count or 0),
+                "unknown_cargo_waiting_count": int(getattr(r, "unknown_cargo_waiting_count", 0) or 0),
+                "wait_known_count": int(getattr(r, "wait_known_count", anchored) or 0),
+                "avg_wait_hours": avg_wait,
+                "median_wait_hours": median_wait,
+                "active_median_wait_hours": active_median_wait,
+                "p90_wait_hours": float(r.p90_wait_hours) if getattr(r, "p90_wait_hours", None) is not None else None,
+                "max_wait_hours": float(r.max_wait_hours) if r.max_wait_hours is not None else None,
+                "total_dwt_waiting": float(r.total_dwt_waiting or 0),
+                "total_dwt_berthed": float(r.total_dwt_berthed or 0),
+                "dwt_known_waiting_count": dwt_known_waiting,
+                "dwt_known_berthed_count": int(getattr(r, "dwt_known_berthed_count", 0) or 0),
+                "history_days": history_days,
+                "baseline_days": baseline_days,
+                "prev_7d_median_waiting": prev_7d_wait_cnt,
+                "prev_7d_median_berthed": prev_7d_berthed_cnt,
+                "prev_7d_median_wait_hours": prev_7d_wait_h,
+                "utilization_pct": util_pct,
+                **verdict,
+            }
+        )
+
+    return results
+
+
+@router.get("/summary")
+async def get_ports_summary(
+    days: int = Query(14, ge=7, le=30),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return worldwide port status verdict, today-vs-past-days trend, regional rollups, and anomalies."""
+    from sqlalchemy import text
+
+    ports = await get_port_congestion(limit=200, region=None, search=None, db=db)
+
+    global_med_row = (
+        await db.execute(
+            text("""
+                SELECT
+                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - state_since)) / 3600.0)
+                    ))::numeric, 1) AS active_median_wait_hours
+                FROM vessels
+                WHERE current_port_id IS NOT NULL
+                  AND operational_state = 'anchored_waiting'
+                  AND state_since IS NOT NULL
+                  AND last_seen >= NOW() - INTERVAL '48 hours'
+                  AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - state_since)) / 3600.0) < :long_stay_hours
+            """),
+            {"long_stay_hours": LONG_STAY_HOURS},
+        )
+    ).one_or_none()
+    global_active_med = (
+        float(global_med_row.active_median_wait_hours)
+        if global_med_row and global_med_row.active_median_wait_hours is not None
+        else None
+    )
+
+    trend_rows = (
+        await db.execute(
+            text("""
+                SELECT
+                    stat_date,
+                    SUM(berthed_count) AS berthed_count,
+                    SUM(anchored_waiting_count) AS anchored_waiting_count,
+                    COUNT(DISTINCT port_id) FILTER (
+                        WHERE (berthed_count + anchored_waiting_count) > 0
+                    ) AS active_ports_count,
+                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
+                        ORDER BY COALESCE(median_wait_hours, avg_wait_hours)
+                    ) FILTER (
+                        WHERE anchored_waiting_count > 0
+                          AND COALESCE(median_wait_hours, avg_wait_hours) IS NOT NULL
+                    ))::numeric, 1) AS median_wait_hours
+                FROM port_daily_stats
+                WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - (:days * INTERVAL '1 day'))
+                GROUP BY stat_date
+                ORDER BY stat_date ASC
+            """),
+            {"days": days},
+        )
+    ).all()
+
+    global_trend = [
         {
-            "port_id": r.id,
-            "name": r.name,
-            "country": r.country,
-            "region": r.region,
-            "port_type": r.port_type,
-            "latitude": float(r.latitude) if r.latitude is not None else None,
-            "longitude": float(r.longitude) if r.longitude is not None else None,
+            "date": r.stat_date.isoformat(),
             "berthed_count": int(r.berthed_count or 0),
             "anchored_waiting_count": int(r.anchored_waiting_count or 0),
-            "total_count": int((r.berthed_count or 0) + (r.anchored_waiting_count or 0)),
-            "laden_waiting_count": int(r.laden_waiting_count or 0),
-            "ballast_waiting_count": int(r.ballast_waiting_count or 0),
-            "unknown_cargo_waiting_count": int(getattr(r, "unknown_cargo_waiting_count", 0) or 0),
-            "wait_known_count": int(getattr(r, "wait_known_count", r.anchored_waiting_count) or 0),
-            "avg_wait_hours": float(r.avg_wait_hours) if r.avg_wait_hours is not None else None,
-            "median_wait_hours": float(r.median_wait_hours) if getattr(r, "median_wait_hours", None) is not None else None,
-            "p90_wait_hours": float(r.p90_wait_hours) if getattr(r, "p90_wait_hours", None) is not None else None,
-            "max_wait_hours": float(r.max_wait_hours) if r.max_wait_hours is not None else None,
-            "total_dwt_waiting": float(r.total_dwt_waiting or 0),
-            "total_dwt_berthed": float(r.total_dwt_berthed or 0),
-            "dwt_known_waiting_count": int(getattr(r, "dwt_known_waiting_count", 0) or 0),
-            "dwt_known_berthed_count": int(getattr(r, "dwt_known_berthed_count", 0) or 0),
-            "history_days": int(getattr(r, "history_days", 0) or 0),
-            "utilization_pct": float(r.utilization_pct) if r.utilization_pct is not None else None,
+            "active_ports_count": int(r.active_ports_count or 0),
+            "median_wait_hours": float(r.median_wait_hours) if r.median_wait_hours is not None else None,
         }
-        for r in rows
+        for r in trend_rows
     ]
+
+    summary = build_global_ports_summary(
+        ports=ports,
+        global_trend=global_trend,
+        global_active_median_wait_hours=global_active_med,
+    )
+    summary["ports"] = ports
+    return summary
 
 
 @router.get("/{port_id}", response_model=PortResponse)
@@ -264,6 +444,7 @@ async def get_port_history(
                 "berthed_count": int(r.berthed_count or 0),
                 "anchored_waiting_count": int(r.anchored_waiting_count or 0),
                 "avg_wait_hours": float(r.avg_wait_hours) if r.avg_wait_hours is not None else None,
+                "median_wait_hours": float(r.median_wait_hours) if getattr(r, "median_wait_hours", None) is not None else None,
                 "utilization_pct": float(r.utilization_pct) if r.utilization_pct is not None else None,
             }
             for r in rows

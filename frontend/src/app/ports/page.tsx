@@ -7,12 +7,15 @@ import type {
   CargoEvent,
   PortCongestionItem,
   PortHistoryResponse,
+  PortStatusLevel,
+  PortsSummaryResponse,
   PortVesselsResponse,
 } from "@/lib/types";
 import {
   getPortActivity,
   getPortCongestion,
   getPortHistory,
+  getPortsSummary,
   getPortVessels,
 } from "@/lib/api";
 import PortCongestionChart, {
@@ -30,6 +33,36 @@ const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGr
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
 const Legend = dynamic(() => import("recharts").then((m) => m.Legend), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
+
+const STATUS_META: Record<
+  PortStatusLevel,
+  { label: string; color: string; bg: string; border: string }
+> = {
+  congested: {
+    label: "Congested",
+    color: "#f87171",
+    bg: "rgba(239, 68, 68, 0.16)",
+    border: "rgba(239, 68, 68, 0.45)",
+  },
+  elevated: {
+    label: "Elevated",
+    color: "#fbbf24",
+    bg: "rgba(245, 158, 11, 0.16)",
+    border: "rgba(245, 158, 11, 0.45)",
+  },
+  normal: {
+    label: "Normal",
+    color: "#34d399",
+    bg: "rgba(16, 185, 129, 0.14)",
+    border: "rgba(16, 185, 129, 0.4)",
+  },
+  low_data: {
+    label: "Low Data",
+    color: "#94a3b8",
+    bg: "rgba(148, 163, 184, 0.14)",
+    border: "rgba(148, 163, 184, 0.35)",
+  },
+};
 
 function formatBarrels(b: number | null | undefined): string {
   if (!b || b <= 0) return "—";
@@ -51,12 +84,77 @@ function formatDateShort(iso: string | null | undefined): string {
   });
 }
 
+function formatDeltaBadge(
+  delta: number | null | undefined,
+  deltaPct: number | null | undefined,
+  baselineDays?: number
+) {
+  if (delta == null) {
+    if (baselineDays != null && baselineDays < 4) {
+      return (
+        <span style={{ fontSize: 11, color: "var(--text-muted)" }} title="Need at least 4 past days for a 7-day baseline">
+          Not enough history
+        </span>
+      );
+    }
+    return <span style={{ fontSize: 11, color: "var(--text-muted)" }}>—</span>;
+  }
+  const sign = delta > 0 ? "+" : "";
+  const isUp = delta > 0;
+  const isDown = delta < 0;
+  const color = isUp ? "#f97316" : isDown ? "#34d399" : "var(--text-muted)";
+  const pctStr = deltaPct != null ? ` (${sign}${deltaPct.toFixed(0)}%)` : "";
+  const windowLabel =
+    baselineDays != null && baselineDays > 0 && baselineDays < 7
+      ? `vs ${baselineDays}d`
+      : "vs 7d";
+  return (
+    <span style={{ fontSize: 11, fontWeight: 600, color, fontVariantNumeric: "tabular-nums" }}>
+      {sign}
+      {Math.round(delta)}
+      {pctStr} {windowLabel}
+    </span>
+  );
+}
+
+function StatusBadge({ status }: { status?: PortStatusLevel }) {
+  const key: PortStatusLevel = status && STATUS_META[status] ? status : "normal";
+  const meta = STATUS_META[key];
+  return (
+    <span
+      className="badge"
+      style={{
+        background: meta.bg,
+        color: meta.color,
+        border: `1px solid ${meta.border}`,
+        fontWeight: 700,
+        fontSize: 11,
+        whiteSpace: "nowrap",
+      }}
+    >
+      {meta.label}
+    </span>
+  );
+}
+
+function deriveFallbackStatus(p: PortCongestionItem): PortStatusLevel {
+  if (p.status) return p.status;
+  const total = p.total_count ?? p.berthed_count + p.anchored_waiting_count;
+  if (total < 3) return "low_data";
+  const wait = p.active_median_wait_hours ?? p.median_wait_hours ?? p.avg_wait_hours;
+  if (p.anchored_waiting_count >= 5 && wait != null && wait >= 24) return "congested";
+  if (p.anchored_waiting_count >= 3 && wait != null && wait >= 12) return "elevated";
+  return "normal";
+}
+
 export default function PortsPage() {
+  const [summary, setSummary] = useState<PortsSummaryResponse | null>(null);
   const [ports, setPorts] = useState<PortCongestionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
 
   const [regionFilter, setRegionFilter] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState<"" | PortStatusLevel>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortBy, setSortBy] = useState<PortSortKey>("queue");
 
@@ -71,13 +169,26 @@ export default function PortsPage() {
     setMounted(true);
   }, []);
 
-  const loadPorts = useCallback(async () => {
+  const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
+      const sum = await getPortsSummary(14);
+      if (sum && Array.isArray(sum.ports)) {
+        setSummary(sum);
+        setPorts(sum.ports);
+        setLoading(false);
+        return;
+      }
+    } catch {
+      // Fall back below
+    }
+    try {
       const rows = await getPortCongestion({ limit: 150 });
+      setSummary(null);
       setPorts(Array.isArray(rows) ? rows : []);
     } catch (err) {
       console.error("Failed to load port congestion", err);
+      setSummary(null);
       setPorts([]);
     } finally {
       setLoading(false);
@@ -85,8 +196,8 @@ export default function PortsPage() {
   }, []);
 
   useEffect(() => {
-    loadPorts();
-  }, [loadPorts]);
+    refreshAll();
+  }, [refreshAll]);
 
   // Support deep-linking from Live Map via /ports?port_id=<id>
   useEffect(() => {
@@ -140,6 +251,7 @@ export default function PortsPage() {
     const q = searchQuery.trim().toLowerCase();
     const filtered = ports.filter((p) => {
       if (regionFilter && p.region !== regionFilter) return false;
+      if (statusFilter && deriveFallbackStatus(p) !== statusFilter) return false;
       if (q) {
         const hay = `${p.name} ${p.country ?? ""} ${p.region ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -147,12 +259,18 @@ export default function PortsPage() {
       return true;
     });
 
+    const statusRank: Record<PortStatusLevel, number> = {
+      congested: 0,
+      elevated: 1,
+      normal: 2,
+      low_data: 3,
+    };
+
     return filtered.sort((a, b) => {
       if (sortBy === "wait") {
-        return (
-          (b.avg_wait_hours ?? -1) - (a.avg_wait_hours ?? -1) ||
-          b.anchored_waiting_count - a.anchored_waiting_count
-        );
+        const wa = a.active_median_wait_hours ?? a.median_wait_hours ?? a.avg_wait_hours ?? -1;
+        const wb = b.active_median_wait_hours ?? b.median_wait_hours ?? b.avg_wait_hours ?? -1;
+        return wb - wa || b.anchored_waiting_count - a.anchored_waiting_count;
       }
       if (sortBy === "total") {
         const totA = a.total_count ?? a.berthed_count + a.anchored_waiting_count;
@@ -165,89 +283,82 @@ export default function PortsPage() {
       if (sortBy === "dwt") {
         return (b.total_dwt_waiting ?? 0) - (a.total_dwt_waiting ?? 0);
       }
+      // Default: prioritize status severity, then waiting queue size, then median wait
       return (
+        statusRank[deriveFallbackStatus(a)] - statusRank[deriveFallbackStatus(b)] ||
         b.anchored_waiting_count - a.anchored_waiting_count ||
-        (b.avg_wait_hours ?? -1) - (a.avg_wait_hours ?? -1) ||
-        b.berthed_count - a.berthed_count
+        (b.active_median_wait_hours ?? b.median_wait_hours ?? b.avg_wait_hours ?? -1) -
+          (a.active_median_wait_hours ?? a.median_wait_hours ?? a.avg_wait_hours ?? -1)
       );
     });
-  }, [ports, regionFilter, searchQuery, sortBy]);
+  }, [ports, regionFilter, statusFilter, searchQuery, sortBy]);
 
-  const kpis = useMemo(() => {
-    let totalAnchored = 0;
-    let totalLadenWaiting = 0;
-    let totalBallastWaiting = 0;
-    let totalUnknownCargo = 0;
+  // Global KPIs: prefer server-computed /api/ports/summary, fallback gracefully to client calc
+  const globalKpis = useMemo(() => {
+    if (summary?.kpis) return summary.kpis;
+    let totalWaiting = 0;
+    let totalLongStay = 0;
     let totalBerthed = 0;
-    let totalDwtWaiting = 0;
-    let totalDwtKnownWaiting = 0;
-    let hasDwtCoverageField = false;
-    let weightedWaitSum = 0;
-    let weightedWaitCount = 0;
-    let longestPortQualified: PortCongestionItem | null = null;
-    let longestPortAny: PortCongestionItem | null = null;
-
-    for (const p of filteredSortedPorts) {
-      totalAnchored += p.anchored_waiting_count;
-      totalLadenWaiting += p.laden_waiting_count ?? 0;
-      totalBallastWaiting += p.ballast_waiting_count ?? 0;
-      if (p.unknown_cargo_waiting_count != null) {
-        totalUnknownCargo += p.unknown_cargo_waiting_count;
-      } else {
-        totalUnknownCargo += Math.max(
-          0,
-          p.anchored_waiting_count - (p.laden_waiting_count ?? 0) - (p.ballast_waiting_count ?? 0)
-        );
-      }
+    let congested = 0;
+    let elevated = 0;
+    let normal = 0;
+    let lowData = 0;
+    const waits: number[] = [];
+    for (const p of ports) {
+      totalWaiting += p.anchored_waiting_count;
+      totalLongStay += p.long_stay_count ?? 0;
       totalBerthed += p.berthed_count;
-      totalDwtWaiting += p.total_dwt_waiting ?? 0;
-      if (p.dwt_known_waiting_count != null) {
-        hasDwtCoverageField = true;
-        totalDwtKnownWaiting += p.dwt_known_waiting_count;
-      }
-
-      const waitWeight = p.wait_known_count ?? p.anchored_waiting_count;
-      if (p.avg_wait_hours != null && waitWeight > 0) {
-        weightedWaitSum += p.avg_wait_hours * waitWeight;
-        weightedWaitCount += waitWeight;
-      }
-
-      const waitMetric = p.median_wait_hours ?? p.avg_wait_hours;
-      if (waitMetric != null && p.anchored_waiting_count > 0) {
-        const prevAny = longestPortAny
-          ? (longestPortAny.median_wait_hours ?? longestPortAny.avg_wait_hours ?? -1)
-          : -1;
-        if (!longestPortAny || prevAny < waitMetric) {
-          longestPortAny = p;
-        }
-        if (p.anchored_waiting_count >= 3) {
-          const prevQual = longestPortQualified
-            ? (longestPortQualified.median_wait_hours ?? longestPortQualified.avg_wait_hours ?? -1)
-            : -1;
-          if (!longestPortQualified || prevQual < waitMetric) {
-            longestPortQualified = p;
-          }
-        }
-      }
+      const st = deriveFallbackStatus(p);
+      if (st === "congested") congested++;
+      else if (st === "elevated") elevated++;
+      else if (st === "low_data") lowData++;
+      else normal++;
+      const w = p.active_median_wait_hours ?? p.median_wait_hours ?? p.avg_wait_hours;
+      if (w != null && p.anchored_waiting_count > 0) waits.push(w);
     }
-
-    const totalCargoKnown = totalLadenWaiting + totalBallastWaiting;
-
+    waits.sort((a, b) => a - b);
+    const medWait =
+      waits.length > 0
+        ? waits.length % 2 === 1
+          ? waits[Math.floor(waits.length / 2)]
+          : (waits[waits.length / 2 - 1] + waits[waits.length / 2]) / 2
+        : null;
     return {
-      totalAnchored,
-      totalLadenWaiting,
-      totalBallastWaiting,
-      totalUnknownCargo,
-      totalCargoKnown,
-      totalBerthed,
-      totalDwtWaiting,
-      totalDwtKnownWaiting,
-      hasDwtCoverageField,
-      weightedAvgWait: weightedWaitCount > 0 ? weightedWaitSum / weightedWaitCount : null,
-      longestPort: longestPortQualified ?? longestPortAny,
-      activePortsCount: filteredSortedPorts.length,
+      active_ports_count: ports.length,
+      congested_count: congested,
+      elevated_count: elevated,
+      normal_count: normal,
+      low_data_count: lowData,
+      total_waiting: totalWaiting,
+      total_active_waiting: Math.max(0, totalWaiting - totalLongStay),
+      total_long_stay: totalLongStay,
+      total_berthed: totalBerthed,
+      global_median_wait_hours: medWait,
+      waiting_delta_7d: null,
+      waiting_delta_pct_7d: null,
+      berthed_delta_7d: null,
+      berthed_delta_pct_7d: null,
+      comparable_ports_count: 0,
+      dwt_known_waiting_count: 0,
     };
-  }, [filteredSortedPorts]);
+  }, [summary, ports]);
+
+  const globalStatus: PortStatusLevel =
+    summary?.global_status ??
+    (globalKpis.congested_count >= 4
+      ? "congested"
+      : globalKpis.congested_count >= 1 || globalKpis.elevated_count >= 4
+      ? "elevated"
+      : ports.length === 0
+      ? "low_data"
+      : "normal");
+
+  const globalMeta = STATUS_META[globalStatus];
+  const globalHeadline =
+    summary?.headline ??
+    (ports.length === 0
+      ? "Loading worldwide oil port status..."
+      : `${globalKpis.active_ports_count} active terminals · ${globalKpis.total_waiting} tankers waiting, ${globalKpis.total_berthed} berthed.`);
 
   const handleSelectPort = (port: PortCongestionItem) => {
     setSelectedPort(port);
@@ -267,12 +378,20 @@ export default function PortsPage() {
     }
   };
 
+  const drilldownHistorySeries = useMemo(() => {
+    if (!portHistory?.series) return [];
+    return portHistory.series.map((pt) => ({
+      ...pt,
+      typical_wait_hours: pt.median_wait_hours ?? pt.avg_wait_hours,
+    }));
+  }, [portHistory]);
+
   return (
     <>
       <div className="page-header" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <div>
           <h2>⚓ Ports Intelligence</h2>
-          <p>Live oil terminal congestion, anchorage waiting times, historical fullness trends, and queued tankers</p>
+          <p>Worldwide oil terminal status, typical median wait times, and today vs. past-days trends</p>
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -316,7 +435,7 @@ export default function PortsPage() {
 
           <button
             type="button"
-            onClick={loadPorts}
+            onClick={refreshAll}
             disabled={loading}
             style={{
               background: "rgba(6, 182, 212, 0.14)",
@@ -335,114 +454,370 @@ export default function PortsPage() {
       </div>
 
       <div className="page-body">
-        {/* Global Port KPI Strip */}
+        {/* 1. Worldwide Status Verdict Banner */}
         <div
-          className="stats-grid"
-          style={{ marginBottom: 24, gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))" }}
+          className="panel animate-in"
+          data-testid="ports-global-verdict"
+          style={{
+            marginBottom: 20,
+            border: `1px solid ${globalMeta.border}`,
+            background: `linear-gradient(135deg, ${globalMeta.bg}, rgba(15, 23, 42, 0.72))`,
+          }}
         >
+          <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+              <span
+                className="badge"
+                style={{
+                  background: globalMeta.bg,
+                  color: globalMeta.color,
+                  border: `1px solid ${globalMeta.border}`,
+                  fontWeight: 800,
+                  fontSize: 11,
+                  letterSpacing: "0.04em",
+                  textTransform: "uppercase",
+                }}
+              >
+                ● Worldwide: {globalMeta.label}
+              </span>
+              <span style={{ fontSize: 15, fontWeight: 700, color: "var(--text-primary)" }}>
+                {globalHeadline}
+              </span>
+            </div>
+
+            {summary?.conclusions && summary.conclusions.length > 0 && (
+              <ul
+                style={{
+                  margin: 0,
+                  paddingLeft: 18,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  fontSize: 12.5,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {summary.conclusions.map((c, idx) => (
+                  <li key={idx}>{c}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        {/* 2. Simple Worldwide KPI Strip (Today vs. Past 7 Days) */}
+        <div className="stats-grid" style={{ marginBottom: 22 }}>
           <div className="stat-card">
-            <div className="stat-card-label">Anchored (Waiting)</div>
+            <div className="stat-card-label">Worldwide Queue (Waiting)</div>
             <div className="stat-card-value" style={{ color: "#f97316" }}>
-              {kpis.totalAnchored}
+              {globalKpis.total_waiting}
             </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.totalCargoKnown > 0
-                ? `${kpis.totalLadenWaiting} laden · ${kpis.totalBallastWaiting} ballast${kpis.totalUnknownCargo > 0 ? ` · ${kpis.totalUnknownCargo} unknown` : ""}`
-                : `Across ${kpis.activePortsCount} active ports`}
+            <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 2 }}>
+              {formatDeltaBadge(globalKpis.waiting_delta_7d, globalKpis.waiting_delta_pct_7d)}
+              {globalKpis.total_long_stay > 0 && (
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {globalKpis.total_active_waiting} active · {globalKpis.total_long_stay} parked ≥7d
+                </span>
+              )}
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-card-label">Berthed (At Port)</div>
+            <div className="stat-card-label">Berthed (At Terminals)</div>
             <div className="stat-card-value" style={{ color: "#38bdf8" }}>
-              {kpis.totalBerthed}
+              {globalKpis.total_berthed}
             </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.totalAnchored + kpis.totalBerthed} total stationary at terminals
-            </div>
-          </div>
-
-          <div className="stat-card">
-            <div className="stat-card-label">Weighted Avg Wait</div>
-            <div className="stat-card-value" style={{ color: "#06b6d4" }}>
-              {formatWaitHours(kpis.weightedAvgWait)}
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              Mean anchorage duration across waiting tankers
+            <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 2 }}>
+              {formatDeltaBadge(globalKpis.berthed_delta_7d, globalKpis.berthed_delta_pct_7d)}
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                Across {globalKpis.active_ports_count} active terminals
+              </span>
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-card-label">Known Waiting DWT</div>
-            <div className="stat-card-value" style={{ color: "var(--accent-amber)" }}>
-              {formatDwtCompact(kpis.totalDwtWaiting)}
+            <div className="stat-card-label">Typical Wait (Median P50)</div>
+            <div className="stat-card-value" style={{ color: "#22d3ee" }}>
+              {formatWaitHours(globalKpis.global_median_wait_hours)}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.hasDwtCoverageField && kpis.totalAnchored > 0
-                ? `DWT known for ${kpis.totalDwtKnownWaiting}/${kpis.totalAnchored} (${Math.round((100 * kpis.totalDwtKnownWaiting) / kpis.totalAnchored)}%) waiting`
-                : "Deadweight tonnage currently queued"}
+              Active queue median (≥7d parked ships excluded)
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-card-label">Longest Typical Wait</div>
-            <div className="stat-card-value" style={{ color: "#c084fc", fontSize: 18 }}>
-              {kpis.longestPort ? kpis.longestPort.name : "—"}
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {kpis.longestPort
-                ? `${formatWaitHours(kpis.longestPort.median_wait_hours ?? kpis.longestPort.avg_wait_hours)} ${kpis.longestPort.median_wait_hours != null ? "median" : "avg"} · ${kpis.longestPort.anchored_waiting_count} waiting`
-                : "No anchorage queues"}
+            <div className="stat-card-label">Terminal Status Breakdown</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+              <span className="badge" style={{ background: STATUS_META.congested.bg, color: STATUS_META.congested.color, border: `1px solid ${STATUS_META.congested.border}` }}>
+                {globalKpis.congested_count} Congested
+              </span>
+              <span className="badge" style={{ background: STATUS_META.elevated.bg, color: STATUS_META.elevated.color, border: `1px solid ${STATUS_META.elevated.border}` }}>
+                {globalKpis.elevated_count} Elevated
+              </span>
+              <span className="badge" style={{ background: STATUS_META.normal.bg, color: STATUS_META.normal.color, border: `1px solid ${STATUS_META.normal.border}` }}>
+                {globalKpis.normal_count} Normal
+              </span>
+              {globalKpis.low_data_count > 0 && (
+                <span className="badge" style={{ background: STATUS_META.low_data.bg, color: STATUS_META.low_data.color, border: `1px solid ${STATUS_META.low_data.border}` }}>
+                  {globalKpis.low_data_count} Low Data
+                </span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Multi-Port Comparison Chart */}
-        {loading && ports.length === 0 ? (
-          <div className="panel" style={{ padding: 48, textAlign: "center", marginBottom: 24 }}>
-            <div className="loading-spinner" />
+        {/* 3. Worldwide Today vs Past 14 Days Trend + Regional Status Grid */}
+        {summary && (summary.global_trend.length > 0 || summary.regions.length > 0) && (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+              gap: 18,
+              marginBottom: 22,
+            }}
+          >
+            {/* Worldwide 14d Trend */}
+            <div className="panel animate-in">
+              <div className="panel-header">
+                <div>
+                  <h3 style={{ margin: 0 }}>🌍 Worldwide Queue: Today vs. Past 14 Days</h3>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Daily global anchored queue, berthed tankers, and median port wait time
+                  </span>
+                  {(() => {
+                    const counts = summary.global_trend
+                      .map((t) => t.active_ports_count)
+                      .filter((n) => n > 0);
+                    if (counts.length < 2) return null;
+                    const minP = Math.min(...counts);
+                    const maxP = Math.max(...counts);
+                    if (maxP - minP < 3) return null;
+                    return (
+                      <div style={{ fontSize: 11, color: "#fbbf24", marginTop: 3 }}>
+                        ℹ Monitored active ports expanded from {minP} → {maxP} during this window (step-ups reflect added coverage, not sudden global congestion).
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+              <div className="panel-body">
+                {mounted && summary.global_trend.length > 0 ? (
+                  <ResponsiveContainer width="100%" height={240}>
+                    <ComposedChart data={summary.global_trend} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" vertical={false} />
+                      <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                      <YAxis yAxisId="left" allowDecimals={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                      <YAxis yAxisId="right" orientation="right" unit="h" tick={{ fill: "#22d3ee", fontSize: 11 }} />
+                      <RechartsTooltip
+                        contentStyle={{
+                          background: "rgba(15, 23, 42, 0.96)",
+                          border: "1px solid var(--border)",
+                          borderRadius: 8,
+                          fontSize: 12,
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 12 }} />
+                      <Area
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="anchored_waiting_count"
+                        name="Waiting Queue"
+                        stroke="#f97316"
+                        fill="rgba(249, 115, 22, 0.22)"
+                        strokeWidth={2}
+                      />
+                      <Area
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="berthed_count"
+                        name="Berthed"
+                        stroke="#38bdf8"
+                        fill="rgba(56, 189, 248, 0.14)"
+                        strokeWidth={2}
+                      />
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="median_wait_hours"
+                        name="Median Wait (h)"
+                        stroke="#22d3ee"
+                        strokeWidth={2.5}
+                        dot={{ r: 3 }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div style={{ padding: 32, textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>
+                    Not enough historical daily snapshots yet.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Regional Status Overview */}
+            <div className="panel animate-in">
+              <div className="panel-header">
+                <div>
+                  <h3 style={{ margin: 0 }}>🗺️ Status by Region</h3>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Click a region to filter the port table below
+                  </span>
+                </div>
+                {regionFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setRegionFilter("")}
+                    style={{
+                      background: "transparent",
+                      border: "1px solid var(--border)",
+                      color: "var(--accent-cyan)",
+                      borderRadius: 6,
+                      padding: "4px 8px",
+                      fontSize: 11,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Clear Filter
+                  </button>
+                )}
+              </div>
+              <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(175px, 1fr))", gap: 10 }}>
+                {summary.regions.map((r) => {
+                  const isSelected = regionFilter === r.region;
+                  const meta = STATUS_META[r.status] ?? STATUS_META.normal;
+                  return (
+                    <button
+                      key={r.region}
+                      type="button"
+                      onClick={() => setRegionFilter(isSelected ? "" : r.region)}
+                      style={{
+                        textAlign: "left",
+                        padding: "10px 12px",
+                        borderRadius: 8,
+                        cursor: "pointer",
+                        background: isSelected ? "rgba(6, 182, 212, 0.16)" : "rgba(15, 23, 42, 0.45)",
+                        border: `1px solid ${isSelected ? "var(--accent-cyan)" : "var(--border)"}`,
+                        color: "var(--text-primary)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span style={{ fontWeight: 700, fontSize: 12.5 }}>{r.region}</span>
+                        <span style={{ fontSize: 10, fontWeight: 700, color: meta.color }}>
+                          ● {meta.label}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+                        <strong style={{ color: "#f97316" }}>{r.anchored_waiting_count}</strong> waiting ·{" "}
+                        <strong style={{ color: "#38bdf8" }}>{r.berthed_count}</strong> berthed
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", justifyContent: "space-between", gap: 6 }}>
+                        <span>Med: {formatWaitHours(r.median_wait_hours)}</span>
+                        {r.queue_delta_vs_7d != null ? (
+                          <span style={{ color: r.queue_delta_vs_7d > 0 ? "#f97316" : "#34d399", fontWeight: 600 }}>
+                            {r.queue_delta_vs_7d > 0 ? "+" : ""}
+                            {Math.round(r.queue_delta_vs_7d)} vs 7d
+                          </span>
+                        ) : (
+                          <span>&lt;4d hist</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-        ) : (
-          <PortCongestionChart
-            data={filteredSortedPorts}
-            sortBy={sortBy}
-            onSortChange={setSortBy}
-            selectedPortId={selectedPort?.port_id}
-            onSelectPort={handleSelectPort}
-            maxPorts={15}
-          />
         )}
 
-        {/* Selected Port Drill-Down Section */}
+        {/* 4. Anomalies & Data Quality Callouts */}
+        {summary?.anomalies && summary.anomalies.length > 0 && (
+          <div className="panel animate-in" style={{ marginBottom: 22 }}>
+            <div className="panel-header">
+              <div>
+                <h3 style={{ margin: 0 }}>⚡ Key Anomalies &amp; Data Notes</h3>
+                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  Bottlenecks, queue surges vs. 7d median, long-stay outliers (≥7d), and missing-data disclosures
+                </span>
+              </div>
+            </div>
+            <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10 }}>
+              {summary.anomalies.map((a, idx) => {
+                const borderColor =
+                  a.severity === "high"
+                    ? "rgba(239, 68, 68, 0.45)"
+                    : a.severity === "medium"
+                    ? "rgba(245, 158, 11, 0.45)"
+                    : "rgba(148, 163, 184, 0.28)";
+                const titleColor =
+                  a.severity === "high"
+                    ? "#f87171"
+                    : a.severity === "medium"
+                    ? "#fbbf24"
+                    : "#94a3b8";
+                const matchedPort = a.port_id != null ? ports.find((p) => p.port_id === a.port_id) : null;
+                return (
+                  <div
+                    key={idx}
+                    onClick={matchedPort ? () => handleSelectPort(matchedPort) : undefined}
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      border: `1px solid ${borderColor}`,
+                      background: "rgba(15, 23, 42, 0.48)",
+                      cursor: matchedPort ? "pointer" : "default",
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: titleColor, marginBottom: 3 }}>
+                      {a.title}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.4 }}>
+                      {a.detail}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 5. Selected Port Drill-Down Section */}
         {selectedPort && (
           <div
             className="panel animate-in"
             data-testid="port-drilldown-panel"
             style={{
               marginBottom: 24,
-              border: "1px solid rgba(6, 182, 212, 0.4)",
+              border: "1px solid rgba(6, 182, 212, 0.45)",
             }}
           >
             <div className="panel-header" style={{ flexWrap: "wrap", gap: 12 }}>
               <div>
-                <h3 style={{ margin: 0 }}>
-                  🔍 {selectedPort.name}
-                  {selectedPort.country &&
-                  selectedPort.country.trim().toLowerCase() !== selectedPort.name.trim().toLowerCase()
-                    ? ` · ${selectedPort.country}`
-                    : ""}
-                </h3>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                  {[
-                    selectedPort.region,
-                    `${selectedPort.anchored_waiting_count} anchored waiting`,
-                    `${selectedPort.berthed_count} berthed`,
-                    selectedPort.avg_wait_hours != null ? `avg wait ${formatWaitHours(selectedPort.avg_wait_hours)}` : null,
-                    selectedPort.utilization_pct != null ? `${selectedPort.utilization_pct.toFixed(0)}% fullness` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0 }}>
+                    🔍 {selectedPort.name}
+                    {selectedPort.country ? ` · ${selectedPort.country}` : ""}
+                  </h3>
+                  <StatusBadge status={deriveFallbackStatus(selectedPort)} />
                 </div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                  {selectedPort.status_reason ||
+                    [
+                      selectedPort.region,
+                      `${selectedPort.anchored_waiting_count} waiting`,
+                      `${selectedPort.berthed_count} berthed`,
+                      `median wait ${formatWaitHours(selectedPort.active_median_wait_hours ?? selectedPort.median_wait_hours ?? selectedPort.avg_wait_hours)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                </div>
+                {selectedPort.data_notes && selectedPort.data_notes.length > 0 && (
+                  <div style={{ fontSize: 11, color: "#fbbf24", marginTop: 4 }}>
+                    ℹ {selectedPort.data_notes.join(" · ")}
+                  </div>
+                )}
               </div>
 
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -495,18 +870,18 @@ export default function PortsPage() {
                     <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
                       📈 Daily Congestion &amp; Wait Time Trend ({historyDays}d)
                     </div>
-                    {!portHistory || portHistory.series.length === 0 ? (
+                    {!portHistory || drilldownHistorySeries.length === 0 ? (
                       <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
-                        No historical daily rollups recorded for this port in the last {historyDays} days yet.
+                        Not enough historical daily rollups recorded for this port in the last {historyDays} days yet.
                       </div>
                     ) : (
                       mounted && (
                         <ResponsiveContainer width="100%" height={230}>
-                          <ComposedChart data={portHistory.series} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+                          <ComposedChart data={drilldownHistorySeries} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
                             <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" vertical={false} />
                             <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} />
                             <YAxis yAxisId="left" allowDecimals={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                            <YAxis yAxisId="right" orientation="right" unit="h" tick={{ fill: "#06b6d4", fontSize: 11 }} />
+                            <YAxis yAxisId="right" orientation="right" unit="h" tick={{ fill: "#22d3ee", fontSize: 11 }} />
                             <RechartsTooltip
                               contentStyle={{
                                 background: "rgba(15, 23, 42, 0.96)",
@@ -537,9 +912,9 @@ export default function PortsPage() {
                             <Line
                               yAxisId="right"
                               type="monotone"
-                              dataKey="avg_wait_hours"
-                              name="Avg Wait (h)"
-                              stroke="#06b6d4"
+                              dataKey="typical_wait_hours"
+                              name="Typical Wait (h)"
+                              stroke="#22d3ee"
                               strokeWidth={2.5}
                               dot={{ r: 3 }}
                             />
@@ -581,6 +956,7 @@ export default function PortsPage() {
                           <tbody>
                             {portVessels.vessels.map((v) => {
                               const isWaiting = v.operational_state === "anchored_waiting";
+                              const isLongStay = isWaiting && (v.wait_hours ?? 0) >= 168;
                               return (
                                 <tr key={v.mmsi}>
                                   <td>
@@ -593,12 +969,26 @@ export default function PortsPage() {
                                     <span
                                       className="badge"
                                       style={{
-                                        background: isWaiting ? "rgba(249, 115, 22, 0.18)" : "rgba(56, 189, 248, 0.16)",
-                                        color: isWaiting ? "#fb923c" : "#38bdf8",
-                                        border: `1px solid ${isWaiting ? "rgba(249,115,22,0.4)" : "rgba(56,189,248,0.4)"}`,
+                                        background: isLongStay
+                                          ? "rgba(168, 85, 247, 0.18)"
+                                          : isWaiting
+                                          ? "rgba(249, 115, 22, 0.18)"
+                                          : "rgba(56, 189, 248, 0.16)",
+                                        color: isLongStay ? "#c084fc" : isWaiting ? "#fb923c" : "#38bdf8",
+                                        border: `1px solid ${
+                                          isLongStay
+                                            ? "rgba(168,85,247,0.45)"
+                                            : isWaiting
+                                            ? "rgba(249,115,22,0.4)"
+                                            : "rgba(56,189,248,0.4)"
+                                        }`,
                                       }}
                                     >
-                                      {isWaiting ? "Anchored (Waiting)" : "At Port (Berthed)"}
+                                      {isLongStay
+                                        ? "Parked / Long-Stay (≥7d)"
+                                        : isWaiting
+                                        ? "Anchored (Waiting)"
+                                        : "At Port (Berthed)"}
                                     </span>
                                   </td>
                                   <td style={{ fontWeight: 700, color: isWaiting ? "#f97316" : "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
@@ -687,46 +1077,75 @@ export default function PortsPage() {
           </div>
         )}
 
-        {/* Full Ports Table */}
-        <div className="panel animate-in">
-          <div className="panel-header">
+        {/* 6. Port Status Table (Conclusion-First) */}
+        <div className="panel animate-in" style={{ marginBottom: 24 }}>
+          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
             <div>
-              <h3 style={{ margin: 0 }}>📋 All Active Oil Ports &amp; Terminals ({filteredSortedPorts.length})</h3>
+              <h3 style={{ margin: 0 }}>📋 Port Status Overview ({filteredSortedPorts.length})</h3>
               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Click any row to view historical congestion trends and the live tanker queue
+                Ranked by congestion status &amp; queue · click any port for historical trend and live tankers
               </span>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {(
+                [
+                  { key: "", label: "All" },
+                  { key: "congested", label: "Congested" },
+                  { key: "elevated", label: "Elevated" },
+                  { key: "normal", label: "Normal" },
+                  { key: "low_data", label: "Low Data" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key || "all"}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.key)}
+                  style={{
+                    padding: "4px 10px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    border: statusFilter === opt.key ? "1px solid var(--accent-cyan)" : "1px solid var(--border)",
+                    background: statusFilter === opt.key ? "rgba(6, 182, 212, 0.18)" : "transparent",
+                    color: statusFilter === opt.key ? "var(--accent-cyan)" : "var(--text-muted)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
           {filteredSortedPorts.length === 0 ? (
             <div style={{ padding: 32, textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
-              {loading ? "Loading ports..." : "No active ports found."}
+              {loading ? "Loading ports..." : "No ports match the current filter."}
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Port / Terminal</th>
-                    <th>Country / Region</th>
-                    <th>Anchored (Waiting)</th>
-                    <th>Laden Waiting</th>
+                    <th>Status</th>
+                    <th>Port / Region</th>
+                    <th>Waiting (vs 7d)</th>
                     <th>Berthed</th>
-                    <th>Median Wait</th>
-                    <th>Avg Wait</th>
-                    <th>Max Wait</th>
-                    <th>Known Waiting DWT</th>
+                    <th>Median Wait (P50)</th>
+                    <th>Parked ≥7d</th>
                     <th>Fullness (vs Peak)</th>
+                    <th>Conclusion</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredSortedPorts.map((p) => {
                     const isSelected = selectedPort?.port_id === p.port_id;
+                    const st = deriveFallbackStatus(p);
                     const utilPct = p.utilization_pct != null ? Math.min(100, Math.max(0, p.utilization_pct)) : null;
-                    const cargoKnown = (p.laden_waiting_count ?? 0) + (p.ballast_waiting_count ?? 0);
-                    const dwtKnown = p.dwt_known_waiting_count;
-                    const showDwtCoverage =
-                      dwtKnown != null && p.anchored_waiting_count > 0 && dwtKnown < p.anchored_waiting_count;
+                    const hasEnoughHistory = p.history_days == null || p.history_days >= 7;
+                    const typicalWait = p.active_median_wait_hours ?? p.median_wait_hours ?? p.avg_wait_hours;
+                    const longStay = p.long_stay_count ?? 0;
+
                     return (
                       <tr
                         key={p.port_id}
@@ -736,71 +1155,48 @@ export default function PortsPage() {
                           background: isSelected ? "rgba(6, 182, 212, 0.12)" : undefined,
                         }}
                       >
-                        <td style={{ fontWeight: 600 }}>{p.name}</td>
-                        <td style={{ color: "var(--text-muted)", fontSize: 12 }}>
-                          {[
-                            p.country && p.country.trim().toLowerCase() !== p.name.trim().toLowerCase()
-                              ? p.country
-                              : null,
-                            p.region,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || "—"}
+                        <td>
+                          <StatusBadge status={st} />
                         </td>
-                        <td style={{ color: p.anchored_waiting_count > 0 ? "#f97316" : "var(--text-muted)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                          {p.anchored_waiting_count}
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{p.name}</div>
+                          <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                            {[p.country, p.region].filter(Boolean).join(" · ") || "—"}
+                          </div>
                         </td>
-                        <td
-                          style={{
-                            color: (p.laden_waiting_count ?? 0) > 0 ? "var(--accent-emerald)" : "var(--text-muted)",
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                          title={
-                            p.anchored_waiting_count > 0 && cargoKnown === 0
-                              ? `Cargo status unknown for all ${p.anchored_waiting_count} waiting tankers`
-                              : cargoKnown < p.anchored_waiting_count
-                              ? `${p.laden_waiting_count ?? 0} laden, ${p.ballast_waiting_count ?? 0} ballast, ${p.anchored_waiting_count - cargoKnown} unknown`
-                              : undefined
-                          }
-                        >
-                          {p.anchored_waiting_count > 0 && cargoKnown === 0 ? "—" : (p.laden_waiting_count ?? 0)}
+                        <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                          <div style={{ color: p.anchored_waiting_count > 0 ? "#f97316" : "var(--text-muted)", fontWeight: 700 }}>
+                            {p.anchored_waiting_count}
+                          </div>
+                          <div>
+                            {formatDeltaBadge(p.queue_delta_vs_7d, p.queue_delta_pct_vs_7d, p.baseline_days)}
+                          </div>
                         </td>
                         <td style={{ color: "#38bdf8", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                           {p.berthed_count}
                         </td>
-                        <td style={{ color: "#22d3ee", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                          {formatWaitHours(p.median_wait_hours)}
-                        </td>
-                        <td style={{ color: "#06b6d4", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                          {formatWaitHours(p.avg_wait_hours)}
-                        </td>
-                        <td style={{ color: p.max_wait_hours != null && p.max_wait_hours >= 48 ? "#f87171" : "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
-                          {formatWaitHours(p.max_wait_hours)}
-                        </td>
                         <td
-                          style={{ fontVariantNumeric: "tabular-nums" }}
+                          style={{ color: "#22d3ee", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}
                           title={
-                            showDwtCoverage
-                              ? `DWT known for ${dwtKnown} of ${p.anchored_waiting_count} waiting tankers (AIS does not broadcast DWT)`
+                            p.avg_wait_hours != null
+                              ? `Active Median: ${formatWaitHours(typicalWait)} · Raw Mean: ${formatWaitHours(p.avg_wait_hours)} · P90: ${formatWaitHours(p.p90_wait_hours)}`
                               : undefined
                           }
                         >
-                          {formatDwtCompact(p.total_dwt_waiting)}
-                          {showDwtCoverage && (
-                            <span style={{ fontSize: 10, color: "var(--text-muted)", marginLeft: 4 }}>
-                              ({dwtKnown}/{p.anchored_waiting_count})
-                            </span>
-                          )}
+                          {formatWaitHours(typicalWait)}
+                        </td>
+                        <td style={{ fontVariantNumeric: "tabular-nums", color: longStay > 0 ? "#c084fc" : "var(--text-muted)" }}>
+                          {longStay > 0 ? longStay : "—"}
                         </td>
                         <td
-                          style={{ minWidth: 130 }}
+                          style={{ minWidth: 120 }}
                           title={
                             p.history_days && p.history_days > 0
                               ? `Compared against ${p.history_days}-day observed peak`
                               : undefined
                           }
                         >
-                          {utilPct != null ? (
+                          {utilPct != null && hasEnoughHistory ? (
                             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                               <div
                                 style={{
@@ -816,7 +1212,7 @@ export default function PortsPage() {
                                     width: `${utilPct}%`,
                                     height: "100%",
                                     borderRadius: 999,
-                                    background: utilPct >= 80 ? "#ef4444" : utilPct >= 50 ? "#f59e0b" : "#10b981",
+                                    background: utilPct >= 85 ? "#ef4444" : utilPct >= 60 ? "#f59e0b" : "#10b981",
                                   }}
                                 />
                               </div>
@@ -825,8 +1221,15 @@ export default function PortsPage() {
                               </span>
                             </div>
                           ) : (
-                            "—"
+                            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                              {p.history_days != null && p.history_days < 7
+                                ? `Not enough history (${p.history_days}d)`
+                                : "—"}
+                            </span>
                           )}
+                        </td>
+                        <td style={{ fontSize: 12, color: "var(--text-secondary)", maxWidth: 280 }}>
+                          {p.status_reason || "—"}
                         </td>
                       </tr>
                     );
@@ -836,6 +1239,22 @@ export default function PortsPage() {
             </div>
           )}
         </div>
+
+        {/* 7. Multi-Port Comparison Chart */}
+        {loading && ports.length === 0 ? (
+          <div className="panel" style={{ padding: 48, textAlign: "center", marginBottom: 24 }}>
+            <div className="loading-spinner" />
+          </div>
+        ) : (
+          <PortCongestionChart
+            data={filteredSortedPorts}
+            sortBy={sortBy}
+            onSortChange={setSortBy}
+            selectedPortId={selectedPort?.port_id}
+            onSelectPort={handleSelectPort}
+            maxPorts={15}
+          />
+        )}
       </div>
     </>
   );
