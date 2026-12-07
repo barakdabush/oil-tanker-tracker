@@ -1,7 +1,7 @@
 """Add gnss_spoofing_events table for regional GNSS spoofing / EW monitoring.
 
 Revision ID: add_gnss_spoofing_events
-Revises: add_missing_major_tanker_ports
+Revises: add_port_daily_median_wait
 Create Date: 2026-12-07
 """
 
@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 
 revision = "add_gnss_spoofing_events"
-down_revision = "add_missing_major_tanker_ports"
+down_revision = "add_port_daily_median_wait"
 branch_labels = None
 depends_on = None
 
