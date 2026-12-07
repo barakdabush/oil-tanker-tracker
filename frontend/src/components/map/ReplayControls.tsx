@@ -31,6 +31,8 @@ export interface ReplayControlsProps {
   onToggleLoop: () => void;
   showWakeTails: boolean;
   onToggleWakeTails: () => void;
+  hideSpoofed: boolean;
+  onToggleHideSpoofed: () => void;
   onLoadViewport: () => void;
   onClose: () => void;
 }
@@ -58,6 +60,8 @@ export function ReplayControls({
   onToggleLoop,
   showWakeTails,
   onToggleWakeTails,
+  hideSpoofed,
+  onToggleHideSpoofed,
   onLoadViewport,
   onClose,
 }: ReplayControlsProps) {
@@ -239,6 +243,11 @@ export function ReplayControls({
           Showing top {replayData.vessel_count} moving/active tankers in this area. Zoom in further to inspect every vessel.
         </div>
       )}
+      {!error && hideSpoofed && (replayData?.spoofed_points_filtered ?? 0) > 0 && (
+        <div className="replay-status-banner replay-status-info" data-testid="replay-spoof-filtered">
+          🛡 Filtered {replayData?.spoofed_points_filtered} GNSS-spoofed fixes from playback.
+        </div>
+      )}
 
       {/* Row 2: Transport, scrubber, speed, and live clock */}
       {hasTimeline && replayData && (
@@ -283,6 +292,16 @@ export function ReplayControls({
               title="Toggle vessel wake trails"
             >
               〰 <span className="replay-btn-label">Tails</span>
+            </button>
+            <button
+              type="button"
+              data-testid="replay-hide-spoofed-toggle"
+              aria-pressed={hideSpoofed}
+              onClick={onToggleHideSpoofed}
+              className={`replay-chip${hideSpoofed ? " active" : ""}`}
+              title="Filter out GNSS spoofing-sink starburst fixes and impossible-speed (>35 kn) glitches"
+            >
+              🛡 <span className="replay-btn-label">Hide Spoofed</span>
             </button>
           </div>
 

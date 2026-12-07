@@ -45,3 +45,51 @@ class STSEventResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SpoofingSampleVessel(BaseModel):
+    mmsi: int
+    name: Optional[str] = None
+    flag: Optional[str] = None
+    dwt: Optional[float] = None
+
+
+class GNSSSpoofingEventResponse(BaseModel):
+    id: UUID
+    region_name: str
+    center_lat: float
+    center_lon: float
+    radius_km: float = 1.5
+    started_at: datetime
+    last_seen_at: datetime
+    ended_at: Optional[datetime] = None
+    status: str
+    severity: str
+    peak_vessel_count: int
+    total_vessel_count: int
+    impacted_dwt: float = 0.0
+    estimated_mbbl: float = 0.0
+    sample_vessels: list[SpoofingSampleVessel] = []
+
+    class Config:
+        from_attributes = True
+
+
+class GNSSSpoofingKPIs(BaseModel):
+    active_zones: int = 0
+    events_24h: int = 0
+    events_7d: int = 0
+    impacted_tankers_24h: int = 0
+    impacted_tankers_7d: int = 0
+    impacted_dwt_24h: float = 0.0
+    impacted_dwt_7d: float = 0.0
+    estimated_mbbl_24h: float = 0.0
+    peak_severity_24h: str = "none"  # none, moderate, high, severe
+    trend_7d: str = "stable"  # escalating, stable, subsiding
+    most_affected_region: Optional[str] = None
+
+
+class GNSSSpoofingOverviewResponse(BaseModel):
+    kpis: GNSSSpoofingKPIs
+    events: list[GNSSSpoofingEventResponse]
+

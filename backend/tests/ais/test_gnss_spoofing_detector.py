@@ -1,0 +1,223 @@
+"""Unit tests for GNSS spoofing / EW sink detection, KPIs, and replay spoof filtering."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.services.gnss_spoofing_detector import (
+    _merge_clusters_into_events,
+    build_spoofing_overview,
+    classify_spoofing_severity,
+    detect_spoofing_sinks_in_slice,
+    dwt_to_mbbl,
+    identify_spoofed_point_keys,
+    resolve_maritime_region,
+)
+from app.services.vessel_replay import fetch_area_vessel_replay
+
+
+def _rows_res(rows: list):
+    res = MagicMock()
+    res.all.return_value = rows
+    res.scalars.return_value.all.return_value = rows
+    return res
+
+
+def test_detect_spoofing_sinks_in_slice_catches_fujairah_sink_and_ignores_spread_vessels():
+    ts = datetime(2026, 12, 6, 13, 45, 0, tzinfo=timezone.utc)
+
+    # 6 distinct tankers snapped within ~150m at Fujairah offshore sink (25.142, 56.971)
+    sink_rows = [
+        SimpleNamespace(
+            mmsi=352003200 + i,
+            time=ts + timedelta(minutes=i),
+            latitude=25.142 + (i * 0.0002),
+            longitude=56.971 + (i * 0.0002),
+            name=f"SPOOFED {i}",
+            flag="PA",
+            dwt=50000.0,
+        )
+        for i in range(6)
+    ]
+
+    # 4 normal tankers spread 3+ km apart -> must NOT be flagged
+    normal_rows = [
+        SimpleNamespace(
+            mmsi=629001000 + i,
+            time=ts,
+            latitude=24.50 + i * 0.05,
+            longitude=56.80 + i * 0.05,
+            name=f"NORMAL {i}",
+            flag="GM",
+            dwt=80000.0,
+        )
+        for i in range(4)
+    ]
+
+    clusters = detect_spoofing_sinks_in_slice(sink_rows + normal_rows)
+    assert len(clusters) == 1
+    cl = clusters[0]
+    assert cl.vessel_count == 6
+    assert cl.mmsis == {352003200 + i for i in range(6)}
+    assert resolve_maritime_region(cl.center_lat, cl.center_lon) == "Gulf of Oman / Fujairah"
+    assert classify_spoofing_severity(6) == "moderate"
+    assert classify_spoofing_severity(12) == "high"
+    assert classify_spoofing_severity(68) == "severe"
+    assert dwt_to_mbbl(1_000_000.0) == pytest.approx(7.33)
+
+
+def test_merge_clusters_into_events_consolidates_multi_hour_burst():
+    t0 = datetime(2026, 12, 6, 13, 30, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+
+    slice1 = [
+        SimpleNamespace(
+            mmsi=352000000 + i, time=t0, latitude=25.142, longitude=56.971,
+            name=f"SHIP {i}", flag="PA", dwt=40000.0,
+        )
+        for i in range(6)
+    ]
+    slice2 = [
+        SimpleNamespace(
+            mmsi=352000000 + i, time=t0 + timedelta(hours=1), latitude=25.143, longitude=56.970,
+            name=f"SHIP {i}", flag="PA", dwt=40000.0,
+        )
+        for i in range(4, 15)
+    ]
+
+    c1 = detect_spoofing_sinks_in_slice(slice1)
+    c2 = detect_spoofing_sinks_in_slice(slice2)
+    merged = _merge_clusters_into_events(c1 + c2, now=now)
+
+    assert len(merged) == 1
+    ev = merged[0]
+    assert ev["region_name"] == "Gulf of Oman / Fujairah"
+    assert ev["total_vessel_count"] == 15
+    assert ev["peak_vessel_count"] == 11
+    assert ev["severity"] == "high"
+    assert ev["status"] == "ended"
+    assert ev["impacted_dwt"] == pytest.approx(15 * 40000.0)
+
+
+@pytest.mark.asyncio
+async def test_build_spoofing_overview_computes_kpis_and_trend():
+    now = datetime(2026, 12, 7, 16, 0, 0, tzinfo=timezone.utc)
+
+    ev_active = SimpleNamespace(
+        id=uuid.uuid4(),
+        region_name="Gulf of Oman / Fujairah",
+        center_lat=25.142,
+        center_lon=56.971,
+        radius_km=0.9,
+        started_at=now - timedelta(hours=2),
+        last_seen_at=now - timedelta(minutes=10),
+        ended_at=None,
+        status="active",
+        severity="severe",
+        peak_vessel_count=41,
+        total_vessel_count=68,
+        impacted_dwt=3_000_000.0,
+        affected_mmsis=list(range(100, 168)),
+        sample_vessels=[{"mmsi": 100, "name": "INTERSTELLAR", "flag": "PA", "dwt": 110000.0}],
+    )
+    ev_recent = SimpleNamespace(
+        id=uuid.uuid4(),
+        region_name="Red Sea / Bab el-Mandeb",
+        center_lat=12.8,
+        center_lon=43.2,
+        radius_km=0.8,
+        started_at=now - timedelta(days=3),
+        last_seen_at=now - timedelta(days=3) + timedelta(hours=1),
+        ended_at=now - timedelta(days=3) + timedelta(hours=1),
+        status="ended",
+        severity="moderate",
+        peak_vessel_count=6,
+        total_vessel_count=6,
+        impacted_dwt=400_000.0,
+        affected_mmsis=list(range(200, 206)),
+        sample_vessels=[],
+    )
+
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=_rows_res([ev_active, ev_recent]))
+
+    overview = await build_spoofing_overview(db, hours=168, now=now)
+    assert overview.kpis.active_zones == 1
+    assert overview.kpis.events_24h == 1
+    assert overview.kpis.events_7d == 2
+    assert overview.kpis.impacted_tankers_24h == 68
+    assert overview.kpis.impacted_tankers_7d == 74
+    assert overview.kpis.peak_severity_24h == "severe"
+    assert overview.kpis.trend_7d == "escalating"
+    assert overview.kpis.most_affected_region == "Gulf of Oman / Fujairah"
+    assert overview.kpis.estimated_mbbl_24h == pytest.approx(dwt_to_mbbl(3_000_000.0))
+    assert len(overview.events) == 2
+    assert overview.events[0].sample_vessels[0].name == "INTERSTELLAR"
+
+
+@pytest.mark.asyncio
+async def test_replay_hide_spoofed_strips_sink_and_impossible_speed_fixes():
+    start = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 6 ships: each starts at its real position, snaps to (25.142, 56.971) at 13:40, returns at 15:40
+    rows = []
+    for i in range(6):
+        mmsi = 352000100 + i
+        real_lat = 24.50 + i * 0.06
+        real_lon = 56.80 + i * 0.04
+        rows.extend([
+            SimpleNamespace(
+                mmsi=mmsi, time=start + timedelta(minutes=30),
+                latitude=real_lat, longitude=real_lon, speed=1.0, course=90.0,
+                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, operational_state="anchored_waiting",
+            ),
+            SimpleNamespace(
+                mmsi=mmsi, time=start + timedelta(hours=1, minutes=40),
+                latitude=25.142, longitude=56.971, speed=0.2, course=0.0,
+                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, operational_state="anchored_waiting",
+            ),
+            SimpleNamespace(
+                mmsi=mmsi, time=start + timedelta(hours=3, minutes=40),
+                latitude=real_lat + 0.002, longitude=real_lon + 0.002, speed=0.5, course=90.0,
+                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, operational_state="anchored_waiting",
+            ),
+        ])
+
+    # Add an impossible-speed inland fix (42.5 kn) on ship 0
+    rows.append(
+        SimpleNamespace(
+            mmsi=352000100, time=start + timedelta(minutes=45),
+            latitude=24.57, longitude=56.03, speed=42.5, course=180.0,
+            name="TANKER 0", imo=None, ship_type=80, flag="PA", dwt=50000.0, operational_state="anchored_waiting",
+        )
+    )
+    rows.sort(key=lambda r: (r.mmsi, r.time))
+
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=[_rows_res(rows), _rows_res([])])
+
+    resp = await fetch_area_vessel_replay(
+        db,
+        lat_min=24.0,
+        lon_min=55.8,
+        lat_max=26.0,
+        lon_max=57.8,
+        start_time=start,
+        hours=6.0,
+        hide_spoofed=True,
+        now=now,
+    )
+
+    # 6 sink fixes + 1 impossible-speed fix = 7 spoofed points stripped
+    assert resp.spoofed_points_filtered == 7
+    assert resp.vessel_count == 6
+    for track in resp.vessels:
+        # None of the returned points should be at the (25.142, 56.971) sink
+        assert all(not (abs(pt[1] - 25.142) < 0.005 and abs(pt[2] - 56.971) < 0.005) for pt in track.points)
+        assert len(track.points) == 2

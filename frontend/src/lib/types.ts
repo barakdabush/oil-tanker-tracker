@@ -61,7 +61,52 @@ export interface VesselReplayResponse {
   vessel_count: number;
   total_points: number;
   truncated: boolean;
+  spoofed_points_filtered?: number;
   vessels: VesselReplayTrack[];
+}
+
+export interface SpoofingSampleVessel {
+  mmsi: number;
+  name: string | null;
+  flag: string | null;
+  dwt: number | null;
+}
+
+export interface GNSSSpoofingEvent {
+  id: string;
+  region_name: string;
+  center_lat: number;
+  center_lon: number;
+  radius_km: number;
+  started_at: string;
+  last_seen_at: string;
+  ended_at: string | null;
+  status: "active" | "ended" | string;
+  severity: "moderate" | "high" | "severe" | string;
+  peak_vessel_count: number;
+  total_vessel_count: number;
+  impacted_dwt: number;
+  estimated_mbbl: number;
+  sample_vessels: SpoofingSampleVessel[];
+}
+
+export interface GNSSSpoofingKPIs {
+  active_zones: number;
+  events_24h: number;
+  events_7d: number;
+  impacted_tankers_24h: number;
+  impacted_tankers_7d: number;
+  impacted_dwt_24h: number;
+  impacted_dwt_7d: number;
+  estimated_mbbl_24h: number;
+  peak_severity_24h: "none" | "moderate" | "high" | "severe" | string;
+  trend_7d: "escalating" | "stable" | "subsiding" | string;
+  most_affected_region: string | null;
+}
+
+export interface GNSSSpoofingOverviewResponse {
+  kpis: GNSSSpoofingKPIs;
+  events: GNSSSpoofingEvent[];
 }
 
 export interface VesselScheduleDetail {
