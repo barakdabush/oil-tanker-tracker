@@ -172,27 +172,33 @@ function clamp01(v) {
 }
 function evaluatePixel(sample) {
   if (sample.dataMask === 0) return [0, 0, 0, 0];
+  // Do NOT fall back to VV when VH is 0.0 (CDSE sub-noise calm ocean pixels):
+  // keeping sub-noise VH at -60 dB keeps open ocean uniformly dark instead of mottled speckle.
+  var vhDb = 10 * Math.log(Math.max(sample.VH, 1e-6)) / Math.LN10;
   var vvDb = 10 * Math.log(Math.max(sample.VV, 1e-6)) / Math.LN10;
-  var vvN = clamp01((vvDb + 22) / 22);
-  var vhN = vvN;
-  if (sample.VH > 1e-6) {
-    var vhDb = 10 * Math.log(Math.max(sample.VH, 1e-6)) / Math.LN10;
-    vhN = clamp01((vhDb + 28) / 24);
-  }
-  var gVv = Math.pow(vvN, 0.85);
-  var gVh = Math.pow(vhN, 0.85);
-  var r = Math.round(clamp01(0.08 + 0.92 * Math.pow(gVh, 1.35)) * 255);
-  var g = Math.round(clamp01(0.14 + 0.72 * gVh + 0.14 * gVv) * 255);
-  var b = Math.round(clamp01(0.24 + 0.56 * gVv + 0.20 * gVh) * 255);
+  var vhN = clamp01((vhDb + 23.5) / 17.5);
+  var vvN = clamp01((vvDb + 16.0) / 16.0);
+  // Gamma > 1 suppresses residual sea-wave clutter while letting metallic ship returns blaze bright.
+  var ship = Math.pow(vhN, 1.45);
+  var surf = Math.pow(vvN, 1.85);
+  var r = Math.round(clamp01(0.02 + 0.98 * ship + 0.12 * surf) * 255);
+  var g = Math.round(clamp01(0.05 + 0.88 * ship + 0.22 * surf) * 255);
+  var b = Math.round(clamp01(0.10 + 0.60 * ship + 0.42 * surf) * 255);
   return [r, g, b, 235];
 }
 """
 
 AIS_MATCH_RADIUS_KM = 5.0
 AIS_MATCH_WINDOW_MINUTES = 60
+MULTITEMPORAL_LOOKBACK_DAYS = 90
+PERSISTENT_CLUTTER_RADIUS_KM = 0.25
+PERSISTENT_CLUTTER_MIN_PRIOR_SCENES = 2
+PERSISTENT_CLUTTER_LOOKBACK_DAYS = 60
 
 _SAR_OVERLAY_CACHE_MAX = 16
 _SAR_OVERLAY_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_SAR_CHIP_CACHE_MAX = 64
+_SAR_CHIP_CACHE: OrderedDict[str, bytes] = OrderedDict()
 
 
 def _bbox_4326_to_3857(bbox: tuple[float, float, float, float]) -> list[float]:
@@ -207,6 +213,44 @@ def _bbox_4326_to_3857(bbox: tuple[float, float, float, float]) -> list[float]:
         return math.log(math.tan((90.0 + lat) * math.pi / 360.0)) * r / math.pi
 
     return [_x(min_lon), _y(min_lat), _x(max_lon), _y(max_lat)]
+
+
+def filter_persistent_static_targets(
+    matched_pairs: list[tuple[dict, Optional[dict], Optional[float]]],
+    prior_dark_points: list[tuple[str, float, float]],
+    radius_km: float = PERSISTENT_CLUTTER_RADIUS_KM,
+    min_prior_scenes: int = PERSISTENT_CLUTTER_MIN_PRIOR_SCENES,
+) -> tuple[list[tuple[dict, Optional[dict], Optional[float]]], int]:
+    """Drop unmatched (dark) detections that recur at the exact same spot across prior passes.
+
+    Moving vessels will not sit dark within 250 m across >= 3 separate satellite overpasses,
+    whereas unmasked rocks, buoys, and offshore platforms do. AIS-matched vessels are never dropped.
+    """
+    if not prior_dark_points:
+        return matched_pairs, 0
+
+    kept: list[tuple[dict, Optional[dict], Optional[float]]] = []
+    suppressed = 0
+    for target, ais_match, dist_km in matched_pairs:
+        if ais_match is not None:
+            kept.append((target, ais_match, dist_km))
+            continue
+        t_lat = target["latitude"]
+        t_lon = target["longitude"]
+        prior_scenes: set[str] = set()
+        for p_scene, p_lat, p_lon in prior_dark_points:
+            if abs(t_lat - p_lat) > 0.005 or abs(t_lon - p_lon) > 0.006:
+                continue
+            if haversine_km(t_lat, t_lon, p_lat, p_lon) <= radius_km:
+                prior_scenes.add(p_scene)
+                if len(prior_scenes) >= min_prior_scenes:
+                    break
+        if len(prior_scenes) >= min_prior_scenes:
+            suppressed += 1
+        else:
+            kept.append((target, ais_match, dist_km))
+
+    return kept, suppressed
 
 
 def match_targets_to_ais(
@@ -411,7 +455,7 @@ def detect_sar_targets(
             static_vv_db = np.where(static_vv > 1e-6, 10.0 * np.log10(np.maximum(static_vv, 1e-6)), -99.0)
             static_clutter = (static_vh_db > -20.5) | (static_vv_db > -12.5)
             if np.any(static_clutter):
-                excluded |= _dilate_mask(static_clutter, radius=2)
+                excluded |= _dilate_mask(static_clutter, radius=3)
 
     sea_valid = valid & (~excluded)
     if not np.any(sea_valid):
@@ -444,10 +488,10 @@ def detect_sar_targets(
             & (
                 ((vh_db > min_vh_db) & (z_vh > cfar_sigma))
                 | (
-                    (vh_db > (min_vh_db - 3.5))
-                    & (z_vh > (cfar_sigma - 0.5))
-                    & (vv_db > (min_vv_db - 4.5))
-                    & (z_vv > 3.5)
+                    (vh_db > (min_vh_db - 2.0))
+                    & (z_vh > cfar_sigma)
+                    & (vv_db > (min_vv_db - 3.0))
+                    & (z_vv > 4.0)
                 )
             )
         )
@@ -835,7 +879,7 @@ class Sentinel1SARDetector:
             if acquired_at.tzinfo
             else acquired_at.replace(tzinfo=timezone.utc)
         )
-        t_from_mt = (acq_utc - timedelta(days=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_from_mt = (acq_utc - timedelta(days=MULTITEMPORAL_LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
         t_to_mt = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
         orbit_dir = _orbit_direction_for_hormuz(acq_utc)
 
@@ -857,7 +901,8 @@ class Sentinel1SARDetector:
                         },
                         "processing": {
                             "backCoeff": "SIGMA0_ELLIPSOID",
-                            "orthorectify": False,
+                            "orthorectify": True,
+                            "demInstance": "COPERNICUS_30",
                         },
                     }
                 ],
@@ -900,7 +945,8 @@ class Sentinel1SARDetector:
                         },
                         "processing": {
                             "backCoeff": "SIGMA0_ELLIPSOID",
-                            "orthorectify": False,
+                            "orthorectify": True,
+                            "demInstance": "COPERNICUS_30",
                         },
                     }
                 ],
@@ -965,6 +1011,10 @@ class Sentinel1SARDetector:
         ais_candidates = await self._load_ais_candidates(scene.acquired_at)
         matched_pairs = match_targets_to_ais(deduped_targets, ais_candidates)
 
+        # Suppress recurring stationary rocks/platforms/buoys that fired dark in >=2 prior passes
+        prior_dark_points = await self._load_prior_dark_points(scene.scene_id, scene.acquired_at)
+        matched_pairs, suppressed_static = filter_persistent_static_targets(matched_pairs, prior_dark_points)
+
         rows_to_insert = []
         dark_count = 0
         for t, best_match, best_dist in matched_pairs:
@@ -1018,7 +1068,9 @@ class Sentinel1SARDetector:
 
         logger.info(
             f"🛰️ Processed Sentinel-1 scene {scene.scene_id}: "
-            f"{len(rows_to_insert)} targets ({dark_count} dark, {len(rows_to_insert) - dark_count} AIS-matched)"
+            f"{len(rows_to_insert)} targets ({dark_count} dark, "
+            f"{len(rows_to_insert) - dark_count} AIS-matched, "
+            f"{suppressed_static} persistent-static suppressed)"
         )
         return len(rows_to_insert)
 
@@ -1130,18 +1182,54 @@ class Sentinel1SARDetector:
 
         return list(candidates.values())
 
+    async def _load_prior_dark_points(
+        self,
+        current_scene_id: str,
+        acquired_at: datetime,
+    ) -> list[tuple[str, float, float]]:
+        """Load dark SAR detections from other scenes over the last 60 days for static-clutter filtering."""
+        acq_utc = (
+            acquired_at.astimezone(timezone.utc)
+            if acquired_at.tzinfo
+            else acquired_at.replace(tzinfo=timezone.utc)
+        )
+        t_start = acq_utc - timedelta(days=PERSISTENT_CLUTTER_LOOKBACK_DAYS)
+        async with async_session() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        SatelliteDetection.scene_id,
+                        SatelliteDetection.latitude,
+                        SatelliteDetection.longitude,
+                    ).where(
+                        and_(
+                            SatelliteDetection.source == "copernicus_s1",
+                            SatelliteDetection.is_dark.is_(True),
+                            SatelliteDetection.scene_id.isnot(None),
+                            SatelliteDetection.scene_id != current_scene_id,
+                            SatelliteDetection.detected_at >= t_start,
+                        )
+                    )
+                )
+            ).all()
+        return [(str(sid), float(lat), float(lon)) for sid, lat, lon in rows]
 
-async def fetch_sar_overlay_png(
-    scene_id: str,
+
+async def _fetch_sar_png(
+    *,
+    cache: OrderedDict[str, bytes],
+    cache_key: str,
+    cache_max: int,
     acquired_at: datetime,
-    bbox: tuple[float, float, float, float] = HORMUZ_BBOX,
-    width: int = 1500,
-    height: int = 1004,
+    bbox: tuple[float, float, float, float],
+    width: int,
+    height: int,
+    speckle_window: int = 0,
 ) -> Optional[bytes]:
-    """Render a Sentinel-1 SAR RGBA PNG overlay in EPSG:3857 with LRU caching by scene_id."""
-    cached = _SAR_OVERLAY_CACHE.get(scene_id)
+    """Fetch a Sentinel-1 orthorectified RGBA PNG in EPSG:3857 with LRU caching."""
+    cached = cache.get(cache_key)
     if cached is not None:
-        _SAR_OVERLAY_CACHE.move_to_end(scene_id)
+        cache.move_to_end(cache_key)
         return cached
 
     token = await Sentinel1SARDetector()._get_cdse_token()
@@ -1151,6 +1239,18 @@ async def fetch_sar_overlay_png(
     acq_utc = acquired_at.astimezone(timezone.utc) if acquired_at.tzinfo else acquired_at.replace(tzinfo=timezone.utc)
     t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
     t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    processing: dict = {
+        "backCoeff": "SIGMA0_ELLIPSOID",
+        "orthorectify": True,
+        "demInstance": "COPERNICUS_30",
+    }
+    if speckle_window >= 3:
+        processing["speckleFilter"] = {
+            "type": "LEE",
+            "windowSizeX": speckle_window,
+            "windowSizeY": speckle_window,
+        }
 
     payload = {
         "input": {
@@ -1166,10 +1266,7 @@ async def fetch_sar_overlay_png(
                         "acquisitionMode": "IW",
                         "polarization": "DV",
                     },
-                    "processing": {
-                        "backCoeff": "SIGMA0_ELLIPSOID",
-                        "orthorectify": False,
-                    },
+                    "processing": processing,
                 }
             ],
         },
@@ -1194,7 +1291,7 @@ async def fetch_sar_overlay_png(
             json=payload,
         )
         if resp.status_code == 429:
-            logger.warning(f"CDSE overlay request rate-limited (429) for {scene_id}")
+            logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key}")
             return None
         resp.raise_for_status()
         png_bytes = resp.content
@@ -1202,10 +1299,56 @@ async def fetch_sar_overlay_png(
     if not png_bytes:
         return None
 
-    _SAR_OVERLAY_CACHE[scene_id] = png_bytes
-    _SAR_OVERLAY_CACHE.move_to_end(scene_id)
-    while len(_SAR_OVERLAY_CACHE) > _SAR_OVERLAY_CACHE_MAX:
-        _SAR_OVERLAY_CACHE.popitem(last=False)
+    cache[cache_key] = png_bytes
+    cache.move_to_end(cache_key)
+    while len(cache) > cache_max:
+        cache.popitem(last=False)
 
     return png_bytes
+
+
+async def fetch_sar_overlay_png(
+    scene_id: str,
+    acquired_at: datetime,
+    bbox: tuple[float, float, float, float] = HORMUZ_BBOX,
+    width: int = 2000,
+    height: int = 1338,
+) -> Optional[bytes]:
+    """Render a speckle-filtered, orthorectified Sentinel-1 SAR RGBA PNG overlay in EPSG:3857."""
+    return await _fetch_sar_png(
+        cache=_SAR_OVERLAY_CACHE,
+        cache_key=scene_id,
+        cache_max=_SAR_OVERLAY_CACHE_MAX,
+        acquired_at=acquired_at,
+        bbox=bbox,
+        width=width,
+        height=height,
+        speckle_window=3,
+    )
+
+
+async def fetch_sar_chip_png(
+    scene_id: str,
+    acquired_at: datetime,
+    lat: float,
+    lon: float,
+    radius_km: float = 2.0,
+    size: int = 256,
+) -> Optional[bytes]:
+    """Render a native-resolution (~15 m/px) zoomed Sentinel-1 SAR verification chip around (lat, lon)."""
+    dlat = radius_km / 111.32
+    dlon = radius_km / max(111.32 * math.cos(math.radians(lat)), 1e-3)
+    chip_bbox = (lon - dlon, lat - dlat, lon + dlon, lat + dlat)
+    cache_key = f"{scene_id}:{lat:.4f}:{lon:.4f}:{radius_km:.1f}"
+    return await _fetch_sar_png(
+        cache=_SAR_CHIP_CACHE,
+        cache_key=cache_key,
+        cache_max=_SAR_CHIP_CACHE_MAX,
+        acquired_at=acquired_at,
+        bbox=chip_bbox,
+        width=size,
+        height=size,
+        speckle_window=0,
+    )
+
 

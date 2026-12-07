@@ -877,6 +877,124 @@ def test_resolve_hormuz_mmsi_spatial_fallback_and_sts_partner_protection():
     assert resolved_partner != sts_partner_mmsi
 
 
+def test_filter_persistent_static_targets_suppresses_rocks_and_keeps_ships():
+    from app.services.sentinel1_sar_detector import filter_persistent_static_targets
+
+    rock = {"latitude": 25.8750, "longitude": 57.3250, "radar_strength_db": 3.5}
+    moving_dark = {"latitude": 26.3500, "longitude": 56.5500, "radar_strength_db": -9.0}
+    anchored_ais = {"latitude": 26.2500, "longitude": 56.2800, "radar_strength_db": -10.5}
+    ais_match = {"mmsi": 636019822, "name": "ANCHORED TANKER"}
+
+    matched_pairs = [
+        (rock, None, None),
+        (moving_dark, None, None),
+        (anchored_ais, ais_match, 0.2),
+    ]
+    prior_dark_points = [
+        ("SCENE_1", 25.8751, 57.3251),  # ~15 m from rock
+        ("SCENE_2", 25.8749, 57.3249),  # ~15 m from rock -> 2 distinct prior scenes
+        ("SCENE_1", 26.3500, 56.5500),  # only 1 prior scene near moving_dark -> keep
+        ("SCENE_1", 26.2500, 56.2800),  # anchored AIS spot -> must never drop AIS-matched
+        ("SCENE_2", 26.2501, 56.2801),
+    ]
+
+    kept, suppressed = filter_persistent_static_targets(matched_pairs, prior_dark_points)
+    assert suppressed == 1
+    assert len(kept) == 2
+    assert kept[0][0] is moving_dark
+    assert kept[1][0] is anchored_ais
+    assert kept[1][1] is ais_match
+
+
+@pytest.mark.asyncio
+async def test_sar_overlay_and_chip_processing_options_and_route():
+    import httpx
+    from app.main import app
+    from app.services import sentinel1_sar_detector as s1
+
+    route_paths = {route.path for route in app.routes}
+    assert "/api/satellite/chip" in route_paths
+    assert "var vhN = vvN" not in s1.SENTINEL1_OVERLAY_EVALSCRIPT
+
+    s1._SAR_OVERLAY_CACHE.clear()
+    s1._SAR_CHIP_CACHE.clear()
+    fake_png = b"\x89PNG\r\n\x1a\nFAKE_CHIP"
+    posts: list[dict] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            posts.append(json)
+            req = httpx.Request("POST", url)
+            return httpx.Response(200, content=fake_png, request=req)
+
+    scene_id = "S1C_IW_GRDH_CHIP_TEST"
+    acquired_at = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
+
+    with (
+        patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok")),
+        patch.object(s1.httpx, "AsyncClient", _FakeClient),
+    ):
+        ov = await s1.fetch_sar_overlay_png(scene_id, acquired_at)
+        chip1 = await s1.fetch_sar_chip_png(scene_id, acquired_at, lat=26.35, lon=56.55, radius_km=2.0)
+        chip2 = await s1.fetch_sar_chip_png(scene_id, acquired_at, lat=26.35, lon=56.55, radius_km=2.0)
+
+    assert ov == fake_png
+    assert chip1 == fake_png and chip2 == fake_png
+    assert len(posts) == 2  # 1 overlay + 1 chip (second chip served from cache)
+
+    ov_proc = posts[0]["input"]["data"][0]["processing"]
+    assert ov_proc["orthorectify"] is True
+    assert ov_proc["demInstance"] == "COPERNICUS_30"
+    assert ov_proc["speckleFilter"] == {"type": "LEE", "windowSizeX": 3, "windowSizeY": 3}
+
+    chip_proc = posts[1]["input"]["data"][0]["processing"]
+    assert chip_proc["orthorectify"] is True
+    assert chip_proc["demInstance"] == "COPERNICUS_30"
+    assert "speckleFilter" not in chip_proc
+    assert posts[1]["output"]["width"] == 256
+    assert posts[1]["output"]["height"] == 256
+
+
+@pytest.mark.asyncio
+async def test_fetch_sar_tile_uses_90_day_orthorectified_baseline():
+    import io
+    import httpx
+    import tifffile
+    from app.services import sentinel1_sar_detector as s1
+
+    detector = s1.Sentinel1SARDetector()
+    acq = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
+
+    arr5 = np.zeros((4, 4, 5), dtype=np.float32)
+    buf5 = io.BytesIO()
+    tifffile.imwrite(buf5, arr5)
+
+    posted: list[dict] = []
+
+    class _MockClient:
+        async def post(self, url, headers=None, json=None):
+            posted.append(json)
+            return httpx.Response(200, content=buf5.getvalue(), request=httpx.Request("POST", url))
+
+    out = await detector._fetch_sar_tile(_MockClient(), "tok", s1.HORMUZ_BBOX, acq)
+    assert out is not None and out.shape == (4, 4, 5)
+    data0 = posted[0]["input"]["data"][0]
+    assert data0["processing"]["orthorectify"] is True
+    assert data0["processing"]["demInstance"] == "COPERNICUS_30"
+    t_from = datetime.fromisoformat(data0["dataFilter"]["timeRange"]["from"].replace("Z", "+00:00"))
+    assert (acq - t_from).days == s1.MULTITEMPORAL_LOOKBACK_DAYS
+
+
+
 
 
 
