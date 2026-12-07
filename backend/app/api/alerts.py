@@ -87,11 +87,16 @@ async def list_sts_events(
     """List recent ship-to-ship transfer events (commercial tankers offshore only)."""
     from sqlalchemy.orm import aliased
 
+    from app.config import settings
     from app.models import Port
     from app.services.hormuz_now_ingestion import is_self_sts_pair
     from app.services.sts_detector import is_in_or_near_port
     from app.utils.port_zones import commercial_tanker_filter, parse_geojson_zone
-    from app.utils.sts_spoofing import find_spoofing_sink_sts_event_ids
+    from app.utils.sts_spoofing import (
+        compute_bbox_deltas,
+        find_spoofing_sink_sts_event_ids,
+        lon_bbox_ranges,
+    )
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     va = aliased(Vessel)
@@ -107,8 +112,16 @@ async def list_sts_events(
         )
     )
 
-    # Fetch unfiltered by status with a generous floor so spoofing-sink bursts cannot
-    # starve small dashboard limits or split mixed detected/confirmed clusters across queries.
+    allowed_statuses = [s.strip() for s in status.split(",") if s.strip()] if status else None
+    if allowed_statuses:
+        if len(allowed_statuses) > 1:
+            query = query.where(STSEvent.status.in_(allowed_statuses))
+        else:
+            query = query.where(STSEvent.status == allowed_statuses[0])
+
+    # Keep a generous floor so spoofing bursts cannot starve small dashboard limits,
+    # while preserving SQL status filtering so ?status=confirmed never starves behind
+    # hundreds of newer detected rows.
     fetch_limit = max(limit * 8 if deduplicate else limit * 4, 500)
     query = query.order_by(desc(STSEvent.start_time)).limit(fetch_limit)
     result = await db.execute(query)
@@ -162,13 +175,57 @@ async def list_sts_events(
             resp.distance_from_port_km = true_dist
         offshore_events.append(resp)
 
+    # When filtering by status (e.g. ?status=confirmed), load nearby sibling events of
+    # any status within the spoofing window so a mixed confirmed+detected burst is still caught.
+    sibling_context: list[STSEvent] = []
+    if allowed_statuses and offshore_events:
+        window_delta = timedelta(hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS)
+        overlap_pad_delta = timedelta(seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S)
+        max_sink_radius_m = max(
+            settings.STS_SPOOFING_SINK_RADIUS_M,
+            settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M,
+        )
+        fetched_ids = {item.id for item in offshore_events}
+        sibling_filters = []
+        for item in offshore_events:
+            if item.lat is None or item.lon is None or item.start_time is None:
+                continue
+            lat_d, lon_d = compute_bbox_deltas(item.lat, max_sink_radius_m)
+            lon_clause = or_(
+                *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(item.lon, lon_d))
+            )
+            item_end = item.end_time or item.start_time
+            sibling_filters.append(
+                and_(
+                    STSEvent.lat.between(item.lat - lat_d, item.lat + lat_d),
+                    lon_clause,
+                    or_(
+                        STSEvent.start_time.between(
+                            item.start_time - window_delta,
+                            item_end + window_delta,
+                        ),
+                        STSEvent.end_time >= item.start_time - overlap_pad_delta,
+                    ),
+                )
+            )
+        if sibling_filters:
+            sibling_rows = (
+                await db.execute(
+                    select(STSEvent).where(
+                        STSEvent.id.notin_(fetched_ids),
+                        or_(*sibling_filters),
+                    )
+                )
+            ).scalars().all()
+            sibling_context = [row for row in sibling_rows if row.id not in fetched_ids]
+
     # Step 2: Enrich vessel metadata and remove self-STS duplicate pairs BEFORE spoofing classification
     # so duplicate MMSIs on one physical hull are collapsed rather than counted as extra vessels.
     meta_map: dict[int, object] = {}
     if offshore_events:
         mmsis = {
             mmsi
-            for item in offshore_events
+            for item in (*offshore_events, *sibling_context)
             for mmsi in (item.vessel_a_mmsi, item.vessel_b_mmsi)
             if mmsi
         }
@@ -184,6 +241,25 @@ async def list_sts_events(
                 meta_map = {
                     int(r.mmsi): r for r in vessel_rows if hasattr(r, "mmsi")
                 }
+
+                def _is_self(evt_obj: object, name_a: Optional[str] = None, name_b: Optional[str] = None) -> bool:
+                    va_meta = meta_map.get(evt_obj.vessel_a_mmsi)
+                    vb_meta = meta_map.get(evt_obj.vessel_b_mmsi)
+                    return is_self_sts_pair(
+                        evt_obj.vessel_a_mmsi,
+                        evt_obj.vessel_b_mmsi,
+                        imo_a=getattr(va_meta, "imo", None),
+                        imo_b=getattr(vb_meta, "imo", None),
+                        name_a=name_a if name_a is not None else getattr(va_meta, "name", None),
+                        name_b=name_b if name_b is not None else getattr(vb_meta, "name", None),
+                        length_a=getattr(va_meta, "length", None),
+                        length_b=getattr(vb_meta, "length", None),
+                        dwt_a=getattr(va_meta, "dwt", None),
+                        dwt_b=getattr(vb_meta, "dwt", None),
+                        flag_a=getattr(va_meta, "flag", None),
+                        flag_b=getattr(vb_meta, "flag", None),
+                    )
+
                 cleaned_events: list[STSEventResponse] = []
                 for item in offshore_events:
                     va_meta = meta_map.get(item.vessel_a_mmsi)
@@ -192,42 +268,29 @@ async def list_sts_events(
                         item.vessel_a_name = va_meta.name
                     if vb_meta is not None:
                         item.vessel_b_name = vb_meta.name
-                    if is_self_sts_pair(
-                        item.vessel_a_mmsi,
-                        item.vessel_b_mmsi,
-                        imo_a=getattr(va_meta, "imo", None),
-                        imo_b=getattr(vb_meta, "imo", None),
-                        name_a=item.vessel_a_name,
-                        name_b=item.vessel_b_name,
-                        length_a=getattr(va_meta, "length", None),
-                        length_b=getattr(vb_meta, "length", None),
-                        dwt_a=getattr(va_meta, "dwt", None),
-                        dwt_b=getattr(vb_meta, "dwt", None),
-                        flag_a=getattr(va_meta, "flag", None),
-                        flag_b=getattr(vb_meta, "flag", None),
-                    ):
+                    if _is_self(item, item.vessel_a_name, item.vessel_b_name):
                         continue
                     cleaned_events.append(item)
                 offshore_events = cleaned_events
+                if sibling_context:
+                    sibling_context = [row for row in sibling_context if not _is_self(row)]
             except Exception:
                 pass
 
-    # Step 3: Filter GNSS spoofing-sink bursts before status filtering and pair deduplication.
-    if len(offshore_events) >= 2:
+    # Step 3: Filter GNSS spoofing-sink bursts before pair deduplication.
+    spoof_inputs = [*offshore_events, *sibling_context]
+    if len(spoof_inputs) >= 2:
         spoofing_ids = find_spoofing_sink_sts_event_ids(
-            offshore_events,
+            spoof_inputs,
             vessels_by_mmsi=meta_map or None,
         )
         if spoofing_ids:
             offshore_events = [item for item in offshore_events if item.id not in spoofing_ids]
 
-    # Step 4: Apply requested status filter and 24h pair deduplication, then slice to limit.
-    allowed_statuses = {s.strip() for s in status.split(",") if s.strip()} if status else None
+    # Step 4: Apply 24h pair deduplication and slice to limit.
     filtered_events: list[STSEventResponse] = []
     seen_pairs: dict[frozenset[int], datetime] = {}
     for item in offshore_events:
-        if allowed_statuses is not None and item.status not in allowed_statuses:
-            continue
         if deduplicate:
             pair = frozenset((item.vessel_a_mmsi, item.vessel_b_mmsi))
             prev_time = seen_pairs.get(pair)

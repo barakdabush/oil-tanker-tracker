@@ -19,7 +19,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import Vessel, STSEvent, Port, AISGap
 from app.services.hormuz_now_ingestion import is_self_sts_pair
-from app.utils.geo import _ensure_utc, haversine_km
+from app.utils.geo import haversine_km
 from app.utils.mmsi_mid import is_mmsi_flag_compatible
 from app.utils.port_zones import (
     ParsedZone,
@@ -28,10 +28,12 @@ from app.utils.port_zones import (
     point_in_zone,
 )
 from app.utils.sts_spoofing import (
+    SpoofingSinkDetection,
     compute_bbox_deltas,
-    count_distinct_hulls_for_mmsis,
     detect_spoofing_sink_vessels,
+    find_active_sink_orphan_event_ids,
     find_spoofing_sink_sts_event_ids,
+    lon_bbox_ranges,
 )
 
 logger = logging.getLogger(__name__)
@@ -220,59 +222,82 @@ class STSDetector:
                 )
             ]
 
-            # Exclude vessels stacked inside an active GNSS spoofing sink (>=3 distinct hulls within 100 m)
+            # Exclude offshore vessels stacked inside an active GNSS spoofing sink (>=3 distinct hulls within 100 m).
+            # Filter out in-port clusters (e.g., berthed tankers at terminals) so busy oil ports never trigger
+            # false spoofing alerts or unnecessary DB lookups.
             now_scan = datetime.now(timezone.utc)
             vessels_by_mmsi = {v.mmsi: v for v in vessels}
-            sink_detection = detect_spoofing_sink_vessels(
+            raw_sink_detection = detect_spoofing_sink_vessels(
                 slow_vessels,
                 radius_m=settings.STS_SPOOFING_SINK_RADIUS_M,
                 max_time_delta_s=settings.STS_MAX_POSITION_AGE_S,
                 min_vessels=settings.STS_SPOOFING_SINK_MIN_VESSELS,
             )
+            offshore_clusters = tuple(
+                cluster
+                for cluster in raw_sink_detection.clusters
+                if not is_in_or_near_port(
+                    cluster.center_lat,
+                    cluster.center_lon,
+                    oil_ports=oil_ports,
+                    port_zones=port_zones,
+                )[0]
+            )
+            sink_detection = SpoofingSinkDetection(
+                sink_mmsis=frozenset(mmsi for cluster in offshore_clusters for mmsi in cluster.mmsis),
+                clusters=offshore_clusters,
+            )
             if sink_detection.clusters:
                 stats["spoofing_sinks"] = len(sink_detection.clusters)
                 logger.info(
-                    "GNSS spoofing sink detected: %d cluster(s) covering %d vessel(s) excluded from STS pairing",
+                    "GNSS spoofing sink detected: %d offshore cluster(s) covering %d vessel(s) excluded from STS pairing",
                     len(sink_detection.clusters),
                     len(sink_detection.sink_mmsis),
                 )
-                # Abort ONLY in-flight encounters located at an active spoofing sink so an
-                # unrelated genuine STS 30 km away is never destroyed if one ship later gets spoofed.
-                abort_radius_m = settings.STS_SPOOFING_SINK_RADIUS_M * 2.0
+                # Abort ONLY in-flight encounters located inside an active sink (<=100 m) or
+                # involving a sink vessel within 200 m of the sink centroid, so distant genuine STS
+                # transfers and unrelated encounters 101–200 m away are never disturbed.
                 for active_key, active_enc in list(_active_encounters.items()):
                     enc_lat = active_enc.get("lat")
                     enc_lon = active_enc.get("lon")
-                    at_sink = sink_detection.is_point_in_sink(enc_lat, enc_lon, abort_radius_m)
-                    missing_coords_and_spoofed = (
-                        (enc_lat is None or enc_lon is None)
-                        and (
-                            active_enc["vessel_a_mmsi"] in sink_detection.sink_mmsis
-                            or active_enc["vessel_b_mmsi"] in sink_detection.sink_mmsis
+                    involves_sink_vessel = (
+                        active_enc["vessel_a_mmsi"] in sink_detection.sink_mmsis
+                        or active_enc["vessel_b_mmsi"] in sink_detection.sink_mmsis
+                    )
+                    inside_sink_core = sink_detection.is_point_in_sink(
+                        enc_lat, enc_lon, settings.STS_SPOOFING_SINK_RADIUS_M
+                    )
+                    sink_vessel_near_sink = involves_sink_vessel and (
+                        enc_lat is None
+                        or enc_lon is None
+                        or sink_detection.is_point_in_sink(
+                            enc_lat, enc_lon, settings.STS_SPOOFING_SINK_RADIUS_M * 2.0
                         )
                     )
-                    if at_sink or missing_coords_and_spoofed:
+                    if inside_sink_core or sink_vessel_near_sink:
                         _active_encounters.pop(active_key, None)
                         stats["spoof_suppressed"] += 1
 
-                # Also purge any earlier orphaned 2-ship STSEvent rows persisted at an active
-                # sink coordinate just before the 3rd+ vessel snapped onto the same point.
+                # Purge earlier orphaned 2-ship STSEvent rows concurrently overlapping an active sink
+                # (strictly Criterion 1 overlap — never touches unrelated genuine STS from hours earlier).
                 overlap_pad_delta = timedelta(seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S)
                 window_delta = timedelta(hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS)
-                max_sink_radius_m = max(
-                    settings.STS_SPOOFING_SINK_RADIUS_M,
-                    settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M,
-                )
                 sink_db_filters = []
                 for cluster in sink_detection.clusters:
-                    lat_d, lon_d = compute_bbox_deltas(cluster.center_lat, max_sink_radius_m)
+                    lat_d, lon_d = compute_bbox_deltas(cluster.center_lat, settings.STS_SPOOFING_SINK_RADIUS_M)
+                    lon_clause = or_(
+                        *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(cluster.center_lon, lon_d))
+                    )
                     sink_db_filters.append(
                         and_(
                             STSEvent.lat.between(cluster.center_lat - lat_d, cluster.center_lat + lat_d),
-                            STSEvent.lon.between(cluster.center_lon - lon_d, cluster.center_lon + lon_d),
+                            lon_clause,
                             or_(
                                 STSEvent.end_time >= now_scan - overlap_pad_delta,
-                                STSEvent.start_time >= now_scan - window_delta,
-                                STSEvent.end_time.is_(None),
+                                and_(
+                                    STSEvent.end_time.is_(None),
+                                    STSEvent.start_time >= now_scan - window_delta,
+                                ),
                             ),
                         )
                     )
@@ -280,29 +305,13 @@ class STSDetector:
                     candidate_orphans = list(
                         (await session.execute(select(STSEvent).where(or_(*sink_db_filters)))).scalars().all()
                     )
-                    orphan_ids_to_delete: list = []
-                    for evt in candidate_orphans:
-                        if evt.lat is None or evt.lon is None or evt.start_time is None:
-                            continue
-                        evt_end = _ensure_utc(evt.end_time or evt.start_time)
-                        evt_start = _ensure_utc(evt.start_time)
-                        for cluster in sink_detection.clusters:
-                            dist_m = haversine_km(evt.lat, evt.lon, cluster.center_lat, cluster.center_lon) * 1000.0
-                            concurrent_match = (
-                                dist_m <= settings.STS_SPOOFING_SINK_RADIUS_M
-                                and (now_scan - evt_end).total_seconds() <= settings.STS_SPOOFING_SINK_OVERLAP_PAD_S
-                            )
-                            rolling_match = (
-                                dist_m <= settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M
-                                and 0.0 <= (now_scan - evt_start).total_seconds() <= settings.STS_SPOOFING_SINK_WINDOW_HOURS * 3600.0
-                                and count_distinct_hulls_for_mmsis(
-                                    set(cluster.mmsis) | {evt.vessel_a_mmsi, evt.vessel_b_mmsi},
-                                    vessels_by_mmsi,
-                                ) >= settings.STS_SPOOFING_SINK_WINDOW_MIN_VESSELS
-                            )
-                            if concurrent_match or rolling_match:
-                                orphan_ids_to_delete.append(evt.id)
-                                break
+                    orphan_ids_to_delete = find_active_sink_orphan_event_ids(
+                        candidate_orphans,
+                        sink_detection,
+                        now_scan,
+                        concurrent_radius_m=settings.STS_SPOOFING_SINK_RADIUS_M,
+                        overlap_pad_seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S,
+                    )
                     if orphan_ids_to_delete:
                         await _delete_sts_events_chunked(session, orphan_ids_to_delete)
                         stats["spoof_suppressed"] += len(orphan_ids_to_delete)
@@ -437,14 +446,20 @@ class STSDetector:
                     if enc_lat is None or enc_lon is None:
                         continue
                     lat_d, lon_d = compute_bbox_deltas(enc_lat, max_sink_radius_m)
+                    lon_clause = or_(
+                        *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(enc_lon, lon_d))
+                    )
                     nearby_filters.append(
                         and_(
                             STSEvent.lat.between(enc_lat - lat_d, enc_lat + lat_d),
-                            STSEvent.lon.between(enc_lon - lon_d, enc_lon + lon_d),
+                            lon_clause,
                             or_(
                                 STSEvent.start_time >= enc["start_time"] - window_delta,
                                 STSEvent.end_time >= enc["start_time"] - overlap_pad_delta,
-                                STSEvent.end_time.is_(None),
+                                and_(
+                                    STSEvent.end_time.is_(None),
+                                    STSEvent.start_time >= enc["start_time"] - window_delta,
+                                ),
                             ),
                             STSEvent.start_time <= now_utc + window_delta,
                         )
@@ -502,7 +517,7 @@ class STSDetector:
                     suppressed_candidates = [
                         item for item in ended_candidates if item[0] in flagged_ids
                     ]
-                    stats["spoof_suppressed"] += len(suppressed_candidates)
+                    stats["spoof_suppressed"] += len(suppressed_candidates) + len(stale_db_ids)
                     ended_candidates = [
                         item for item in ended_candidates if item[0] not in flagged_ids
                     ]

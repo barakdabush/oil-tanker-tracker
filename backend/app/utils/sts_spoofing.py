@@ -70,7 +70,7 @@ class STSSpoofingCluster:
 
 
 class _UnionFind:
-    """Disjoint-set union with path compression for clustering."""
+    """Disjoint-set union with path compression for grouping already-flagged items."""
 
     def __init__(self, size: int) -> None:
         self._parent = list(range(size))
@@ -96,6 +96,32 @@ def compute_bbox_deltas(lat: float, radius_m: float) -> tuple[float, float]:
     return lat_delta, lon_delta
 
 
+def lon_bbox_ranges(center_lon: float, lon_delta: float) -> tuple[tuple[float, float], ...]:
+    """Return 1 or 2 ``(lo, hi)`` longitude ranges in ``[-180, 180]``, wrapping at ±180°."""
+    if lon_delta >= 180.0:
+        return ((-180.0, 180.0),)
+    lo = center_lon - lon_delta
+    hi = center_lon + lon_delta
+    if lo < -180.0:
+        return ((lo + 360.0, 180.0), (-180.0, hi))
+    if hi > 180.0:
+        return ((lo, 180.0), (-180.0, hi - 360.0))
+    return ((lo, hi),)
+
+
+def _circular_mean_lon(lons: Sequence[float]) -> float:
+    """Compute circular mean longitude in ``[-180, 180]``, safe across the ±180° dateline."""
+    if not lons:
+        return 0.0
+    if len(lons) == 1:
+        return float(lons[0])
+    sin_sum = sum(math.sin(math.radians(lon)) for lon in lons)
+    cos_sum = sum(math.cos(math.radians(lon)) for lon in lons)
+    if abs(sin_sum) < 1e-12 and abs(cos_sum) < 1e-12:
+        return float(lons[0])
+    return math.degrees(math.atan2(sin_sum, cos_sum))
+
+
 def _compute_grid_params(radius_m: float, max_abs_lat: float) -> tuple[float, float, int]:
     """Derive dynamic spatial-grid steps guaranteeing 3x3 coverage at *max_abs_lat* & ±180°."""
     lat_step = max((radius_m / _METERS_PER_LAT_DEG) * 1.15, 0.002)
@@ -113,7 +139,7 @@ def _grid_cell(lat: float, lon: float, lat_step: float, lon_step: float, lon_col
 
 
 def _neighbor_cells(clat: int, clon: int, lon_cols: int) -> Iterable[tuple[int, int]]:
-    dlons = (0,) if lon_cols == 1 else (-1, 0, 1)
+    dlons = range(lon_cols) if lon_cols <= 3 else (-1, 0, 1)
     for dlat in (-1, 0, 1):
         for dlon in dlons:
             yield (clat + dlat, (clon + dlon) % lon_cols)
@@ -171,13 +197,15 @@ def detect_spoofing_sink_vessels(
 ) -> SpoofingSinkDetection:
     """Identify vessels concurrently stacked inside a GNSS spoofing sink.
 
-    Two positioned vessels are linked if they are within *radius_m* of each
-    other and (when both carry ``last_seen``) their timestamps are within
-    *max_time_delta_s*. Any connected component containing at least
-    *min_vessels* distinct physical hulls is classified as a GNSS spoofing sink.
+    Uses strict local spatial-temporal neighborhoods (no transitive Union-Find
+    chaining across space or time): a vessel is flagged only if it belongs to a
+    local neighborhood within *radius_m* and a single forward time window
+    ``[t_anchor, t_anchor + max_time_delta_s]`` containing at least
+    *min_vessels* distinct physical hulls. Flagged vessels are then grouped
+    into summary ``SpoofingSinkCluster`` objects with antimeridian-safe centroids.
     """
     eff_radius_m = settings.STS_SPOOFING_SINK_RADIUS_M if radius_m is None else radius_m
-    eff_max_dt_s = settings.STS_MAX_POSITION_AGE_S if max_time_delta_s is None else max_time_delta_s
+    eff_max_dt_s = float(settings.STS_MAX_POSITION_AGE_S if max_time_delta_s is None else max_time_delta_s)
     eff_min_vessels = settings.STS_SPOOFING_SINK_MIN_VESSELS if min_vessels is None else min_vessels
 
     valid_vessels = [
@@ -189,6 +217,11 @@ def detect_spoofing_sink_vessels(
     if n < eff_min_vessels:
         return SpoofingSinkDetection(sink_mmsis=frozenset(), clusters=())
 
+    seen_ts: list[Optional[float]] = [
+        _ensure_utc(s).timestamp() if isinstance((s := getattr(v, "last_seen", None)), datetime) else None
+        for v in valid_vessels
+    ]
+
     max_abs_lat = max(abs(float(v.last_lat)) for v in valid_vessels)
     lat_step, lon_step, lon_cols = _compute_grid_params(eff_radius_m, max_abs_lat)
 
@@ -197,7 +230,10 @@ def detect_spoofing_sink_vessels(
         key = _grid_cell(float(v.last_lat), float(v.last_lon), lat_step, lon_step, lon_cols)
         grid.setdefault(key, []).append(idx)
 
-    uf = _UnionFind(n)
+    # Local forward-time spatial neighborhoods (no spatial or temporal transitive chaining).
+    forward_neighbors: list[list[int]] = [[i] for i in range(n)]
+    sym_neighbors: list[list[int]] = [[] for _ in range(n)]
+
     for (clat, clon), indices in grid.items():
         for nbr_cell in _neighbor_cells(clat, clon, lon_cols):
             nbrs = grid.get(nbr_cell)
@@ -205,35 +241,86 @@ def detect_spoofing_sink_vessels(
                 continue
             for i in indices:
                 va = valid_vessels[i]
-                seen_a = getattr(va, "last_seen", None)
+                ts_a = seen_ts[i]
                 for j in nbrs:
                     if i >= j:
                         continue
                     vb = valid_vessels[j]
-                    seen_b = getattr(vb, "last_seen", None)
-                    if isinstance(seen_a, datetime) and isinstance(seen_b, datetime):
-                        if abs((_ensure_utc(seen_a) - _ensure_utc(seen_b)).total_seconds()) > eff_max_dt_s:
-                            continue
                     dist_m = haversine_km(va.last_lat, va.last_lon, vb.last_lat, vb.last_lon) * 1000.0
-                    if dist_m <= eff_radius_m:
-                        uf.union(i, j)
+                    if dist_m > eff_radius_m:
+                        continue
+                    ts_b = seen_ts[j]
+                    if ts_a is not None and ts_b is not None:
+                        dt = ts_b - ts_a
+                        if abs(dt) > eff_max_dt_s:
+                            continue
+                        if dt >= 0.0:
+                            forward_neighbors[i].append(j)
+                        if dt <= 0.0:
+                            forward_neighbors[j].append(i)
+                    else:
+                        forward_neighbors[i].append(j)
+                        forward_neighbors[j].append(i)
+                    sym_neighbors[i].append(j)
+                    sym_neighbors[j].append(i)
 
-    components: dict[int, list[Any]] = {}
-    for idx, v in enumerate(valid_vessels):
-        components.setdefault(uf.find(idx), []).append(v)
+    flagged_indices_set: set[int] = set()
+    for i in range(n):
+        nbrs = forward_neighbors[i]
+        if len(nbrs) < eff_min_vessels or all(idx in flagged_indices_set for idx in nbrs):
+            continue
+        # Build a compact core anchored at i where every pair is mutually within eff_radius_m
+        # (diameter <= eff_radius_m) so two independent 2-ship pairs ~95 m apart never bridge.
+        vi = valid_vessels[i]
+        others = sorted(
+            (idx for idx in nbrs if idx != i),
+            key=lambda idx: haversine_km(
+                vi.last_lat, vi.last_lon, valid_vessels[idx].last_lat, valid_vessels[idx].last_lon
+            ),
+        )
+        compact = [i]
+        for idx in others:
+            vc = valid_vessels[idx]
+            if all(
+                haversine_km(
+                    vc.last_lat, vc.last_lon, valid_vessels[k].last_lat, valid_vessels[k].last_lon
+                ) * 1000.0
+                <= eff_radius_m
+                for k in compact
+            ):
+                compact.append(idx)
+        if len(compact) < eff_min_vessels or all(idx in flagged_indices_set for idx in compact):
+            continue
+        if _count_distinct_physical_hulls([valid_vessels[idx] for idx in compact]) >= eff_min_vessels:
+            flagged_indices_set.update(compact)
+
+    if not flagged_indices_set:
+        return SpoofingSinkDetection(sink_mmsis=frozenset(), clusters=())
+
+    flagged_indices = sorted(flagged_indices_set)
+    pos_of = {orig_idx: pos for pos, orig_idx in enumerate(flagged_indices)}
+    uf = _UnionFind(len(flagged_indices))
+    for orig_idx in flagged_indices:
+        p_i = pos_of[orig_idx]
+        for nbr in sym_neighbors[orig_idx]:
+            p_j = pos_of.get(nbr)
+            if p_j is not None and p_i < p_j:
+                uf.union(p_i, p_j)
+
+    groups: dict[int, list[Any]] = {}
+    for pos, orig_idx in enumerate(flagged_indices):
+        groups.setdefault(uf.find(pos), []).append(valid_vessels[orig_idx])
 
     sink_mmsis: set[int] = set()
     clusters: list[SpoofingSinkCluster] = []
-    for comp in components.values():
-        if len(comp) < eff_min_vessels:
-            continue
+    for comp in groups.values():
         distinct_hulls = _count_distinct_physical_hulls(comp)
         if distinct_hulls < eff_min_vessels:
             continue
         mmsis = frozenset(int(v.mmsi) for v in comp)
         sink_mmsis.update(mmsis)
         center_lat = sum(float(v.last_lat) for v in comp) / len(comp)
-        center_lon = sum(float(v.last_lon) for v in comp) / len(comp)
+        center_lon = _circular_mean_lon([float(v.last_lon) for v in comp])
         clusters.append(
             SpoofingSinkCluster(
                 center_lat=center_lat,
@@ -245,6 +332,46 @@ def detect_spoofing_sink_vessels(
 
     clusters.sort(key=lambda c: (-c.distinct_hull_count, c.center_lat, c.center_lon))
     return SpoofingSinkDetection(sink_mmsis=frozenset(sink_mmsis), clusters=tuple(clusters))
+
+
+def find_active_sink_orphan_event_ids(
+    events: Iterable[Any],
+    sink_detection: SpoofingSinkDetection,
+    now_utc: datetime,
+    *,
+    concurrent_radius_m: Optional[float] = None,
+    overlap_pad_seconds: Optional[int] = None,
+) -> list[Any]:
+    """Identify earlier persisted 2-ship STSEvent rows concurrently overlapping an active sink.
+
+    Strictly matches Criterion 1 (concurrent overlap within *concurrent_radius_m*
+    and *overlap_pad_seconds*) so an unrelated genuine STS that completed hours
+    earlier is never deleted if a spoofing sink later appears nearby.
+    """
+    if not sink_detection.clusters:
+        return []
+
+    eff_conc_r = settings.STS_SPOOFING_SINK_RADIUS_M if concurrent_radius_m is None else concurrent_radius_m
+    eff_pad_s = float(
+        settings.STS_SPOOFING_SINK_OVERLAP_PAD_S if overlap_pad_seconds is None else overlap_pad_seconds
+    )
+    now_ts = _ensure_utc(now_utc).timestamp()
+
+    orphan_ids: list[Any] = []
+    for evt in events:
+        lat = getattr(evt, "lat", None)
+        lon = getattr(evt, "lon", None)
+        bounds = _event_time_bounds(evt)
+        if not is_valid_coordinate(lat, lon) or bounds is None:
+            continue
+        _, evt_end_ts = bounds
+        if abs(now_ts - evt_end_ts) > eff_pad_s:
+            continue
+        if sink_detection.is_point_in_sink(float(lat), float(lon), eff_conc_r):
+            evt_id = getattr(evt, "id", None)
+            if evt_id is not None:
+                orphan_ids.append(evt_id)
+    return orphan_ids
 
 
 def _event_time_bounds(evt: Any) -> Optional[tuple[float, float]]:
@@ -293,7 +420,7 @@ def classify_spoofing_sink_sts_clusters(
        window ``[t_anchor, t_anchor + window_hours]`` (default 6 h).
 
     Only qualifying events are then grouped into summary ``STSSpoofingCluster``
-    objects for reporting.
+    objects with antimeridian-safe centroids.
     """
     eff_conc_r = settings.STS_SPOOFING_SINK_RADIUS_M if concurrent_radius_m is None else concurrent_radius_m
     eff_tight_r = settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M if tight_radius_m is None else tight_radius_m
@@ -360,7 +487,7 @@ def classify_spoofing_sink_sts_clusters(
     flagged_concurrent: set[int] = set()
     for i in range(n):
         nbrs = conc_neighbors[i]
-        if len(nbrs) < 2:
+        if len(nbrs) < 2 or all(idx in flagged_concurrent for idx in nbrs):
             continue
         mmsis = {
             int(m)
@@ -380,7 +507,7 @@ def classify_spoofing_sink_sts_clusters(
         if i in flagged_concurrent:
             continue
         nbrs = [idx for idx in tight_forward_neighbors[i] if idx not in flagged_concurrent]
-        if len(nbrs) < 2:
+        if len(nbrs) < 2 or all(idx in flagged_tight for idx in nbrs):
             continue
         mmsis = {
             int(m)
@@ -423,7 +550,7 @@ def classify_spoofing_sink_sts_clusters(
         )
         distinct_hulls = count_distinct_hulls_for_mmsis(group_mmsis, vessels_by_mmsi)
         center_lat = sum(items[idx][1] for idx in group_indices) / len(group_indices)
-        center_lon = sum(items[idx][2] for idx in group_indices) / len(group_indices)
+        center_lon = _circular_mean_lon([items[idx][2] for idx in group_indices])
         spoofing_clusters.append(
             STSSpoofingCluster(
                 center_lat=center_lat,
