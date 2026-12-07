@@ -91,5 +91,6 @@ class VesselReplayResponse(BaseModel):
     vessel_count: int
     total_points: int
     truncated: bool = False
+    spoofed_points_filtered: int = 0
     vessels: list[VesselReplayTrack]
 

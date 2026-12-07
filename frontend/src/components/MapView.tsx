@@ -21,6 +21,7 @@ import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
+import { SpoofingLayer } from "./map/SpoofingLayer";
 import { ReplayLayer, MapBoundsBridge, createReplayClockBridge, type MapBoundsAccessor } from "./map/ReplayLayer";
 import { ReplayControls } from "./map/ReplayControls";
 import {
@@ -36,6 +37,7 @@ import type {
   VesselScheduleDetail,
   VesselReplayResponse,
   VesselReplayTrack,
+  GNSSSpoofingEvent,
 } from "@/lib/types";
 
 interface TrailPoint {
@@ -134,6 +136,11 @@ export default function MapView() {
   const [replaySpeedSecPerSec, setReplaySpeedSecPerSec] = useState(3600); // 1h/s
   const [replayLoop, setReplayLoop] = useState(true);
   const [replayShowTails, setReplayShowTails] = useState(true);
+  const [replayHideSpoofed, setReplayHideSpoofed] = useState(false);
+
+  // Regional GNSS Spoofing / EW overlay state
+  const [showSpoofing, setShowSpoofing] = useState(true);
+  const [spoofingEvents, setSpoofingEvents] = useState<GNSSSpoofingEvent[]>([]);
 
   const replayClockRef = useRef(createReplayClockBridge());
   const mapBoundsRef = useRef<MapBoundsAccessor | null>(null);
@@ -286,6 +293,15 @@ export default function MapView() {
   }, [API]);
 
   useEffect(() => {
+    fetch(`${API}/api/alerts/spoofing-events?hours=168`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.events)) setSpoofingEvents(data.events);
+      })
+      .catch(() => {});
+  }, [API]);
+
+  useEffect(() => {
     if (!showSatellite) return;
     let cancelled = false;
 
@@ -402,65 +418,85 @@ export default function MapView() {
     [replayData]
   );
 
-  const loadReplayForViewport = useCallback(async () => {
-    const bounds = mapBoundsRef.current?.getBounds();
-    if (!bounds) {
-      setReplayError("Map viewport is not ready yet. Please try again.");
-      return;
-    }
-    const startIso = buildUtcStartIso(replayStartDate, replayStartTime);
-    if (!startIso) {
-      setReplayError("Please enter a valid UTC start date and time.");
-      return;
-    }
-
-    replayAbortRef.current?.abort();
-    const controller = new AbortController();
-    replayAbortRef.current = controller;
-
-    setReplayLoading(true);
-    setReplayError(null);
-    setReplayPlaying(false);
-
-    try {
-      const params = new URLSearchParams({
-        lat_min: String(bounds.lat_min),
-        lon_min: String(bounds.lon_min),
-        lat_max: String(bounds.lat_max),
-        lon_max: String(bounds.lon_max),
-        start_time: startIso,
-        hours: String(Math.max(1, Math.min(168, replayHours))),
-        max_vessels: "250",
-      });
-      const res = await fetch(`${API}/api/vessels/replay?${params}`, {
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if (!res.ok) {
-        let msg = `Failed to load replay (HTTP ${res.status})`;
-        try {
-          const errBody = await res.json();
-          if (typeof errBody?.detail === "string") msg = errBody.detail;
-        } catch (_) {}
-        setReplayError(msg);
+  const loadReplayForViewport = useCallback(
+    async (overrides?: {
+      startDate?: string;
+      startTime?: string;
+      hours?: number;
+      hideSpoofed?: boolean;
+    }) => {
+      const bounds = mapBoundsRef.current?.getBounds();
+      if (!bounds) {
+        setReplayError("Map viewport is not ready yet. Please try again.");
         return;
       }
-      const data: VesselReplayResponse = await res.json();
-      if (controller.signal.aborted) return;
-      const startEpoch = Math.floor(Date.parse(data.start_time) / 1000);
-      replayClockRef.current.currentSec = startEpoch;
-      setReplayData(data);
-      setReplayPlaying(data.vessel_count > 0);
-    } catch (err: any) {
-      if (err?.name !== "AbortError") {
-        setReplayError("Network error while loading vessel replay tracks.");
+      const effDate = overrides?.startDate ?? replayStartDate;
+      const effTime = overrides?.startTime ?? replayStartTime;
+      const effHours = overrides?.hours ?? replayHours;
+      const effHideSpoofed = overrides?.hideSpoofed ?? replayHideSpoofed;
+
+      const startIso = buildUtcStartIso(effDate, effTime);
+      if (!startIso) {
+        setReplayError("Please enter a valid UTC start date and time.");
+        return;
       }
-    } finally {
-      if (replayAbortRef.current === controller) {
-        setReplayLoading(false);
+
+      replayAbortRef.current?.abort();
+      const controller = new AbortController();
+      replayAbortRef.current = controller;
+
+      setReplayLoading(true);
+      setReplayError(null);
+      setReplayPlaying(false);
+
+      try {
+        const params = new URLSearchParams({
+          lat_min: String(bounds.lat_min),
+          lon_min: String(bounds.lon_min),
+          lat_max: String(bounds.lat_max),
+          lon_max: String(bounds.lon_max),
+          start_time: startIso,
+          hours: String(Math.max(1, Math.min(168, effHours))),
+          max_vessels: "250",
+          hide_spoofed: effHideSpoofed ? "true" : "false",
+        });
+        const res = await fetch(`${API}/api/vessels/replay?${params}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          let msg = `Failed to load replay (HTTP ${res.status})`;
+          try {
+            const errBody = await res.json();
+            if (typeof errBody?.detail === "string") msg = errBody.detail;
+          } catch (_) {}
+          setReplayError(msg);
+          return;
+        }
+        const data: VesselReplayResponse = await res.json();
+        if (controller.signal.aborted) return;
+        const startEpoch = Math.floor(Date.parse(data.start_time) / 1000);
+        replayClockRef.current.currentSec = startEpoch;
+        setReplayData(data);
+        setReplayPlaying(data.vessel_count > 0);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setReplayError("Network error while loading vessel replay tracks.");
+        }
+      } finally {
+        if (replayAbortRef.current === controller) {
+          setReplayLoading(false);
+        }
       }
-    }
-  }, [API, replayStartDate, replayStartTime, replayHours]);
+    },
+    [API, replayStartDate, replayStartTime, replayHours, replayHideSpoofed]
+  );
+
+  const pendingReplayLaunchRef = useRef<{
+    startDate: string;
+    startTime: string;
+    hours: number;
+  } | null>(null);
 
   const handleToggleReplayMode = useCallback(
     (enabled: boolean) => {
@@ -472,6 +508,7 @@ export default function MapView() {
         setReplayError(null);
       } else {
         replayAbortRef.current?.abort();
+        pendingReplayLaunchRef.current = null;
         setReplayPlaying(false);
         setReplayMode(false);
         setReplayData(null);
@@ -483,10 +520,84 @@ export default function MapView() {
     []
   );
 
+  const handleToggleHideSpoofed = useCallback(() => {
+    setReplayHideSpoofed((prev) => {
+      const next = !prev;
+      if (replayModeRef.current) {
+        loadReplayForViewport({ hideSpoofed: next });
+      }
+      return next;
+    });
+  }, [loadReplayForViewport]);
+
+  const launchReplayAt = useCallback(
+    (lat: number, lon: number, startDateObj: Date, durationHours: number) => {
+      const clampedHours = Math.max(1, Math.min(168, Math.round(durationHours)));
+      const dStr = toUtcDateInputValue(startDateObj);
+      const tStr = toUtcTimeInputValue(startDateObj);
+      setReplayStartDate(dStr);
+      setReplayStartTime(tStr);
+      setReplayHours(clampedHours);
+      setMeasureEnabled(false);
+      setSelectedStsEvent(null);
+      setStsHighlightedMmsis(null);
+      setReplayError(null);
+      mapBoundsRef.current?.setView(lat, lon, 8);
+      if (replayModeRef.current) {
+        loadReplayForViewport({ startDate: dStr, startTime: tStr, hours: clampedHours });
+      } else {
+        pendingReplayLaunchRef.current = { startDate: dStr, startTime: tStr, hours: clampedHours };
+        setReplayMode(true);
+      }
+    },
+    [loadReplayForViewport]
+  );
+
+  const handleReplaySpoofingEvent = useCallback(
+    (ev: GNSSSpoofingEvent) => {
+      const startMs = Date.parse(ev.started_at);
+      const endMs = ev.ended_at ? Date.parse(ev.ended_at) : Date.now();
+      const paddedStart = new Date((Number.isFinite(startMs) ? startMs : Date.now() - 6 * 3600_000) - 3600_000);
+      const spanHours = Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.ceil((endMs - startMs) / 3600_000) + 2
+        : 6;
+      launchReplayAt(ev.center_lat, ev.center_lon, paddedStart, Math.max(6, spanHours));
+    },
+    [launchReplayAt]
+  );
+
+  // Support deep-linking from Alerts page via ?replay_lat=...&replay_lon=...&replay_start=...&replay_hours=...
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const latStr = params.get("replay_lat");
+    const lonStr = params.get("replay_lon");
+    const startStr = params.get("replay_start");
+    const hoursStr = params.get("replay_hours");
+    if (!latStr || !lonStr) return;
+    const lat = Number(latStr);
+    const lon = Number(lonStr);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const parsedStart = startStr ? new Date(startStr) : new Date(Date.now() - 12 * 3600_000);
+    const startObj = Number.isNaN(parsedStart.getTime()) ? new Date(Date.now() - 12 * 3600_000) : parsedStart;
+    const hrs = hoursStr && Number.isFinite(Number(hoursStr)) ? Number(hoursStr) : 12;
+    const timer = setTimeout(() => {
+      launchReplayAt(lat, lon, startObj, hrs);
+    }, 150);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Auto-load current viewport once when entering Replay Mode
   useEffect(() => {
     if (!replayMode) return;
-    loadReplayForViewport();
+    const pending = pendingReplayLaunchRef.current;
+    pendingReplayLaunchRef.current = null;
+    if (pending) {
+      loadReplayForViewport(pending);
+    } else {
+      loadReplayForViewport();
+    }
     // Only auto-trigger when toggling into replay mode; subsequent edits use the Load/Refresh button
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replayMode]);
@@ -710,6 +821,9 @@ export default function MapView() {
             measurePointsCount={measurePoints.length}
             replayMode={replayMode}
             setReplayMode={handleToggleReplayMode}
+            showSpoofing={showSpoofing}
+            setShowSpoofing={setShowSpoofing}
+            spoofingCount={spoofingEvents.length}
           />
         </div>
 
@@ -887,6 +1001,12 @@ export default function MapView() {
                 overlayOpacity={sarOverlayOpacity}
               />
             )}
+            {showSpoofing && spoofingEvents.length > 0 && (
+              <SpoofingLayer
+                events={spoofingEvents}
+                onReplayEvent={handleReplaySpoofingEvent}
+              />
+            )}
             {!replayMode && (
               <VesselLayer
                 vessels={vessels}
@@ -976,7 +1096,9 @@ export default function MapView() {
               onToggleLoop={() => setReplayLoop((l) => !l)}
               showWakeTails={replayShowTails}
               onToggleWakeTails={() => setReplayShowTails((t) => !t)}
-              onLoadViewport={loadReplayForViewport}
+              hideSpoofed={replayHideSpoofed}
+              onToggleHideSpoofed={handleToggleHideSpoofed}
+              onLoadViewport={() => loadReplayForViewport()}
               onClose={() => handleToggleReplayMode(false)}
             />
           ) : (

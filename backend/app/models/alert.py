@@ -1,4 +1,4 @@
-"""Alert-related database models (AIS gaps, STS events)."""
+"""Alert-related database models (AIS gaps, STS events, GNSS spoofing)."""
 
 import uuid
 from datetime import datetime
@@ -11,10 +11,12 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
+    Integer,
     String,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.database import Base
 
@@ -62,3 +64,32 @@ class STSEvent(Base):
     )
     confidence = Column(Float, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+
+class GNSSSpoofingEvent(Base):
+    """Detected regional GNSS spoofing / electronic warfare (EW) sink event."""
+
+    __tablename__ = "gnss_spoofing_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    region_name = Column(String(128), nullable=False)
+    center_lat = Column(Float, nullable=False)
+    center_lon = Column(Float, nullable=False)
+    radius_km = Column(Float, nullable=False, default=1.5)
+    started_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    last_seen_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(16), nullable=False, default="active", index=True)  # active, ended
+    severity = Column(String(16), nullable=False, default="moderate")  # moderate, high, severe
+    peak_vessel_count = Column(Integer, nullable=False, default=0)
+    total_vessel_count = Column(Integer, nullable=False, default=0)
+    impacted_dwt = Column(Float, nullable=False, default=0.0)
+    affected_mmsis = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    sample_vessels = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+    updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_gnss_spoofing_status_started", "status", "started_at"),
+    )
+

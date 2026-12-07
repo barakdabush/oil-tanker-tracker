@@ -314,6 +314,10 @@ async def get_area_vessel_replay(
         le=HARD_MAX_VESSELS,
         description="Maximum number of vessels to include in the replay payload",
     ),
+    hide_spoofed: bool = Query(
+        False,
+        description="When true, strip fixes belonging to detected GNSS spoofing sinks and impossible speeds (>35 kn)",
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Return despiked historical vessel movement tracks inside a viewport for fast-forward playback."""
@@ -327,6 +331,7 @@ async def get_area_vessel_replay(
             start_time=start_time,
             hours=hours,
             max_vessels=max_vessels,
+            hide_spoofed=hide_spoofed,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
