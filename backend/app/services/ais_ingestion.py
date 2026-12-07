@@ -707,11 +707,21 @@ def _resolve_hormuz_mmsi(
                         and are_lengths_compatible(rec_len, _known_lengths.get(cand))
                     ):
                         continue
+                known_len = _known_lengths.get(cand)
                 known_beam = _known_beams.get(cand)
-                if rec_len is not None and known_beam is not None and not (mid_match and dist_km <= 2.0):
+                known_beam_corrupted = (
+                    known_len is not None
+                    and known_beam is not None
+                    and not is_plausible_tanker_aspect_ratio(known_len, known_beam)
+                )
+                if (
+                    rec_len is not None
+                    and known_beam is not None
+                    and not known_beam_corrupted
+                    and not (mid_match and dist_km <= 2.0)
+                ):
                     if not is_plausible_tanker_aspect_ratio(rec_len, known_beam):
                         continue
-                known_len = _known_lengths.get(cand)
                 if not are_lengths_compatible(rec_len, known_len):
                     known_dwt = _known_dwts.get(cand)
                     dwt_ok = (

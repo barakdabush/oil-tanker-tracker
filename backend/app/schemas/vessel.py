@@ -69,3 +69,27 @@ class PositionResponse(BaseModel):
 class TrailResponse(BaseModel):
     mmsi: int
     positions: list[PositionResponse]
+
+
+class VesselReplayTrack(BaseModel):
+    mmsi: int
+    name: Optional[str] = None
+    ship_type: Optional[int] = None
+    flag: Optional[str] = None
+    dwt: Optional[float] = None
+    operational_state: Optional[str] = None
+    is_sanctioned: bool = False
+    # Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null]
+    points: list[list[Optional[float]]]
+
+
+class VesselReplayResponse(BaseModel):
+    start_time: datetime
+    end_time: datetime
+    hours: float
+    bbox: dict[str, float]
+    vessel_count: int
+    total_points: int
+    truncated: bool = False
+    vessels: list[VesselReplayTrack]
+

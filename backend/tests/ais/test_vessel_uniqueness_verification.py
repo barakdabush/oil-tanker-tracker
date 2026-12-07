@@ -1309,3 +1309,48 @@ async def test_start_ais_ingestion_imo_seeding_prefers_mid_flag_compatible_owner
     assert ais_ingestion._imo_to_active_mmsi[9766140] == 352002518
 
 
+@pytest.mark.asyncio
+async def test_hormuz_matches_moved_tanker_with_corrupted_ais_beam_abc_sun():
+    _reset_ais_ingestion_state()
+    prev_ts = datetime(2026, 12, 6, 20, 18, 39, tzinfo=timezone.utc)
+    curr_ts = datetime(2026, 12, 7, 15, 52, 37, tzinfo=timezone.utc)
+
+    # Real ABC SUN (352002913 PA) with corrupted AIS beam=1.0m and length=109.0m
+    ais_ingestion._register_real_vessel_name("ABC SUN", 352002913)
+    ais_ingestion._known_tankers.add(352002913)
+    ais_ingestion._known_lengths[352002913] = 109.0
+    ais_ingestion._known_beams[352002913] = 1.0
+    ais_ingestion._known_dwts[352002913] = 6822.0
+    ais_ingestion._known_flags[352002913] = "PA"
+    ais_ingestion._last_trusted_positions[352002913] = {
+        "lat": 25.1726,
+        "lon": 56.5008,
+        "time": prev_ts,
+        "source": "hormuz_now",
+    }
+
+    # Same vessel moved 13.56 km over 19.5h in Hormuz -> must match 352002913, not create synthetic 995632159
+    rec = {
+        "ext_id": "5632159",
+        "name": "ABC SUN",
+        "lat": 25.1839,
+        "lon": 56.3666,
+        "speed": 4.2,
+        "course": 275.0,
+        "heading": 275.0,
+        "ship_type": 80,
+        "length": 109.0,
+        "dwt": 6822.0,
+        "flag": "PA",
+        "destination": "FUJAIRAH",
+        "timestamp": curr_ts,
+    }
+
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._ingest_hormuz_now_snapshot([rec])
+
+    assert 352002913 in ais_ingestion._vessel_batch
+    assert synthetic_mmsi_for_hormuz_id("5632159") not in ais_ingestion._vessel_batch
+
+
+
