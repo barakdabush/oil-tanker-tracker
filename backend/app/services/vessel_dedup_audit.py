@@ -769,7 +769,7 @@ async def cleanup_duplicate_vessels(
             await db.execute(
                 select(Vessel).where(
                     Vessel.mmsi < SYNTHETIC_MMSI_BASE,
-                    Vessel.name.isnot(None),
+                    or_(Vessel.name.isnot(None), Vessel.imo.isnot(None)),
                 )
             )
         )
@@ -855,15 +855,17 @@ async def cleanup_duplicate_vessels(
         if is_valid_imo(getattr(v, "imo", None)):
             by_imo.setdefault(int(v.imo), []).append(v)
 
+    active_imo_winners: dict[int, Vessel] = {}
     for imo, group in sorted(by_imo.items()):
-        if len(group) < 2:
-            continue
         ranked = sorted(
             group,
             key=lambda v: _canonical_vessel_rank(v, _has_real_ais_source(v, provenance)),
             reverse=True,
         )
         winner = ranked[0]
+        active_imo_winners[imo] = winner
+        if len(group) < 2:
+            continue
         for loser in ranked[1:]:
             retired_set.add(loser.mmsi)
             retired_duplicate_imo_vessels.append(
@@ -877,9 +879,34 @@ async def cleanup_duplicate_vessels(
             )
             if not dry_run:
                 _backfill_winner_metadata(winner, loser)
+                loser.imo = None
                 loser.last_lat = None
                 loser.last_lon = None
                 loser.operational_state = None
+
+    # Pass 2b: Scrub stale duplicate IMOs from already-retired/unpositioned rows
+    # so subsequent position reports on those MMSIs cannot resurrect duplicate_imos
+    cleared_stale_imo_vessels: list[dict[str, Any]] = []
+    for v in all_real_named:
+        if v.mmsi in retired_set:
+            continue
+        v_imo = getattr(v, "imo", None)
+        if not is_valid_imo(v_imo):
+            continue
+        winner = active_imo_winners.get(int(v_imo))
+        if winner is None or winner.mmsi == v.mmsi:
+            continue
+        cleared_stale_imo_vessels.append(
+            {
+                "imo": int(v_imo),
+                "cleared_mmsi": v.mmsi,
+                "cleared_name": getattr(v, "name", None),
+                "canonical_mmsi": winner.mmsi,
+                "canonical_name": getattr(winner, "name", None),
+            }
+        )
+        if not dry_run:
+            v.imo = None
 
     # Pass 3: Retire synthetic 990M+ duplicates of real vessels (including DWT/proximity override)
     retired_synthetic_vessels: list[dict[str, Any]] = []
@@ -1225,6 +1252,7 @@ async def cleanup_duplicate_vessels(
     total_resolved = (
         len(repaired_hijacked_vessels)
         + len(retired_duplicate_imo_vessels)
+        + len(cleared_stale_imo_vessels)
         + len(retired_synthetic_vessels)
         + len(retired_duplicate_synthetic_vessels)
         + len(retired_proximity_duplicates)
@@ -1237,6 +1265,7 @@ async def cleanup_duplicate_vessels(
     if not dry_run and (
         repaired_hijacked_vessels
         or retired_mmsis
+        or cleared_stale_imo_vessels
         or deleted_sts_ids
         or hormuz_positions_deleted > 0
         or downstream_rows_purged > 0
@@ -1260,6 +1289,8 @@ async def cleanup_duplicate_vessels(
         "repaired_hijacked_vessels": repaired_hijacked_vessels,
         "retired_duplicate_imo_count": len(retired_duplicate_imo_vessels),
         "retired_duplicate_imo_vessels": retired_duplicate_imo_vessels,
+        "cleared_stale_imo_count": len(cleared_stale_imo_vessels),
+        "cleared_stale_imo_vessels": cleared_stale_imo_vessels,
         "retired_duplicate_synthetic_count": len(retired_duplicate_synthetic_vessels),
         "retired_duplicate_synthetic_vessels": retired_duplicate_synthetic_vessels,
         "retired_proximity_count": len(retired_proximity_duplicates),
@@ -1270,10 +1301,11 @@ async def cleanup_duplicate_vessels(
         "total_resolved": total_resolved,
     }
     logger.info(
-        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d self_sts=%d bad_mmsi_sts=%d spoof_sts=%d teleport_sts=%d downstream=%d",
+        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d stale_imo=%d syn_real=%d syn_syn=%d prox=%d self_sts=%d bad_mmsi_sts=%d spoof_sts=%d teleport_sts=%d downstream=%d",
         dry_run,
         len(repaired_hijacked_vessels),
         len(retired_duplicate_imo_vessels),
+        len(cleared_stale_imo_vessels),
         len(retired_synthetic_vessels),
         len(retired_duplicate_synthetic_vessels),
         len(retired_proximity_duplicates),
