@@ -275,16 +275,34 @@ async def list_sts_events(
         }
         if mmsis:
             try:
+                from app.services.hormuz_now_ingestion import is_synthetic_mmsi
+
                 vessel_rows = (
                     await db.execute(
-                        select(Vessel.mmsi, Vessel.name, Vessel.imo, Vessel.length, Vessel.dwt, Vessel.flag).where(
-                            Vessel.mmsi.in_(mmsis)
-                        )
+                        select(
+                            Vessel.mmsi,
+                            Vessel.name,
+                            Vessel.imo,
+                            Vessel.length,
+                            Vessel.dwt,
+                            Vessel.flag,
+                            Vessel.last_lat,
+                            Vessel.last_lon,
+                        ).where(Vessel.mmsi.in_(mmsis))
                     )
                 ).all()
                 meta_map = {
                     int(r.mmsi): r for r in vessel_rows if hasattr(r, "mmsi")
                 }
+
+                def _is_retired_synthetic(meta: object) -> bool:
+                    return (
+                        meta is not None
+                        and is_synthetic_mmsi(int(meta.mmsi))
+                        and hasattr(meta, "last_lat")
+                        and meta.last_lat is None
+                        and getattr(meta, "last_lon", None) is None
+                    )
 
                 def _is_self(evt_obj: object, name_a: Optional[str] = None, name_b: Optional[str] = None) -> bool:
                     va_meta = meta_map.get(evt_obj.vessel_a_mmsi)
@@ -308,6 +326,8 @@ async def list_sts_events(
                 for item in offshore_events:
                     va_meta = meta_map.get(item.vessel_a_mmsi)
                     vb_meta = meta_map.get(item.vessel_b_mmsi)
+                    if _is_retired_synthetic(va_meta) or _is_retired_synthetic(vb_meta):
+                        continue
                     if va_meta is not None:
                         item.vessel_a_name = va_meta.name
                     if vb_meta is not None:
@@ -317,7 +337,13 @@ async def list_sts_events(
                     cleaned_events.append(item)
                 offshore_events = cleaned_events
                 if sibling_context:
-                    sibling_context = [row for row in sibling_context if not _is_self(row)]
+                    sibling_context = [
+                        row
+                        for row in sibling_context
+                        if not _is_self(row)
+                        and not _is_retired_synthetic(meta_map.get(row.vessel_a_mmsi))
+                        and not _is_retired_synthetic(meta_map.get(row.vessel_b_mmsi))
+                    ]
             except Exception:
                 pass
 

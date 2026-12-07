@@ -22,6 +22,11 @@ SHORT_SPIKE_STATIONARY_KNOTS = 1.5
 SHORT_SPIKE_IMPOSSIBLE_SOG_KNOTS = 25.0
 SHORT_SPIKE_LARGE_JUMP_KM = 10.0
 SHORT_SPIKE_LARGE_WINDOW_HOURS = 2.0
+BOOMERANG_MIN_JUMP_KM = 15.0
+BOOMERANG_SPAN_RATIO = 0.20
+BOOMERANG_IMPOSSIBLE_AVG_KNOTS = 20.0
+BOOMERANG_STATIONARY_APEX_KNOTS = 1.5
+BOOMERANG_STATIONARY_MIN_AVG_KNOTS = 10.0
 
 T = TypeVar("T")
 
@@ -239,14 +244,15 @@ def despike_positions(
                         get_lat(next_pt),  # type: ignore[arg-type]
                         get_lon(next_pt),  # type: ignore[arg-type]
                     )
-                    if (
+                    prev_sog = get_speed(prev_pt)
+                    mid_sog = get_speed(mid_pt)
+                    next_sog = get_speed(next_pt)
+                    short_return_boomerang = (
                         d_prev >= SHORT_SPIKE_MIN_KM
                         and d_next >= SHORT_SPIKE_MIN_KM
                         and d_span <= SHORT_SPIKE_MAX_SPAN_KM
-                    ):
-                        prev_sog = get_speed(prev_pt)
-                        mid_sog = get_speed(mid_pt)
-                        next_sog = get_speed(next_pt)
+                    )
+                    if short_return_boomerang:
                         both_stationary = (
                             prev_sog is not None
                             and next_sog is not None
@@ -265,6 +271,26 @@ def despike_positions(
                         if impossible_sog or both_stationary or (
                             large_fast_teleport and dt_total_h <= SHORT_SPIKE_MAX_WINDOW_HOURS
                         ):
+                            rejected.append(mid_pt)
+                            del accepted[i]
+                            changed = True
+                            continue
+
+                    # Medium-range GNSS teleport boomerang (e.g. 48 km out & back in ~2h with
+                    # minor anchor drift >0.5 km, requiring >20 kn round-trip or >10 kn while
+                    # reporting <=1.5 kn at the spoofed apex).
+                    min_leg_km = min(d_prev, d_next)
+                    if (
+                        min_leg_km >= BOOMERANG_MIN_JUMP_KM
+                        and d_span <= BOOMERANG_SPAN_RATIO * min_leg_km
+                    ):
+                        avg_rt_knots = ((d_prev + d_next) / NAUTICAL_MILE_KM) / dt_total_h
+                        stationary_apex_contradiction = (
+                            mid_sog is not None
+                            and mid_sog <= BOOMERANG_STATIONARY_APEX_KNOTS
+                            and avg_rt_knots >= BOOMERANG_STATIONARY_MIN_AVG_KNOTS
+                        )
+                        if avg_rt_knots >= BOOMERANG_IMPOSSIBLE_AVG_KNOTS or stationary_apex_contradiction:
                             rejected.append(mid_pt)
                             del accepted[i]
                             changed = True

@@ -547,6 +547,7 @@ async def test_verify_vessel_uniqueness_detects_all_violation_classes_without_fa
         "same_name_proximity_duplicates": 1,
         "self_sts_events": 2,
         "spoofing_sink_sts_events": 0,
+        "bad_mmsi_sts_events": 0,
     }
     assert report["total_violations"] == 7
     assert report["mmsi_flag_hijacks"][0]["mmsi"] == 538003850
@@ -714,12 +715,24 @@ async def test_cleanup_duplicate_vessels_repairs_and_retires_all_classes():
             # Pass 1 for zainab (538003850): times -> bulk delete ok
             _scal_res([t_new]),
             MagicMock(),
-            # Pass 6: AISGap update -> ChokepointTransit update (compressed chunk handled!)
-            MagicMock(),
-            compressed_err,
-            # Pass 7: STSEvent query -> extra vessels query -> STSEvent delete
+            # Pass 6 & 7: STSEvent query -> extra vessels -> already-retired synthetic query
             _scal_res(real_state["sts"]),
             _scal_res(real_state["extra_sts"]),
+            _scal_res([]),
+            # Downstream purge: AISGap delete, ChokepointTransit delete (compressed!), fallback update (compressed!),
+            # VesselSchedule, VesselScheduleHistory, VesselStateHistory, CargoEvent, VoyageLeg, SatelliteDetection,
+            # synthetic VesselPosition delete (compressed!)
+            MagicMock(rowcount=1),
+            compressed_err,
+            compressed_err,
+            MagicMock(rowcount=0),
+            MagicMock(rowcount=0),
+            MagicMock(rowcount=0),
+            MagicMock(rowcount=0),
+            MagicMock(rowcount=0),
+            MagicMock(rowcount=0),
+            compressed_err,
+            # STSEvent delete
             MagicMock(),
         ]
     )

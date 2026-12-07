@@ -11,8 +11,21 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import async_session
-from app.models import AISGap, ChokepointTransit, STSEvent, Vessel, VesselPosition
+from app.models import (
+    AISGap,
+    CargoEvent,
+    ChokepointTransit,
+    STSEvent,
+    SatelliteDetection,
+    Vessel,
+    VesselPosition,
+    VesselSchedule,
+    VesselScheduleHistory,
+    VesselStateHistory,
+    VoyageLeg,
+)
 from app.services.hormuz_now_ingestion import (
     SYNTHETIC_MMSI_BASE,
     are_lengths_compatible,
@@ -39,6 +52,7 @@ from app.utils.port_zones import commercial_tanker_filter
 from app.utils.sts_spoofing import (
     classify_spoofing_sink_sts_clusters,
     find_spoofing_sink_sts_event_ids,
+    verify_sts_event_tracks,
 )
 
 logger = logging.getLogger(__name__)
@@ -533,6 +547,35 @@ async def verify_vessel_uniqueness(
         for cluster in spoofing_clusters
     ]
 
+    # 8. STS events still referencing retired/bad MMSIs (unpositioned synthetic 990M+ or duplicate-IMO losers)
+    spoofing_id_set = {eid for cluster in spoofing_clusters for eid in cluster.event_ids}
+    active_imo_set = {
+        int(v.imo) for v in active_vessels if is_valid_imo(getattr(v, "imo", None))
+    }
+    bad_mmsi_sts_events: list[dict[str, Any]] = []
+    for evt in remaining_sts:
+        if evt.id in spoofing_id_set:
+            continue
+        va = vessel_map.get(evt.vessel_a_mmsi)
+        vb = vessel_map.get(evt.vessel_b_mmsi)
+        bad_mmsis = []
+        if va is not None and _is_retired_bad_vessel(va, active_imo_set):
+            bad_mmsis.append(evt.vessel_a_mmsi)
+        if vb is not None and _is_retired_bad_vessel(vb, active_imo_set):
+            bad_mmsis.append(evt.vessel_b_mmsi)
+        if bad_mmsis:
+            bad_mmsi_sts_events.append(
+                {
+                    "id": str(evt.id),
+                    "bad_mmsis": bad_mmsis,
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                    "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                    "status": getattr(evt, "status", None),
+                }
+            )
+
     counts = {
         "duplicate_imos": len(duplicate_imos),
         "mmsi_flag_hijacks": len(mmsi_flag_hijacks),
@@ -541,6 +584,7 @@ async def verify_vessel_uniqueness(
         "same_name_proximity_duplicates": len(same_name_proximity_duplicates),
         "self_sts_events": len(self_sts_events),
         "spoofing_sink_sts_events": sum(c["event_count"] for c in spoofing_sink_sts_events),
+        "bad_mmsi_sts_events": len(bad_mmsi_sts_events),
     }
     total_violations = sum(counts.values())
     status = "PASS" if total_violations == 0 else "FAIL"
@@ -559,6 +603,7 @@ async def verify_vessel_uniqueness(
         "same_name_proximity_duplicates": same_name_proximity_duplicates,
         "self_sts_events": self_sts_events,
         "spoofing_sink_sts_events": spoofing_sink_sts_events,
+        "bad_mmsi_sts_events": bad_mmsi_sts_events,
     }
 
 
@@ -573,6 +618,108 @@ def _backfill_winner_metadata(winner: Vessel, loser: Vessel) -> None:
         winner.dwt = loser.dwt
     if not getattr(winner, "length", None) and getattr(loser, "length", None):
         winner.length = loser.length
+
+
+def _is_retired_bad_vessel(vessel: Vessel, active_imo_set: set[int]) -> bool:
+    """Return True if *vessel* is an unpositioned retired synthetic or duplicate-IMO MMSI."""
+    if getattr(vessel, "last_lat", None) is not None or getattr(vessel, "last_lon", None) is not None:
+        return False
+    if is_synthetic_mmsi(vessel.mmsi):
+        return True
+    imo = getattr(vessel, "imo", None)
+    if is_valid_imo(imo) and int(imo) in active_imo_set:
+        return True
+    return False
+
+
+async def _purge_bad_mmsi_downstream_data(
+    db: AsyncSession,
+    bad_mmsis: list[int],
+    *,
+    now: datetime,
+) -> dict[str, int]:
+    """Delete wrong downstream rows across all vessel-linked tables for retired/bad MMSIs.
+
+    Never deletes rows from ``vessels`` itself (which may be FK-referenced by compressed
+    TimescaleDB chunks on ``vessel_positions``), and uses nested savepoints for TimescaleDB
+    hypertables so compressed chunks never abort the cleanup transaction.
+    """
+    counts = {
+        "ais_gaps_deleted": 0,
+        "chokepoint_transits_deleted": 0,
+        "schedules_deleted": 0,
+        "schedule_history_deleted": 0,
+        "state_history_deleted": 0,
+        "cargo_events_deleted": 0,
+        "voyage_legs_deleted": 0,
+        "satellite_detections_unlinked": 0,
+        "synthetic_positions_deleted": 0,
+    }
+    if not bad_mmsis:
+        return counts
+
+    chunk_size = 1000
+    for start in range(0, len(bad_mmsis), chunk_size):
+        chunk = bad_mmsis[start : start + chunk_size]
+
+        res = await db.execute(delete(AISGap).where(AISGap.mmsi.in_(chunk)))
+        counts["ais_gaps_deleted"] += int(getattr(res, "rowcount", 0) or 0)
+
+        try:
+            async with db.begin_nested():
+                res = await db.execute(
+                    delete(ChokepointTransit).where(ChokepointTransit.mmsi.in_(chunk))
+                )
+                counts["chokepoint_transits_deleted"] += int(getattr(res, "rowcount", 0) or 0)
+        except DBAPIError as exc:
+            if not _is_compressed_chunk_error(exc):
+                raise
+            try:
+                async with db.begin_nested():
+                    await db.execute(
+                        update(ChokepointTransit)
+                        .where(
+                            ChokepointTransit.mmsi.in_(chunk),
+                            ChokepointTransit.exit_time.is_(None),
+                        )
+                        .values(exit_time=now)
+                    )
+            except DBAPIError as exc2:
+                if not _is_compressed_chunk_error(exc2):
+                    raise
+
+        for model, key in (
+            (VesselSchedule, "schedules_deleted"),
+            (VesselScheduleHistory, "schedule_history_deleted"),
+            (VesselStateHistory, "state_history_deleted"),
+            (CargoEvent, "cargo_events_deleted"),
+            (VoyageLeg, "voyage_legs_deleted"),
+        ):
+            res = await db.execute(delete(model).where(model.mmsi.in_(chunk)))
+            counts[key] += int(getattr(res, "rowcount", 0) or 0)
+
+        res = await db.execute(
+            update(SatelliteDetection)
+            .where(SatelliteDetection.matched_mmsi.in_(chunk))
+            .values(matched_mmsi=None)
+        )
+        counts["satellite_detections_unlinked"] += int(getattr(res, "rowcount", 0) or 0)
+
+        syn_chunk = [m for m in chunk if is_synthetic_mmsi(m)]
+        if syn_chunk:
+            try:
+                async with db.begin_nested():
+                    res = await db.execute(
+                        delete(VesselPosition)
+                        .where(VesselPosition.mmsi.in_(syn_chunk))
+                        .execution_options(synchronize_session=False)
+                    )
+                    counts["synthetic_positions_deleted"] += int(getattr(res, "rowcount", 0) or 0)
+            except DBAPIError as exc:
+                if not _is_compressed_chunk_error(exc):
+                    raise
+
+    return counts
 
 
 async def cleanup_duplicate_vessels(
@@ -824,32 +971,15 @@ async def cleanup_duplicate_vessels(
                     cand.last_lon = None
                     cand.operational_state = None
 
-    # Pass 6: Resolve open AISGap / ChokepointTransit rows for retired MMSIs
+    # Pass 6 & 7: Load STS events, identify all newly + previously retired bad MMSIs,
+    # purge all wrong downstream rows, and delete self-STS / bad-MMSI / spoofing-sink / teleport-ghost STS rows.
     retired_mmsis = sorted(retired_set)
-    if not dry_run and retired_mmsis:
-        await db.execute(
-            update(AISGap)
-            .where(
-                AISGap.mmsi.in_(retired_mmsis),
-                AISGap.status.in_(("monitoring", "dark", "extended_dark")),
-            )
-            .values(status="resolved", gap_end=now)
-        )
-        try:
-            async with db.begin_nested():
-                await db.execute(
-                    update(ChokepointTransit)
-                    .where(
-                        ChokepointTransit.mmsi.in_(retired_mmsis),
-                        ChokepointTransit.exit_time.is_(None),
-                    )
-                    .values(exit_time=now)
-                )
-        except DBAPIError as exc:
-            if not _is_compressed_chunk_error(exc):
-                raise
+    active_imo_set = {
+        int(v.imo)
+        for v in positioned
+        if v.mmsi not in retired_set and is_valid_imo(getattr(v, "imo", None))
+    }
 
-    # Pass 7: Delete self-STS and Hormuz hijack STS rows
     all_sts = list((await db.execute(select(STSEvent))).scalars().all())
     missing_mmsis = sorted(
         {
@@ -864,9 +994,47 @@ async def cleanup_duplicate_vessels(
         for v in extra_vessels:
             vessel_by_mmsi[v.mmsi] = v
 
+    all_bad_mmsis: set[int] = set(retired_set)
+    for mmsi_val, v in vessel_by_mmsi.items():
+        if _is_retired_bad_vessel(v, active_imo_set):
+            all_bad_mmsis.add(mmsi_val)
+
+    # Also include any already-retired unpositioned synthetic 990M+ vessels not referenced by STS
+    # so their lingering AISGap / ChokepointTransit / schedule / uncompressed position rows are purged.
+    if not dry_run:
+        retired_syn_rows = (
+            await db.execute(
+                select(Vessel.mmsi).where(
+                    Vessel.mmsi >= SYNTHETIC_MMSI_BASE,
+                    Vessel.last_lat.is_(None),
+                    Vessel.last_lon.is_(None),
+                )
+            )
+        ).scalars().all()
+        for m in retired_syn_rows:
+            if isinstance(m, int):
+                all_bad_mmsis.add(m)
+
+    bad_mmsi_purge_counts = (
+        await _purge_bad_mmsi_downstream_data(db, sorted(all_bad_mmsis), now=now)
+        if (not dry_run and all_bad_mmsis)
+        else {
+            "ais_gaps_deleted": 0,
+            "chokepoint_transits_deleted": 0,
+            "schedules_deleted": 0,
+            "schedule_history_deleted": 0,
+            "state_history_deleted": 0,
+            "cargo_events_deleted": 0,
+            "voyage_legs_deleted": 0,
+            "satellite_detections_unlinked": 0,
+            "synthetic_positions_deleted": 0,
+        }
+    )
+
     deleted_self_sts_events: list[dict[str, Any]] = []
+    deleted_bad_mmsi_sts_events: list[dict[str, Any]] = []
     deleted_sts_ids: list[Any] = []
-    self_sts_id_set: set[Any] = set()
+    removed_sts_id_set: set[Any] = set()
     for evt in all_sts:
         va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
         vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
@@ -888,7 +1056,7 @@ async def cleanup_duplicate_vessels(
             flag_b=getattr(vb, "flag", None),
         )
         if is_self or involves_hijack:
-            self_sts_id_set.add(evt.id)
+            removed_sts_id_set.add(evt.id)
             deleted_sts_ids.append(evt.id)
             deleted_self_sts_events.append(
                 {
@@ -899,8 +1067,22 @@ async def cleanup_duplicate_vessels(
                     "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
                 }
             )
+            continue
 
-    remaining_sts = [evt for evt in all_sts if evt.id not in self_sts_id_set]
+        if evt.vessel_a_mmsi in all_bad_mmsis or evt.vessel_b_mmsi in all_bad_mmsis:
+            removed_sts_id_set.add(evt.id)
+            deleted_sts_ids.append(evt.id)
+            deleted_bad_mmsi_sts_events.append(
+                {
+                    "id": str(evt.id),
+                    "vessel_a_mmsi": evt.vessel_a_mmsi,
+                    "vessel_b_mmsi": evt.vessel_b_mmsi,
+                    "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                    "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                }
+            )
+
+    remaining_sts = [evt for evt in all_sts if evt.id not in removed_sts_id_set]
     spoofing_sts_ids = find_spoofing_sink_sts_event_ids(
         remaining_sts,
         vessels_by_mmsi=vessel_by_mmsi,
@@ -910,6 +1092,7 @@ async def cleanup_duplicate_vessels(
         for evt in remaining_sts:
             if evt.id not in spoofing_sts_ids:
                 continue
+            removed_sts_id_set.add(evt.id)
             deleted_sts_ids.append(evt.id)
             va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
             vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
@@ -925,6 +1108,81 @@ async def cleanup_duplicate_vessels(
                 }
             )
 
+    # Verify remaining recent (30d) STS events against despiked VesselPosition tracks to purge
+    # 2-ship GNSS teleport-ghost STS rows (e.g., anchored tankers briefly spoofed 50 km offshore).
+    deleted_teleport_sts_events: list[dict[str, Any]] = []
+    track_cutoff = now - timedelta(days=30)
+    recent_remaining_sts = [
+        evt
+        for evt in all_sts
+        if evt.id not in removed_sts_id_set
+        and isinstance(getattr(evt, "start_time", None), datetime)
+        and _ensure_utc(evt.start_time) >= track_cutoff
+    ]
+    if recent_remaining_sts:
+        context_delta = timedelta(hours=settings.STS_TRACK_VERIFY_CONTEXT_HOURS)
+        track_mmsis = sorted(
+            {
+                m
+                for evt in recent_remaining_sts
+                for m in (evt.vessel_a_mmsi, evt.vessel_b_mmsi)
+                if m
+            }
+        )
+        min_start = min(_ensure_utc(evt.start_time) for evt in recent_remaining_sts)
+        max_end = max(
+            _ensure_utc(getattr(evt, "end_time", None) or evt.start_time)
+            for evt in recent_remaining_sts
+        )
+        pos_rows = (
+            await db.execute(
+                select(
+                    VesselPosition.mmsi,
+                    VesselPosition.time,
+                    VesselPosition.latitude,
+                    VesselPosition.longitude,
+                    VesselPosition.speed,
+                )
+                .where(
+                    VesselPosition.mmsi.in_(track_mmsis),
+                    VesselPosition.time >= min_start - context_delta,
+                    VesselPosition.time <= max_end + context_delta,
+                )
+                .order_by(VesselPosition.time.asc())
+            )
+        ).all()
+        pos_by_mmsi: dict[int, list] = {}
+        for row in pos_rows:
+            if hasattr(row, "mmsi") and hasattr(row, "time") and hasattr(row, "latitude"):
+                pos_by_mmsi.setdefault(int(row.mmsi), []).append(row)
+
+        if pos_by_mmsi:
+            for evt in recent_remaining_sts:
+                is_valid, reason = verify_sts_event_tracks(
+                    evt,
+                    pos_by_mmsi.get(evt.vessel_a_mmsi, ()),
+                    pos_by_mmsi.get(evt.vessel_b_mmsi, ()),
+                    verify_radius_m=settings.STS_TRACK_VERIFY_RADIUS_M,
+                    context_hours=settings.STS_TRACK_VERIFY_CONTEXT_HOURS,
+                )
+                if not is_valid:
+                    removed_sts_id_set.add(evt.id)
+                    deleted_sts_ids.append(evt.id)
+                    va = vessel_by_mmsi.get(evt.vessel_a_mmsi)
+                    vb = vessel_by_mmsi.get(evt.vessel_b_mmsi)
+                    deleted_teleport_sts_events.append(
+                        {
+                            "id": str(evt.id),
+                            "reason": reason,
+                            "vessel_a_mmsi": evt.vessel_a_mmsi,
+                            "vessel_b_mmsi": evt.vessel_b_mmsi,
+                            "vessel_a_name": getattr(va, "name", None) or getattr(evt, "vessel_a_name", None),
+                            "vessel_b_name": getattr(vb, "name", None) or getattr(evt, "vessel_b_name", None),
+                            "lat": getattr(evt, "lat", None),
+                            "lon": getattr(evt, "lon", None),
+                        }
+                    )
+
     if not dry_run and deleted_sts_ids:
         for start in range(0, len(deleted_sts_ids), 1000):
             chunk = deleted_sts_ids[start : start + 1000]
@@ -934,6 +1192,7 @@ async def cleanup_duplicate_vessels(
                 .execution_options(synchronize_session=False)
             )
 
+    downstream_rows_purged = sum(bad_mmsi_purge_counts.values())
     total_resolved = (
         len(repaired_hijacked_vessels)
         + len(retired_duplicate_imo_vessels)
@@ -941,7 +1200,9 @@ async def cleanup_duplicate_vessels(
         + len(retired_duplicate_synthetic_vessels)
         + len(retired_proximity_duplicates)
         + len(deleted_self_sts_events)
+        + len(deleted_bad_mmsi_sts_events)
         + len(deleted_spoofing_sts_events)
+        + len(deleted_teleport_sts_events)
     )
 
     if not dry_run and (
@@ -949,6 +1210,7 @@ async def cleanup_duplicate_vessels(
         or retired_mmsis
         or deleted_sts_ids
         or hormuz_positions_deleted > 0
+        or downstream_rows_purged > 0
     ):
         await db.commit()
 
@@ -958,8 +1220,13 @@ async def cleanup_duplicate_vessels(
         "deleted_sts_count": len(deleted_self_sts_events),
         "retired_synthetic_vessels": retired_synthetic_vessels,
         "deleted_self_sts_events": deleted_self_sts_events,
+        "deleted_bad_mmsi_sts_count": len(deleted_bad_mmsi_sts_events),
+        "deleted_bad_mmsi_sts_events": deleted_bad_mmsi_sts_events[:50],
         "deleted_spoofing_sts_count": len(deleted_spoofing_sts_events),
         "deleted_spoofing_sts_events": deleted_spoofing_sts_events[:50],
+        "deleted_teleport_sts_count": len(deleted_teleport_sts_events),
+        "deleted_teleport_sts_events": deleted_teleport_sts_events[:50],
+        "bad_mmsi_downstream_purged": bad_mmsi_purge_counts,
         "repaired_hijacked_count": len(repaired_hijacked_vessels),
         "repaired_hijacked_vessels": repaired_hijacked_vessels,
         "retired_duplicate_imo_count": len(retired_duplicate_imo_vessels),
@@ -974,7 +1241,7 @@ async def cleanup_duplicate_vessels(
         "total_resolved": total_resolved,
     }
     logger.info(
-        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d self_sts=%d spoof_sts=%d",
+        "Duplicate vessel cleanup complete (dry_run=%s): hijacks=%d dup_imo=%d syn_real=%d syn_syn=%d prox=%d self_sts=%d bad_mmsi_sts=%d spoof_sts=%d teleport_sts=%d downstream=%d",
         dry_run,
         len(repaired_hijacked_vessels),
         len(retired_duplicate_imo_vessels),
@@ -982,7 +1249,10 @@ async def cleanup_duplicate_vessels(
         len(retired_duplicate_synthetic_vessels),
         len(retired_proximity_duplicates),
         len(deleted_self_sts_events),
+        len(deleted_bad_mmsi_sts_events),
         len(deleted_spoofing_sts_events),
+        len(deleted_teleport_sts_events),
+        downstream_rows_purged,
     )
     return summary
 
