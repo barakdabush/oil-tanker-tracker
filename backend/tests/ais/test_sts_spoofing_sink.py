@@ -31,9 +31,17 @@ from app.services.vessel_dedup_audit import cleanup_duplicate_vessels, verify_ve
 from app.utils.sts_spoofing import (
     classify_spoofing_sink_sts_clusters,
     detect_spoofing_sink_vessels,
+    find_active_sink_orphan_event_ids,
     find_spoofing_sink_sts_event_ids,
     lon_bbox_ranges,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_active_encounters():
+    sts_mod._active_encounters.clear()
+    yield
+    sts_mod._active_encounters.clear()
 
 
 def _vessel(
@@ -709,9 +717,78 @@ async def test_list_sts_events_handles_status_filter_dedup_order_and_colocated_s
     result = await list_sts_events(status="confirmed", days=30, limit=10, deduplicate=True, db=db)
     returned_ids = {item.id for item in result}
     assert "sts_events.status =" in executed_sql[0].lower()
+    # Verify sibling_context enforces commercial_tanker_filter, excludes dismissed, and upper-bounds start_time
+    sib_sql = executed_sql[2].lower()
+    assert "left outer join vessels" in sib_sql
+    assert "sts_events.status !=" in sib_sql
+    assert "sts_events.start_time <=" in sib_sql
     assert returned_ids == {ab_later.id, xy_real.id}
     assert bc_spoof_confirmed.id not in returned_ids
     assert xx_self.id not in returned_ids
+
+    # MapView hot path (?status=detected,ongoing,confirmed) MUST skip sibling_context (only 3 queries!)
+    map_sql: list[str] = []
+
+    async def fake_map_exec(stmt):
+        map_sql.append(str(stmt))
+        if len(map_sql) == 1:
+            return _scal_res([ab_later, xy_real, xx_self, bc_spoof_confirmed, ab_spoof])
+        if len(map_sql) == 2:
+            return _scal_res([])
+        return _scal_res(vessel_meta)
+
+    db_map = MagicMock()
+    db_map.execute = AsyncMock(side_effect=fake_map_exec)
+    map_result = await list_sts_events(
+        status="detected,ongoing,confirmed", days=30, limit=50, deduplicate=True, db=db_map
+    )
+    assert len(map_sql) == 3  # NO 4th sibling_context query on MapView load!
+    assert {item.id for item in map_result} == {ab_later.id, xy_real.id}
+
+
+def test_active_sink_orphan_uses_cluster_timestamps_not_now_scan():
+    """Active-sink orphan matching must compare against the sink cluster's actual vessel
+    timestamps [min_seen, max_seen], NOT now_scan:
+    - A stale 45-min-old silent sink at T-45m MUST NOT delete a genuine STS finishing at T-5m.
+    - A delayed sink at T-15m MUST still catch an actual orphan finishing at T-15m."""
+    now = datetime(2026, 12, 6, 16, 0, 0, tzinfo=timezone.utc)
+
+    # Case 1: Stale silent sink from 45 min ago vs genuine STS finishing 5 min ago
+    stale_time = now - timedelta(minutes=45)
+    stale_sink = detect_spoofing_sink_vessels(
+        [
+            _vessel(511102038, "ORTA", 25.76586, 55.08629, stale_time, imo=9510001),
+            _vessel(563180700, "MARINE CHARGE", 25.76586, 55.08624, stale_time, imo=9510002),
+            _vessel(403738380, "TWENTY SEVEN", 25.76588, 55.08620, stale_time, imo=9510003),
+        ]
+    )
+    assert stale_sink.clusters[0].min_seen == stale_time
+    assert stale_sink.clusters[0].max_seen == stale_time
+
+    genuine_recent = _sts_evt(
+        305043000, 636013337, 25.76587, 55.08625,
+        now - timedelta(minutes=25),
+        end_time=now - timedelta(minutes=5),
+        status="confirmed", confidence=0.8,
+    )
+    assert find_active_sink_orphan_event_ids([genuine_recent], stale_sink, now) == []
+
+    # Case 2: Delayed sink at T-15m catches actual orphan that ended at T-18m
+    delayed_time = now - timedelta(minutes=15)
+    delayed_sink = detect_spoofing_sink_vessels(
+        [
+            _vessel(511102038, "ORTA", 25.76586, 55.08629, delayed_time, imo=9510001),
+            _vessel(563180700, "MARINE CHARGE", 25.76586, 55.08624, delayed_time, imo=9510002),
+            _vessel(403738380, "TWENTY SEVEN", 25.76588, 55.08620, delayed_time, imo=9510003),
+        ]
+    )
+    delayed_orphan = _sts_evt(
+        750907000, 996626131, 25.76585, 55.08624,
+        now - timedelta(minutes=45),
+        end_time=now - timedelta(minutes=18),
+        confidence=0.2,
+    )
+    assert find_active_sink_orphan_event_ids([delayed_orphan], delayed_sink, now) == [delayed_orphan.id]
 
 
 @pytest.mark.asyncio

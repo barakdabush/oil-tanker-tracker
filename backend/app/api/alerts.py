@@ -175,10 +175,18 @@ async def list_sts_events(
             resp.distance_from_port_km = true_dist
         offshore_events.append(resp)
 
-    # When filtering by status (e.g. ?status=confirmed), load nearby sibling events of
-    # any status within the spoofing window so a mixed confirmed+detected burst is still caught.
+    # When filtering by a narrow status subset (e.g. ?status=confirmed), load nearby commercial
+    # sibling events of any non-dismissed status within the spoofing window so a mixed
+    # confirmed+detected burst is still caught. Skip when allowed_statuses already covers all
+    # active non-dismissed statuses (e.g. MapView's ?status=detected,ongoing,confirmed).
+    _ACTIVE_STS_STATUSES = {"detected", "ongoing", "confirmed"}
     sibling_context: list[STSEvent] = []
-    if allowed_statuses and offshore_events:
+    needs_sibling_context = bool(
+        allowed_statuses
+        and offshore_events
+        and not _ACTIVE_STS_STATUSES.issubset(set(allowed_statuses))
+    )
+    if needs_sibling_context:
         window_delta = timedelta(hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS)
         overlap_pad_delta = timedelta(seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S)
         max_sink_radius_m = max(
@@ -187,9 +195,18 @@ async def list_sts_events(
         )
         fetched_ids = {item.id for item in offshore_events}
         sibling_filters = []
+        seen_buckets: set[tuple[int, int, int]] = set()
         for item in offshore_events:
             if item.lat is None or item.lon is None or item.start_time is None:
                 continue
+            bucket_key = (
+                round(item.lat * 500),
+                round(item.lon * 500),
+                int(item.start_time.timestamp() // 3600),
+            )
+            if bucket_key in seen_buckets:
+                continue
+            seen_buckets.add(bucket_key)
             lat_d, lon_d = compute_bbox_deltas(item.lat, max_sink_radius_m)
             lon_clause = or_(
                 *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(item.lon, lon_d))
@@ -204,15 +221,26 @@ async def list_sts_events(
                             item.start_time - window_delta,
                             item_end + window_delta,
                         ),
-                        STSEvent.end_time >= item.start_time - overlap_pad_delta,
+                        and_(
+                            STSEvent.end_time >= item.start_time - overlap_pad_delta,
+                            STSEvent.start_time <= item_end + overlap_pad_delta,
+                        ),
                     ),
                 )
             )
         if sibling_filters:
+            sib_va = aliased(Vessel)
+            sib_vb = aliased(Vessel)
             sibling_rows = (
                 await db.execute(
-                    select(STSEvent).where(
+                    select(STSEvent)
+                    .outerjoin(sib_va, sib_va.mmsi == STSEvent.vessel_a_mmsi)
+                    .outerjoin(sib_vb, sib_vb.mmsi == STSEvent.vessel_b_mmsi)
+                    .where(
                         STSEvent.id.notin_(fetched_ids),
+                        STSEvent.status != "dismissed",
+                        commercial_tanker_filter(sib_va),
+                        commercial_tanker_filter(sib_vb),
                         or_(*sibling_filters),
                     )
                 )

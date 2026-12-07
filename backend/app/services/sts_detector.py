@@ -278,25 +278,27 @@ class STSDetector:
                         _active_encounters.pop(active_key, None)
                         stats["spoof_suppressed"] += 1
 
-                # Purge earlier orphaned 2-ship STSEvent rows concurrently overlapping an active sink
-                # (strictly Criterion 1 overlap — never touches unrelated genuine STS from hours earlier).
+                # Purge earlier orphaned 2-ship STSEvent rows concurrently overlapping an active sink's
+                # actual vessel timestamp window (strictly Criterion 1 overlap).
                 overlap_pad_delta = timedelta(seconds=settings.STS_SPOOFING_SINK_OVERLAP_PAD_S)
-                window_delta = timedelta(hours=settings.STS_SPOOFING_SINK_WINDOW_HOURS)
                 sink_db_filters = []
                 for cluster in sink_detection.clusters:
                     lat_d, lon_d = compute_bbox_deltas(cluster.center_lat, settings.STS_SPOOFING_SINK_RADIUS_M)
                     lon_clause = or_(
                         *(STSEvent.lon.between(lo, hi) for lo, hi in lon_bbox_ranges(cluster.center_lon, lon_d))
                     )
+                    c_min = cluster.min_seen or now_scan
+                    c_max = cluster.max_seen or c_min
                     sink_db_filters.append(
                         and_(
                             STSEvent.lat.between(cluster.center_lat - lat_d, cluster.center_lat + lat_d),
                             lon_clause,
+                            STSEvent.start_time <= c_max + overlap_pad_delta,
                             or_(
-                                STSEvent.end_time >= now_scan - overlap_pad_delta,
+                                STSEvent.end_time >= c_min - overlap_pad_delta,
                                 and_(
                                     STSEvent.end_time.is_(None),
-                                    STSEvent.start_time >= now_scan - window_delta,
+                                    STSEvent.start_time >= c_min - overlap_pad_delta,
                                 ),
                             ),
                         )
@@ -456,10 +458,6 @@ class STSDetector:
                             or_(
                                 STSEvent.start_time >= enc["start_time"] - window_delta,
                                 STSEvent.end_time >= enc["start_time"] - overlap_pad_delta,
-                                and_(
-                                    STSEvent.end_time.is_(None),
-                                    STSEvent.start_time >= enc["start_time"] - window_delta,
-                                ),
                             ),
                             STSEvent.start_time <= now_utc + window_delta,
                         )

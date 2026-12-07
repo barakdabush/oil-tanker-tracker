@@ -38,6 +38,8 @@ class SpoofingSinkCluster:
     center_lon: float
     mmsis: frozenset[int]
     distinct_hull_count: int
+    min_seen: Optional[datetime] = None
+    max_seen: Optional[datetime] = None
 
 
 @dataclass(frozen=True)
@@ -321,12 +323,19 @@ def detect_spoofing_sink_vessels(
         sink_mmsis.update(mmsis)
         center_lat = sum(float(v.last_lat) for v in comp) / len(comp)
         center_lon = _circular_mean_lon([float(v.last_lon) for v in comp])
+        comp_seen = [
+            _ensure_utc(s)
+            for v in comp
+            if isinstance((s := getattr(v, "last_seen", None)), datetime)
+        ]
         clusters.append(
             SpoofingSinkCluster(
                 center_lat=center_lat,
                 center_lon=center_lon,
                 mmsis=mmsis,
                 distinct_hull_count=distinct_hulls,
+                min_seen=min(comp_seen) if comp_seen else None,
+                max_seen=max(comp_seen) if comp_seen else None,
             )
         )
 
@@ -344,9 +353,10 @@ def find_active_sink_orphan_event_ids(
 ) -> list[Any]:
     """Identify earlier persisted 2-ship STSEvent rows concurrently overlapping an active sink.
 
-    Strictly matches Criterion 1 (concurrent overlap within *concurrent_radius_m*
-    and *overlap_pad_seconds*) so an unrelated genuine STS that completed hours
-    earlier is never deleted if a spoofing sink later appears nearby.
+    Strictly matches Criterion 1 against each cluster's actual vessel timestamp
+    interval ``[min_seen, max_seen]`` (falling back to *now_utc* when timestamps
+    are absent), so neither an unrelated genuine STS near a stale silent sink
+    nor a delayed-AIS orphan is misclassified.
     """
     if not sink_detection.clusters:
         return []
@@ -357,6 +367,12 @@ def find_active_sink_orphan_event_ids(
     )
     now_ts = _ensure_utc(now_utc).timestamp()
 
+    cluster_windows: list[tuple[SpoofingSinkCluster, tuple[float, float]]] = []
+    for cluster in sink_detection.clusters:
+        c_start = _ensure_utc(cluster.min_seen).timestamp() if isinstance(cluster.min_seen, datetime) else now_ts
+        c_end = _ensure_utc(cluster.max_seen).timestamp() if isinstance(cluster.max_seen, datetime) else c_start
+        cluster_windows.append((cluster, (c_start, max(c_start, c_end))))
+
     orphan_ids: list[Any] = []
     for evt in events:
         lat = getattr(evt, "lat", None)
@@ -364,13 +380,17 @@ def find_active_sink_orphan_event_ids(
         bounds = _event_time_bounds(evt)
         if not is_valid_coordinate(lat, lon) or bounds is None:
             continue
-        _, evt_end_ts = bounds
-        if abs(now_ts - evt_end_ts) > eff_pad_s:
+        evt_id = getattr(evt, "id", None)
+        if evt_id is None:
             continue
-        if sink_detection.is_point_in_sink(float(lat), float(lon), eff_conc_r):
-            evt_id = getattr(evt, "id", None)
-            if evt_id is not None:
+        f_lat = float(lat)
+        f_lon = float(lon)
+        for cluster, c_bounds in cluster_windows:
+            if not _intervals_overlap(bounds, c_bounds, eff_pad_s):
+                continue
+            if haversine_km(f_lat, f_lon, cluster.center_lat, cluster.center_lon) * 1000.0 <= eff_conc_r:
                 orphan_ids.append(evt_id)
+                break
     return orphan_ids
 
 
