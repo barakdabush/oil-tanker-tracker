@@ -21,7 +21,7 @@ import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
-import { ReplayLayer, MapBoundsBridge, type MapBoundsAccessor } from "./map/ReplayLayer";
+import { ReplayLayer, MapBoundsBridge, createReplayClockBridge, type MapBoundsAccessor } from "./map/ReplayLayer";
 import { ReplayControls } from "./map/ReplayControls";
 import {
   buildUtcStartIso,
@@ -130,13 +130,12 @@ export default function MapView() {
   const [replayData, setReplayData] = useState<VesselReplayResponse | null>(null);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
-  const [replayCurrentSec, setReplayCurrentSec] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeedSecPerSec, setReplaySpeedSecPerSec] = useState(3600); // 1h/s
   const [replayLoop, setReplayLoop] = useState(true);
   const [replayShowTails, setReplayShowTails] = useState(true);
-  const [replayActiveCount, setReplayActiveCount] = useState(0);
 
+  const replayClockRef = useRef(createReplayClockBridge());
   const mapBoundsRef = useRef<MapBoundsAccessor | null>(null);
   const replayAbortRef = useRef<AbortController | null>(null);
   const replayModeRef = useRef(replayMode);
@@ -448,9 +447,9 @@ export default function MapView() {
       }
       const data: VesselReplayResponse = await res.json();
       if (controller.signal.aborted) return;
-      setReplayData(data);
       const startEpoch = Math.floor(Date.parse(data.start_time) / 1000);
-      setReplayCurrentSec(startEpoch);
+      replayClockRef.current.currentSec = startEpoch;
+      setReplayData(data);
       setReplayPlaying(data.vessel_count > 0);
     } catch (err: any) {
       if (err?.name !== "AbortError") {
@@ -477,7 +476,8 @@ export default function MapView() {
         setReplayMode(false);
         setReplayData(null);
         setReplayError(null);
-        setReplayActiveCount(0);
+        replayClockRef.current.currentSec = 0;
+        replayClockRef.current.activeCount = 0;
       }
     },
     []
@@ -491,37 +491,9 @@ export default function MapView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replayMode]);
 
-  // 60 FPS requestAnimationFrame playback loop
-  useEffect(() => {
-    if (!replayMode || !replayPlaying || !replayData || replayEndSec <= replayStartSec) {
-      return;
-    }
-    let rafId: number | null = null;
-    let lastFrameMs = performance.now();
-
-    const tick = (nowMs: number) => {
-      const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
-      lastFrameMs = nowMs;
-
-      setReplayCurrentSec((prev) => {
-        const next = prev + dtSec * replaySpeedSecPerSec;
-        if (next >= replayEndSec) {
-          if (replayLoop) {
-            return replayStartSec;
-          }
-          setReplayPlaying(false);
-          return replayEndSec;
-        }
-        return next;
-      });
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-    };
-  }, [replayMode, replayPlaying, replayData, replayStartSec, replayEndSec, replaySpeedSecPerSec, replayLoop]);
+  const handleReplayPlaybackEnd = useCallback(() => {
+    setReplayPlaying(false);
+  }, []);
 
   const handleAddMeasurePoint = useCallback((lat: number, lng: number) => {
     measurePointCounterRef.current += 1;
@@ -553,7 +525,7 @@ export default function MapView() {
   }, [fetchTrail, fetchSchedule, trailHours, measureEnabled, handleAddMeasurePoint]);
 
   const handleSelectReplayVessel = useCallback(
-    async (track: VesselReplayTrack, state: InterpolatedVesselState) => {
+    async (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => {
       const cached = allVesselsRef.current.get(track.mmsi);
       if (cached) {
         handleVesselClick(cached);
@@ -572,7 +544,7 @@ export default function MapView() {
         dwt: track.dwt,
         destination: null,
         eta: null,
-        last_seen: new Date(replayCurrentSec * 1000).toISOString(),
+        last_seen: new Date(atSec * 1000).toISOString(),
         last_lat: state.lat,
         last_lon: state.lon,
         last_speed: state.speed,
@@ -590,7 +562,7 @@ export default function MapView() {
         }
       } catch (_) {}
     },
-    [API, handleVesselClick, replayCurrentSec]
+    [API, handleVesselClick]
   );
 
   const handleSelectSts = useCallback((event: STSEvent | null) => {
@@ -747,7 +719,9 @@ export default function MapView() {
             <MapBoundsBridge accessorRef={mapBoundsRef} />
             <NavigationControls />
             <KeyboardNavigation />
-            <MapUpdater selectedVessel={selectedVessel} trailLatLngs={trailLatLngs} trailHours={trailHours} loadingTrail={loadingTrail} />
+            {!replayMode && (
+              <MapUpdater selectedVessel={selectedVessel} trailLatLngs={trailLatLngs} trailHours={trailHours} loadingTrail={loadingTrail} />
+            )}
             {!replayMode && <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} />}
             <TileLayer
               attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
@@ -924,11 +898,16 @@ export default function MapView() {
             {replayMode && (
               <ReplayLayer
                 replayData={replayData}
-                currentTimeSec={replayCurrentSec}
+                clockBridge={replayClockRef.current}
+                startSec={replayStartSec}
+                endSec={replayEndSec}
+                isPlaying={replayPlaying}
+                speedSecPerSec={replaySpeedSecPerSec}
+                loop={replayLoop}
                 showWakeTails={replayShowTails}
                 selectedMmsi={selectedVessel?.mmsi ?? null}
                 onSelectVessel={handleSelectReplayVessel}
-                onActiveCountChange={setReplayActiveCount}
+                onPlaybackEnd={handleReplayPlaybackEnd}
               />
             )}
             <MeasureLayer
@@ -974,22 +953,22 @@ export default function MapView() {
               loading={replayLoading}
               error={replayError}
               replayData={replayData}
-              currentTimeSec={replayCurrentSec}
+              clockBridge={replayClockRef.current}
               startSec={replayStartSec}
               endSec={replayEndSec}
               isPlaying={replayPlaying}
               onTogglePlay={() => {
-                if (!replayPlaying && replayCurrentSec >= replayEndSec && replayStartSec > 0) {
-                  setReplayCurrentSec(replayStartSec);
+                if (!replayPlaying && replayClockRef.current.currentSec >= replayEndSec && replayStartSec > 0) {
+                  replayClockRef.current.seekTo?.(replayStartSec);
                 }
                 setReplayPlaying((p) => !p);
               }}
               onRestart={() => {
-                setReplayCurrentSec(replayStartSec);
+                replayClockRef.current.seekTo?.(replayStartSec);
                 setReplayPlaying(true);
               }}
               onSeek={(sec) => {
-                setReplayCurrentSec(sec);
+                replayClockRef.current.seekTo?.(sec);
               }}
               speedSecPerSec={replaySpeedSecPerSec}
               onChangeSpeed={setReplaySpeedSecPerSec}
@@ -997,7 +976,6 @@ export default function MapView() {
               onToggleLoop={() => setReplayLoop((l) => !l)}
               showWakeTails={replayShowTails}
               onToggleWakeTails={() => setReplayShowTails((t) => !t)}
-              activeVesselCount={replayActiveCount}
               onLoadViewport={loadReplayForViewport}
               onClose={() => handleToggleReplayMode(false)}
             />

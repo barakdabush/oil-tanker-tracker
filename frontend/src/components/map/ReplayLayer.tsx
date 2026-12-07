@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import L from "leaflet";
 import { useMap } from "react-leaflet";
 import type { VesselReplayResponse, VesselReplayTrack } from "@/lib/types";
@@ -11,6 +11,22 @@ import {
 
 export interface MapBoundsAccessor {
   getBounds: () => { lat_min: number; lon_min: number; lat_max: number; lon_max: number };
+}
+
+export interface ReplayClockBridge {
+  currentSec: number;
+  activeCount: number;
+  listeners: Set<(sec: number, activeCount: number) => void>;
+  seekTo: ((sec: number) => void) | null;
+}
+
+export function createReplayClockBridge(): ReplayClockBridge {
+  return {
+    currentSec: 0,
+    activeCount: 0,
+    listeners: new Set(),
+    seekTo: null,
+  };
 }
 
 /** Exposes Leaflet map.getBounds() to parent MapView via a ref without causing re-renders. */
@@ -43,26 +59,39 @@ export function MapBoundsBridge({
 
 interface ReplayLayerProps {
   replayData: VesselReplayResponse | null;
-  currentTimeSec: number;
+  clockBridge: ReplayClockBridge;
+  startSec: number;
+  endSec: number;
+  isPlaying: boolean;
+  speedSecPerSec: number;
+  loop: boolean;
   showWakeTails: boolean;
   wakeTailHours?: number;
   selectedMmsi: number | null;
-  onSelectVessel: (track: VesselReplayTrack, state: InterpolatedVesselState) => void;
-  onActiveCountChange?: (activeCount: number) => void;
+  onSelectVessel: (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => void;
+  onPlaybackEnd: () => void;
 }
+
+const UI_NOTIFY_INTERVAL_MS = 100; // ~10 Hz HUD clock updates; 0 MapView re-renders
 
 /**
  * High-performance Canvas-backed Leaflet layer for fast-forward vessel movement playback.
- * Imperatively updates circle markers and wake polylines in-place to stay smooth at 60 FPS.
+ * Runs its own 60 FPS requestAnimationFrame loop and updates Leaflet Canvas markers/polylines
+ * imperatively in-place with zero parent React re-renders.
  */
 export const ReplayLayer = React.memo(function ReplayLayer({
   replayData,
-  currentTimeSec,
+  clockBridge,
+  startSec,
+  endSec,
+  isPlaying,
+  speedSecPerSec,
+  loop,
   showWakeTails,
   wakeTailHours = 3,
   selectedMmsi,
   onSelectVessel,
-  onActiveCountChange,
+  onPlaybackEnd,
 }: ReplayLayerProps) {
   const map = useMap();
   const canvasRef = useRef<L.Canvas | null>(null);
@@ -70,16 +99,163 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   const tailsRef = useRef<Map<number, L.Polyline>>(new Map());
   const bboxRectRef = useRef<L.Rectangle | null>(null);
   const lastStateRef = useRef<Map<number, InterpolatedVesselState>>(new Map());
+  const tracksByMmsiRef = useRef<Map<number, VesselReplayTrack>>(new Map());
+
   const onSelectRef = useRef(onSelectVessel);
-  const onActiveCountRef = useRef(onActiveCountChange);
+  const onPlaybackEndRef = useRef(onPlaybackEnd);
+  const showWakeTailsRef = useRef(showWakeTails);
+  const wakeTailHoursRef = useRef(wakeTailHours);
+  const selectedMmsiRef = useRef(selectedMmsi);
+  const replayDataRef = useRef(replayData);
 
   useEffect(() => {
     onSelectRef.current = onSelectVessel;
   }, [onSelectVessel]);
 
   useEffect(() => {
-    onActiveCountRef.current = onActiveCountChange;
-  }, [onActiveCountChange]);
+    onPlaybackEndRef.current = onPlaybackEnd;
+  }, [onPlaybackEnd]);
+
+  useEffect(() => {
+    showWakeTailsRef.current = showWakeTails;
+  }, [showWakeTails]);
+
+  useEffect(() => {
+    wakeTailHoursRef.current = wakeTailHours;
+  }, [wakeTailHours]);
+
+  useEffect(() => {
+    selectedMmsiRef.current = selectedMmsi;
+  }, [selectedMmsi]);
+
+  useEffect(() => {
+    replayDataRef.current = replayData;
+    const byMmsi = new Map<number, VesselReplayTrack>();
+    if (replayData) {
+      for (const t of replayData.vessels) byMmsi.set(t.mmsi, t);
+    }
+    tracksByMmsiRef.current = byMmsi;
+  }, [replayData]);
+
+  const notifyListeners = useCallback(
+    (sec: number, activeCount: number) => {
+      clockBridge.currentSec = sec;
+      clockBridge.activeCount = activeCount;
+      clockBridge.listeners.forEach((fn) => fn(sec, activeCount));
+    },
+    [clockBridge]
+  );
+
+  const renderFrame = useCallback(
+    (targetSec: number): number => {
+      const renderer = canvasRef.current;
+      const data = replayDataRef.current;
+      if (!renderer || !data) {
+        return 0;
+      }
+
+      const activeMmsis = new Set<number>();
+      const tailSeconds = showWakeTailsRef.current ? wakeTailHoursRef.current * 3600 : 0;
+      const selMmsi = selectedMmsiRef.current;
+
+      for (const track of data.vessels) {
+        const state = interpolateTrackAt(track, targetSec);
+        if (!state) continue;
+
+        activeMmsis.add(track.mmsi);
+        lastStateRef.current.set(track.mmsi, state);
+
+        const color = getReplayMarkerColor(track, state);
+        const isSelected = selMmsi === track.mmsi;
+        const style: L.CircleMarkerOptions = {
+          renderer,
+          pane: "replayPane",
+          color: isSelected ? "#ffffff" : color,
+          fillColor: color,
+          opacity: 1,
+          fillOpacity: state.moving ? 0.92 : 0.72,
+          weight: isSelected ? 3 : 1.5,
+          radius: isSelected ? 9 : state.moving ? 6 : 4.5,
+        };
+
+        let marker = markersRef.current.get(track.mmsi);
+        if (!marker) {
+          marker = L.circleMarker([state.lat, state.lon], style).addTo(map);
+          marker.bindTooltip("", { direction: "top", offset: [0, -8] });
+          marker.on("tooltipopen", () => {
+            const latest = lastStateRef.current.get(track.mmsi);
+            const t = tracksByMmsiRef.current.get(track.mmsi) ?? track;
+            const speedLabel = latest?.speed != null ? ` · ${latest.speed.toFixed(1)} kn` : "";
+            marker?.setTooltipContent(
+              `<span style="color:#111;font-size:12px;font-family:sans-serif">${t.name || `MMSI ${t.mmsi}`}${speedLabel}</span>`
+            );
+          });
+          marker.on("click", (e) => {
+            L.DomEvent.stopPropagation(e);
+            const latest = lastStateRef.current.get(track.mmsi) ?? state;
+            onSelectRef.current(track, latest, clockBridge.currentSec);
+          });
+          markersRef.current.set(track.mmsi, marker);
+        } else {
+          marker.setLatLng([state.lat, state.lon]);
+          marker.setStyle(style);
+          if (style.radius != null) marker.setRadius(style.radius);
+        }
+
+        if (isSelected) {
+          marker.bringToFront();
+        }
+
+        let tail = tailsRef.current.get(track.mmsi);
+        if (tailSeconds > 0) {
+          const segments = extractWakeTail(track, targetSec, tailSeconds, state);
+          if (segments.length > 0 && segments[0].length >= 2) {
+            if (!tail) {
+              tail = L.polyline(segments[0], {
+                renderer,
+                pane: "replayPane",
+                color,
+                weight: isSelected ? 3 : 1.8,
+                opacity: isSelected ? 0.9 : 0.48,
+                interactive: false,
+              }).addTo(map);
+              tailsRef.current.set(track.mmsi, tail);
+            } else {
+              tail.setLatLngs(segments[0]);
+              tail.setStyle({
+                color,
+                weight: isSelected ? 3 : 1.8,
+                opacity: isSelected ? 0.9 : 0.48,
+              });
+            }
+          } else if (tail) {
+            tail.remove();
+            tailsRef.current.delete(track.mmsi);
+          }
+        } else if (tail) {
+          tail.remove();
+          tailsRef.current.delete(track.mmsi);
+        }
+      }
+
+      markersRef.current.forEach((marker, mmsi) => {
+        if (!activeMmsis.has(mmsi)) {
+          marker.remove();
+          markersRef.current.delete(mmsi);
+          lastStateRef.current.delete(mmsi);
+        }
+      });
+      tailsRef.current.forEach((tail, mmsi) => {
+        if (!activeMmsis.has(mmsi)) {
+          tail.remove();
+          tailsRef.current.delete(mmsi);
+        }
+      });
+
+      return activeMmsis.size;
+    },
+    [map, clockBridge]
+  );
 
   // Create dedicated pane & Canvas renderer once on mount
   useEffect(() => {
@@ -105,6 +281,17 @@ export const ReplayLayer = React.memo(function ReplayLayer({
     };
   }, [map]);
 
+  // Register imperative seek callback on clockBridge
+  useEffect(() => {
+    clockBridge.seekTo = (sec: number) => {
+      const active = renderFrame(sec);
+      notifyListeners(sec, active);
+    };
+    return () => {
+      clockBridge.seekTo = null;
+    };
+  }, [clockBridge, renderFrame, notifyListeners]);
+
   // Render subtle dashed boundary for the loaded replay viewport bbox
   useEffect(() => {
     if (bboxRectRef.current) {
@@ -113,7 +300,6 @@ export const ReplayLayer = React.memo(function ReplayLayer({
     }
     if (!replayData?.bbox) return;
     const { lat_min, lon_min, lat_max, lon_max } = replayData.bbox;
-    // Skip rectangle if bbox wraps antimeridian (lon_min > lon_max) to avoid stretched band
     if (lon_min > lon_max) return;
 
     const rect = L.rectangle(
@@ -139,120 +325,75 @@ export const ReplayLayer = React.memo(function ReplayLayer({
     };
   }, [map, replayData]);
 
-  // Reset markers/tails when dataset changes
+  // Reset markers/tails and paint initial frame when dataset changes
   useEffect(() => {
     markersRef.current.forEach((m) => m.remove());
     markersRef.current.clear();
     tailsRef.current.forEach((t) => t.remove());
     tailsRef.current.clear();
     lastStateRef.current.clear();
-  }, [replayData]);
 
-  // Imperatively update all vessel positions and wake tails for `currentTimeSec`
+    if (replayData && startSec > 0) {
+      const active = renderFrame(startSec);
+      notifyListeners(startSec, active);
+    } else {
+      notifyListeners(0, 0);
+    }
+  }, [replayData, startSec, renderFrame, notifyListeners]);
+
+  // Re-paint current frame immediately when visual toggles (tails / selected vessel) change
   useEffect(() => {
-    const renderer = canvasRef.current;
-    if (!renderer || !replayData) {
-      onActiveCountRef.current?.(0);
+    if (!replayData) return;
+    const active = renderFrame(clockBridge.currentSec);
+    notifyListeners(clockBridge.currentSec, active);
+  }, [replayData, showWakeTails, wakeTailHours, selectedMmsi, clockBridge, renderFrame, notifyListeners]);
+
+  // Self-contained 60 FPS RAF playback loop (zero MapView React re-renders)
+  useEffect(() => {
+    if (!isPlaying || !replayData || endSec <= startSec) {
       return;
     }
 
-    const activeMmsis = new Set<number>();
-    const tailSeconds = showWakeTails ? wakeTailHours * 3600 : 0;
+    let rafId: number | null = null;
+    let lastFrameMs = performance.now();
+    let lastUiNotifyMs = 0;
 
-    for (const track of replayData.vessels) {
-      const state = interpolateTrackAt(track, currentTimeSec);
-      if (!state) continue;
+    const tick = (nowMs: number) => {
+      const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
 
-      activeMmsis.add(track.mmsi);
-      lastStateRef.current.set(track.mmsi, state);
-
-      const color = getReplayMarkerColor(track, state);
-      const isSelected = selectedMmsi === track.mmsi;
-      const style: L.CircleMarkerOptions = {
-        renderer,
-        pane: "replayPane",
-        color: isSelected ? "#ffffff" : color,
-        fillColor: color,
-        opacity: 1,
-        fillOpacity: state.moving ? 0.92 : 0.72,
-        weight: isSelected ? 3 : 1.5,
-        radius: isSelected ? 9 : state.moving ? 6 : 4.5,
-      };
-
-      let marker = markersRef.current.get(track.mmsi);
-      if (!marker) {
-        marker = L.circleMarker([state.lat, state.lon], style).addTo(map);
-        const speedLabel = state.speed != null ? ` · ${state.speed.toFixed(1)} kn` : "";
-        marker.bindTooltip(
-          `<span style="color:#111;font-size:12px;font-family:sans-serif">${track.name || `MMSI ${track.mmsi}`}${speedLabel}</span>`,
-          { direction: "top", offset: [0, -8] }
-        );
-        marker.on("click", (e) => {
-          L.DomEvent.stopPropagation(e);
-          const latest = lastStateRef.current.get(track.mmsi) ?? state;
-          onSelectRef.current(track, latest);
-        });
-        markersRef.current.set(track.mmsi, marker);
-      } else {
-        marker.setLatLng([state.lat, state.lon]);
-        marker.setStyle(style);
-        if (style.radius != null) marker.setRadius(style.radius);
-      }
-
-      if (isSelected) {
-        marker.bringToFront();
-      }
-
-      // Wake tail polyline
-      let tail = tailsRef.current.get(track.mmsi);
-      if (tailSeconds > 0) {
-        const segments = extractWakeTail(track, currentTimeSec, tailSeconds, state);
-        if (segments.length > 0 && segments[0].length >= 2) {
-          if (!tail) {
-            tail = L.polyline(segments[0], {
-              renderer,
-              pane: "replayPane",
-              color,
-              weight: isSelected ? 3 : 1.8,
-              opacity: isSelected ? 0.9 : 0.48,
-              interactive: false,
-            }).addTo(map);
-            tailsRef.current.set(track.mmsi, tail);
-          } else {
-            tail.setLatLngs(segments[0]);
-            tail.setStyle({
-              color,
-              weight: isSelected ? 3 : 1.8,
-              opacity: isSelected ? 0.9 : 0.48,
-            });
-          }
-        } else if (tail) {
-          tail.remove();
-          tailsRef.current.delete(track.mmsi);
+      let nextSec = clockBridge.currentSec + dtSec * speedSecPerSec;
+      let reachedEnd = false;
+      if (nextSec >= endSec) {
+        if (loop) {
+          nextSec = startSec;
+        } else {
+          nextSec = endSec;
+          reachedEnd = true;
         }
-      } else if (tail) {
-        tail.remove();
-        tailsRef.current.delete(track.mmsi);
       }
-    }
 
-    // Remove markers & tails for vessels not active at currentTimeSec
-    markersRef.current.forEach((marker, mmsi) => {
-      if (!activeMmsis.has(mmsi)) {
-        marker.remove();
-        markersRef.current.delete(mmsi);
-        lastStateRef.current.delete(mmsi);
-      }
-    });
-    tailsRef.current.forEach((tail, mmsi) => {
-      if (!activeMmsis.has(mmsi)) {
-        tail.remove();
-        tailsRef.current.delete(mmsi);
-      }
-    });
+      clockBridge.currentSec = nextSec;
+      const active = renderFrame(nextSec);
 
-    onActiveCountRef.current?.(activeMmsis.size);
-  }, [map, replayData, currentTimeSec, showWakeTails, wakeTailHours, selectedMmsi]);
+      if (reachedEnd || nowMs - lastUiNotifyMs >= UI_NOTIFY_INTERVAL_MS) {
+        lastUiNotifyMs = nowMs;
+        notifyListeners(nextSec, active);
+      }
+
+      if (reachedEnd) {
+        onPlaybackEndRef.current();
+        return;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, replayData, startSec, endSec, speedSecPerSec, loop, clockBridge, renderFrame, notifyListeners]);
 
   return null;
 });

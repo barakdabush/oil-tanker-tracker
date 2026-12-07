@@ -154,6 +154,8 @@ async def fetch_area_vessel_replay(
 
     utc_now = _ensure_utc(now or datetime.now(timezone.utc))
     utc_start = _ensure_utc(start_time)
+    if utc_start > utc_now + timedelta(minutes=5):
+        raise ValueError("Start time cannot be in the future. Please choose a past UTC date and time.")
     utc_end = utc_start + timedelta(hours=hours)
     padded_start = utc_start - timedelta(hours=BOUNDARY_PAD_HOURS)
     padded_end = min(utc_end + timedelta(hours=BOUNDARY_PAD_HOURS), utc_now + timedelta(minutes=5))

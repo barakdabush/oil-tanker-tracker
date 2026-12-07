@@ -253,3 +253,16 @@ async def test_replay_endpoint_returns_400_on_oversized_bbox_or_hours():
             start_time=datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc),
             hours=MAX_REPLAY_HOURS + 1,
         )
+
+    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match="future"):
+        await fetch_area_vessel_replay(
+            db,
+            lat_min=22.0,
+            lon_min=54.0,
+            lat_max=27.5,
+            lon_max=60.5,
+            start_time=now + timedelta(hours=2),
+            hours=24.0,
+            now=now,
+        )

@@ -188,7 +188,7 @@ export function extractWakeTail(
     const pt = pts[i];
     const dt = prevTime - pt[0];
     const distKm = haversineKm(prevLat, prevLon, pt[1], pt[2]);
-    if (dt > MAX_INTERP_GAP_SEC || distKm > MAX_INTERP_JUMP_KM) {
+    if (dt > MAX_INTERP_GAP_SEC || distKm > MAX_INTERP_JUMP_KM || Math.abs(prevLon - pt[2]) > 180) {
       break;
     }
 
