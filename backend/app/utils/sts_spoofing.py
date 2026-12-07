@@ -6,28 +6,28 @@ GNSS spoofers snap multiple unrelated tankers onto a single fixed coordinate
 two vessels alongside each other with large open-water swing separation from
 other ships, >= 3 distinct commercial tankers stacked concurrently inside a
 100 m circle — or >= 4 distinct tankers hitting the same 75 m spot within a
-few hours — is a reliable physical signature of a GNSS spoofing sink rather
-than real cargo transfer activity.
+6-hour forward window — is a reliable physical signature of a GNSS spoofing
+sink rather than real cargo transfer activity.
 
-This module provides pure, reusable O(N) spatial-temporal classifiers shared
+This module provides pure, reusable spatial-grid-accelerated classifiers shared
 by the live STS detector, the STS alert API, and the uniqueness audit/cleanup
 engine. It never mutates vessel positions.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Iterable, Optional, Sequence
+from types import SimpleNamespace
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from app.config import settings
 from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.utils.geo import _ensure_utc, haversine_km, is_valid_coordinate
 
-# Spatial hash cell sizes (degrees): large enough that a 3x3 neighborhood covers
-# the target radius even at high maritime latitudes (~65°N).
-_VESSEL_GRID_STEP_DEG = 0.005  # ~555 m N/S, ~235 m E/W at 65°N
-_EVENT_GRID_STEP_DEG = 0.003   # ~333 m N/S, ~114 m E/W at 70°N
+_METERS_PER_LAT_DEG = 111_000.0
+_MIN_COS_LAT = 0.05
 
 
 @dataclass(frozen=True)
@@ -65,11 +65,12 @@ class STSSpoofingCluster:
     center_lon: float
     event_ids: tuple[Any, ...]
     vessel_mmsis: frozenset[int]
+    distinct_hull_count: int
     is_concurrent_crowd: bool
 
 
 class _UnionFind:
-    """Disjoint-set union with path compression for O(alpha(N)) clustering."""
+    """Disjoint-set union with path compression for clustering."""
 
     def __init__(self, size: int) -> None:
         self._parent = list(range(size))
@@ -87,8 +88,39 @@ class _UnionFind:
             self._parent[ra] = rb
 
 
+def compute_bbox_deltas(lat: float, radius_m: float) -> tuple[float, float]:
+    """Return conservative ``(lat_delta_deg, lon_delta_deg)`` covering *radius_m* at *lat*."""
+    lat_delta = max((radius_m / _METERS_PER_LAT_DEG) * 1.25, 0.002)
+    cos_lat = max(math.cos(math.radians(min(abs(lat), 89.0))), _MIN_COS_LAT)
+    lon_delta = min(180.0, max(lat_delta / cos_lat, lat_delta))
+    return lat_delta, lon_delta
+
+
+def _compute_grid_params(radius_m: float, max_abs_lat: float) -> tuple[float, float, int]:
+    """Derive dynamic spatial-grid steps guaranteeing 3x3 coverage at *max_abs_lat* & ±180°."""
+    lat_step = max((radius_m / _METERS_PER_LAT_DEG) * 1.15, 0.002)
+    cos_lat = max(math.cos(math.radians(min(abs(max_abs_lat), 89.0))), _MIN_COS_LAT)
+    raw_lon_step = max(lat_step / cos_lat, lat_step)
+    lon_cols = max(1, int(math.floor(360.0 / raw_lon_step)))
+    lon_step = 360.0 / lon_cols
+    return lat_step, lon_step, lon_cols
+
+
+def _grid_cell(lat: float, lon: float, lat_step: float, lon_step: float, lon_cols: int) -> tuple[int, int]:
+    lat_idx = int(math.floor(lat / lat_step))
+    lon_idx = int(math.floor(((lon + 180.0) % 360.0) / lon_step)) % lon_cols
+    return lat_idx, lon_idx
+
+
+def _neighbor_cells(clat: int, clon: int, lon_cols: int) -> Iterable[tuple[int, int]]:
+    dlons = (0,) if lon_cols == 1 else (-1, 0, 1)
+    for dlat in (-1, 0, 1):
+        for dlon in dlons:
+            yield (clat + dlat, (clon + dlon) % lon_cols)
+
+
 def _count_distinct_physical_hulls(vessels: Sequence[Any]) -> int:
-    """Count distinct physical tankers in a small cluster, collapsing duplicate MMSI pairs."""
+    """Count distinct physical tankers in a cluster, collapsing duplicate MMSI pairs."""
     n = len(vessels)
     if n <= 1:
         return n
@@ -115,8 +147,19 @@ def _count_distinct_physical_hulls(vessels: Sequence[Any]) -> int:
     return len({uf.find(i) for i in range(n)})
 
 
-def _cell_key(lat: float, lon: float, step_deg: float) -> tuple[int, int]:
-    return (int(lat // step_deg), int(lon // step_deg))
+def count_distinct_hulls_for_mmsis(
+    mmsis: Iterable[int],
+    vessels_by_mmsi: Optional[Mapping[int, Any]] = None,
+) -> int:
+    """Count distinct physical hulls for a set of MMSIs, using vessel metadata when available."""
+    unique_mmsis = sorted({int(m) for m in mmsis})
+    if len(unique_mmsis) <= 1 or not vessels_by_mmsi:
+        return len(unique_mmsis)
+    vessel_objs = [
+        vessels_by_mmsi.get(m) or SimpleNamespace(mmsi=m)
+        for m in unique_mmsis
+    ]
+    return _count_distinct_physical_hulls(vessel_objs)
 
 
 def detect_spoofing_sink_vessels(
@@ -146,32 +189,34 @@ def detect_spoofing_sink_vessels(
     if n < eff_min_vessels:
         return SpoofingSinkDetection(sink_mmsis=frozenset(), clusters=())
 
+    max_abs_lat = max(abs(float(v.last_lat)) for v in valid_vessels)
+    lat_step, lon_step, lon_cols = _compute_grid_params(eff_radius_m, max_abs_lat)
+
     grid: dict[tuple[int, int], list[int]] = {}
     for idx, v in enumerate(valid_vessels):
-        key = _cell_key(v.last_lat, v.last_lon, _VESSEL_GRID_STEP_DEG)
+        key = _grid_cell(float(v.last_lat), float(v.last_lon), lat_step, lon_step, lon_cols)
         grid.setdefault(key, []).append(idx)
 
     uf = _UnionFind(n)
     for (clat, clon), indices in grid.items():
-        for dlat in (-1, 0, 1):
-            for dlon in (-1, 0, 1):
-                nbrs = grid.get((clat + dlat, clon + dlon))
-                if not nbrs:
-                    continue
-                for i in indices:
-                    va = valid_vessels[i]
-                    seen_a = getattr(va, "last_seen", None)
-                    for j in nbrs:
-                        if i >= j:
+        for nbr_cell in _neighbor_cells(clat, clon, lon_cols):
+            nbrs = grid.get(nbr_cell)
+            if not nbrs:
+                continue
+            for i in indices:
+                va = valid_vessels[i]
+                seen_a = getattr(va, "last_seen", None)
+                for j in nbrs:
+                    if i >= j:
+                        continue
+                    vb = valid_vessels[j]
+                    seen_b = getattr(vb, "last_seen", None)
+                    if isinstance(seen_a, datetime) and isinstance(seen_b, datetime):
+                        if abs((_ensure_utc(seen_a) - _ensure_utc(seen_b)).total_seconds()) > eff_max_dt_s:
                             continue
-                        vb = valid_vessels[j]
-                        seen_b = getattr(vb, "last_seen", None)
-                        if isinstance(seen_a, datetime) and isinstance(seen_b, datetime):
-                            if abs((_ensure_utc(seen_a) - _ensure_utc(seen_b)).total_seconds()) > eff_max_dt_s:
-                                continue
-                        dist_m = haversine_km(va.last_lat, va.last_lon, vb.last_lat, vb.last_lon) * 1000.0
-                        if dist_m <= eff_radius_m:
-                            uf.union(i, j)
+                    dist_m = haversine_km(va.last_lat, va.last_lon, vb.last_lat, vb.last_lon) * 1000.0
+                    if dist_m <= eff_radius_m:
+                        uf.union(i, j)
 
     components: dict[int, list[Any]] = {}
     for idx, v in enumerate(valid_vessels):
@@ -222,6 +267,7 @@ def _intervals_overlap(a: tuple[float, float], b: tuple[float, float], pad_secon
 def classify_spoofing_sink_sts_clusters(
     events: Iterable[Any],
     *,
+    vessels_by_mmsi: Optional[Mapping[int, Any]] = None,
     concurrent_radius_m: Optional[float] = None,
     tight_radius_m: Optional[float] = None,
     overlap_pad_seconds: Optional[int] = None,
@@ -231,18 +277,23 @@ def classify_spoofing_sink_sts_clusters(
 ) -> list[STSSpoofingCluster]:
     """Classify STS events belonging to GNSS spoofing-sink clusters.
 
-    Preserves legitimate 2-vessel offshore STS transfers, independent pairs in
-    busy offshore zones (>100 m apart), and sequential bunkering/shuttle
-    transfers by the same vessel at separate times or offsets.
+    Preserves legitimate 2-vessel offshore STS transfers, duplicate-MMSI
+    representations of a single 2-vessel STS (when *vessels_by_mmsi* is given),
+    independent pairs in busy offshore zones (>100 m apart), and sequential
+    bunkering/shuttle transfers at separate times or offsets.
 
-    A spatial-temporal component of STS events is flagged as a GNSS spoofing
-    sink if and only if:
-    1. At least *min_concurrent_vessels* (default 3) distinct vessels have
-       time-overlapping events (within *overlap_pad_seconds*) inside
-       *concurrent_radius_m* (default 100 m), OR
-    2. At least *min_window_vessels* (default 4) distinct vessels have events
-       concentrated inside *tight_radius_m* (default 75 m) within
-       *window_hours* (default 6 h).
+    Events are flagged strictly by local spatial-temporal neighborhoods (never
+    via transitive Union-Find expansion across unrelated times or distances):
+    1. **Concurrent crowd**: At least *min_concurrent_vessels* (default 3)
+       distinct physical hulls have time-overlapping events (within
+       *overlap_pad_seconds*) inside *concurrent_radius_m* (default 100 m).
+    2. **Tight rolling window**: Among events not already flagged by Criterion 1,
+       at least *min_window_vessels* (default 4) distinct physical hulls have
+       events inside *tight_radius_m* (default 75 m) within a single forward
+       window ``[t_anchor, t_anchor + window_hours]`` (default 6 h).
+
+    Only qualifying events are then grouped into summary ``STSSpoofingCluster``
+    objects for reporting.
     """
     eff_conc_r = settings.STS_SPOOFING_SINK_RADIUS_M if concurrent_radius_m is None else concurrent_radius_m
     eff_tight_r = settings.STS_SPOOFING_SINK_TIGHT_RADIUS_M if tight_radius_m is None else tight_radius_m
@@ -269,113 +320,129 @@ def classify_spoofing_sink_sts_clusters(
         return []
 
     max_radius_m = max(eff_conc_r, eff_tight_r)
+    max_abs_lat = max(abs(item[1]) for item in items)
+    lat_step, lon_step, lon_cols = _compute_grid_params(max_radius_m, max_abs_lat)
+
     grid: dict[tuple[int, int], list[int]] = {}
     for idx, (_, lat, lon, _) in enumerate(items):
-        key = _cell_key(lat, lon, _EVENT_GRID_STEP_DEG)
+        key = _grid_cell(lat, lon, lat_step, lon_step, lon_cols)
         grid.setdefault(key, []).append(idx)
 
-    uf = _UnionFind(n)
-    for (clat, clon), indices in grid.items():
-        for dlat in (-1, 0, 1):
-            for dlon in (-1, 0, 1):
-                nbrs = grid.get((clat + dlat, clon + dlon))
-                if not nbrs:
-                    continue
-                for i in indices:
-                    _, lat_a, lon_a, bounds_a = items[i]
-                    for j in nbrs:
-                        if i >= j:
-                            continue
-                        _, lat_b, lon_b, bounds_b = items[j]
-                        dist_m = haversine_km(lat_a, lon_a, lat_b, lon_b) * 1000.0
-                        if dist_m > max_radius_m:
-                            continue
-                        concurrent_edge = dist_m <= eff_conc_r and _intervals_overlap(bounds_a, bounds_b, eff_pad_s)
-                        rolling_edge = dist_m <= eff_tight_r and abs(bounds_a[0] - bounds_b[0]) <= eff_window_s
-                        if concurrent_edge or rolling_edge:
-                            uf.union(i, j)
+    # Precompute local spatial-temporal neighbor lists without transitive chaining.
+    conc_neighbors: list[list[int]] = [[i] for i in range(n)]
+    tight_forward_neighbors: list[list[int]] = [[i] for i in range(n)]
 
-    components: dict[int, list[int]] = {}
-    for idx in range(n):
-        components.setdefault(uf.find(idx), []).append(idx)
+    for (clat, clon), indices in grid.items():
+        for nbr_cell in _neighbor_cells(clat, clon, lon_cols):
+            nbrs = grid.get(nbr_cell)
+            if not nbrs:
+                continue
+            for i in indices:
+                _, lat_a, lon_a, bounds_a = items[i]
+                for j in nbrs:
+                    if i >= j:
+                        continue
+                    _, lat_b, lon_b, bounds_b = items[j]
+                    dist_m = haversine_km(lat_a, lon_a, lat_b, lon_b) * 1000.0
+                    if dist_m > max_radius_m:
+                        continue
+                    if dist_m <= eff_conc_r and _intervals_overlap(bounds_a, bounds_b, eff_pad_s):
+                        conc_neighbors[i].append(j)
+                        conc_neighbors[j].append(i)
+                    if dist_m <= eff_tight_r:
+                        dt = bounds_b[0] - bounds_a[0]
+                        if 0.0 <= dt <= eff_window_s:
+                            tight_forward_neighbors[i].append(j)
+                        if 0.0 <= -dt <= eff_window_s:
+                            tight_forward_neighbors[j].append(i)
+
+    # Criterion 1: local concurrent crowd (>= min_concurrent_vessels distinct physical hulls).
+    flagged_concurrent: set[int] = set()
+    for i in range(n):
+        nbrs = conc_neighbors[i]
+        if len(nbrs) < 2:
+            continue
+        mmsis = {
+            int(m)
+            for idx in nbrs
+            for m in (items[idx][0].vessel_a_mmsi, items[idx][0].vessel_b_mmsi)
+        }
+        if len(mmsis) < eff_min_conc:
+            continue
+        if count_distinct_hulls_for_mmsis(mmsis, vessels_by_mmsi) >= eff_min_conc:
+            flagged_concurrent.update(nbrs)
+
+    # Criterion 2: tight forward rolling window among events not already flagged by Criterion 1.
+    # Excluding Criterion-1 events prevents an earlier concurrent spoofing burst from pulling
+    # an unrelated lone genuine STS hours later into a rolling-window deletion.
+    flagged_tight: set[int] = set()
+    for i in range(n):
+        if i in flagged_concurrent:
+            continue
+        nbrs = [idx for idx in tight_forward_neighbors[i] if idx not in flagged_concurrent]
+        if len(nbrs) < 2:
+            continue
+        mmsis = {
+            int(m)
+            for idx in nbrs
+            for m in (items[idx][0].vessel_a_mmsi, items[idx][0].vessel_b_mmsi)
+        }
+        if len(mmsis) < eff_min_win:
+            continue
+        if count_distinct_hulls_for_mmsis(mmsis, vessels_by_mmsi) >= eff_min_win:
+            flagged_tight.update(nbrs)
+
+    flagged_indices = sorted(flagged_concurrent | flagged_tight)
+    if not flagged_indices:
+        return []
+
+    # Group ONLY the flagged events into summary clusters for reporting/audit output.
+    pos_of = {orig_idx: pos for pos, orig_idx in enumerate(flagged_indices)}
+    uf = _UnionFind(len(flagged_indices))
+    for orig_idx in flagged_indices:
+        p_i = pos_of[orig_idx]
+        for nbr in conc_neighbors[orig_idx]:
+            p_j = pos_of.get(nbr)
+            if p_j is not None and p_i < p_j:
+                uf.union(p_i, p_j)
+        for nbr in tight_forward_neighbors[orig_idx]:
+            p_j = pos_of.get(nbr)
+            if p_j is not None and p_i != p_j:
+                uf.union(p_i, p_j)
+
+    groups: dict[int, list[int]] = {}
+    for pos, orig_idx in enumerate(flagged_indices):
+        groups.setdefault(uf.find(pos), []).append(orig_idx)
 
     spoofing_clusters: list[STSSpoofingCluster] = []
-    for comp_indices in components.values():
-        if len(comp_indices) < 2:
-            continue
-
-        all_vessels: set[int] = set()
-        for idx in comp_indices:
-            evt = items[idx][0]
-            all_vessels.add(int(evt.vessel_a_mmsi))
-            all_vessels.add(int(evt.vessel_b_mmsi))
-
-        if len(all_vessels) < min(eff_min_conc, eff_min_win):
-            continue
-
-        # Criterion 1: >= min_concurrent_vessels overlapping in time within concurrent_radius_m
-        has_concurrent_crowd = False
-        for i_pos, idx_a in enumerate(comp_indices):
-            evt_a, lat_a, lon_a, bounds_a = items[idx_a]
-            ov_vessels = {int(evt_a.vessel_a_mmsi), int(evt_a.vessel_b_mmsi)}
-            for j_pos, idx_b in enumerate(comp_indices):
-                if i_pos == j_pos:
-                    continue
-                evt_b, lat_b, lon_b, bounds_b = items[idx_b]
-                if not _intervals_overlap(bounds_a, bounds_b, eff_pad_s):
-                    continue
-                if haversine_km(lat_a, lon_a, lat_b, lon_b) * 1000.0 <= eff_conc_r:
-                    ov_vessels.add(int(evt_b.vessel_a_mmsi))
-                    ov_vessels.add(int(evt_b.vessel_b_mmsi))
-                    if len(ov_vessels) >= eff_min_conc:
-                        has_concurrent_crowd = True
-                        break
-            if has_concurrent_crowd:
-                break
-
-        # Criterion 2: >= min_window_vessels concentrated inside tight_radius_m within window_hours
-        has_tight_window_crowd = False
-        if not has_concurrent_crowd and len(all_vessels) >= eff_min_win:
-            for idx_a in comp_indices:
-                evt_a, lat_a, lon_a, bounds_a = items[idx_a]
-                win_vessels = {int(evt_a.vessel_a_mmsi), int(evt_a.vessel_b_mmsi)}
-                for idx_b in comp_indices:
-                    if idx_a == idx_b:
-                        continue
-                    evt_b, lat_b, lon_b, bounds_b = items[idx_b]
-                    if abs(bounds_a[0] - bounds_b[0]) > eff_window_s:
-                        continue
-                    if haversine_km(lat_a, lon_a, lat_b, lon_b) * 1000.0 <= eff_tight_r:
-                        win_vessels.add(int(evt_b.vessel_a_mmsi))
-                        win_vessels.add(int(evt_b.vessel_b_mmsi))
-                        if len(win_vessels) >= eff_min_win:
-                            has_tight_window_crowd = True
-                            break
-                if has_tight_window_crowd:
-                    break
-
-        if not (has_concurrent_crowd or has_tight_window_crowd):
-            continue
-
-        center_lat = sum(items[idx][1] for idx in comp_indices) / len(comp_indices)
-        center_lon = sum(items[idx][2] for idx in comp_indices) / len(comp_indices)
+    for group_indices in groups.values():
+        group_mmsis = frozenset(
+            int(m)
+            for idx in group_indices
+            for m in (items[idx][0].vessel_a_mmsi, items[idx][0].vessel_b_mmsi)
+        )
+        distinct_hulls = count_distinct_hulls_for_mmsis(group_mmsis, vessels_by_mmsi)
+        center_lat = sum(items[idx][1] for idx in group_indices) / len(group_indices)
+        center_lon = sum(items[idx][2] for idx in group_indices) / len(group_indices)
         spoofing_clusters.append(
             STSSpoofingCluster(
                 center_lat=center_lat,
                 center_lon=center_lon,
-                event_ids=tuple(getattr(items[idx][0], "id", None) for idx in comp_indices),
-                vessel_mmsis=frozenset(all_vessels),
-                is_concurrent_crowd=has_concurrent_crowd,
+                event_ids=tuple(getattr(items[idx][0], "id", None) for idx in group_indices),
+                vessel_mmsis=group_mmsis,
+                distinct_hull_count=distinct_hulls,
+                is_concurrent_crowd=any(idx in flagged_concurrent for idx in group_indices),
             )
         )
 
-    spoofing_clusters.sort(key=lambda c: (-len(c.event_ids), -len(c.vessel_mmsis), c.center_lat))
+    spoofing_clusters.sort(key=lambda c: (-len(c.event_ids), -c.distinct_hull_count, c.center_lat))
     return spoofing_clusters
 
 
 def find_spoofing_sink_sts_event_ids(
     events: Iterable[Any],
     *,
+    vessels_by_mmsi: Optional[Mapping[int, Any]] = None,
     concurrent_radius_m: Optional[float] = None,
     tight_radius_m: Optional[float] = None,
     overlap_pad_seconds: Optional[int] = None,
@@ -386,6 +453,7 @@ def find_spoofing_sink_sts_event_ids(
     """Return the set of event IDs belonging to any detected GNSS spoofing-sink cluster."""
     clusters = classify_spoofing_sink_sts_clusters(
         events,
+        vessels_by_mmsi=vessels_by_mmsi,
         concurrent_radius_m=concurrent_radius_m,
         tight_radius_m=tight_radius_m,
         overlap_pad_seconds=overlap_pad_seconds,

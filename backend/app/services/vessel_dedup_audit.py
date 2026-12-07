@@ -300,7 +300,7 @@ async def verify_vessel_uniqueness(
     *,
     active_within_hours: int = 24,
 ) -> dict[str, Any]:
-    """Audit active vessels and STS events for all 6 duplicate/hijack integrity invariants."""
+    """Audit active vessels and STS events for all 7 duplicate, hijack, and spoofing-sink integrity invariants."""
     now = datetime.now(timezone.utc)
     active_vessels = await _load_positioned_commercial_vessels(
         db, active_within_hours=active_within_hours, now=now
@@ -515,15 +515,18 @@ async def verify_vessel_uniqueness(
                 }
             )
 
-    # 7. GNSS spoofing-sink STS bursts (>=3 concurrent or >=4 tight-window distinct vessels)
+    # 7. GNSS spoofing-sink STS bursts (>=3 concurrent or >=4 tight-window distinct physical hulls)
     remaining_sts = [evt for evt in all_sts if evt.id not in self_sts_id_set]
-    spoofing_clusters = classify_spoofing_sink_sts_clusters(remaining_sts)
+    spoofing_clusters = classify_spoofing_sink_sts_clusters(
+        remaining_sts,
+        vessels_by_mmsi=vessel_map,
+    )
     spoofing_sink_sts_events: list[dict[str, Any]] = [
         {
             "center_lat": round(cluster.center_lat, 5),
             "center_lon": round(cluster.center_lon, 5),
             "event_count": len(cluster.event_ids),
-            "distinct_vessel_count": len(cluster.vessel_mmsis),
+            "distinct_vessel_count": cluster.distinct_hull_count,
             "is_concurrent_crowd": cluster.is_concurrent_crowd,
             "sample_event_ids": [str(eid) for eid in cluster.event_ids[:10]],
         }
@@ -578,7 +581,7 @@ async def cleanup_duplicate_vessels(
     dry_run: bool = False,
     active_within_hours: int = 0,
 ) -> dict[str, Any]:
-    """Repair hijacked real MMSIs, retire all duplicate classes safely, and delete self-STS rows."""
+    """Repair hijacked real MMSIs, retire duplicate classes safely, and delete self-STS & spoofing-sink STS rows."""
     now = datetime.now(timezone.utc)
     positioned = await _load_positioned_commercial_vessels(
         db, active_within_hours=active_within_hours, now=now
@@ -898,7 +901,10 @@ async def cleanup_duplicate_vessels(
             )
 
     remaining_sts = [evt for evt in all_sts if evt.id not in self_sts_id_set]
-    spoofing_sts_ids = find_spoofing_sink_sts_event_ids(remaining_sts)
+    spoofing_sts_ids = find_spoofing_sink_sts_event_ids(
+        remaining_sts,
+        vessels_by_mmsi=vessel_by_mmsi,
+    )
     deleted_spoofing_sts_events: list[dict[str, Any]] = []
     if spoofing_sts_ids:
         for evt in remaining_sts:
@@ -920,11 +926,13 @@ async def cleanup_duplicate_vessels(
             )
 
     if not dry_run and deleted_sts_ids:
-        await db.execute(
-            delete(STSEvent)
-            .where(STSEvent.id.in_(deleted_sts_ids))
-            .execution_options(synchronize_session=False)
-        )
+        for start in range(0, len(deleted_sts_ids), 1000):
+            chunk = deleted_sts_ids[start : start + 1000]
+            await db.execute(
+                delete(STSEvent)
+                .where(STSEvent.id.in_(chunk))
+                .execution_options(synchronize_session=False)
+            )
 
     total_resolved = (
         len(repaired_hijacked_vessels)

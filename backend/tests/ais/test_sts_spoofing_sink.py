@@ -2,13 +2,15 @@
 
 Proves two core guarantees across live detection, API listing, and DB audit/cleanup:
 1. ZERO DEGRADATION: genuine 2-vessel offshore STS transfers (including nearby
-   independent transfers, sequential shuttle/bunkering transfers, and real STS
-   running simultaneously near an active spoofing sink) are preserved and vessel
-   positions are never altered.
-2. SPOOFING-SINK REJECTION: simultaneous, expanding, and staggered/rolling GNSS
-   spoofing sinks (mirroring live Hormuz/Gulf of Oman incidents) are suppressed
-   at detection time before persisting, filtered at API read time, and cleaned
-   + audited cleanly by the verification suite.
+   independent transfers, duplicate-MMSI same-hull representations, sequential
+   shuttle/bunkering transfers, genuine STS hours after a spoofing burst, and
+   unrelated in-flight STS when one ship later enters a distant sink) are
+   preserved and vessel positions are never altered.
+2. SPOOFING-SINK REJECTION: simultaneous, expanding, active-orphan, rolling
+   concurrent, and non-overlapping tight-window (Criterion 2) GNSS spoofing
+   sinks — including at Arctic latitudes and across the ±180° dateline — are
+   suppressed at detection time, filtered cleanly through status/dedup API
+   queries, and cleaned + audited by the verification suite.
 """
 
 from __future__ import annotations
@@ -75,6 +77,7 @@ def _sts_evt(
     start_time: datetime,
     *,
     end_time: datetime | None = None,
+    omit_end_time: bool = False,
     status: str = "detected",
     confidence: float = 0.5,
     distance_from_port_km: float = 42.0,
@@ -84,7 +87,7 @@ def _sts_evt(
         vessel_a_mmsi=mmsi_a,
         vessel_b_mmsi=mmsi_b,
         start_time=start_time,
-        end_time=end_time or (start_time + timedelta(minutes=45)),
+        end_time=None if omit_end_time else (end_time or (start_time + timedelta(minutes=45))),
         lat=lat,
         lon=lon,
         distance_from_port_km=distance_from_port_km,
@@ -134,7 +137,7 @@ def test_no_degradation_genuine_two_ship_sts_and_nearby_independent_pairs_preser
     v_a = _vessel(538001111, "NORDIC PRIDE", 36.45000, 22.85000, now, imo=9300001)
     v_b = _vessel(538002222, "NORDIC STAR", 36.45020, 22.85010, now, imo=9300002)
 
-    # Second independent 2-ship STS 144 m away in Gibraltar offshore zone
+    # Two independent 2-ship STS pairs 144 m apart in Gibraltar offshore zone
     v_c = _vessel(224473460, "SPABUNKER CUARENTA", 35.91020, -5.33850, now, imo=9400001)
     v_d = _vessel(636020366, "SOLAR NAAMA", 35.91030, -5.33855, now, imo=9400002)
     v_e = _vessel(212104000, "OLYMPIC 1", 35.91120, -5.33940, now, imo=9400003)
@@ -145,22 +148,89 @@ def test_no_degradation_genuine_two_ship_sts_and_nearby_independent_pairs_preser
     assert detection.clusters == ()
 
 
-def test_no_degradation_duplicate_mmsi_on_same_hull_does_not_turn_two_ship_sts_into_spoofing_sink():
-    now = datetime(2026, 12, 6, 14, 0, 0, tzinfo=timezone.utc)
+@pytest.mark.asyncio
+async def test_no_degradation_duplicate_mmsi_on_same_hull_preserved_end_to_end(monkeypatch):
+    """When physical Ship A temporarily appears under both real + synthetic MMSI while
+    doing a genuine 2-ship offshore STS with Ship B, NONE of the layers (live detector,
+    event classifier, API listing, audit, or cleanup) may misclassify it as a 3-ship sink."""
+    sts_mod._active_encounters.clear()
+    now = datetime.now(timezone.utc)
 
-    # Two real physical ships, where Ship A temporarily appears under both real + synthetic MMSI
-    ship_a_real = _vessel(750907000, "MT. SHELIF", 25.71610, 55.09350, now, imo=9102241, length=340.0)
+    ship_a_real = _vessel(750907000, "MT. SHELIF", 25.71610, 55.09350, now, imo=9102241, length=340.0, flag="DZ")
     ship_a_syn = _vessel(996928383, "SHELIF", 25.71612, 55.09350, now, imo=None, length=340.0, source="hormuz_now")
-    ship_b = _vessel(636019001, "OCEAN PARTNER", 25.71630, 55.09360, now, imo=9350001, length=250.0)
+    ship_b = _vessel(636019001, "OCEAN PARTNER", 25.71630, 55.09360, now, imo=9350001, length=250.0, flag="LR")
+    vessels_by_mmsi = {v.mmsi: v for v in (ship_a_real, ship_a_syn, ship_b)}
 
+    # 1. Snapshot classifier sees only 2 distinct physical hulls
     detection = detect_spoofing_sink_vessels([ship_a_real, ship_a_syn, ship_b])
-    # Only 2 distinct physical hulls -> MUST NOT be misclassified as a 3-vessel spoofing sink
     assert detection.sink_mmsis == frozenset()
     assert detection.clusters == ()
 
+    # 2. Event classifier with vessels_by_mmsi sees only 2 distinct physical hulls across (A_real, B) + (A_syn, B)
+    evt_real = _sts_evt(750907000, 636019001, 25.71620, 55.09355, now - timedelta(hours=3), end_time=now, status="confirmed", confidence=0.7)
+    evt_syn = _sts_evt(996928383, 636019001, 25.71621, 55.09355, now - timedelta(hours=3), end_time=now, status="confirmed", confidence=0.7)
+    assert find_spoofing_sink_sts_event_ids([evt_real, evt_syn], vessels_by_mmsi=vessels_by_mmsi) == set()
+
+    # 3. STSDetector Scan 1 -> both (A_real, B) & (A_syn, B) enter _active_encounters (not self-STS)
+    sess1 = MagicMock()
+    sess1.execute = AsyncMock(side_effect=[_scal_res([ship_a_real, ship_a_syn, ship_b]), _scal_res([])])
+    sess1.add = MagicMock()
+    sess1.commit = AsyncMock()
+    monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess1))
+    await STSDetector().detect()
+    assert frozenset({ship_a_real.mmsi, ship_b.mmsi}) in sts_mod._active_encounters
+    assert frozenset({ship_a_real.mmsi, ship_a_syn.mmsi}) not in sts_mod._active_encounters
+
+    # 4. STSDetector Scan 2 (vessels separate after 3h) -> rolling sink check collapses A_real+A_syn to 1 hull and persists!
+    for enc in sts_mod._active_encounters.values():
+        enc["start_time"] = now - timedelta(hours=3)
+    ship_a_real_after = _vessel(750907000, "MT. SHELIF", 25.90, 55.30, now, imo=9102241, length=340.0, speed=11.0, flag="DZ")
+    ship_a_syn_after = _vessel(996928383, "SHELIF", 25.90, 55.30, now, imo=None, length=340.0, speed=11.0, source="hormuz_now")
+    ship_b_after = _vessel(636019001, "OCEAN PARTNER", 25.50, 54.90, now, imo=9350001, length=250.0, speed=11.0, flag="LR")
+
+    sess2 = MagicMock()
+    sess2.execute = AsyncMock(
+        side_effect=[
+            _scal_res([ship_a_real_after, ship_a_syn_after, ship_b_after]),  # active vessels
+            _scal_res([]),                 # ports
+            _scal_res([]),                 # nearby recent STSEvent check
+            _one_res(ship_a_real_after), _one_res(ship_b_after), _one_res(None), _one_res(None), _one_res(None),
+            _one_res(ship_a_syn_after), _one_res(ship_b_after), _one_res(None), _one_res(None), _one_res(None),
+        ]
+    )
+    added_events: list[STSEvent] = []
+    sess2.add = MagicMock(side_effect=lambda obj: added_events.append(obj))
+    sess2.commit = AsyncMock()
+    monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess2))
+    await STSDetector().detect()
+    assert len(added_events) == 2  # Genuine STS NOT falsely discarded as 3-vessel spoofing sink!
+
+    # 5. API list_sts_events preserves genuine STS even when both (A_real, B) & (A_syn, B) exist
+    db_api = MagicMock()
+    db_api.execute = AsyncMock(
+        side_effect=[
+            _scal_res([evt_real, evt_syn]),
+            _scal_res([]),
+            _scal_res([ship_a_real, ship_a_syn, ship_b]),
+        ]
+    )
+    api_result = await list_sts_events(status=None, days=30, limit=10, deduplicate=True, db=db_api)
+    assert len(api_result) == 2
+
+    # 6. verify_vessel_uniqueness does NOT flag evt_real / evt_syn as spoofing_sink_sts_events
+    db_audit = MagicMock()
+    db_audit.execute = AsyncMock(
+        side_effect=[
+            _scal_res([ship_a_real, ship_a_syn, ship_b]),
+            _scal_res([evt_real, evt_syn]),
+        ]
+    )
+    audit = await verify_vessel_uniqueness(db_audit, active_within_hours=24)
+    assert audit["counts"]["spoofing_sink_sts_events"] == 0
+
 
 def test_no_degradation_sequential_shuttle_and_bunkering_sts_events_preserved():
-    """Real confirmed production patterns MUST survive spoofing-sink classification untouched."""
+    """Real confirmed production patterns & sequential mother-VLCC lightering MUST survive untouched."""
     base = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
 
     # Pattern A (real confirmed prod case): TERRA services PERSEUS, then 1.84 h later moves 155 m to service GRACIAS
@@ -191,7 +261,21 @@ def test_no_degradation_sequential_shuttle_and_bunkering_sts_events_preserved():
         status="confirmed", confidence=0.7, distance_from_port_km=13.5,
     )
 
-    # Pattern C (real confirmed prod case): Two distinct Gibraltar STS pairs 144 m & 15.5 h apart
+    # Pattern C: Sequential shuttle lightering at stationary mother VLCC with 20-min turnaround
+    vlcc_shuttle_1 = _sts_evt(
+        538009001, 538009002, 28.10000, -94.20000,
+        base + timedelta(hours=30),
+        end_time=base + timedelta(hours=32),
+        status="confirmed", confidence=0.8, distance_from_port_km=65.0,
+    )
+    vlcc_shuttle_2 = _sts_evt(
+        538009001, 538009003, 28.10035, -94.20010,  # ~40 m away, starts 20 min after shuttle 1 ended
+        base + timedelta(hours=32, minutes=20),
+        end_time=base + timedelta(hours=34, minutes=20),
+        status="confirmed", confidence=0.8, distance_from_port_km=65.0,
+    )
+
+    # Pattern D (real confirmed prod case): Two distinct Gibraltar STS pairs 144 m & 15.5 h apart
     gib_1 = _sts_evt(
         224473460, 636020366, 35.9102, -5.3385,
         base + timedelta(hours=40),
@@ -205,7 +289,7 @@ def test_no_degradation_sequential_shuttle_and_bunkering_sts_events_preserved():
         status="confirmed", confidence=0.7, distance_from_port_km=24.8,
     )
 
-    # Pattern D: Single standalone offshore STS in Gulf of Oman (FAREEDA 5 <-> DFT LONG)
+    # Pattern E: Single standalone offshore STS in Gulf of Oman (FAREEDA 5 <-> DFT LONG)
     oman_real = _sts_evt(
         629009296, 990475203, 24.8665, 56.9273,
         base + timedelta(hours=9),
@@ -213,21 +297,69 @@ def test_no_degradation_sequential_shuttle_and_bunkering_sts_events_preserved():
         status="confirmed", confidence=0.7, distance_from_port_km=48.4,
     )
 
-    all_real = [terra_perseus, terra_gracias, astrea_sten, astrea_nimbus, gib_1, gib_2, oman_real]
-    flagged = find_spoofing_sink_sts_event_ids(all_real)
-    assert flagged == set()
+    all_real = [
+        terra_perseus, terra_gracias,
+        astrea_sten, astrea_nimbus,
+        vlcc_shuttle_1, vlcc_shuttle_2,
+        gib_1, gib_2,
+        oman_real,
+    ]
+    assert find_spoofing_sink_sts_event_ids(all_real) == set()
     assert classify_spoofing_sink_sts_clusters(all_real) == []
 
 
+def test_criterion_2_non_overlapping_tight_window_rolling_sink_and_no_12h_double_window():
+    """Verify Criterion 2 directly:
+    - 4+ non-overlapping distinct hulls inside <=75 m within a single 6h forward window ARE flagged.
+    - 4 distinct hulls spread across 11h (00:00, 05:30, 11:00) MUST NOT be flagged by a 12h double window."""
+    base = datetime(2026, 12, 6, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Part A: Genuine non-overlapping rolling spoofing sink (4 ships inside 20 m within 4.5 hours)
+    roll_1 = _sts_evt(100000001, 100000002, 25.76580, 55.08620, base, end_time=base + timedelta(minutes=30))
+    roll_2 = _sts_evt(100000003, 100000004, 25.76585, 55.08622, base + timedelta(hours=2), end_time=base + timedelta(hours=2, minutes=30))
+    roll_3 = _sts_evt(100000002, 100000004, 25.76582, 55.08621, base + timedelta(hours=4), end_time=base + timedelta(hours=4, minutes=30))
+
+    clusters = classify_spoofing_sink_sts_clusters([roll_1, roll_2, roll_3])
+    assert len(clusters) == 1
+    assert clusters[0].is_concurrent_crowd is False
+    assert clusters[0].distinct_hull_count == 4
+    assert set(clusters[0].event_ids) == {roll_1.id, roll_2.id, roll_3.id}
+
+    # Part B: 4 vessels spread across 11 hours (00:00, 05:30, 11:00) -> max 3 vessels in any 6h forward window
+    spread_1 = _sts_evt(200000001, 200000002, 35.10000, 22.10000, base, end_time=base + timedelta(minutes=45))
+    spread_2 = _sts_evt(200000002, 200000003, 35.10005, 22.10002, base + timedelta(hours=5, minutes=30), end_time=base + timedelta(hours=6, minutes=15))
+    spread_3 = _sts_evt(200000003, 200000004, 35.10002, 22.10001, base + timedelta(hours=11), end_time=base + timedelta(hours=11, minutes=45))
+    assert find_spoofing_sink_sts_event_ids([spread_1, spread_2, spread_3]) == set()
+
+
+def test_no_transitive_chaining_preserves_genuine_sts_hours_after_spoofing_burst():
+    """A genuine confirmed STS occurring 5.5 hours after a concurrent spoofing burst (55 m away)
+    MUST NOT be pulled into the spoofing cluster via transitive chaining or Criterion 2."""
+    base = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
+
+    spoof_1 = _sts_evt(511102038, 563180700, 25.76586, 55.08629, base, end_time=base + timedelta(minutes=35), confidence=0.2)
+    spoof_2 = _sts_evt(563180700, 403738380, 25.76588, 55.08625, base + timedelta(minutes=5), end_time=base + timedelta(minutes=40), confidence=0.2)
+    real_later = _sts_evt(
+        305043000, 636013337, 25.76635, 55.08629,  # ~55 m away, 5.5 hours after jamming ended
+        base + timedelta(hours=5, minutes=30),
+        end_time=base + timedelta(hours=8),
+        status="confirmed", confidence=0.8,
+    )
+
+    flagged = find_spoofing_sink_sts_event_ids([spoof_1, spoof_2, real_later])
+    assert flagged == {spoof_1.id, spoof_2.id}
+    assert real_later.id not in flagged
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. LIVE DETECTOR TESTS — Simultaneous, Expanding & Rolling Spoofing Sinks
+# 2. LIVE DETECTOR TESTS — Simultaneous, Expanding, Orphan & Rolling Sinks
 # ─────────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
 async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_preserving_positions(monkeypatch):
     """Core integration test: in the same scan tick, a 5-ship GNSS spoofing sink
-    generates ZERO STS encounters while a genuine 2-ship offshore STS 20 km away
+    generates ZERO STS encounters while a genuine 2-ship offshore STS 30 km away
     IS detected and persisted, and NO vessel positions are mutated."""
     sts_mod._active_encounters.clear()
     now = datetime.now(timezone.utc)
@@ -248,7 +380,13 @@ async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_
 
     # Scan 1: All 7 vessels visible -> ONLY (real_a, real_b) enters _active_encounters
     sess1 = MagicMock()
-    sess1.execute = AsyncMock(side_effect=[_scal_res([*spoof_vessels, real_a, real_b]), _scal_res([])])
+    sess1.execute = AsyncMock(
+        side_effect=[
+            _scal_res([*spoof_vessels, real_a, real_b]),  # active vessels
+            _scal_res([]),                                # ports
+            _scal_res([]),                                # active-sink orphan DB check
+        ]
+    )
     sess1.add = MagicMock()
     sess1.commit = AsyncMock()
     monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess1))
@@ -273,8 +411,9 @@ async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_
     sess2 = MagicMock()
     sess2.execute = AsyncMock(
         side_effect=[
-            _scal_res([*spoof_vessels, real_a_after, real_b_after]),  # slow/active vessels
+            _scal_res([*spoof_vessels, real_a_after, real_b_after]),  # active vessels
             _scal_res([]),                 # ports
+            _scal_res([]),                 # active-sink orphan DB check
             _scal_res([]),                 # nearby recent STSEvent check (none)
             _one_res(real_a_after),        # va lookup
             _one_res(real_b_after),        # vb lookup
@@ -299,9 +438,11 @@ async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_
 
 
 @pytest.mark.asyncio
-async def test_sts_detector_aborts_in_flight_encounter_when_spoofing_sink_expands(monkeypatch):
-    """If pair (A, B) started in _active_encounters and later ships C & D snap onto
-    the same coordinate, (A, B) must be purged rather than persisted as an ended STS."""
+async def test_sts_detector_aborts_in_flight_encounter_and_purges_orphan_when_sink_expands(monkeypatch):
+    """If pair (A, B) started in _active_encounters at sink P and an earlier sibling row
+    persisted 5 min ago at P, and now ships C & D snap onto P:
+    - (A, B) is purged from _active_encounters (never persisted), AND
+    - the earlier orphaned sibling row at P is deleted from DB."""
     sts_mod._active_encounters.clear()
     now = datetime.now(timezone.utc)
 
@@ -309,7 +450,6 @@ async def test_sts_detector_aborts_in_flight_encounter_when_spoofing_sink_expand
     v_b = _vessel(563180700, "MARINE CHARGE", 25.76586, 55.08624, now, imo=9510002)
     pair_key = frozenset({v_a.mmsi, v_b.mmsi})
 
-    # Pre-seed an in-flight encounter that has already been running for 45 min
     sts_mod._active_encounters[pair_key] = {
         "vessel_a_mmsi": v_a.mmsi,
         "vessel_b_mmsi": v_b.mmsi,
@@ -321,12 +461,29 @@ async def test_sts_detector_aborts_in_flight_encounter_when_spoofing_sink_expand
         "vb_initial_draft": 10.0,
     }
 
-    # Now a 3rd and 4th vessel snap onto the exact same spoofing sink coordinate!
     v_c = _vessel(996626131, "RUDRA SHAKTHI", 25.76590, 55.08625, now)
     v_d = _vessel(403738380, "TWENTY SEVEN", 25.76588, 55.08620, now, imo=9510004)
+    orphan_row = _sts_evt(
+        750907000, 996626131, 25.76584, 55.08623,
+        now - timedelta(minutes=40),
+        end_time=now - timedelta(minutes=5),
+        confidence=0.2,
+    )
+
+    executed = []
+
+    async def fake_exec(stmt):
+        executed.append(stmt)
+        if len(executed) == 1:
+            return _scal_res([v_a, v_b, v_c, v_d])
+        if len(executed) == 2:
+            return _scal_res([])
+        if len(executed) == 3:
+            return _scal_res([orphan_row])
+        return MagicMock()
 
     sess = MagicMock()
-    sess.execute = AsyncMock(side_effect=[_scal_res([v_a, v_b, v_c, v_d]), _scal_res([])])
+    sess.execute = AsyncMock(side_effect=fake_exec)
     sess.add = MagicMock()
     sess.commit = AsyncMock()
     monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess))
@@ -335,6 +492,64 @@ async def test_sts_detector_aborts_in_flight_encounter_when_spoofing_sink_expand
 
     assert sts_mod._active_encounters == {}
     sess.add.assert_not_called()
+    assert len(executed) == 4
+    assert str(executed[3]).upper().startswith("DELETE FROM STS_EVENTS")
+    sess.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sts_detector_does_not_abort_distant_real_sts_when_vessel_later_hits_spoofing_sink(monkeypatch):
+    """If Tankers A and B completed a genuine 3-hour STS at Location X and Tanker A's AIS
+    subsequently jumps into a 4-ship spoofing sink 30 km away at Location Y, the genuine
+    in-flight encounter at Location X MUST NOT be aborted — it must end and persist cleanly."""
+    sts_mod._active_encounters.clear()
+    now = datetime.now(timezone.utc)
+
+    real_a_pair_key = frozenset({629009296, 636022001})
+    sts_mod._active_encounters[real_a_pair_key] = {
+        "vessel_a_mmsi": 629009296,
+        "vessel_b_mmsi": 636022001,
+        "start_time": now - timedelta(hours=3),
+        "lat": 24.86650,
+        "lon": 56.92730,
+        "distance_from_port_km": 48.0,
+        "va_initial_draft": 14.0,
+        "vb_initial_draft": 9.5,
+    }
+
+    # Tanker A (629009296) got snapped into a 4-ship spoofing sink ~30 km away at (25.1423, 56.9705)
+    a_spoofed = _vessel(629009296, "FAREEDA 5", 25.14230, 56.97050, now, imo=9250001, draft=12.5)
+    sink_others = [
+        _vessel(271044691, "OTTOMAN COURTESY", 25.14232, 56.97051, now, imo=9410001),
+        _vessel(636018206, "KASOS", 25.14228, 56.97049, now, imo=9410002),
+        _vessel(636021344, "AFRICA", 25.14229, 56.97052, now, imo=9410003),
+    ]
+    real_b = _vessel(636022001, "REAL PARTNER", 24.80000, 56.85000, now, imo=9250002, draft=11.0, speed=10.0)
+
+    sess = MagicMock()
+    sess.execute = AsyncMock(
+        side_effect=[
+            _scal_res([a_spoofed, *sink_others, real_b]),  # active vessels
+            _scal_res([]),                                 # ports
+            _scal_res([]),                                 # active-sink orphan check
+            _scal_res([]),                                 # nearby recent STSEvent check at Location X
+            _one_res(a_spoofed),                           # va lookup
+            _one_res(real_b),                              # vb lookup
+            _one_res(None),                                # AISGap mmsi_a
+            _one_res(None),                                # AISGap mmsi_b
+            _one_res(None),                                # existing_sts merge lookup
+        ]
+    )
+    added: list[STSEvent] = []
+    sess.add = MagicMock(side_effect=lambda obj: added.append(obj))
+    sess.commit = AsyncMock()
+    monkeypatch.setattr(sts_mod, "async_session", lambda: _make_session_ctx(sess))
+
+    await STSDetector().detect()
+
+    assert len(added) == 1
+    assert {added[0].vessel_a_mmsi, added[0].vessel_b_mmsi} == {629009296, 636022001}
+    assert added[0].status == "confirmed"
 
 
 @pytest.mark.asyncio
@@ -353,7 +568,6 @@ async def test_sts_detector_suppresses_rolling_staggered_spoofing_sink_and_delet
         status="detected", confidence=0.2, distance_from_port_km=13.2,
     )
 
-    # New encounter between MARINE CHARGE and RUDRA SHAKTHI just ended 19 m away
     pair_key = frozenset({563180700, 996626131})
     sts_mod._active_encounters[pair_key] = {
         "vessel_a_mmsi": 563180700,
@@ -366,17 +580,24 @@ async def test_sts_detector_suppresses_rolling_staggered_spoofing_sink_and_delet
         "vb_initial_draft": None,
     }
 
+    vessel_meta = [
+        _vessel(750907000, "SHELIF", 25.80, 55.10, now, imo=9102241, speed=11.0),
+        _vessel(563180700, "MARINE CHARGE", 25.81, 55.11, now, imo=9510002, speed=11.0),
+        _vessel(996626131, "RUDRA SHAKTHI", 25.82, 55.12, now, imo=None, speed=11.0),
+    ]
     executed_stmts = []
 
     async def fake_execute(stmt):
         executed_stmts.append(stmt)
         if len(executed_stmts) == 1:
-            return _scal_res([])               # vessels (already separated)
+            return _scal_res([])                 # slow vessels (already separated)
         if len(executed_stmts) == 2:
-            return _scal_res([])               # ports
+            return _scal_res([])                 # ports
         if len(executed_stmts) == 3:
             return _scal_res([earlier_sibling])  # nearby recent STSEvent query
-        return MagicMock()                     # DELETE stale sibling STSEvent
+        if len(executed_stmts) == 4:
+            return _scal_res(vessel_meta)        # extra Vessel metadata lookup for hull-aware dedup
+        return MagicMock()                       # DELETE stale sibling STSEvent
 
     sess = MagicMock()
     sess.execute = AsyncMock(side_effect=fake_execute)
@@ -388,13 +609,13 @@ async def test_sts_detector_suppresses_rolling_staggered_spoofing_sink_and_delet
 
     assert sts_mod._active_encounters == {}
     sess.add.assert_not_called()
-    assert len(executed_stmts) == 4
-    assert str(executed_stmts[3]).upper().startswith("DELETE FROM STS_EVENTS")
+    assert len(executed_stmts) == 5
+    assert str(executed_stmts[4]).upper().startswith("DELETE FROM STS_EVENTS")
     sess.commit.assert_awaited_once()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. API READ-TIME GUARD & AUDIT/CLEANUP TESTS
+# 3. API READ-TIME GUARD, EDGE CASES & AUDIT/CLEANUP TESTS
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -410,7 +631,6 @@ async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_s
         _sts_evt(563180700, 996626131, 25.76590, 55.08617, now - timedelta(minutes=20), confidence=0.2, distance_from_port_km=13.2),
         _sts_evt(750907000, 996626131, 25.76573, 55.08617, now - timedelta(minutes=30), confidence=0.2, distance_from_port_km=13.2),
     ]
-    # Real offshore STS event sitting behind the spoofing burst
     real_evt = _sts_evt(
         305043000, 636013337, 34.4587, 33.3255,
         now - timedelta(hours=2),
@@ -418,6 +638,11 @@ async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_s
     )
 
     vessel_meta = [
+        SimpleNamespace(mmsi=511102038, name="ORTA", imo=9211664, length=180.0, dwt=45000.0, flag="PW"),
+        SimpleNamespace(mmsi=563180700, name="MARINE CHARGE", imo=9102241, length=180.0, dwt=45000.0, flag="SG"),
+        SimpleNamespace(mmsi=403738380, name="TWENTY SEVEN", imo=9134361, length=180.0, dwt=45000.0, flag="SA"),
+        SimpleNamespace(mmsi=996626131, name="RUDRA SHAKTHI", imo=None, length=180.0, dwt=45000.0, flag=None),
+        SimpleNamespace(mmsi=750907000, name="SHELIF", imo=9102242, length=340.0, dwt=150000.0, flag="DZ"),
         SimpleNamespace(mmsi=305043000, name="LOVE", imo=9301111, length=183.0, dwt=46000.0, flag="AG"),
         SimpleNamespace(mmsi=636013337, name="CHEM HELEN", imo=9302222, length=180.0, dwt=45000.0, flag="LR"),
     ]
@@ -425,9 +650,9 @@ async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_s
     db = MagicMock()
     db.execute = AsyncMock(
         side_effect=[
-            _scal_res([*spoof_events, real_evt]),  # STSEvent query
-            _scal_res([]),                         # ports query
-            _scal_res(vessel_meta),                # vessel enrichment query
+            _scal_res([*spoof_events, real_evt]),
+            _scal_res([]),
+            _scal_res(vessel_meta),
         ]
     )
 
@@ -440,10 +665,99 @@ async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_s
 
 
 @pytest.mark.asyncio
+async def test_list_sts_events_handles_status_filter_dedup_order_and_colocated_self_sts():
+    """Verify the 3 API ordering edge cases:
+    1. ?status=confirmed does NOT let a confirmed spoof row slip through by hiding its detected siblings.
+    2. deduplicate=True does NOT drop a spoofed (A, B) row before spoofing detection runs.
+    3. A co-located phantom self-STS (X_real, X_syn) does NOT cause a genuine (X_real, Y) STS to be hidden."""
+    now = datetime(2026, 12, 6, 18, 0, 0, tzinfo=timezone.utc)
+
+    # Case 1 & 2: Later real-location event for (A, B) at 18:00 + earlier spoofing burst at 10:00
+    # where (A, B) is "detected" and (B, C) is "confirmed".
+    ab_later = _sts_evt(111000001, 111000002, 24.8665, 56.9273, now, status="confirmed", confidence=0.7)
+    ab_spoof = _sts_evt(111000001, 111000002, 25.14230, 56.97050, now - timedelta(hours=8), status="detected", confidence=0.2)
+    bc_spoof_confirmed = _sts_evt(111000002, 111000003, 25.14231, 56.97051, now - timedelta(hours=8), status="confirmed", confidence=0.7)
+
+    # Case 3: Genuine (X_real, Y) co-located with phantom self-STS (X_real, X_syn)
+    xy_real = _sts_evt(750907000, 636019001, 34.4587, 33.3255, now - timedelta(hours=2), status="confirmed", confidence=0.8)
+    xx_self = _sts_evt(750907000, 996928383, 34.4587, 33.3255, now - timedelta(hours=2), status="detected", confidence=0.2)
+
+    vessel_meta = [
+        SimpleNamespace(mmsi=111000001, name="TANKER A", imo=9100001, length=180.0, dwt=45000.0, flag="LR"),
+        SimpleNamespace(mmsi=111000002, name="TANKER B", imo=9100002, length=180.0, dwt=45000.0, flag="LR"),
+        SimpleNamespace(mmsi=111000003, name="TANKER C", imo=9100003, length=180.0, dwt=45000.0, flag="LR"),
+        SimpleNamespace(mmsi=750907000, name="MT. SHELIF", imo=9102241, length=340.0, dwt=150000.0, flag="DZ"),
+        SimpleNamespace(mmsi=996928383, name="SHELIF", imo=None, length=340.0, dwt=150000.0, flag=None),
+        SimpleNamespace(mmsi=636019001, name="OCEAN PARTNER", imo=9350001, length=250.0, dwt=110000.0, flag="LR"),
+    ]
+
+    db = MagicMock()
+    db.execute = AsyncMock(
+        side_effect=[
+            _scal_res([ab_later, xy_real, xx_self, bc_spoof_confirmed, ab_spoof]),
+            _scal_res([]),
+            _scal_res(vessel_meta),
+        ]
+    )
+
+    result = await list_sts_events(status="confirmed", days=30, limit=10, deduplicate=True, db=db)
+    returned_ids = {item.id for item in result}
+    assert returned_ids == {ab_later.id, xy_real.id}
+    assert bc_spoof_confirmed.id not in returned_ids
+    assert xx_self.id not in returned_ids
+
+
+@pytest.mark.asyncio
+async def test_arctic_high_latitude_antimeridian_naive_datetimes_and_dry_run_cleanup():
+    """Verify dynamic grid handling at 75°N (Kara Sea), ±180° dateline wraparound,
+    naive/missing end_time datetimes, and cleanup_duplicate_vessels(dry_run=True)."""
+    naive_now = datetime(2026, 12, 6, 12, 0, 0)  # intentionally naive
+
+    # 1. Arctic 75°N: 3 tankers 90 m apart along longitude (~0.0031° lon at 75°N)
+    arctic_vessels = [
+        _vessel(273000001, "YAMAL 1", 75.00000, 72.00000, naive_now, imo=9700001),
+        _vessel(273000002, "YAMAL 2", 75.00000, 72.00300, naive_now, imo=9700002),  # ~86 m E
+        _vessel(273000003, "YAMAL 3", 75.00000, 72.00150, naive_now, imo=9700003),  # ~43 m E
+    ]
+    arctic_det = detect_spoofing_sink_vessels(arctic_vessels)
+    assert arctic_det.sink_mmsis == frozenset({273000001, 273000002, 273000003})
+
+    # 2. ±180° antimeridian wraparound: events on opposite sides of dateline, ~22 m apart, end_time=None
+    dl_1 = _sts_evt(301000001, 301000002, 10.00000, 179.99990, naive_now, omit_end_time=True)
+    dl_2 = _sts_evt(301000002, 301000003, 10.00000, -179.99990, naive_now, omit_end_time=True)
+    assert find_spoofing_sink_sts_event_ids([dl_1, dl_2]) == {dl_1.id, dl_2.id}
+
+    # 3. cleanup_duplicate_vessels(dry_run=True) reports spoofing STS without issuing DELETE or commit
+    aware_now = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    vessels = [
+        _vessel(301000001, "SHIP 1", 10.00000, 179.99990, aware_now, imo=9710001, flag="MH"),
+        _vessel(301000002, "SHIP 2", 10.00000, -179.99990, aware_now, imo=9710002, flag="MH"),
+        _vessel(301000003, "SHIP 3", 10.00000, -179.99995, aware_now, imo=9710003, flag="MH"),
+    ]
+    executed = []
+
+    async def fake_exec(stmt):
+        executed.append(stmt)
+        if len(executed) in (1, 2):
+            return _scal_res(vessels)
+        return _scal_res([dl_1, dl_2])
+
+    db_dry = MagicMock()
+    db_dry.begin_nested = MagicMock(side_effect=_nested_cm)
+    db_dry.execute = AsyncMock(side_effect=fake_exec)
+    db_dry.commit = AsyncMock()
+
+    summary = await cleanup_duplicate_vessels(db_dry, dry_run=True)
+    assert summary["deleted_spoofing_sts_count"] == 2
+    assert summary["total_resolved"] == 2
+    assert len(executed) == 3  # NO DELETE statement executed!
+    db_dry.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts_and_vessels_intact():
     now = datetime(2026, 12, 6, 16, 0, 0, tzinfo=timezone.utc)
 
-    # All vessels are legitimate tracked ships — cleanup MUST NOT retire or alter any of them
     vessels = [
         _vessel(511102038, "ORTA", 25.76586, 55.08629, now, imo=9211664, flag="PW"),
         _vessel(563180700, "MARINE CHARGE", 25.76586, 55.08624, now, imo=9102241, flag="SG"),
@@ -476,9 +790,7 @@ async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts
 
     async def fake_cleanup_exec(stmt):
         executed_cleanup.append(stmt)
-        if len(executed_cleanup) == 1:
-            return _scal_res(vessels)
-        if len(executed_cleanup) == 2:
+        if len(executed_cleanup) in (1, 2):
             return _scal_res(vessels)
         if len(executed_cleanup) == 3:
             return _scal_res([spoof_1, spoof_2, spoof_3, real_sts])
@@ -500,7 +812,6 @@ async def test_audit_and_cleanup_remove_spoofing_sink_sts_while_keeping_real_sts
     assert str(executed_cleanup[3]).upper().startswith("DELETE FROM STS_EVENTS")
     db_cleanup.commit.assert_awaited_once()
 
-    # Verify zero vessel positions were lost or cleared
     for v in vessels:
         assert v.last_lat is not None and v.last_lon is not None
 

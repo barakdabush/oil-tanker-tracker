@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     STS_SPOOFING_SINK_MIN_VESSELS: int = 3  # >=3 distinct tankers stacked concurrently in open water = spoofing sink
     STS_SPOOFING_SINK_WINDOW_MIN_VESSELS: int = 4  # >=4 distinct tankers within tight radius over window = spoofing sink
     STS_SPOOFING_SINK_WINDOW_HOURS: float = 6.0  # Time window for rolling spoofing-sink accumulation
-    STS_SPOOFING_SINK_OVERLAP_PAD_S: int = 1800  # Time-overlap pad (30 min) for concurrent STS event clusters
+    STS_SPOOFING_SINK_OVERLAP_PAD_S: int = 600  # Time-overlap pad (10 min = 1 scan cycle) for concurrent STS event clusters
     CHOKEPOINT_MAX_CROSSING_GAP_HOURS: int = 720
     CHOKEPOINT_MAX_CROSSING_DISTANCE_KM: float = 2500.0
     CHOKEPOINT_MAX_IMPLIED_SPEED_KNOTS: float = 35.0
