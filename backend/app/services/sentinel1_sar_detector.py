@@ -69,8 +69,14 @@ _HORMUZ_WATER_POLYGONS = [
         (56.44, 25.85),
         (56.42, 25.52),
         (57.48, 25.52),
-        (57.48, 26.40),
-        (57.05, 26.52),
+        (57.48, 25.72),   # offshore south of Kuh-e Mobarak / Jask
+        (57.26, 25.80),   # offshore west of Makran coast / Jask approaches
+        (57.24, 25.86),   # offshore west of Makran shore
+        (57.20, 25.98),   # offshore west of southern coastal flats
+        (57.15, 26.08),   # offshore west of Sirik coastal aquaculture ponds
+        (57.03, 26.26),   # offshore west of Kouhestak coastal flats
+        (56.98, 26.44),   # offshore west of Minab delta
+        (56.96, 26.58),   # offshore west of northern Iranian coast
         (56.85, 26.64),
         (56.55, 26.72),
         (56.28, 26.68),
@@ -1280,21 +1286,35 @@ async def _fetch_sar_png(
         "evalscript": SENTINEL1_OVERLAY_EVALSCRIPT,
     }
 
+    png_bytes: Optional[bytes] = None
     async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(
-            CDSE_PROCESS_URL,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "image/png",
-            },
-            json=payload,
-        )
-        if resp.status_code == 429:
-            logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key}")
-            return None
-        resp.raise_for_status()
-        png_bytes = resp.content
+        for attempt in range(3):
+            resp = await client.post(
+                CDSE_PROCESS_URL,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Accept": "image/png",
+                },
+                json=payload,
+            )
+            if resp.status_code == 429:
+                if attempt < 2:
+                    raw_retry = resp.headers.get("Retry-After", "1500")
+                    try:
+                        retry_val = float(raw_retry)
+                    except (TypeError, ValueError):
+                        retry_val = 1500.0
+                    wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
+                    wait_s = min(max(wait_s, 1.0), 4.0)
+                    logger.info(f"CDSE PNG 429 for {cache_key} (attempt {attempt + 1}/3); retrying in {wait_s:.1f}s")
+                    await asyncio.sleep(wait_s)
+                    continue
+                logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key} after 3 attempts")
+                return None
+            resp.raise_for_status()
+            png_bytes = resp.content
+            break
 
     if not png_bytes:
         return None

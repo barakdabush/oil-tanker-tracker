@@ -994,6 +994,76 @@ async def test_fetch_sar_tile_uses_90_day_orthorectified_baseline():
     assert (acq - t_from).days == s1.MULTITEMPORAL_LOOKBACK_DAYS
 
 
+def test_hormuz_water_mask_excludes_eastern_iranian_makran_coast_and_keeps_shipping_lanes():
+    from shapely.geometry import Point
+
+    # Onshore coastal aquaculture ponds & tidal flats along Iranian Makran coast must be excluded
+    onshore_points = [
+        (57.20830, 26.10484),  # Sirik coastal aquaculture ponds (verified in live SAR chip)
+        (57.25116, 26.16875),  # Coastal flats north of Sirik
+        (57.28450, 25.82994),  # Makran shore near Jask approaches
+        (57.20000, 26.35000),  # Inland Minab plain
+    ]
+    for lon, lat in onshore_points:
+        assert not HORMUZ_WATER_MASK.contains(Point(lon, lat)), f"Expected onshore ({lat}, {lon}) excluded"
+
+    # Real offshore shipping lane & Gulf of Oman vessels must stay inside the water mask
+    offshore_ships = [
+        (56.94871, 26.49882),  # AIS-matched VLCC off northern coast
+        (57.04320, 26.10329),  # Open-water vessel west of Sirik
+        (57.21185, 25.92893),  # Offshore vessel in Gulf of Oman
+        (57.39997, 25.70247),  # Offshore vessel south of Jask
+        (57.47103, 25.64170),  # Gulf of Oman eastern approach
+    ]
+    for lon, lat in offshore_ships:
+        assert HORMUZ_WATER_MASK.contains(Point(lon, lat)), f"Expected offshore ({lat}, {lon}) inside mask"
+
+
+@pytest.mark.asyncio
+async def test_fetch_sar_chip_retries_on_429_and_succeeds():
+    import httpx
+    from app.services import sentinel1_sar_detector as s1
+
+    s1._SAR_CHIP_CACHE.clear()
+    fake_png = b"\x89PNG\r\n\x1a\nRETRY_OK"
+    attempts = 0
+    sleeps: list[float] = []
+
+    class _RateLimitedClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            nonlocal attempts
+            attempts += 1
+            req = httpx.Request("POST", url)
+            if attempts == 1:
+                return httpx.Response(429, headers={"Retry-After": "1500"}, request=req)
+            return httpx.Response(200, content=fake_png, request=req)
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    acq = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
+    with (
+        patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok")),
+        patch.object(s1.httpx, "AsyncClient", _RateLimitedClient),
+        patch.object(s1.asyncio, "sleep", side_effect=fake_sleep),
+    ):
+        out = await s1.fetch_sar_chip_png("S1C_RETRY_TEST", acq, lat=26.25, lon=56.28)
+
+    assert out == fake_png
+    assert attempts == 2
+    assert sleeps == [1.5]
+
+
+
 
 
 
