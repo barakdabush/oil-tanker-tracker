@@ -42,6 +42,7 @@ def _reset_ais_ingestion_state() -> None:
     ais_ingestion._position_batch.clear()
     ais_ingestion._short_vessel_dim_updates.clear()
     ais_ingestion._retire_vessel_mmsis.clear()
+    ais_ingestion._clear_imo_vessel_mmsis.clear()
     ais_ingestion._last_saved_positions.clear()
     ais_ingestion._last_seen_timestamps.clear()
     ais_ingestion._last_vessel_db_updates.clear()
@@ -749,10 +750,12 @@ async def test_cleanup_duplicate_vessels_repairs_and_retires_all_classes():
 
     # SU GAS duplicate-IMO loser, SARA J synthetic, and NEEMO duplicate retired
     assert real_state["su_loser"].last_lat is None
+    assert real_state["su_loser"].imo is None
     assert real_state["saraj_syn"].last_lat is None
     assert real_state["neemo_drop"].last_lat is None
     assert real_state["neemo_keep"].last_lat == pytest.approx(25.40)
     assert real_state["su_winner"].last_lat == pytest.approx(25.51)
+    assert real_state["su_winner"].imo == 9134361
 
     db_real.commit.assert_awaited_once()
     assert is_self_sts_pair(244780380, 538012152, name_a="ZEUS", name_b="ZEUS") is True
@@ -1082,4 +1085,210 @@ async def test_static_data_blocks_simultaneous_cross_ocean_imo_clone_while_retir
     assert 304993000 in ais_ingestion._retire_vessel_mmsis
     assert ais_ingestion._imo_to_active_mmsi[9235892] == 273123250
     assert ais_ingestion._vessel_batch[273123250]["imo"] == 9235892
+
+
+@pytest.mark.asyncio
+async def test_cleanup_duplicate_vessels_scrubs_stale_imo_from_unpositioned_clone():
+    now = datetime(2026, 12, 7, 10, 20, 0, tzinfo=timezone.utc)
+
+    def make_state():
+        canonical = SimpleNamespace(
+            mmsi=352002518, imo=9766140, name="MUSA DZHALIL", flag="PA",
+            length=140.0, beam=17.0, dwt=None,
+            last_lat=40.7388, last_lon=28.6732, last_seen=now,
+            last_speed=1.7, last_course=197.1, last_source="openwaters:aishub",
+            operational_state="in_transit_ballast",
+        )
+        # Already retired from an earlier pass (last_lat/last_lon=None) but still holding imo=9766140
+        stale_clone = SimpleNamespace(
+            mmsi=352002526, imo=9766140, name="MUSA DZHALIL", flag=None,
+            length=140.0, beam=17.0, dwt=None,
+            last_lat=None, last_lon=None, last_seen=now - timedelta(minutes=15),
+            last_speed=4.1, last_course=38.1, last_source="openwaters:udp:9a649efef481",
+            operational_state=None,
+        )
+        return canonical, stale_clone
+
+    # Dry run detects stale IMO without mutating or committing
+    canon_dry, clone_dry = make_state()
+    db_dry = MagicMock()
+    db_dry.execute = AsyncMock(
+        side_effect=[
+            _scal_res([canon_dry]),
+            _scal_res([canon_dry, clone_dry]),
+            _scal_res([]),
+        ]
+    )
+    db_dry.commit = AsyncMock()
+    dry = await cleanup_duplicate_vessels(db_dry, dry_run=True)
+    assert dry["retired_duplicate_imo_count"] == 0
+    assert dry["cleared_stale_imo_count"] == 1
+    assert dry["cleared_stale_imo_vessels"][0]["cleared_mmsi"] == 352002526
+    assert dry["cleared_stale_imo_vessels"][0]["canonical_mmsi"] == 352002518
+    assert dry["total_resolved"] == 1
+    assert clone_dry.imo == 9766140
+    db_dry.commit.assert_not_awaited()
+
+    # Real run clears stale_clone.imo and commits
+    canon_real, clone_real = make_state()
+    db_real = MagicMock()
+    db_real.execute = AsyncMock(
+        side_effect=[
+            _scal_res([canon_real]),
+            _scal_res([canon_real, clone_real]),
+            _scal_res([]),
+        ]
+    )
+    db_real.commit = AsyncMock()
+    real = await cleanup_duplicate_vessels(db_real, dry_run=False)
+    assert real["cleared_stale_imo_count"] == 1
+    assert clone_real.imo is None
+    assert canon_real.imo == 9766140
+    db_real.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_static_data_queues_clear_imo_for_clones_and_defers_unpositioned_collisions(monkeypatch):
+    _reset_ais_ingestion_state()
+    now = datetime.now(timezone.utc)
+
+    # Canonical MUSA DZHALIL active in Turkey 5 min ago
+    ais_ingestion._imo_to_active_mmsi[9766140] = 352002518
+    ais_ingestion._known_tankers.update({352002518, 352002526})
+    ais_ingestion._last_real_ais_positions[352002518] = {
+        "lat": 40.7388,
+        "lon": 28.6732,
+        "time": now - timedelta(minutes=5),
+        "source": "openwaters:aishub",
+    }
+
+    # Case 1: Clone 352002526 has NO cached position yet (e.g. just restarted after prior retirement).
+    # Must NOT retire canonical 352002518 and MUST queue clear_imo on 352002526.
+    clone_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {
+            "MMSI": 352002526,
+            "ShipName": "MUSA DZHALIL",
+            "Source": "openwaters:udp:9a649efef481",
+        },
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 352002526,
+                "Type": 89,
+                "ImoNumber": 9766140,
+                "Name": "MUSA DZHALIL",
+                "Dimension": {"A": 110, "B": 30, "C": 9, "D": 8},
+            }
+        },
+    }
+    await ais_ingestion._handle_static_data(clone_msg, "ShipStaticData")
+
+    assert ais_ingestion._imo_to_active_mmsi[9766140] == 352002518
+    assert 352002518 not in ais_ingestion._retire_vessel_mmsis
+    assert "imo" not in ais_ingestion._vessel_batch[352002526]
+    assert 352002526 in ais_ingestion._clear_imo_vessel_mmsis
+
+    captured_clear_imo: list[int] = []
+
+    async def fake_flush(*args, clear_imo_mmsis=(), **kwargs):
+        captured_clear_imo.extend(clear_imo_mmsis)
+        return len(args[1]), len(args[2])
+
+    monkeypatch.setattr(ais_ingestion, "flush_vessels_and_positions", fake_flush)
+    await ais_ingestion.flush_batch()
+    assert captured_clear_imo == [352002526]
+    assert ais_ingestion._clear_imo_vessel_mmsis == set()
+
+    # Case 2: New MMSI with buffered _pending_positions in Singapore (>500 km) -> still rejected as clone
+    ais_ingestion._pending_positions[352002599] = (
+        {
+            "MessageType": "PositionReport",
+            "MetaData": {"MMSI": 352002599, "Source": "openwaters:udp"},
+            "Message": {"PositionReport": {"UserID": 352002599, "Latitude": 1.23, "Longitude": 103.93}},
+        },
+        "PositionReport",
+    )
+    far_pending_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": 352002599, "ShipName": "MUSA DZHALIL", "Source": "openwaters:udp"},
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 352002599,
+                "Type": 89,
+                "ImoNumber": 9766140,
+                "Name": "MUSA DZHALIL",
+                "Dimension": {"A": 110, "B": 30, "C": 9, "D": 8},
+            }
+        },
+    }
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._handle_static_data(far_pending_msg, "ShipStaticData")
+
+    assert ais_ingestion._imo_to_active_mmsi[9766140] == 352002518
+    assert 352002518 not in ais_ingestion._retire_vessel_mmsis
+    assert "imo" not in ais_ingestion._vessel_batch[352002599]
+    assert 352002599 in ais_ingestion._clear_imo_vessel_mmsis
+
+    # Case 3: Genuine local reflag with buffered _pending_positions at Istanbul (0 km) -> retires prev MMSI
+    ais_ingestion._pending_positions[273999001] = (
+        {
+            "MessageType": "PositionReport",
+            "MetaData": {"MMSI": 273999001, "Source": "openwaters:udp"},
+            "Message": {"PositionReport": {"UserID": 273999001, "Latitude": 40.74, "Longitude": 28.67}},
+        },
+        "PositionReport",
+    )
+    local_pending_msg = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": 273999001, "ShipName": "MUSA DZHALIL", "Source": "openwaters:udp"},
+        "Message": {
+            "ShipStaticData": {
+                "UserID": 273999001,
+                "Type": 89,
+                "ImoNumber": 9766140,
+                "Name": "MUSA DZHALIL",
+                "Dimension": {"A": 110, "B": 30, "C": 9, "D": 8},
+            }
+        },
+    }
+    with patch.object(ais_ingestion.manager, "broadcast", new_callable=AsyncMock):
+        await ais_ingestion._handle_static_data(local_pending_msg, "ShipStaticData")
+
+    assert 352002518 in ais_ingestion._retire_vessel_mmsis
+    assert ais_ingestion._imo_to_active_mmsi[9766140] == 273999001
+    assert ais_ingestion._vessel_batch[273999001]["imo"] == 9766140
+
+
+@pytest.mark.asyncio
+async def test_start_ais_ingestion_imo_seeding_prefers_mid_flag_compatible_owner(monkeypatch):
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 7, 10, 20, 0, tzinfo=timezone.utc)
+
+    canonical_row = SimpleNamespace(
+        mmsi=352002518, imo=9766140, flag="PA", draft=3.2, length=140.0, beam=17.0, dwt=None,
+        name="MUSA DZHALIL", last_lat=40.75, last_lon=28.67,
+        last_seen=ts - timedelta(minutes=7), last_source="openwaters:aishub",
+    )
+    unflagged_clone_row = SimpleNamespace(
+        mmsi=352002526, imo=9766140, flag=None, draft=3.2, length=140.0, beam=17.0, dwt=None,
+        name="MUSA DZHALIL", last_lat=1.23, last_lon=103.93,
+        last_seen=ts, last_source="openwaters:udp:9a649efef481",
+    )
+
+    seed_session = MagicMock()
+    seed_session.execute = AsyncMock(side_effect=[_rows_res([canonical_row, unflagged_clone_row])])
+    seed_ctx = MagicMock()
+    seed_ctx.__aenter__ = AsyncMock(return_value=seed_session)
+    seed_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    monkeypatch.setattr(ais_ingestion, "cleanup_duplicate_vessels", AsyncMock(return_value={"total_resolved": 0}))
+    monkeypatch.setattr(ais_ingestion, "async_session", lambda: seed_ctx)
+    monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
+    monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+
+    await ais_ingestion.start_ais_ingestion()
+
+    assert ais_ingestion._imo_to_active_mmsi[9766140] == 352002518
+
 

@@ -196,7 +196,7 @@ async def retire_vessels(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Retire duplicate/superseded vessels by clearing active position in ascending MMSI order.
+    """Retire duplicate/superseded vessels by clearing active position and IMO in ascending MMSI order.
 
     Never deletes rows from ``vessels`` because compressed TimescaleDB chunks on
     ``vessel_positions`` hold foreign keys referencing ``vessels.mmsi``.
@@ -211,9 +211,40 @@ async def retire_vessels(
             update(Vessel)
             .where(Vessel.mmsi == target_mmsi)
             .values(
+                imo=None,
                 last_lat=None,
                 last_lon=None,
                 operational_state=None,
+                updated_at=ts,
+            )
+        )
+        count += 1
+    return count
+
+
+async def clear_vessel_imos(
+    session: AsyncSession,
+    mmsis: Iterable[int],
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Clear cloned/invalid IMO values on existing vessels in ascending MMSI order.
+
+    Strictly issues ``UPDATE`` statements touching only ``imo`` and ``updated_at``
+    so live vessels broadcasting a cloned IMO keep their own track without
+    retaining a duplicate IMO in Postgres.
+    """
+    sorted_mmsis = sorted(set(mmsis))
+    if not sorted_mmsis:
+        return 0
+    ts = now or datetime.now(timezone.utc)
+    count = 0
+    for target_mmsi in sorted_mmsis:
+        await session.execute(
+            update(Vessel)
+            .where(Vessel.mmsi == target_mmsi)
+            .values(
+                imo=None,
                 updated_at=ts,
             )
         )
@@ -228,6 +259,7 @@ async def flush_vessels_and_positions(
     *,
     dim_updates: Iterable[dict] = (),
     retire_mmsis: Iterable[int] = (),
+    clear_imo_mmsis: Iterable[int] = (),
     now: datetime | None = None,
     max_attempts: int = DEFAULT_DEADLOCK_MAX_ATTEMPTS,
 ) -> tuple[int, int]:
@@ -236,6 +268,8 @@ async def flush_vessels_and_positions(
     position_rows = list(positions)
     dim_update_rows = list(dim_updates)
     retire_mmsi_list = sorted(set(retire_mmsis))
+    retire_set = set(retire_mmsi_list)
+    clear_imo_mmsi_list = sorted(m for m in set(clear_imo_mmsis) if m not in retire_set)
     ts = now or datetime.now(timezone.utc)
 
     async def _attempt() -> tuple[int, int]:
@@ -256,6 +290,12 @@ async def flush_vessels_and_positions(
                 await retire_vessels(
                     session,
                     retire_mmsi_list,
+                    now=ts,
+                )
+            if clear_imo_mmsi_list:
+                await clear_vessel_imos(
+                    session,
+                    clear_imo_mmsi_list,
                     now=ts,
                 )
             await session.commit()
