@@ -176,6 +176,7 @@ export default function PortCongestionChart({
       ...p,
       shortName: shortPortLabel(p.name),
       total_count: p.total_count ?? p.berthed_count + p.anchored_waiting_count,
+      typical_wait_hours: p.active_median_wait_hours ?? p.median_wait_hours ?? p.avg_wait_hours,
     }));
   }, [data, maxPorts]);
 
@@ -312,7 +313,7 @@ export default function PortCongestionChart({
                       tickLine={false}
                       unit="h"
                       label={{
-                        value: "Avg Wait (h)",
+                        value: "Median Wait (h)",
                         angle: 90,
                         position: "insideRight",
                         fill: "#06b6d4",
@@ -346,8 +347,8 @@ export default function PortCongestionChart({
                     <Line
                       yAxisId="right"
                       type="monotone"
-                      dataKey="avg_wait_hours"
-                      name="Avg Wait (h)"
+                      dataKey="typical_wait_hours"
+                      name="Median Wait (h)"
                       stroke="#06b6d4"
                       strokeWidth={2.5}
                       dot={{ r: 4, fill: "#06b6d4", stroke: "#0f172a", strokeWidth: 1.5 }}
@@ -393,9 +394,9 @@ export default function PortCongestionChart({
                     <Legend wrapperStyle={{ fontSize: 12, paddingTop: 4 }} />
                     <Bar
                       yAxisId="left"
-                      dataKey="avg_wait_hours"
-                      name="Avg Wait (h)"
-                      fill="#f97316"
+                      dataKey="typical_wait_hours"
+                      name="Median Wait (h)"
+                      fill="#06b6d4"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={30}
                       cursor="pointer"
@@ -404,19 +405,19 @@ export default function PortCongestionChart({
                     <Line
                       yAxisId="left"
                       type="monotone"
-                      dataKey="median_wait_hours"
-                      name="Median Wait (h)"
-                      stroke="#22d3ee"
+                      dataKey="p90_wait_hours"
+                      name="P90 Wait (h)"
+                      stroke="#f97316"
                       strokeWidth={2}
                       strokeDasharray="4 3"
-                      dot={{ r: 3.5, fill: "#22d3ee" }}
+                      dot={{ r: 3.5, fill: "#f97316" }}
                       connectNulls={false}
                     />
                     <Line
                       yAxisId="right"
                       type="monotone"
                       dataKey="utilization_pct"
-                      name="Fullness (vs 90d Peak %)"
+                      name="Fullness (vs Peak %)"
                       stroke="#a855f7"
                       strokeWidth={2.5}
                       dot={{ r: 4, fill: "#a855f7", stroke: "#0f172a", strokeWidth: 1.5 }}

@@ -10,6 +10,7 @@ into `port_daily_stats`.
 import asyncio
 import logging
 import math
+import statistics
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -433,6 +434,13 @@ class VesselStateClassifier:
                         avg_wait = (
                             round(sum(counts["anchored"]) / anchored, 2) if anchored > 0 else None
                         )
+                        active_waits = [w for w in counts["anchored"] if w < 168.0]
+                        median_source = active_waits if active_waits else counts["anchored"]
+                        median_wait = (
+                            round(float(statistics.median(median_source)), 2)
+                            if median_source
+                            else None
+                        )
 
                         stmt = pg_insert(PortDailyStat).values(
                             port_id=pid,
@@ -440,6 +448,7 @@ class VesselStateClassifier:
                             berthed_count=berthed,
                             anchored_waiting_count=anchored,
                             avg_wait_hours=avg_wait,
+                            median_wait_hours=median_wait,
                             utilization_pct=util_pct,
                             updated_at=now,
                         )
@@ -449,6 +458,7 @@ class VesselStateClassifier:
                                 "berthed_count": stmt.excluded.berthed_count,
                                 "anchored_waiting_count": stmt.excluded.anchored_waiting_count,
                                 "avg_wait_hours": stmt.excluded.avg_wait_hours,
+                                "median_wait_hours": stmt.excluded.median_wait_hours,
                                 "utilization_pct": stmt.excluded.utilization_pct,
                                 "updated_at": stmt.excluded.updated_at,
                             },
@@ -471,6 +481,7 @@ class VesselStateClassifier:
                             berthed_count=0,
                             anchored_waiting_count=0,
                             avg_wait_hours=None,
+                            median_wait_hours=None,
                             utilization_pct=0.0,
                             updated_at=now,
                         )

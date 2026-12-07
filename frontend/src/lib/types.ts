@@ -376,6 +376,8 @@ export interface MarketSnapshotResponse {
   wti_close_usd: number | null;
 }
 
+export type PortStatusLevel = "congested" | "elevated" | "normal" | "low_data";
+
 export interface PortCongestionItem {
   port_id: number;
   name: string;
@@ -386,6 +388,8 @@ export interface PortCongestionItem {
   longitude?: number | null;
   berthed_count: number;
   anchored_waiting_count: number;
+  active_waiting_count?: number;
+  long_stay_count?: number;
   total_count?: number;
   laden_waiting_count?: number;
   ballast_waiting_count?: number;
@@ -393,6 +397,7 @@ export interface PortCongestionItem {
   wait_known_count?: number;
   avg_wait_hours: number | null;
   median_wait_hours?: number | null;
+  active_median_wait_hours?: number | null;
   p90_wait_hours?: number | null;
   max_wait_hours?: number | null;
   total_dwt_waiting?: number | null;
@@ -400,7 +405,75 @@ export interface PortCongestionItem {
   dwt_known_waiting_count?: number;
   dwt_known_berthed_count?: number;
   history_days?: number;
+  baseline_days?: number;
+  prev_7d_median_waiting?: number | null;
+  prev_7d_median_berthed?: number | null;
+  prev_7d_median_wait_hours?: number | null;
+  queue_delta_vs_7d?: number | null;
+  queue_delta_pct_vs_7d?: number | null;
+  status?: PortStatusLevel;
+  status_reason?: string;
+  data_notes?: string[];
   utilization_pct: number | null;
+}
+
+export interface PortRegionSummary {
+  region: string;
+  status: PortStatusLevel;
+  ports_count: number;
+  anchored_waiting_count: number;
+  active_waiting_count: number;
+  long_stay_count: number;
+  berthed_count: number;
+  median_wait_hours: number | null;
+  queue_delta_vs_7d: number | null;
+  queue_delta_pct_vs_7d: number | null;
+  congested_ports: string[];
+}
+
+export interface PortAnomalyItem {
+  type: "bottleneck" | "surge" | "long_stay_outliers" | "data_gap";
+  severity: "high" | "medium" | "info";
+  port_id: number | null;
+  port_name: string | null;
+  title: string;
+  detail: string;
+}
+
+export interface GlobalPortTrendPoint {
+  date: string;
+  berthed_count: number;
+  anchored_waiting_count: number;
+  active_ports_count: number;
+  median_wait_hours: number | null;
+}
+
+export interface PortsSummaryResponse {
+  global_status: PortStatusLevel;
+  headline: string;
+  conclusions: string[];
+  kpis: {
+    active_ports_count: number;
+    congested_count: number;
+    elevated_count: number;
+    normal_count: number;
+    low_data_count: number;
+    total_waiting: number;
+    total_active_waiting: number;
+    total_long_stay: number;
+    total_berthed: number;
+    global_median_wait_hours: number | null;
+    waiting_delta_7d: number | null;
+    waiting_delta_pct_7d: number | null;
+    berthed_delta_7d: number | null;
+    berthed_delta_pct_7d: number | null;
+    comparable_ports_count: number;
+    dwt_known_waiting_count: number;
+  };
+  regions: PortRegionSummary[];
+  anomalies: PortAnomalyItem[];
+  global_trend: GlobalPortTrendPoint[];
+  ports: PortCongestionItem[];
 }
 
 export interface PortHistoryPoint {
@@ -408,6 +481,7 @@ export interface PortHistoryPoint {
   berthed_count: number;
   anchored_waiting_count: number;
   avg_wait_hours: number | null;
+  median_wait_hours?: number | null;
   utilization_pct: number | null;
 }
 
