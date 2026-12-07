@@ -201,6 +201,9 @@ def _unregister_mmsi_from_caches(mmsi: int) -> None:
                 empty_keys.append(norm)
         for key in empty_keys:
             index.pop(key, None)
+    stale_imos = [imo for imo, active_mmsi in _imo_to_active_mmsi.items() if active_mmsi == mmsi]
+    for imo in stale_imos:
+        _imo_to_active_mmsi.pop(imo, None)
 
 
 def _extract_dimensions(dimension: Optional[dict]) -> tuple[Optional[float], Optional[float]]:
@@ -223,6 +226,7 @@ _vessel_batch = {}
 _position_batch = []
 _short_vessel_dim_updates: dict[int, dict] = {}
 _retire_vessel_mmsis: set[int] = set()
+_clear_imo_vessel_mmsis: set[int] = set()
 _batch_lock = asyncio.Lock()
 
 # One-time structure logging
@@ -325,7 +329,7 @@ async def start_ais_ingestion():
             )
             seeded_positions = 0
             excluded_short = 0
-            imo_best_seen: dict[int, float] = {}
+            imo_best_rank: dict[int, tuple[int, float, int]] = {}
             hormuz_mid_mismatch_mmsis: list[int] = []
             for row in result.all():
                 if row.dwt is not None and row.dwt > 0:
@@ -366,8 +370,15 @@ async def start_ais_ingestion():
                         if isinstance(row.last_seen, datetime)
                         else 0.0
                     )
-                    if row_imo not in imo_best_seen or seen_score >= imo_best_seen[row_imo]:
-                        imo_best_seen[row_imo] = seen_score
+                    norm_raw_flag = normalize_flag_code(raw_flag)
+                    mid_flag_score = (
+                        1
+                        if (norm_raw_flag is not None and is_mmsi_flag_compatible(row.mmsi, norm_raw_flag))
+                        else 0
+                    )
+                    imo_rank = (mid_flag_score, seen_score, row.mmsi)
+                    if row_imo not in imo_best_rank or imo_rank >= imo_best_rank[row_imo]:
+                        imo_best_rank[row_imo] = imo_rank
                         _imo_to_active_mmsi[row_imo] = row.mmsi
 
                 if row.last_seen is not None and is_valid_coordinate(row.last_lat, row.last_lon):
@@ -1338,34 +1349,58 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         flag = flag_from_mmsi(mmsi)
 
     retired_prev_mmsi: Optional[int] = None
+    clear_clone_imo = False
     if is_valid_imo(imo) and not is_synthetic_mmsi(mmsi):
         prev_mmsi = _imo_to_active_mmsi.get(imo)
         if prev_mmsi is not None and prev_mmsi != mmsi:
             tp_prev = _last_real_ais_positions.get(prev_mmsi) or _last_trusted_positions.get(prev_mmsi)
             tp_curr = _last_real_ais_positions.get(mmsi) or _last_trusted_positions.get(mmsi)
+            if tp_curr is None:
+                pending = _pending_positions.get(mmsi)
+                if pending is not None:
+                    p_msg, p_key = pending
+                    p_pos = p_msg.get("Message", {}).get(p_key, {})
+                    p_lat, p_lon = p_pos.get("Latitude"), p_pos.get("Longitude")
+                    if is_valid_coordinate(p_lat, p_lon):
+                        tp_curr = {"lat": p_lat, "lon": p_lon}
             is_simultaneous_clone = False
             if (
                 tp_prev
-                and tp_curr
                 and tp_prev.get("lat") is not None
                 and tp_prev.get("lon") is not None
                 and tp_prev.get("time") is not None
-                and tp_curr.get("lat") is not None
-                and tp_curr.get("lon") is not None
             ):
                 prev_age_h = (now - _ensure_utc(tp_prev["time"])).total_seconds() / 3600.0
-                sep_km = haversine_km(tp_prev["lat"], tp_prev["lon"], tp_curr["lat"], tp_curr["lon"])
-                if prev_age_h < 6.0 and sep_km > 500.0:
-                    is_simultaneous_clone = True
-                    logger.warning(
-                        "Simultaneous cross-ocean IMO %s collision: keeping active MMSI %s and ignoring cloned IMO on MMSI %s (%.1f km apart)",
-                        imo,
-                        prev_mmsi,
-                        mmsi,
-                        sep_km,
-                    )
+                if prev_age_h < 6.0:
+                    if (
+                        tp_curr
+                        and tp_curr.get("lat") is not None
+                        and tp_curr.get("lon") is not None
+                    ):
+                        sep_km = haversine_km(tp_prev["lat"], tp_prev["lon"], tp_curr["lat"], tp_curr["lon"])
+                        if sep_km > 500.0:
+                            is_simultaneous_clone = True
+                            logger.warning(
+                                "Simultaneous cross-ocean IMO %s collision: keeping active MMSI %s and ignoring cloned IMO on MMSI %s (%.1f km apart)",
+                                imo,
+                                prev_mmsi,
+                                mmsi,
+                                sep_km,
+                            )
+                    else:
+                        # prev_mmsi is actively reporting (<6h) and mmsi has no known position yet:
+                        # defer IMO takeover until a position confirms local proximity.
+                        is_simultaneous_clone = True
+                        logger.warning(
+                            "Active IMO %s collision with unpositioned MMSI %s: keeping active MMSI %s (last seen %.1fh ago) until position confirms proximity",
+                            imo,
+                            mmsi,
+                            prev_mmsi,
+                            prev_age_h,
+                        )
             if is_simultaneous_clone:
                 imo = None
+                clear_clone_imo = True
             else:
                 retired_prev_mmsi = prev_mmsi
                 _unregister_mmsi_from_caches(prev_mmsi)
@@ -1377,9 +1412,15 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     async with _batch_lock:
         if retired_prev_mmsi is not None:
             _vessel_batch.pop(retired_prev_mmsi, None)
+            _clear_imo_vessel_mmsis.discard(retired_prev_mmsi)
             _retire_vessel_mmsis.add(retired_prev_mmsi)
         v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
-        if imo: v_data["imo"] = imo
+        if clear_clone_imo:
+            v_data.pop("imo", None)
+            _clear_imo_vessel_mmsis.add(mmsi)
+        elif imo:
+            v_data["imo"] = imo
+            _clear_imo_vessel_mmsis.discard(mmsi)
         if name:
             v_data["name"] = name
             _register_real_vessel_name(name, mmsi)
@@ -1416,7 +1457,7 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
 
 async def flush_batch():
     """Flush accumulated vessels and positions to DB."""
-    global _vessel_batch, _position_batch, _short_vessel_dim_updates, _retire_vessel_mmsis
+    global _vessel_batch, _position_batch, _short_vessel_dim_updates, _retire_vessel_mmsis, _clear_imo_vessel_mmsis
 
     async with _batch_lock:
         if (
@@ -1424,6 +1465,7 @@ async def flush_batch():
             and not _position_batch
             and not _short_vessel_dim_updates
             and not _retire_vessel_mmsis
+            and not _clear_imo_vessel_mmsis
         ):
             return
 
@@ -1431,6 +1473,7 @@ async def flush_batch():
         current_positions = _position_batch
         current_dim_updates = _short_vessel_dim_updates
         current_retire_mmsis = _retire_vessel_mmsis
+        current_clear_imo_mmsis = _clear_imo_vessel_mmsis - current_retire_mmsis
 
         for retired_mmsi in current_retire_mmsis:
             current_vessels.pop(retired_mmsi, None)
@@ -1440,6 +1483,7 @@ async def flush_batch():
         _position_batch = []
         _short_vessel_dim_updates = {}
         _retire_vessel_mmsis = set()
+        _clear_imo_vessel_mmsis = set()
 
     now = datetime.now(timezone.utc)
 
@@ -1450,6 +1494,7 @@ async def flush_batch():
             current_positions,
             dim_updates=current_dim_updates.values(),
             retire_mmsis=current_retire_mmsis,
+            clear_imo_mmsis=current_clear_imo_mmsis,
             now=now,
         )
         logger.info(

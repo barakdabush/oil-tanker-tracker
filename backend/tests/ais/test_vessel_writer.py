@@ -269,3 +269,63 @@ async def test_update_existing_vessel_dimensions_issues_sorted_updates_without_l
     assert compiled_1.params["length"] == 25.0
     assert compiled_1.params["beam"] == 6.0
 
+
+async def test_retire_vessels_clears_imo_and_position_in_sorted_order():
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    executed_stmts = []
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=lambda stmt: executed_stmts.append(stmt))
+
+    count = await vessel_writer.retire_vessels(session, [352002526, 304993000, 352002526], now=now)
+
+    assert count == 2
+    assert len(executed_stmts) == 2
+
+    compiled_0 = executed_stmts[0].compile(dialect=postgresql.dialect())
+    compiled_1 = executed_stmts[1].compile(dialect=postgresql.dialect())
+    assert compiled_0.params["mmsi_1"] == 304993000
+    assert compiled_1.params["mmsi_1"] == 352002526
+    for compiled in (compiled_0, compiled_1):
+        sql = str(compiled)
+        assert sql.startswith("UPDATE vessels SET")
+        assert compiled.params["imo"] is None
+        assert compiled.params["last_lat"] is None
+        assert compiled.params["last_lon"] is None
+        assert compiled.params["operational_state"] is None
+
+
+async def test_clear_vessel_imos_clears_only_imo_and_deduplicates_with_retire_in_flush():
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    executed_stmts = []
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=lambda stmt: executed_stmts.append(stmt))
+    session.commit = AsyncMock()
+
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=session)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    await vessel_writer.flush_vessels_and_positions(
+        lambda: session_ctx,
+        vessels=[],
+        positions=[],
+        retire_mmsis=[304993000],
+        clear_imo_mmsis=[352002526, 304993000],
+        now=now,
+    )
+
+    # First UPDATE retires 304993000 (clearing imo + lat/lon); second clears only imo on 352002526
+    assert len(executed_stmts) == 2
+    retire_compiled = executed_stmts[0].compile(dialect=postgresql.dialect())
+    clear_compiled = executed_stmts[1].compile(dialect=postgresql.dialect())
+    assert retire_compiled.params["mmsi_1"] == 304993000
+    assert retire_compiled.params["imo"] is None
+    assert clear_compiled.params["mmsi_1"] == 352002526
+    assert clear_compiled.params["imo"] is None
+    assert "last_lat" not in str(clear_compiled)
+    assert "last_lon" not in str(clear_compiled)
+    session.commit.assert_awaited_once()
+
+
