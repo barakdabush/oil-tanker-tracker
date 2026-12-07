@@ -11,6 +11,7 @@ import {
 
 export interface MapBoundsAccessor {
   getBounds: () => { lat_min: number; lon_min: number; lat_max: number; lon_max: number };
+  setView: (lat: number, lon: number, zoom: number) => void;
 }
 
 export interface ReplayClockBridge {
@@ -29,7 +30,7 @@ export function createReplayClockBridge(): ReplayClockBridge {
   };
 }
 
-/** Exposes Leaflet map.getBounds() to parent MapView via a ref without causing re-renders. */
+/** Exposes Leaflet map.getBounds() and setView() to parent MapView via a ref without causing re-renders. */
 export function MapBoundsBridge({
   accessorRef,
 }: {
@@ -47,6 +48,9 @@ export function MapBoundsBridge({
           lat_max: Number(b.getNorth().toFixed(5)),
           lon_max: Number(b.getEast().toFixed(5)),
         };
+      },
+      setView: (lat: number, lon: number, zoom: number) => {
+        map.setView([lat, lon], zoom, { animate: false });
       },
     };
     return () => {

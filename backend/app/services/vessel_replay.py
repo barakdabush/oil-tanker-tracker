@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import OfacSanctionedVessel, Vessel, VesselPosition
 from app.schemas import VesselReplayResponse, VesselReplayTrack
+from app.services.gnss_spoofing_detector import identify_spoofed_point_keys
 from app.utils.geo import _ensure_utc, despike_positions, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -143,6 +144,7 @@ async def fetch_area_vessel_replay(
     start_time: datetime,
     hours: float = 24.0,
     max_vessels: int = DEFAULT_MAX_VESSELS,
+    hide_spoofed: bool = False,
     now: Optional[datetime] = None,
 ) -> VesselReplayResponse:
     """Fetch despiked, compact vessel movement tracks inside a viewport and time window."""
@@ -268,6 +270,19 @@ async def fetch_area_vessel_replay(
                 )
             )
 
+    # Optional GNSS spoofing-sink & impossible-speed filter
+    spoofed_points_filtered = 0
+    if hide_spoofed and points_by_mmsi:
+        spoofed_keys = identify_spoofed_point_keys(points_by_mmsi)
+        if spoofed_keys:
+            for mmsi, pts in list(points_by_mmsi.items()):
+                kept = [p for p in pts if (mmsi, _ensure_utc(p.time).timestamp()) not in spoofed_keys]
+                spoofed_points_filtered += len(pts) - len(kept)
+                if kept:
+                    points_by_mmsi[mmsi] = kept
+                else:
+                    points_by_mmsi.pop(mmsi, None)
+
     # Per-vessel despike + boundary trim + downsample
     candidate_tracks: list[tuple[tuple[int, int, int], int, list[Any]]] = []
     for mmsi, raw_rows in points_by_mmsi.items():
@@ -344,5 +359,6 @@ async def fetch_area_vessel_replay(
         vessel_count=len(tracks),
         total_points=total_points,
         truncated=truncated,
+        spoofed_points_filtered=spoofed_points_filtered,
         vessels=tracks,
     )

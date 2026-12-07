@@ -725,6 +725,28 @@ html, body {
   box-shadow: 0 0 14px rgba(139, 92, 246, 0.45);
 }
 
+.map-layer-btn.active-spoof {
+  background: #dc2626;
+  color: #fff;
+  border-color: #f87171;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);
+}
+
+@keyframes spoofing-pulse {
+  0%, 100% {
+    stroke-opacity: 0.9;
+    fill-opacity: 0.18;
+  }
+  50% {
+    stroke-opacity: 0.35;
+    fill-opacity: 0.06;
+  }
+}
+
+.spoofing-ring-pulse {
+  animation: spoofing-pulse 2.2s ease-in-out infinite;
+}
+
 .map-nav-controls {
   position: absolute;
   bottom: 32px;

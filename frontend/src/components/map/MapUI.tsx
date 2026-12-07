@@ -29,6 +29,9 @@ interface MapUIProps {
   measurePointsCount: number;
   replayMode: boolean;
   setReplayMode: (s: boolean) => void;
+  showSpoofing: boolean;
+  setShowSpoofing: (s: boolean) => void;
+  spoofingCount?: number;
 }
 
 export function SearchBar({
@@ -270,6 +273,9 @@ export function MapLayerControls({
   measurePointsCount,
   replayMode,
   setReplayMode,
+  showSpoofing,
+  setShowSpoofing,
+  spoofingCount = 0,
 }: Pick<
   MapUIProps,
   | "showPorts"
@@ -287,6 +293,9 @@ export function MapLayerControls({
   | "measurePointsCount"
   | "replayMode"
   | "setReplayMode"
+  | "showSpoofing"
+  | "setShowSpoofing"
+  | "spoofingCount"
 >) {
   return (
     <div className="map-left-controls">
@@ -331,6 +340,22 @@ export function MapLayerControls({
         </span>
         <span className="label-mobile">
           SAR{showSatellite && satelliteCount > 0 ? ` (${satelliteDarkCount})` : ""}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-testid="spoofing-toggle-btn"
+        aria-pressed={showSpoofing}
+        onClick={() => setShowSpoofing(!showSpoofing)}
+        title="Toggle regional GNSS Spoofing / Electronic Warfare (EW) zones"
+        className={`map-layer-btn${showSpoofing ? " active-spoof" : ""}`}
+      >
+        <span>📡</span>
+        <span className="label-desktop">
+          GNSS / EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
+        </span>
+        <span className="label-mobile">
+          EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
         </span>
       </button>
       <button

@@ -12,9 +12,24 @@ from app.models import AISGap, STSEvent, Chokepoint, ChokepointTransit, Vessel
 from app.schemas import (
     AISGapResponse, STSEventResponse,
     ChokepointResponse, ChokepointTransitResponse,
+    GNSSSpoofingOverviewResponse,
 )
+from app.services.gnss_spoofing_detector import build_spoofing_overview
 
 router = APIRouter()
+
+
+# ─── GNSS Spoofing / Electronic Warfare ────────────────────────────────────────
+
+@router.get("/spoofing-events", response_model=GNSSSpoofingOverviewResponse)
+async def list_spoofing_events(
+    hours: int = Query(168, ge=1, le=720, description="Lookback window in hours (default 168h / 7 days)"),
+    status: Optional[str] = Query(None, description="Optional filter: active or ended"),
+    limit: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """List regional GNSS spoofing / EW interference events and fleet impact KPIs."""
+    return await build_spoofing_overview(db, hours=hours, status=status, limit=limit)
 
 
 # ─── Dark Fleet ─────────────────────────────────────────────────────────────────

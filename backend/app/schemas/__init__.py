@@ -15,7 +15,14 @@ from app.schemas.vessel import (  # noqa: F401
 )
 from app.schemas.port import PortResponse, PortListResponse  # noqa: F401
 from app.schemas.cargo import CargoEventResponse  # noqa: F401
-from app.schemas.alert import AISGapResponse, STSEventResponse  # noqa: F401
+from app.schemas.alert import (  # noqa: F401
+    AISGapResponse,
+    STSEventResponse,
+    SpoofingSampleVessel,
+    GNSSSpoofingEventResponse,
+    GNSSSpoofingKPIs,
+    GNSSSpoofingOverviewResponse,
+)
 from app.schemas.chokepoint import (  # noqa: F401
     ChokepointResponse,
     ChokepointTransitResponse,
@@ -58,6 +65,10 @@ __all__ = [
     "CargoEventResponse",
     "AISGapResponse",
     "STSEventResponse",
+    "SpoofingSampleVessel",
+    "GNSSSpoofingEventResponse",
+    "GNSSSpoofingKPIs",
+    "GNSSSpoofingOverviewResponse",
     "ChokepointResponse",
     "ChokepointTransitResponse",
     "FlowDataPoint",
