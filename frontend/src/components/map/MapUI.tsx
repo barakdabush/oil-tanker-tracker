@@ -27,6 +27,8 @@ interface MapUIProps {
   measureEnabled: boolean;
   setMeasureEnabled: (s: boolean) => void;
   measurePointsCount: number;
+  replayMode: boolean;
+  setReplayMode: (s: boolean) => void;
 }
 
 export function SearchBar({
@@ -266,6 +268,8 @@ export function MapLayerControls({
   measureEnabled,
   setMeasureEnabled,
   measurePointsCount,
+  replayMode,
+  setReplayMode,
 }: Pick<
   MapUIProps,
   | "showPorts"
@@ -281,6 +285,8 @@ export function MapLayerControls({
   | "measureEnabled"
   | "setMeasureEnabled"
   | "measurePointsCount"
+  | "replayMode"
+  | "setReplayMode"
 >) {
   return (
     <div className="map-left-controls">
@@ -353,6 +359,17 @@ export function MapLayerControls({
           <path d="m17.5 15.5 2-2" />
         </svg>
         <span>Measure{measurePointsCount > 0 ? ` (${measurePointsCount})` : ""}</span>
+      </button>
+      <button
+        type="button"
+        data-testid="replay-toggle-btn"
+        aria-pressed={replayMode}
+        onClick={() => setReplayMode(!replayMode)}
+        title={replayMode ? "Exit Area Movement Replay" : "Fast-forward replay of vessel movement in the current viewport"}
+        className={`map-layer-btn${replayMode ? " active-replay" : ""}`}
+      >
+        <span>⏩</span>
+        <span>Replay</span>
       </button>
     </div>
   );

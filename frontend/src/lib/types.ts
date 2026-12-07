@@ -34,6 +34,36 @@ export interface Vessel {
   remaining_distance_nm?: number | null;
 }
 
+export type ReplayPointTuple = [number, number, number, number | null, number | null];
+
+export interface VesselReplayTrack {
+  mmsi: number;
+  name: string | null;
+  ship_type: number | null;
+  flag: string | null;
+  dwt: number | null;
+  operational_state: string | null;
+  is_sanctioned: boolean;
+  /** Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null] */
+  points: ReplayPointTuple[];
+}
+
+export interface VesselReplayResponse {
+  start_time: string;
+  end_time: string;
+  hours: number;
+  bbox: {
+    lat_min: number;
+    lon_min: number;
+    lat_max: number;
+    lon_max: number;
+  };
+  vessel_count: number;
+  total_points: number;
+  truncated: boolean;
+  vessels: VesselReplayTrack[];
+}
+
 export interface VesselScheduleDetail {
   mmsi: number;
   vessel_name: string | null;
