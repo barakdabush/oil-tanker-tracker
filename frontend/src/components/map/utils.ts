@@ -7,6 +7,22 @@ export const timeLabelMap: Record<number, string> = {
   336: "2w",
 };
 
+/** Format an ISO timestamp in explicit UTC (e.g. "Dec 7, 14:16 UTC") to match DB & SAR scene times. */
+export function formatUtcDateTime(dateStr?: string | null): string {
+  if (!dateStr) return "—";
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "—";
+  const formatted = d.toLocaleString("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${formatted} UTC`;
+}
+
 export const STATE_COLORS: Record<string, string> = {
   // Moving / In Transit -> Green
   in_transit_laden: "#10b981",

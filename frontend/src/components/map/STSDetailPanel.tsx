@@ -1,6 +1,7 @@
 import React from "react";
 import type { STSEvent, Vessel } from "@/lib/types";
 import {
+  formatUtcDateTime,
   STS_COLOR_A,
   STS_COLOR_B,
   STS_COLOR_CONTACT,
@@ -263,13 +264,13 @@ export function STSDetailPanel({
 
         <div>
           <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Started</div>
-          <div style={{ fontWeight: 500 }}>{new Date(event.start_time).toLocaleString()}</div>
+          <div style={{ fontWeight: 500 }}>{formatUtcDateTime(event.start_time)}</div>
         </div>
 
         {event.end_time && (
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Ended</div>
-            <div style={{ fontWeight: 500 }}>{new Date(event.end_time).toLocaleString()}</div>
+            <div style={{ fontWeight: 500 }}>{formatUtcDateTime(event.end_time)}</div>
           </div>
         )}
 
