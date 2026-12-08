@@ -15,6 +15,7 @@ from app.services.gnss_spoofing_detector import (
     classify_spoofing_severity,
     detect_spoofing_sinks_in_slice,
     dwt_to_mbbl,
+    filter_clusters_by_kinematic_jump,
     identify_spoofed_point_keys,
     resolve_maritime_region,
 )
@@ -222,3 +223,95 @@ async def test_replay_hide_spoofed_strips_sink_and_impossible_speed_fixes():
         # None of the returned points should be at the (25.142, 56.971) sink
         assert all(not (abs(pt[1] - 25.142) < 0.005 and abs(pt[2] - 56.971) < 0.005) for pt in track.points)
         assert len(track.points) == 2
+
+
+def test_filter_clusters_by_kinematic_jump_rejects_port_waiting_basin_and_accepts_fujairah_sink():
+    t_sink = datetime(2026, 12, 6, 14, 0, 0, tzinfo=timezone.utc)
+
+    # 1) Rotterdam waiting basin: 6 tankers rafted within 80m after approaching slowly at ~5 kn over 2h
+    rotterdam_rows = [
+        SimpleNamespace(
+            mmsi=244005000 + i,
+            time=t_sink,
+            latitude=51.8880 + i * 0.0001,
+            longitude=4.3180 + i * 0.0001,
+            name=f"WAITING {i}",
+            flag="NL",
+            dwt=15000.0,
+        )
+        for i in range(6)
+    ]
+    # 2) Fujairah EW sink: 6 tankers snapped within 80m after jumping ~55 km in 50 min (~35 kn)
+    fujairah_rows = [
+        SimpleNamespace(
+            mmsi=352008000 + i,
+            time=t_sink,
+            latitude=25.1420 + i * 0.0001,
+            longitude=56.9710 + i * 0.0001,
+            name=f"SPOOFED {i}",
+            flag="PA",
+            dwt=85000.0,
+        )
+        for i in range(6)
+    ]
+
+    raw_clusters = detect_spoofing_sinks_in_slice(rotterdam_rows + fujairah_rows)
+    assert len(raw_clusters) == 2
+
+    tracks_by_mmsi: dict[int, list[tuple[float, float, float]]] = {}
+    # Rotterdam ships approached 15 km slowly over 2h (~4 kn) or stayed moored at the basin
+    for i in range(6):
+        mmsi = 244005000 + i
+        if i < 3:
+            tracks_by_mmsi[mmsi] = [
+                ((t_sink - timedelta(hours=2)).timestamp(), 51.8880 + 0.13, 4.3180),  # ~14.5 km in 2h = ~3.9 kn
+                (t_sink.timestamp(), 51.8880 + i * 0.0001, 4.3180 + i * 0.0001),
+            ]
+        else:
+            tracks_by_mmsi[mmsi] = [
+                ((t_sink - timedelta(hours=2)).timestamp(), 51.8881, 4.3181),  # moored in place
+                (t_sink.timestamp(), 51.8880 + i * 0.0001, 4.3180 + i * 0.0001),
+            ]
+
+    # Fujairah ships jumped ~55 km in 50 min (~35 kn) and snapped back 1h later
+    for i in range(6):
+        mmsi = 352008000 + i
+        real_lat = 24.64 + i * 0.02
+        real_lon = 56.97
+        tracks_by_mmsi[mmsi] = [
+            ((t_sink - timedelta(minutes=50)).timestamp(), real_lat, real_lon),
+            (t_sink.timestamp(), 25.1420 + i * 0.0001, 56.9710 + i * 0.0001),
+            ((t_sink + timedelta(minutes=60)).timestamp(), real_lat + 0.005, real_lon),
+        ]
+
+    confirmed = filter_clusters_by_kinematic_jump(raw_clusters, tracks_by_mmsi)
+    assert len(confirmed) == 1
+    assert resolve_maritime_region(confirmed[0].center_lat, confirmed[0].center_lon) == "Gulf of Oman / Fujairah"
+    assert all(meta.get("jumped") is True for meta in confirmed[0].vessel_meta.values())
+
+
+def test_identify_spoofed_point_keys_ignores_slow_port_waiting_vessels():
+    t0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+    points_by_mmsi: dict[int, list[SimpleNamespace]] = {}
+    # 6 ships waiting side-by-side in Antwerp lock approach after slow 4 kn transit
+    for i in range(6):
+        mmsi = 205001000 + i
+        points_by_mmsi[mmsi] = [
+            SimpleNamespace(time=t0, latitude=51.200, longitude=4.350, speed=4.0),
+            SimpleNamespace(
+                time=t0 + timedelta(hours=2),
+                latitude=51.280 + i * 0.0001,  # ~8.9 km in 2h = ~2.4 kn
+                longitude=4.350 + i * 0.0001,
+                speed=0.2,
+            ),
+            SimpleNamespace(
+                time=t0 + timedelta(hours=4),
+                latitude=51.280 + i * 0.0001,
+                longitude=4.350 + i * 0.0001,
+                speed=0.1,
+            ),
+        ]
+
+    spoofed = identify_spoofed_point_keys(points_by_mmsi)
+    assert spoofed == set()
+

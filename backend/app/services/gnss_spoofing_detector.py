@@ -40,6 +40,17 @@ IMPOSSIBLE_TANKER_SPEED_KN = 35.0
 BBL_PER_DWT_TON = 7.33
 MAX_SAMPLE_VESSELS = 20
 
+# Kinematic jump confirmation: distinguishes true GNSS spoofing sinks (vessels rapidly
+# jumping/snapping into one coordinate from 10-80+ km away) from real port waiting areas,
+# river locks, and anchorages where vessels arrive slowly and moor close together.
+JUMP_LOOKBACK_HOURS = 4.0
+JUMP_MIN_DIST_KM = 10.0
+JUMP_MIN_IMPLIED_KNOTS = 18.0
+JUMP_SNAPBACK_DIST_KM = 15.0
+JUMP_SNAPBACK_ORIGIN_KM = 6.0
+MIN_JUMPING_VESSELS = 3
+MIN_JUMPING_RATIO = 0.30
+
 SEVERITY_RANK = {"none": 0, "moderate": 1, "high": 2, "severe": 3}
 
 # Named maritime corridors for readable region labels
@@ -185,36 +196,140 @@ def detect_spoofing_sinks_in_slice(
     return clusters
 
 
+def _vessel_jumped_at_sink(
+    track: list[tuple[float, float, float]],
+    sink_lat: float,
+    sink_lon: float,
+    sink_ts: float,
+) -> tuple[bool, bool]:
+    """Return `(has_context, jumped)` for one vessel's sorted `[(epoch_sec, lat, lon), ...]` track.
+
+    A vessel is classified as *jumped* if it entered or exited the sink at >= 18 kn over >= 10 km,
+    or snapped >= 15 km into the sink and returned within 6 km of its pre-sink origin.
+    """
+    max_dt = JUMP_LOOKBACK_HOURS * 3600.0
+    first_sink_ts = sink_ts
+    last_sink_ts = sink_ts
+    has_stationary_ctx = False
+
+    for ts, lat, lon in track:
+        if abs(ts - sink_ts) <= 3600.0 and haversine_km(lat, lon, sink_lat, sink_lon) <= 1.0:
+            if ts < first_sink_ts:
+                first_sink_ts = ts
+            if ts > last_sink_ts:
+                last_sink_ts = ts
+        if 600.0 <= abs(ts - sink_ts) <= max_dt:
+            has_stationary_ctx = True
+
+    prev_pt: Optional[tuple[float, float, float]] = None
+    next_pt: Optional[tuple[float, float, float]] = None
+
+    for ts, lat, lon in track:
+        if ts < first_sink_ts:
+            if first_sink_ts - ts <= max_dt and haversine_km(lat, lon, sink_lat, sink_lon) > 1.0:
+                prev_pt = (ts, lat, lon)
+        elif ts > last_sink_ts:
+            if ts - last_sink_ts <= max_dt and haversine_km(lat, lon, sink_lat, sink_lon) > 1.0:
+                next_pt = (ts, lat, lon)
+                break
+
+    if prev_pt is None and next_pt is None:
+        return has_stationary_ctx, False
+
+    if prev_pt is not None:
+        dt_h = (first_sink_ts - prev_pt[0]) / 3600.0
+        dist_in = haversine_km(prev_pt[1], prev_pt[2], sink_lat, sink_lon)
+        if dt_h > 0 and dist_in >= JUMP_MIN_DIST_KM:
+            implied_kn = (dist_in / 1.852) / dt_h
+            if implied_kn >= JUMP_MIN_IMPLIED_KNOTS:
+                return True, True
+
+    if next_pt is not None:
+        dt_h = (next_pt[0] - last_sink_ts) / 3600.0
+        dist_out = haversine_km(sink_lat, sink_lon, next_pt[1], next_pt[2])
+        if dt_h > 0 and dist_out >= JUMP_MIN_DIST_KM:
+            implied_kn = (dist_out / 1.852) / dt_h
+            if implied_kn >= JUMP_MIN_IMPLIED_KNOTS:
+                return True, True
+
+    if prev_pt is not None and next_pt is not None:
+        dist_in = haversine_km(prev_pt[1], prev_pt[2], sink_lat, sink_lon)
+        dist_out = haversine_km(sink_lat, sink_lon, next_pt[1], next_pt[2])
+        origin_gap = haversine_km(prev_pt[1], prev_pt[2], next_pt[1], next_pt[2])
+        if dist_in >= JUMP_SNAPBACK_DIST_KM and dist_out >= JUMP_SNAPBACK_DIST_KM and origin_gap <= JUMP_SNAPBACK_ORIGIN_KM:
+            return True, True
+
+    return True, False
+
+
+def filter_clusters_by_kinematic_jump(
+    clusters: list[DetectedSinkCluster],
+    tracks_by_mmsi: dict[int, list[tuple[float, float, float]]],
+    *,
+    min_jumping_vessels: int = MIN_JUMPING_VESSELS,
+    min_jumping_ratio: float = MIN_JUMPING_RATIO,
+) -> list[DetectedSinkCluster]:
+    """Keep only spatial sink clusters where multiple vessels jumped/snapped rapidly into the point.
+
+    Rejects port waiting basins, river locks, and anchorages where ships congregate slowly.
+    """
+    confirmed: list[DetectedSinkCluster] = []
+    for cl in clusters:
+        sink_ts = cl.last_seen_at.timestamp()
+        evaluated = 0
+        jumped = 0
+        for mmsi in cl.mmsis:
+            track = tracks_by_mmsi.get(mmsi)
+            if not track:
+                continue
+            has_ctx, did_jump = _vessel_jumped_at_sink(track, cl.center_lat, cl.center_lon, sink_ts)
+            if has_ctx:
+                evaluated += 1
+                if did_jump:
+                    jumped += 1
+                    meta = cl.vessel_meta.get(mmsi)
+                    if meta is not None:
+                        meta["jumped"] = True
+        if jumped >= min_jumping_vessels and evaluated > 0 and (jumped / evaluated) >= min_jumping_ratio:
+            confirmed.append(cl)
+    return confirmed
+
+
 def identify_spoofed_point_keys(
     points_by_mmsi: dict[int, list[Any]],
     *,
     bucket_minutes: int = 60,
     min_vessels: int = MIN_SINK_VESSELS,
 ) -> set[tuple[int, float]]:
-    """Return `(mmsi, epoch_sec)` keys for points belonging to GNSS spoofing sinks or impossible speeds (>35 kn)."""
+    """Return `(mmsi, epoch_sec)` keys for points belonging to kinematic GNSS spoofing sinks or impossible speeds (>35 kn)."""
     spoofed: set[tuple[int, float]] = set()
     by_bucket: dict[int, list[tuple[int, float, float, float]]] = defaultdict(list)
+    tracks_by_mmsi: dict[int, list[tuple[float, float, float]]] = {}
 
     for mmsi, pts in points_by_mmsi.items():
+        track: list[tuple[float, float, float]] = []
         for p in pts:
             ts = _ensure_utc(p.time).timestamp()
+            lat = float(p.latitude)
+            lon = float(p.longitude)
+            track.append((ts, lat, lon))
             spd = getattr(p, "speed", None)
             if spd is not None and spd > IMPOSSIBLE_TANKER_SPEED_KN:
                 spoofed.add((mmsi, ts))
             bucket = int(ts // (bucket_minutes * 60))
-            by_bucket[bucket].append((mmsi, ts, float(p.latitude), float(p.longitude)))
+            by_bucket[bucket].append((mmsi, ts, lat, lon))
+        track.sort(key=lambda t: t[0])
+        tracks_by_mmsi[mmsi] = track
 
     for _, entries in by_bucket.items():
         if len(entries) < min_vessels:
             continue
-        # Bucket spatially inside this time slice
         grid: dict[tuple[int, int], list[tuple[int, float, float, float]]] = defaultdict(list)
         for item in entries:
             _, _, lat, lon = item
             grid[(int(math.floor(lat / SINK_CELL_DEG)), int(math.floor(lon / SINK_CELL_DEG)))].append(item)
 
         for (ci, cj), cell_items in grid.items():
-            # Gather 3x3 neighborhood
             neigh: list[tuple[int, float, float, float]] = []
             for di in (-1, 0, 1):
                 for dj in (-1, 0, 1):
@@ -223,13 +338,24 @@ def identify_spoofed_point_keys(
             if len(distinct_mmsis) < min_vessels:
                 continue
             for mmsi, ts, lat, lon in cell_items:
-                # Confirm >= min_vessels distinct vessels within SINK_MERGE_RADIUS_KM of this fix
-                close_mmsis = {
-                    nm
-                    for nm, _, nlat, nlon in neigh
-                    if haversine_km(lat, lon, nlat, nlon) <= SINK_MERGE_RADIUS_KM
-                }
-                if len(close_mmsis) >= min_vessels:
+                close_items = [
+                    it
+                    for it in neigh
+                    if haversine_km(lat, lon, it[2], it[3]) <= SINK_MERGE_RADIUS_KM
+                ]
+                close_mmsis = {it[0] for it in close_items}
+                if len(close_mmsis) < min_vessels:
+                    continue
+                # Verify kinematic jump signature so port waiting areas are never filtered out
+                evaluated = 0
+                jumped = 0
+                for cm in close_mmsis:
+                    has_ctx, did_jump = _vessel_jumped_at_sink(tracks_by_mmsi.get(cm, []), lat, lon, ts)
+                    if has_ctx:
+                        evaluated += 1
+                        if did_jump:
+                            jumped += 1
+                if jumped >= MIN_JUMPING_VESSELS and evaluated > 0 and (jumped / evaluated) >= MIN_JUMPING_RATIO:
                     spoofed.add((mmsi, ts))
 
     return spoofed
@@ -250,11 +376,12 @@ def _merge_sample_vessels(
             "name": meta.get("name"),
             "flag": meta.get("flag"),
             "dwt": meta.get("dwt"),
+            "jumped": bool(meta.get("jumped", False)),
         }
-    # Sort by DWT desc then name so largest impacted tankers appear first
+    # Sort by jumped desc, then DWT desc, then name
     ranked = sorted(
         by_mmsi.values(),
-        key=lambda x: (float(x.get("dwt") or 0.0), str(x.get("name") or "")),
+        key=lambda x: (1 if x.get("jumped") else 0, float(x.get("dwt") or 0.0), str(x.get("name") or "")),
         reverse=True,
     )
     return ranked[:MAX_SAMPLE_VESSELS]
@@ -465,14 +592,18 @@ class GNSSSpoofingDetector:
     """Periodic worker detecting live & historical regional GNSS spoofing sinks."""
 
     async def backfill_history(self, days: int = 7) -> int:
-        """Scan recent days of vessel_positions in 1-day chunks to populate historical EW events."""
+        """Scan recent days of vessel_positions in 1-day chunks to populate kinematic-verified EW events."""
         now = datetime.now(timezone.utc)
+        pad = timedelta(hours=JUMP_LOOKBACK_HOURS)
         all_clusters: list[DetectedSinkCluster] = []
 
         async with async_session() as session:
             for day_offset in range(days, 0, -1):
                 day_start = now - timedelta(days=day_offset)
                 day_end = min(day_start + timedelta(days=1), now)
+                query_start = day_start - pad
+                query_end = min(day_end + pad, now)
+
                 rows = (
                     await session.execute(
                         select(
@@ -486,20 +617,30 @@ class GNSSSpoofingDetector:
                         )
                         .join(Vessel, Vessel.mmsi == VesselPosition.mmsi)
                         .where(
-                            VesselPosition.time.between(day_start, day_end),
+                            VesselPosition.time.between(query_start, query_end),
                             commercial_tanker_filter(Vessel),
                         )
                     )
                 ).all()
 
-                # Bucket day into 1-hour slices for sink detection
+                # Build ±4h kinematic tracks for jump verification and bucket target day into 1-hour slices
+                tracks_by_mmsi: dict[int, list[tuple[float, float, float]]] = defaultdict(list)
                 by_hour: dict[int, list[Any]] = defaultdict(list)
                 for r in rows:
-                    hr = int(_ensure_utc(r.time).timestamp() // 3600)
-                    by_hour[hr].append(r)
+                    t = _ensure_utc(r.time)
+                    ts = t.timestamp()
+                    tracks_by_mmsi[int(r.mmsi)].append((ts, float(r.latitude), float(r.longitude)))
+                    if day_start <= t < day_end or (day_offset == 1 and t == day_end):
+                        hr = int(ts // 3600)
+                        by_hour[hr].append(r)
+
+                for track in tracks_by_mmsi.values():
+                    track.sort(key=lambda pt: pt[0])
 
                 for hr in sorted(by_hour.keys()):
-                    all_clusters.extend(detect_spoofing_sinks_in_slice(by_hour[hr]))
+                    raw_clusters = detect_spoofing_sinks_in_slice(by_hour[hr])
+                    if raw_clusters:
+                        all_clusters.extend(filter_clusters_by_kinematic_jump(raw_clusters, tracks_by_mmsi))
 
             merged = _merge_clusters_into_events(all_clusters, now=now)
             if not merged:
@@ -531,29 +672,30 @@ class GNSSSpoofingDetector:
             return created
 
     async def run_once(self) -> dict[str, int]:
-        """Scan live vessels (last 60m) for active GNSS spoofing sinks and close stale events."""
+        """Scan live vessels (last 60m) for active kinematic GNSS spoofing sinks and close stale events."""
         now = datetime.now(timezone.utc)
         active_cutoff = now - timedelta(minutes=60)
         stale_cutoff = now - timedelta(minutes=ACTIVE_STALE_MINUTES)
 
         async with async_session() as session:
-            # Purge any legacy wide-chaining rows (radius_km >= 0.45 from pre-150m star-clustering)
-            legacy_count = (
-                await session.execute(
-                    select(func.count(GNSSSpoofingEvent.id)).where(GNSSSpoofingEvent.radius_km >= 0.45)
-                )
-            ).scalar() or 0
-            if legacy_count > 0:
+            # Purge any legacy spatial-only rows (wide-radius or pre-kinematic without jumped=True markers)
+            existing_rows = list((await session.execute(select(GNSSSpoofingEvent))).scalars().all())
+            has_legacy = any(
+                ev.radius_km >= 0.45
+                or not any(isinstance(s, dict) and s.get("jumped") is True for s in (ev.sample_vessels or []))
+                for ev in existing_rows
+            )
+            if has_legacy:
                 await session.execute(delete(GNSSSpoofingEvent))
                 await session.commit()
                 logger.info(
-                    "Purged %d legacy wide-radius GNSS spoofing rows; running strict 150m point-sink backfill",
-                    legacy_count,
+                    "Purged %d legacy non-kinematic GNSS spoofing rows; running kinematic-verified backfill",
+                    len(existing_rows),
                 )
+                existing_rows = []
 
-            # One-time 7-day backfill if table is completely empty
-            existing_count = (await session.execute(select(func.count(GNSSSpoofingEvent.id)))).scalar() or 0
-            if existing_count == 0:
+            # One-time 7-day backfill if table is empty
+            if not existing_rows:
                 await self.backfill_history(days=7)
 
             # Query recently-reporting commercial tankers
@@ -577,6 +719,37 @@ class GNSSSpoofingDetector:
             ).all()
 
             clusters = detect_spoofing_sinks_in_slice(rows)
+            if clusters:
+                candidate_mmsis = sorted({m for cl in clusters for m in cl.mmsis})
+                hist_cutoff = now - timedelta(hours=JUMP_LOOKBACK_HOURS)
+                hist_rows = (
+                    await session.execute(
+                        select(
+                            VesselPosition.mmsi,
+                            VesselPosition.time,
+                            VesselPosition.latitude,
+                            VesselPosition.longitude,
+                        ).where(
+                            VesselPosition.mmsi.in_(candidate_mmsis),
+                            VesselPosition.time >= hist_cutoff,
+                        )
+                    )
+                ).all()
+                tracks_by_mmsi: dict[int, list[tuple[float, float, float]]] = defaultdict(list)
+                for hr in hist_rows:
+                    tracks_by_mmsi[int(hr.mmsi)].append(
+                        (_ensure_utc(hr.time).timestamp(), float(hr.latitude), float(hr.longitude))
+                    )
+                candidate_set = set(candidate_mmsis)
+                for r in rows:
+                    m = int(r.mmsi)
+                    if m in candidate_set:
+                        tracks_by_mmsi[m].append(
+                            (_ensure_utc(r.time).timestamp(), float(r.latitude), float(r.longitude))
+                        )
+                for track in tracks_by_mmsi.values():
+                    track.sort(key=lambda pt: pt[0])
+                clusters = filter_clusters_by_kinematic_jump(clusters, tracks_by_mmsi)
 
             open_events = list(
                 (
