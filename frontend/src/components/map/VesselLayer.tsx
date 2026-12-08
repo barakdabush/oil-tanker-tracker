@@ -1,8 +1,20 @@
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import L from "leaflet";
-import { useMap, Polyline } from "react-leaflet";
+import { useMap, Polyline, CircleMarker, Popup } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
-import { getVesselColor, haversineKm, splitTrailSegments, TRAIL_BREAK_DISTANCE_KM, STS_COLOR_A, STS_COLOR_B } from "./utils";
+import {
+  getVesselColor,
+  haversineKm,
+  splitTrailSegments,
+  TRAIL_BREAK_DISTANCE_KM,
+  STS_COLOR_A,
+  STS_COLOR_B,
+  resolveTrailClick,
+  formatTrailUtcDateTime,
+  formatTrailLocalDateTime,
+  formatTrailUtcRange,
+  type TrailClickResolution,
+} from "./utils";
 
 export const VesselLayer = React.memo(function VesselLayer({
   vessels,
@@ -148,11 +160,36 @@ function getTrailAgeColor(t: number): string {
 export const AnimatedTrail = React.memo(function AnimatedTrail({
   trailPoints,
   vesselMmsi,
+  interactive = true,
 }: {
   trailPoints: TrailPointItem[];
   vesselMmsi: number;
+  interactive?: boolean;
 }) {
   const map = useMap();
+  const [inspectedPoint, setInspectedPoint] = useState<TrailClickResolution | null>(null);
+
+  // Clear inspected popup whenever vessel, trail, or interactive state changes
+  useEffect(() => {
+    setInspectedPoint(null);
+  }, [vesselMmsi, trailPoints, interactive]);
+
+  const handleTrailClick = useCallback(
+    (e: L.LeafletMouseEvent) => {
+      if (!interactive || trailPoints.length === 0) return;
+      L.DomEvent.stopPropagation(e);
+      const projected = trailPoints.map((p) => {
+        const pt = map.latLngToLayerPoint([p.latitude, p.longitude]);
+        return { x: pt.x, y: pt.y };
+      });
+      const clickPt = map.latLngToLayerPoint(e.latlng);
+      const resolved = resolveTrailClick(trailPoints, projected, { x: clickPt.x, y: clickPt.y }, 10);
+      if (resolved) {
+        setInspectedPoint(resolved);
+      }
+    },
+    [interactive, map, trailPoints]
+  );
 
   useEffect(() => {
     if (trailPoints.length === 0) return;
@@ -237,6 +274,17 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
   }
 
   const contiguousSegments = splitTrailSegments(trailPoints).filter((seg) => seg.length >= 2);
+  const isEstimated = inspectedPoint?.kind === "estimated";
+  const pinColor = isEstimated ? "#f59e0b" : "#06b6d4";
+  const utcLabel = inspectedPoint ? formatTrailUtcDateTime(inspectedPoint.timeMs) : "";
+  const localLabel = inspectedPoint ? formatTrailLocalDateTime(inspectedPoint.timeMs) : "";
+  const rangeLabel =
+    inspectedPoint &&
+    isEstimated &&
+    inspectedPoint.prevTimeMs !== undefined &&
+    inspectedPoint.nextTimeMs !== undefined
+      ? formatTrailUtcRange(inspectedPoint.prevTimeMs, inspectedPoint.nextTimeMs)
+      : "";
 
   return (
     <div key={`trail-container-${vesselMmsi}`}>
@@ -255,6 +303,7 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
         <Polyline
           key={`trail-seg-${vesselMmsi}-${idx}`}
           positions={run.positions}
+          interactive={false}
           pathOptions={{
             color: run.color,
             weight: 3.5,
@@ -267,6 +316,7 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
         <Polyline
           key={`trail-dash-${vesselMmsi}-${segIdx}`}
           positions={seg.map((p) => [p.latitude, p.longitude] as [number, number])}
+          interactive={false}
           pathOptions={{
             color: "#ffffff",
             weight: 2,
@@ -275,8 +325,126 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
           }}
         />
       ))}
+
+      {interactive &&
+        contiguousSegments.map((seg, segIdx) => (
+          <Polyline
+            key={`trail-hit-${vesselMmsi}-${segIdx}`}
+            positions={seg.map((p) => [p.latitude, p.longitude] as [number, number])}
+            interactive={true}
+            pathOptions={{
+              color: "#000000",
+              weight: 18,
+              opacity: 0,
+            }}
+            eventHandlers={{
+              click: handleTrailClick,
+            }}
+          />
+        ))}
+
+      {interactive && trailPoints.length === 1 && (
+        <CircleMarker
+          center={[trailPoints[0].latitude, trailPoints[0].longitude]}
+          radius={12}
+          interactive={true}
+          pathOptions={{ opacity: 0, fillOpacity: 0 }}
+          eventHandlers={{ click: handleTrailClick }}
+        />
+      )}
+
+      {inspectedPoint && (
+        <>
+          <CircleMarker
+            center={[inspectedPoint.lat, inspectedPoint.lon]}
+            radius={6}
+            interactive={false}
+            pathOptions={{
+              color: "#ffffff",
+              weight: 2,
+              fillColor: pinColor,
+              fillOpacity: 1,
+            }}
+          />
+          <Popup
+            key={`trail-popup-${inspectedPoint.lat.toFixed(5)}-${inspectedPoint.lon.toFixed(5)}-${inspectedPoint.timeMs}`}
+            position={[inspectedPoint.lat, inspectedPoint.lon]}
+            offset={[0, -6]}
+            eventHandlers={{
+              remove: () => setInspectedPoint(null),
+            }}
+          >
+            <div
+              data-testid="trail-timestamp-popup"
+              style={{
+                minWidth: 185,
+                fontFamily: "Inter, system-ui, sans-serif",
+                fontSize: 12,
+                lineHeight: 1.4,
+                color: "#0f172a",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                <span
+                  style={{
+                    display: "inline-block",
+                    padding: "1px 6px",
+                    borderRadius: 999,
+                    fontSize: 10,
+                    fontWeight: 700,
+                    letterSpacing: "0.02em",
+                    background: isEstimated ? "#fef3c7" : "#cffafe",
+                    color: isEstimated ? "#92400e" : "#155e75",
+                  }}
+                >
+                  {isEstimated ? "ESTIMATED" : "RECORDED AIS FIX"}
+                </span>
+              </div>
+              <div style={{ fontWeight: 700, fontSize: 13, color: "#0f172a" }}>
+                {isEstimated ? `~${utcLabel}` : utcLabel}
+              </div>
+              {localLabel && (
+                <div style={{ fontSize: 11, color: "#475569", marginTop: 1 }}>
+                  Local: {isEstimated ? `~${localLabel}` : localLabel}
+                </div>
+              )}
+              {rangeLabel && (
+                <div style={{ fontSize: 10.5, color: "#64748b", marginTop: 2 }}>
+                  Interpolated between {rangeLabel}
+                </div>
+              )}
+              <div
+                style={{
+                  marginTop: 5,
+                  paddingTop: 4,
+                  borderTop: "1px solid #e2e8f0",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  fontSize: 11,
+                  color: "#334155",
+                }}
+              >
+                <span>
+                  {inspectedPoint.lat.toFixed(4)}°, {inspectedPoint.lon.toFixed(4)}°
+                </span>
+                {inspectedPoint.speed !== null && (
+                  <span style={{ fontWeight: 600 }}>
+                    {isEstimated ? "~" : ""}
+                    {inspectedPoint.speed.toFixed(1)} kn
+                  </span>
+                )}
+              </div>
+            </div>
+          </Popup>
+        </>
+      )}
     </div>
   );
 }, (prevProps, nextProps) => {
-  return prevProps.vesselMmsi === nextProps.vesselMmsi && prevProps.trailPoints === nextProps.trailPoints;
+  return (
+    prevProps.vesselMmsi === nextProps.vesselMmsi &&
+    prevProps.trailPoints === nextProps.trailPoints &&
+    prevProps.interactive === nextProps.interactive
+  );
 });
