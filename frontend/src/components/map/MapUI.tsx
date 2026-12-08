@@ -95,9 +95,16 @@ export function SearchBar({
   );
 }
 
-const VESSEL_LEGEND_GROUPS: Array<{ keys: string[]; label: string; color: string }> = [
+const VESSEL_LEGEND_GROUPS: Array<{
+  keys: string[];
+  label: string;
+  color: string;
+  badge?: "berth" | "anchor";
+}> = [
   { keys: ["in_transit_laden", "in_transit_ballast"], label: "In Transit (Moving)", color: "#10b981" },
-  { keys: ["at_port", "anchored_waiting", "idle_drifting"], label: "Stationary (Port / Anchored / Idle)", color: "#f59e0b" },
+  { keys: ["at_port"], label: "At Berth (Load / Unload)", color: "#38bdf8", badge: "berth" },
+  { keys: ["anchored_waiting"], label: "Anchored (Queue Wait)", color: "#f59e0b", badge: "anchor" },
+  { keys: ["idle_drifting"], label: "Idle / Drifting", color: "#f59e0b" },
   { keys: ["sts_transfer", "floating_storage"], label: "STS / Floating Storage", color: "#a855f7" },
   { keys: ["dark"], label: "Dark (AIS off > 6h)", color: "#ef4444" },
 ];
@@ -168,7 +175,50 @@ export function MapLegend({
         return (
           <div key={group.label} className="legend-item" style={{ justifyContent: "space-between", gap: 10 }}>
             <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <span className="legend-dot" style={{ background: group.color }} />
+              {group.badge === "berth" ? (
+                <span
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 4,
+                    background: "#0284c7",
+                    border: "1.5px solid #38bdf8",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 10V3M5 3L2.5 5.5M5 3L7.5 5.5" />
+                    <path d="M11 3v7M11 10l-2.5-2.5M11 10l2.5-2.5" />
+                    <path d="M2 13.5h12" />
+                  </svg>
+                </span>
+              ) : group.badge === "anchor" ? (
+                <span
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: "50%",
+                    background: "#b45309",
+                    border: "1.5px solid #fbbf24",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="3.2" r="1.4" />
+                    <path d="M8 4.6V13.5" />
+                    <path d="M5.2 6.8h5.6" />
+                    <path d="M3.2 9.5c0 2.6 2.1 4 4.8 4s4.8-1.4 4.8-4" />
+                  </svg>
+                </span>
+              ) : (
+                <span className="legend-dot" style={{ background: group.color }} />
+              )}
               {group.label}
             </span>
             <span style={{ fontFamily: "monospace", fontSize: 11, color: "var(--text-muted)" }}>

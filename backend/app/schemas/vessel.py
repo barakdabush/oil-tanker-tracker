@@ -29,6 +29,7 @@ class VesselResponse(VesselBase):
     last_course: Optional[float] = None
     last_source: Optional[str] = None
     operational_state: Optional[str] = None
+    state_reason: Optional[str] = None
     state_since: Optional[datetime] = None
     current_port_id: Optional[int] = None
     current_port_name: Optional[str] = None

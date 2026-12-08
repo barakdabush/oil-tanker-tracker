@@ -43,6 +43,7 @@ class Vessel(Base):
     last_course = Column(Float, nullable=True)
     last_source = Column(String(64), nullable=True)
     operational_state = Column(String(32), nullable=True, index=True)
+    state_reason = Column(String(48), nullable=True)
     state_since = Column(DateTime(timezone=True), nullable=True)
     current_port_id = Column(Integer, ForeignKey("ports.id", ondelete="SET NULL"), nullable=True, index=True)
     cargo_status = Column(String(16), nullable=True)  # laden, ballast, unknown

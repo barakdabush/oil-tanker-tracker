@@ -12,6 +12,7 @@ import logging
 import math
 import statistics
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -42,9 +43,90 @@ logger = logging.getLogger(__name__)
 CLASSIFY_INTERVAL_SECONDS = 5 * 60  # 5 minutes
 DARK_AGE_HOURS = 6.0
 AT_PORT_RADIUS_KM = 5.0
+KINEMATIC_BERTH_MAX_PORT_KM = 8.0
 ANCHORAGE_RADIUS_KM = 25.0
 ANCHOR_NAV_MAX_PORT_KM = 40.0
 FLOATING_STORAGE_MIN_DAYS = 7.0
+
+# Stationary berth-vs-anchorage kinematics (3h lookback window)
+KINEMATICS_WINDOW_HOURS = 3.0
+KINEMATICS_MIN_SAMPLES = 3
+LOCKED_BERTH_MIN_SPAN_HOURS = 1.0
+LOCKED_BERTH_MAX_DRIFT_M = 55.0
+LOCKED_BERTH_MAX_HEADING_SPREAD_DEG = 15.0
+ANCHOR_SWING_MIN_SPAN_HOURS = 0.75
+ANCHOR_SWING_MIN_DRIFT_M = 80.0
+ANCHOR_SWING_MIN_HEADING_SPREAD_DEG = 35.0
+
+
+@dataclass(frozen=True)
+class StationaryKinematics:
+    """Short-window position drift & heading stability metrics for berth vs. anchorage detection."""
+
+    sample_count: int
+    span_hours: float
+    max_drift_m: float
+    heading_spread_deg: Optional[float]
+    is_locked_berth: bool
+    is_anchor_swing: bool
+
+
+def _circular_arc_spread_deg(angles_deg: list[float]) -> Optional[float]:
+    """Return minimum angular arc (0..360 deg) containing all compass headings."""
+    if len(angles_deg) < 2:
+        return None
+    normalized = sorted(a % 360.0 for a in angles_deg)
+    max_gap = 0.0
+    for i in range(len(normalized) - 1):
+        gap = normalized[i + 1] - normalized[i]
+        if gap > max_gap:
+            max_gap = gap
+    wrap_gap = (normalized[0] + 360.0) - normalized[-1]
+    if wrap_gap > max_gap:
+        max_gap = wrap_gap
+    return round(max(0.0, 360.0 - max_gap), 1)
+
+
+def compute_stationary_kinematics(
+    samples: list[tuple[float, float, float, Optional[float]]],
+) -> Optional[StationaryKinematics]:
+    """Compute drift & heading spread from `[(epoch_sec, lat, lon, heading_or_course_deg), ...]`."""
+    if len(samples) < KINEMATICS_MIN_SAMPLES:
+        return None
+
+    times = [s[0] for s in samples]
+    span_hours = (max(times) - min(times)) / 3600.0
+    mean_lat = sum(s[1] for s in samples) / len(samples)
+    mean_lon = sum(s[2] for s in samples) / len(samples)
+
+    max_drift_m = max(
+        haversine_km(mean_lat, mean_lon, s[1], s[2]) * 1000.0 for s in samples
+    )
+    valid_headings = [
+        float(s[3])
+        for s in samples
+        if s[3] is not None and 0.0 <= float(s[3]) < 360.0
+    ]
+    heading_spread = _circular_arc_spread_deg(valid_headings)
+
+    is_locked = (
+        span_hours >= LOCKED_BERTH_MIN_SPAN_HOURS
+        and max_drift_m <= LOCKED_BERTH_MAX_DRIFT_M
+        and (heading_spread is None or heading_spread <= LOCKED_BERTH_MAX_HEADING_SPREAD_DEG)
+    )
+    is_swing = span_hours >= ANCHOR_SWING_MIN_SPAN_HOURS and (
+        max_drift_m >= ANCHOR_SWING_MIN_DRIFT_M
+        or (heading_spread is not None and heading_spread >= ANCHOR_SWING_MIN_HEADING_SPREAD_DEG)
+    )
+
+    return StationaryKinematics(
+        sample_count=len(samples),
+        span_hours=round(span_hours, 2),
+        max_drift_m=round(max_drift_m, 1),
+        heading_spread_deg=heading_spread,
+        is_locked_berth=is_locked,
+        is_anchor_swing=is_swing,
+    )
 
 
 def determine_cargo_status(
@@ -73,6 +155,134 @@ def determine_cargo_status(
     return "unknown"
 
 
+def classify_vessel_state_with_reason(
+    *,
+    age_hours: float,
+    speed: Optional[float],
+    nav_status: Optional[int],
+    cargo_status: str,
+    is_dark: bool,
+    in_active_sts: bool,
+    nearest_port_id: Optional[int],
+    nearest_port_dist_km: Optional[float],
+    stationary_days: float = 0.0,
+    berth_zone_port_id: Optional[int] = None,
+    anchorage_zone_port_id: Optional[int] = None,
+    is_small_craft: bool = False,
+    kinematics: Optional[StationaryKinematics] = None,
+) -> tuple[str, Optional[int], str]:
+    """Return `(operational_state, current_port_id, state_reason)` using mutually-exclusive priority rules.
+
+    `state_reason` records the exact condition that triggered the state so operators can
+    audit classifications and surface AIS-vs-kinematics anomalies.
+    """
+    if is_dark:
+        return "dark", None, "dark_gap_open"
+    if age_hours > DARK_AGE_HOURS:
+        return "dark", None, "ais_stale_over_6h"
+
+    if in_active_sts:
+        return "sts_transfer", None, "active_sts_encounter"
+
+    spd = speed if speed is not None else 0.0
+    is_locked = bool(kinematics and kinematics.is_locked_berth)
+    is_swing = bool(kinematics and kinematics.is_anchor_swing)
+
+    if not is_small_craft:
+        # 3a. Berthed / moored inside an explicit PostGIS berth polygon
+        if berth_zone_port_id is not None and (nav_status == 5 or spd <= 0.5):
+            if nav_status == 5 and is_swing:
+                return "at_port", berth_zone_port_id, "nav_moored_swing_anomaly"
+            if nav_status == 5:
+                return "at_port", berth_zone_port_id, "berth_polygon_moored"
+            if is_locked:
+                return "at_port", berth_zone_port_id, "berth_polygon_locked"
+            return "at_port", berth_zone_port_id, "berth_polygon_stationary"
+
+        # 3b. Point-distance + kinematic fallback for ports without polygons yet
+        if (
+            berth_zone_port_id is None
+            and anchorage_zone_port_id is None
+            and nearest_port_id is not None
+            and nearest_port_dist_km is not None
+        ):
+            if nearest_port_dist_km <= AT_PORT_RADIUS_KM and (nav_status == 5 or spd <= 0.5):
+                if nav_status == 5:
+                    reason = "nav_moored_swing_anomaly" if is_swing else "nav_moored"
+                    return "at_port", nearest_port_id, reason
+                if nav_status == 1:
+                    # AIS explicitly says At Anchor inside 5km — keep anchored_waiting & flag if locked tight
+                    reason = "nav_anchored_locked_anomaly" if is_locked else "nav_anchored"
+                    return "anchored_waiting", nearest_port_id, reason
+                if is_swing:
+                    # Swinging on anchor chain within 5km of port center -> queue wait, not berth
+                    return "anchored_waiting", nearest_port_id, "kinematic_anchor_swing"
+                if is_locked:
+                    return "at_port", nearest_port_id, "kinematic_locked_berth"
+                return "at_port", nearest_port_id, "port_radius_stationary"
+
+            if (
+                AT_PORT_RADIUS_KM < nearest_port_dist_km <= KINEMATIC_BERTH_MAX_PORT_KM
+                and spd <= 0.5
+                and nav_status != 1
+                and (nav_status == 5 or is_locked)
+            ):
+                if nav_status == 5:
+                    reason = "nav_moored_swing_anomaly" if is_swing else "nav_moored_near_port"
+                    return "at_port", nearest_port_id, reason
+                return "at_port", nearest_port_id, "kinematic_locked_berth"
+
+        # 4a. Anchored waiting inside an explicit PostGIS anchorage (or maneuvering slowly in berth zone)
+        if spd <= 1.5 and anchorage_zone_port_id is not None:
+            if is_swing:
+                return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon_swing"
+            if is_locked:
+                return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon_locked_anomaly"
+            return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon"
+
+        if spd <= 1.5 and berth_zone_port_id is not None:
+            return "anchored_waiting", berth_zone_port_id, "berth_zone_maneuvering"
+
+        # 4b. Point-distance fallback for ports without polygons yet
+        if (
+            berth_zone_port_id is None
+            and anchorage_zone_port_id is None
+            and nearest_port_id is not None
+            and nearest_port_dist_km is not None
+            and spd <= 1.5
+        ):
+            if nearest_port_dist_km <= ANCHORAGE_RADIUS_KM or (
+                nav_status == 1 and nearest_port_dist_km <= ANCHOR_NAV_MAX_PORT_KM
+            ):
+                if nav_status == 1 and is_locked:
+                    return "anchored_waiting", nearest_port_id, "nav_anchored_locked_anomaly"
+                if is_swing:
+                    return "anchored_waiting", nearest_port_id, "kinematic_anchor_swing"
+                if nav_status == 1:
+                    return "anchored_waiting", nearest_port_id, "nav_anchored"
+                return "anchored_waiting", nearest_port_id, "anchorage_radius_slow"
+
+    # 5. Floating storage (laden, stationary offshore >= 7 days)
+    if (
+        spd <= 1.5
+        and berth_zone_port_id is None
+        and anchorage_zone_port_id is None
+        and (nearest_port_dist_km is None or nearest_port_dist_km > ANCHORAGE_RADIUS_KM)
+        and cargo_status == "laden"
+        and stationary_days >= FLOATING_STORAGE_MIN_DAYS
+    ):
+        return "floating_storage", None, "offshore_laden_7d_plus"
+
+    # 6 & 7. Underway in transit
+    if spd > 3.0 or (nav_status == 0 and spd > 1.5):
+        if cargo_status == "laden":
+            return "in_transit_laden", None, "underway_laden"
+        return "in_transit_ballast", None, "underway_ballast"
+
+    # 8. Idle / drifting offshore
+    return "idle_drifting", None, "offshore_low_speed"
+
+
 def classify_vessel_state(
     *,
     age_hours: float,
@@ -87,74 +297,25 @@ def classify_vessel_state(
     berth_zone_port_id: Optional[int] = None,
     anchorage_zone_port_id: Optional[int] = None,
     is_small_craft: bool = False,
+    kinematics: Optional[StationaryKinematics] = None,
 ) -> tuple[str, Optional[int]]:
-    """Return (operational_state, current_port_id) using mutually-exclusive priority rules.
-
-    For ports with PostGIS berth/anchorage polygons, `berth_zone_port_id` and
-    `anchorage_zone_port_id` take precedence over point-distance fallbacks.
-    Small harbor/inland barges (`is_small_craft=True`) are excluded from
-    commercial oil-terminal berth and anchorage queues.
-    """
-    if is_dark or age_hours > DARK_AGE_HOURS:
-        return "dark", None
-
-    if in_active_sts:
-        return "sts_transfer", None
-
-    spd = speed if speed is not None else 0.0
-
-    if not is_small_craft:
-        # 3a. Berthed / moored inside an explicit PostGIS berth polygon
-        if berth_zone_port_id is not None and (nav_status == 5 or spd <= 0.5):
-            return "at_port", berth_zone_port_id
-
-        # 3b. Point-distance fallback for ports without polygons yet
-        if (
-            berth_zone_port_id is None
-            and anchorage_zone_port_id is None
-            and nearest_port_id is not None
-            and nearest_port_dist_km is not None
-            and nearest_port_dist_km <= AT_PORT_RADIUS_KM
-            and (nav_status == 5 or spd <= 0.5)
-        ):
-            return "at_port", nearest_port_id
-
-        # 4a. Anchored waiting inside an explicit PostGIS anchorage (or maneuvering slowly in berth zone)
-        if spd <= 1.5 and (anchorage_zone_port_id is not None or berth_zone_port_id is not None):
-            return "anchored_waiting", (anchorage_zone_port_id or berth_zone_port_id)
-
-        # 4b. Point-distance fallback for ports without polygons yet
-        if (
-            berth_zone_port_id is None
-            and anchorage_zone_port_id is None
-            and nearest_port_id is not None
-            and nearest_port_dist_km is not None
-            and spd <= 1.5
-        ):
-            if nearest_port_dist_km <= ANCHORAGE_RADIUS_KM or (
-                nav_status == 1 and nearest_port_dist_km <= ANCHOR_NAV_MAX_PORT_KM
-            ):
-                return "anchored_waiting", nearest_port_id
-
-    # 5. Floating storage (laden, stationary offshore >= 7 days)
-    if (
-        spd <= 1.5
-        and berth_zone_port_id is None
-        and anchorage_zone_port_id is None
-        and (nearest_port_dist_km is None or nearest_port_dist_km > ANCHORAGE_RADIUS_KM)
-        and cargo_status == "laden"
-        and stationary_days >= FLOATING_STORAGE_MIN_DAYS
-    ):
-        return "floating_storage", None
-
-    # 6 & 7. Underway in transit
-    if spd > 3.0 or nav_status == 0 and spd > 1.5:
-        if cargo_status == "laden":
-            return "in_transit_laden", None
-        return "in_transit_ballast", None
-
-    # 8. Idle / drifting offshore
-    return "idle_drifting", None
+    """Return `(operational_state, current_port_id)` (backward-compatible wrapper)."""
+    state, port_id, _ = classify_vessel_state_with_reason(
+        age_hours=age_hours,
+        speed=speed,
+        nav_status=nav_status,
+        cargo_status=cargo_status,
+        is_dark=is_dark,
+        in_active_sts=in_active_sts,
+        nearest_port_id=nearest_port_id,
+        nearest_port_dist_km=nearest_port_dist_km,
+        stationary_days=stationary_days,
+        berth_zone_port_id=berth_zone_port_id,
+        anchorage_zone_port_id=anchorage_zone_port_id,
+        is_small_craft=is_small_craft,
+        kinematics=kinematics,
+    )
+    return state, port_id
 
 
 class VesselStateClassifier:
@@ -298,6 +459,52 @@ class VesselStateClassifier:
                 for row in open_history_rows:
                     open_history_by_mmsi.setdefault(row.mmsi, []).append(row)
 
+                # 7b. Prefetch 3h position & heading samples for slow vessels (<= 1.5 kn)
+                # in a single batch query to compute locked-berth vs. anchor-swing kinematics.
+                slow_mmsis = [
+                    v.mmsi
+                    for v in vessels
+                    if (v.last_speed is None or v.last_speed <= 1.5)
+                    and (v.last_seen is not None and (now - v.last_seen).total_seconds() <= DARK_AGE_HOURS * 3600.0)
+                ]
+                kinematics_by_mmsi: dict[int, StationaryKinematics] = {}
+                if slow_mmsis:
+                    kin_cutoff = now - timedelta(hours=KINEMATICS_WINDOW_HOURS)
+                    kin_rows = (
+                        await session.execute(
+                            select(
+                                VesselPosition.mmsi,
+                                VesselPosition.time,
+                                VesselPosition.latitude,
+                                VesselPosition.longitude,
+                                VesselPosition.heading,
+                                VesselPosition.course,
+                            ).where(
+                                VesselPosition.mmsi.in_(slow_mmsis),
+                                VesselPosition.time >= kin_cutoff,
+                            )
+                        )
+                    ).all()
+                    samples_by_mmsi: dict[int, list[tuple[float, float, float, Optional[float]]]] = {}
+                    for r in kin_rows:
+                        ts = r.time.timestamp() if r.time else 0.0
+                        hdg = (
+                            float(r.heading)
+                            if (r.heading is not None and 0.0 <= float(r.heading) < 360.0)
+                            else (
+                                float(r.course)
+                                if (r.course is not None and 0.0 <= float(r.course) < 360.0)
+                                else None
+                            )
+                        )
+                        samples_by_mmsi.setdefault(r.mmsi, []).append(
+                            (ts, float(r.latitude), float(r.longitude), hdg)
+                        )
+                    for m, samples in samples_by_mmsi.items():
+                        kin = compute_stationary_kinematics(samples)
+                        if kin is not None:
+                            kinematics_by_mmsi[m] = kin
+
                 # 8. Classify each vessel in memory (no DB round-trips inside loop)
                 for v in vessels:
                     # Update observed draft bounds
@@ -348,7 +555,7 @@ class VesselStateClassifier:
                         getattr(v, "beam", None),
                     )
 
-                    new_state, new_port_id = classify_vessel_state(
+                    new_state, new_port_id, new_reason = classify_vessel_state_with_reason(
                         age_hours=age_hours,
                         speed=v.last_speed,
                         nav_status=nav_by_mmsi.get(v.mmsi),
@@ -361,7 +568,11 @@ class VesselStateClassifier:
                         berth_zone_port_id=berth_zone_port_id,
                         anchorage_zone_port_id=anchorage_zone_port_id,
                         is_small_craft=small_craft,
+                        kinematics=kinematics_by_mmsi.get(v.mmsi),
                     )
+
+                    if getattr(v, "state_reason", None) != new_reason:
+                        v.state_reason = new_reason
 
                     if new_state != v.operational_state or new_port_id != v.current_port_id:
                         # Close open interval in vessel_state_history

@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
-import { formatUtcDateTime, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
+import { formatUtcDateTime, getStateReasonMeta, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
 import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
 
 function timeAgo(dateStr: string): string {
@@ -225,9 +225,9 @@ export function VesselDetailPanel({
             <div>
               <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
                 {selectedVessel.operational_state === "anchored_waiting"
-                  ? "Waiting Time"
+                  ? "Queue Wait Time"
                   : selectedVessel.operational_state === "at_port"
-                  ? "Time at Port"
+                  ? "Time at Berth"
                   : "Stationary Time"}
               </div>
               <div style={{ fontWeight: 600, color: "#f59e0b" }}>
@@ -246,6 +246,24 @@ export function VesselDetailPanel({
               </div>
             </div>
           )}
+          {(() => {
+            const reasonMeta = getStateReasonMeta(selectedVessel.state_reason);
+            if (!reasonMeta) return null;
+            return (
+              <div data-testid="vessel-state-reason" title={reasonMeta.detail}>
+                <div style={{ color: "var(--text-muted)", fontSize: 11 }}>State Trigger</div>
+                <div
+                  style={{
+                    fontWeight: 600,
+                    fontSize: 11.5,
+                    color: reasonMeta.anomaly ? "#fbbf24" : "var(--text-primary)",
+                  }}
+                >
+                  {reasonMeta.anomaly ? `⚠ ${reasonMeta.label}` : reasonMeta.label}
+                </div>
+              </div>
+            );
+          })()}
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Destination</div>
             <div
