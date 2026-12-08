@@ -578,6 +578,7 @@ export interface PortVesselItem {
   draft: number | null;
   cargo_status: string | null;
   operational_state: string | null;
+  state_reason?: string | null;
   state_since: string | null;
   wait_hours: number | null;
   last_speed: number | null;

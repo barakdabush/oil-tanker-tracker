@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
-import { formatUtcDateTime, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
+import { formatUtcDateTime, getStateReasonMeta, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
 import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
 
 function timeAgo(dateStr: string): string {
@@ -29,49 +29,6 @@ function formatDurationSince(dateStr?: string | null): string | null {
 }
 
 const STATIONARY_STATES = new Set(["anchored_waiting", "at_port", "idle_drifting", "floating_storage"]);
-
-const STATE_REASON_LABELS: Record<string, { label: string; detail: string; anomaly?: boolean }> = {
-  berth_polygon_moored: { label: "Berth Polygon · AIS Moored", detail: "Inside terminal berth polygon with AIS nav_status=Moored" },
-  berth_polygon_locked: { label: "Berth Polygon · Locked (<55m)", detail: "Inside berth polygon with locked position & heading >=1h" },
-  berth_polygon_stationary: { label: "Berth Polygon · Stationary", detail: "Inside terminal berth polygon at <=0.5 kn" },
-  nav_moored: { label: "AIS Moored (<=5 km)", detail: "AIS nav_status=5 (Moored) within port radius" },
-  nav_moored_near_port: { label: "AIS Moored (<=8 km)", detail: "AIS nav_status=5 (Moored) near oil terminal" },
-  kinematic_locked_berth: { label: "Locked Berth (<55m · Fixed Hdg)", detail: "Position drift <=55m and heading spread <=15° for >=1h" },
-  port_radius_stationary: { label: "Port Radius · Stationary", detail: "Stationary (<=0.5 kn) within 5 km of port center" },
-  anchorage_polygon_swing: { label: "Anchorage Polygon · Swinging", detail: "Inside anchorage polygon with anchor-chain swing drift" },
-  anchorage_polygon: { label: "Anchorage Polygon", detail: "Inside designated port anchorage polygon" },
-  berth_zone_maneuvering: { label: "Berth Zone · Maneuvering", detail: "Moving slowly (0.5–1.5 kn) inside berth zone" },
-  kinematic_anchor_swing: { label: "Anchor Swing (>80m / >35°)", detail: "Swinging on anchor chain near port (queue wait)" },
-  nav_anchored: { label: "AIS At Anchor", detail: "AIS nav_status=1 (At Anchor) near port" },
-  anchorage_radius_slow: { label: "Anchorage Radius · Slow", detail: "Slow (<=1.5 kn) within outer port anchorage radius" },
-  nav_moored_swing_anomaly: {
-    label: "Anomaly: AIS Moored · Swinging",
-    detail: "AIS broadcasts Moored (5), but 3h kinematics show anchor-like swing (>80m or >35°)",
-    anomaly: true,
-  },
-  nav_anchored_locked_anomaly: {
-    label: "Anomaly: AIS At Anchor · Locked",
-    detail: "AIS broadcasts At Anchor (1), but 3h kinematics show berth-like locked position (<55m)",
-    anomaly: true,
-  },
-  anchorage_polygon_locked_anomaly: {
-    label: "Anomaly: Anchorage · Locked (<55m)",
-    detail: "Inside anchorage polygon, but position & heading stayed tightly locked for >=1h",
-    anomaly: true,
-  },
-  dark_gap_open: { label: "Open AIS Dark Gap", detail: "Active dark-fleet AIS silence gap" },
-  ais_stale_over_6h: { label: "AIS Stale (>6h)", detail: "No AIS signal received for over 6 hours" },
-  active_sts_encounter: { label: "Active STS Encounter", detail: "Currently paired in an active ship-to-ship transfer" },
-  offshore_laden_7d_plus: { label: "Laden Offshore >=7d", detail: "Laden tanker stationary offshore for 7+ days" },
-  underway_laden: { label: "Underway (Laden)", detail: "Moving >3 kn in laden draft state" },
-  underway_ballast: { label: "Underway (Ballast)", detail: "Moving >3 kn in ballast/unknown draft state" },
-  offshore_low_speed: { label: "Offshore Low Speed", detail: "Slow/drifting outside port zones" },
-};
-
-function getStateReasonMeta(reason?: string | null) {
-  if (!reason) return null;
-  return STATE_REASON_LABELS[reason] ?? { label: reason.replace(/_/g, " "), detail: `Condition: ${reason}` };
-}
 
 function formatEta(dateStr?: string | null): string {
   return formatUtcDateTime(dateStr);

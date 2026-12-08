@@ -505,6 +505,7 @@ async def get_port_vessels(
                 "draft": v.draft,
                 "cargo_status": v.cargo_status,
                 "operational_state": v.operational_state,
+                "state_reason": getattr(v, "state_reason", None),
                 "state_since": v.state_since.isoformat() if v.state_since else None,
                 "wait_hours": wait_hours,
                 "last_speed": v.last_speed,

@@ -23,6 +23,7 @@ import PortCongestionChart, {
   formatWaitHours,
   type PortSortKey,
 } from "@/components/PortCongestionChart";
+import { getStateReasonMeta } from "@/components/map/utils";
 
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
 const Area = dynamic(() => import("recharts").then((m) => m.Area), { ssr: false });
@@ -961,6 +962,7 @@ export default function PortsPage() {
                             {portVessels.vessels.map((v) => {
                               const isWaiting = v.operational_state === "anchored_waiting";
                               const isLongStay = isWaiting && (v.wait_hours ?? 0) >= 168;
+                              const reasonMeta = getStateReasonMeta(v.state_reason);
                               return (
                                 <tr key={v.mmsi}>
                                   <td>
@@ -991,9 +993,22 @@ export default function PortsPage() {
                                       {isLongStay
                                         ? "Parked / Long-Stay (≥7d)"
                                         : isWaiting
-                                        ? "Anchored (Waiting)"
-                                        : "At Port (Berthed)"}
+                                        ? "Anchored (Queue Wait)"
+                                        : "At Berth (Port)"}
                                     </span>
+                                    {reasonMeta && (
+                                      <div
+                                        title={reasonMeta.detail}
+                                        style={{
+                                          fontSize: 10.5,
+                                          marginTop: 3,
+                                          color: reasonMeta.anomaly ? "#fbbf24" : "var(--text-muted)",
+                                          fontWeight: reasonMeta.anomaly ? 600 : 400,
+                                        }}
+                                      >
+                                        {reasonMeta.anomaly ? `⚠ ${reasonMeta.label}` : reasonMeta.label}
+                                      </div>
+                                    )}
                                   </td>
                                   <td style={{ fontWeight: 700, color: isWaiting ? "#f97316" : "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
                                     {formatWaitHours(v.wait_hours)}
