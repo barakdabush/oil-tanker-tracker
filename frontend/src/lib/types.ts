@@ -20,6 +20,7 @@ export interface Vessel {
   last_course: number | null;
   last_source?: string | null;
   operational_state?: string | null;
+  state_reason?: string | null;
   state_since?: string | null;
   current_port_id?: number | null;
   current_port_name?: string | null;

@@ -198,12 +198,13 @@ async def test_classify_all_active_sts_uses_vessel_a_and_b_mmsi(monkeypatch):
         return res
 
     # Sequence of execute() calls in classify_all():
-    # 1. ports, 2. vessels, 3. dark_mmsis, 4. sts_rows, 5. nav_rows, 6. cargo_rows, 7. open_rows
+    # 1. ports, 2. vessels, 3. dark_mmsis, 4. sts_rows, 5. nav_rows, 6. cargo_rows, 7. open_rows, 7b. kin_rows
     execute_results = [
         make_result([]),
         make_result([vessel]),
         make_result([]),
         make_result([SimpleNamespace(vessel_a_mmsi=111222333, vessel_b_mmsi=444555666)]),
+        make_result([]),
         make_result([]),
         make_result([]),
         make_result([]),
@@ -224,6 +225,7 @@ async def test_classify_all_active_sts_uses_vessel_a_and_b_mmsi(monkeypatch):
 
     assert result == {"classified": 1, "transitions": 1}
     assert vessel.operational_state == "sts_transfer"
+    assert vessel.state_reason == "active_sts_encounter"
     assert vessel.current_port_id is None
     session.add.assert_called_once()
     session.commit.assert_awaited_once()
@@ -284,5 +286,96 @@ async def test_classify_all_ignores_stale_dark_gap_for_fresh_vessel(monkeypatch)
 
     assert result == {"classified": 1, "transitions": 1}
     assert vessel.operational_state == "in_transit_laden"
+    assert vessel.state_reason == "underway_laden"
+
+
+def test_stationary_kinematics_distinguishes_locked_berth_from_anchor_swing():
+    from app.services.vessel_state_classifier import (
+        classify_vessel_state_with_reason,
+        compute_stationary_kinematics,
+    )
+
+    t0 = 1_796_700_000.0
+    # 1. Locked at jetty for 1.5h: <15m drift, heading crossing 358°..2° (4° circular spread)
+    locked_samples = [
+        (t0, 25.12000, 56.35000, 358.0),
+        (t0 + 1800, 25.12005, 56.35004, 0.0),
+        (t0 + 3600, 25.12002, 56.35001, 2.0),
+        (t0 + 5400, 25.12004, 56.35003, 359.0),
+    ]
+    locked = compute_stationary_kinematics(locked_samples)
+    assert locked is not None
+    assert locked.is_locked_berth is True
+    assert locked.is_anchor_swing is False
+    assert locked.heading_spread_deg is not None and locked.heading_spread_deg <= 5.0
+
+    # 2. Swinging on anchor chain for 1.5h: ~160m drift & 90° heading swing
+    swing_samples = [
+        (t0, 25.12000, 56.35000, 40.0),
+        (t0 + 1800, 25.12140, 56.35060, 85.0),
+        (t0 + 3600, 25.11900, 56.35140, 130.0),
+        (t0 + 5400, 25.12050, 56.34900, 75.0),
+    ]
+    swing = compute_stationary_kinematics(swing_samples)
+    assert swing is not None
+    assert swing.is_anchor_swing is True
+    assert swing.is_locked_berth is False
+
+    # Swinging ship within 5km port radius (no polygon, nav_status=0) -> anchored_waiting (not at_port!)
+    state, port_id, reason = classify_vessel_state_with_reason(
+        age_hours=0.1,
+        speed=0.2,
+        nav_status=0,
+        cargo_status="laden",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=10,
+        nearest_port_dist_km=3.2,
+        kinematics=swing,
+    )
+    assert (state, port_id, reason) == ("anchored_waiting", 10, "kinematic_anchor_swing")
+
+    # Locked ship at 6.5km terminal jetty (outside 5km radius, no polygon) -> promoted to at_port!
+    state, port_id, reason = classify_vessel_state_with_reason(
+        age_hours=0.1,
+        speed=0.0,
+        nav_status=0,
+        cargo_status="laden",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=10,
+        nearest_port_dist_km=6.5,
+        kinematics=locked,
+    )
+    assert (state, port_id, reason) == ("at_port", 10, "kinematic_locked_berth")
+
+    # Anomaly: AIS broadcasts Moored (5) while swinging on anchor chain
+    state, port_id, reason = classify_vessel_state_with_reason(
+        age_hours=0.1,
+        speed=0.1,
+        nav_status=5,
+        cargo_status="laden",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=10,
+        nearest_port_dist_km=2.0,
+        kinematics=swing,
+    )
+    assert (state, port_id, reason) == ("at_port", 10, "nav_moored_swing_anomaly")
+
+    # Anomaly: AIS broadcasts At Anchor (1) while locked tight at a jetty
+    state, port_id, reason = classify_vessel_state_with_reason(
+        age_hours=0.1,
+        speed=0.0,
+        nav_status=1,
+        cargo_status="ballast",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=10,
+        nearest_port_dist_km=2.0,
+        kinematics=locked,
+    )
+    assert (state, port_id, reason) == ("anchored_waiting", 10, "nav_anchored_locked_anomaly")
+
 
 
