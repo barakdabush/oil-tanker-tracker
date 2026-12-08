@@ -403,3 +403,176 @@ export function computeSTSCloseContact(
   };
 }
 
+export interface TrailClickPointInput {
+  time: string;
+  latitude: number;
+  longitude: number;
+  speed?: number | null;
+}
+
+export interface TrailClickResolution {
+  kind: "exact" | "estimated";
+  lat: number;
+  lon: number;
+  timeMs: number;
+  speed: number | null;
+  prevTimeMs?: number;
+  nextTimeMs?: number;
+}
+
+/**
+ * Resolve a map click along a vessel trail to either an exact recorded AIS fix
+ * (within `snapPointRadiusPx` in screen pixels) or a linearly interpolated
+ * estimated position & timestamp between the two surrounding AIS fixes.
+ */
+export function resolveTrailClick(
+  trailPoints: TrailClickPointInput[],
+  projectedPoints: { x: number; y: number }[],
+  clickPx: { x: number; y: number },
+  snapPointRadiusPx: number = 10
+): TrailClickResolution | null {
+  if (trailPoints.length === 0 || projectedPoints.length !== trailPoints.length) {
+    return null;
+  }
+
+  let bestPointIdx = 0;
+  let bestPointDist = Infinity;
+  for (let i = 0; i < projectedPoints.length; i++) {
+    const d = Math.hypot(clickPx.x - projectedPoints[i].x, clickPx.y - projectedPoints[i].y);
+    if (d < bestPointDist) {
+      bestPointDist = d;
+      bestPointIdx = i;
+    }
+  }
+
+  const exactResult = (idx: number): TrailClickResolution => {
+    const pt = trailPoints[idx];
+    const ms = Date.parse(pt.time);
+    return {
+      kind: "exact",
+      lat: pt.latitude,
+      lon: pt.longitude,
+      timeMs: Number.isFinite(ms) ? ms : 0,
+      speed: typeof pt.speed === "number" && Number.isFinite(pt.speed) ? pt.speed : null,
+    };
+  };
+
+  if (trailPoints.length === 1 || bestPointDist <= snapPointRadiusPx) {
+    return exactResult(bestPointIdx);
+  }
+
+  let bestSegIdx = -1;
+  let bestT = 0;
+  let bestSegDist = Infinity;
+
+  for (let i = 0; i < trailPoints.length - 1; i++) {
+    const p1 = trailPoints[i];
+    const p2 = trailPoints[i + 1];
+    if (haversineKm(p1.latitude, p1.longitude, p2.latitude, p2.longitude) > TRAIL_BREAK_DISTANCE_KM) {
+      continue;
+    }
+    const a = projectedPoints[i];
+    const b = projectedPoints[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 1e-6
+        ? Math.max(0, Math.min(1, ((clickPx.x - a.x) * dx + (clickPx.y - a.y) * dy) / lenSq))
+        : 0;
+    const qx = a.x + t * dx;
+    const qy = a.y + t * dy;
+    const d = Math.hypot(clickPx.x - qx, clickPx.y - qy);
+    if (d < bestSegDist) {
+      bestSegDist = d;
+      bestSegIdx = i;
+      bestT = t;
+    }
+  }
+
+  if (bestSegIdx < 0) {
+    return exactResult(bestPointIdx);
+  }
+  if (bestT <= 0.02) {
+    return exactResult(bestSegIdx);
+  }
+  if (bestT >= 0.98) {
+    return exactResult(bestSegIdx + 1);
+  }
+
+  const p1 = trailPoints[bestSegIdx];
+  const p2 = trailPoints[bestSegIdx + 1];
+  const t1 = Date.parse(p1.time);
+  const t2 = Date.parse(p2.time);
+  const hasBothTimes = Number.isFinite(t1) && Number.isFinite(t2);
+  const timeMs = hasBothTimes
+    ? Math.round(t1 + bestT * (t2 - t1))
+    : Number.isFinite(t1)
+      ? t1
+      : Number.isFinite(t2)
+        ? t2
+        : 0;
+
+  const s1 = typeof p1.speed === "number" && Number.isFinite(p1.speed) ? p1.speed : null;
+  const s2 = typeof p2.speed === "number" && Number.isFinite(p2.speed) ? p2.speed : null;
+  const speed = s1 !== null && s2 !== null ? s1 + bestT * (s2 - s1) : null;
+
+  return {
+    kind: "estimated",
+    lat: p1.latitude + bestT * (p2.latitude - p1.latitude),
+    lon: p1.longitude + bestT * (p2.longitude - p1.longitude),
+    timeMs,
+    speed,
+    prevTimeMs: Number.isFinite(t1) ? t1 : undefined,
+    nextTimeMs: Number.isFinite(t2) ? t2 : undefined,
+  };
+}
+
+const TRAIL_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function formatTrailUtcDateTime(timeMs: number): string {
+  const d = new Date(timeMs);
+  if (Number.isNaN(d.getTime())) return "Unknown time";
+  const mon = TRAIL_MONTHS[d.getUTCMonth()];
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const year = d.getUTCFullYear();
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${mon} ${day}, ${year} · ${hh}:${mm} UTC`;
+}
+
+export function formatTrailLocalDateTime(timeMs: number): string {
+  const d = new Date(timeMs);
+  if (Number.isNaN(d.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return "";
+  }
+}
+
+export function formatTrailUtcRange(prevMs: number, nextMs: number): string {
+  const d1 = new Date(prevMs);
+  const d2 = new Date(nextMs);
+  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return "";
+  const sameDay =
+    d1.getUTCFullYear() === d2.getUTCFullYear() &&
+    d1.getUTCMonth() === d2.getUTCMonth() &&
+    d1.getUTCDate() === d2.getUTCDate();
+  const hm = (d: Date) =>
+    `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+  if (sameDay) {
+    return `${hm(d1)} – ${hm(d2)} UTC`;
+  }
+  const mdhm = (d: Date) =>
+    `${TRAIL_MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, "0")} ${hm(d)}`;
+  return `${mdhm(d1)} – ${mdhm(d2)} UTC`;
+}
+
+

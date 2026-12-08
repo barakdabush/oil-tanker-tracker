@@ -982,7 +982,13 @@ export default function MapView() {
               );
             })}
 
-            {showTrails && selectedVessel && validTrailPoints.length > 0 && <AnimatedTrail trailPoints={validTrailPoints} vesselMmsi={selectedVessel.mmsi} />}
+            {showTrails && selectedVessel && validTrailPoints.length > 0 && (
+              <AnimatedTrail
+                trailPoints={validTrailPoints}
+                vesselMmsi={selectedVessel.mmsi}
+                interactive={!measureEnabled}
+              />
+            )}
             {showProjectedRoute && selectedVessel && vesselSchedules[selectedVessel.mmsi] && (
               <DestinationRouteLayer
                 key={`dest-route-${selectedVessel.mmsi}-${vesselSchedules[selectedVessel.mmsi].resolved_locode ?? ""}`}
