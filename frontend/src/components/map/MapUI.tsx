@@ -344,22 +344,6 @@ export function MapLayerControls({
       </button>
       <button
         type="button"
-        data-testid="spoofing-toggle-btn"
-        aria-pressed={showSpoofing}
-        onClick={() => setShowSpoofing(!showSpoofing)}
-        title="Toggle regional GNSS Spoofing / Electronic Warfare (EW) zones"
-        className={`map-layer-btn${showSpoofing ? " active-spoof" : ""}`}
-      >
-        <span>📡</span>
-        <span className="label-desktop">
-          GNSS / EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
-        </span>
-        <span className="label-mobile">
-          EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
-        </span>
-      </button>
-      <button
-        type="button"
         data-testid="measure-toggle-btn"
         aria-pressed={measureEnabled}
         onClick={() => setMeasureEnabled(!measureEnabled)}
@@ -384,6 +368,22 @@ export function MapLayerControls({
           <path d="m17.5 15.5 2-2" />
         </svg>
         <span>Measure{measurePointsCount > 0 ? ` (${measurePointsCount})` : ""}</span>
+      </button>
+      <button
+        type="button"
+        data-testid="spoofing-toggle-btn"
+        aria-pressed={showSpoofing}
+        onClick={() => setShowSpoofing(!showSpoofing)}
+        title="Toggle regional GNSS Spoofing / Electronic Warfare (EW) zones"
+        className={`map-layer-btn${showSpoofing ? " active-spoof" : ""}`}
+      >
+        <span>📡</span>
+        <span className="label-desktop">
+          GNSS / EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
+        </span>
+        <span className="label-mobile">
+          EW{spoofingCount > 0 ? ` (${spoofingCount})` : ""}
+        </span>
       </button>
       <button
         type="button"
