@@ -457,15 +457,17 @@ export default function AlertsPage() {
                             href={`/map?mmsi=${evt.vessel_a_mmsi}`}
                             style={{ color: "var(--accent-cyan)", textDecoration: "none", fontWeight: 600 }}
                           >
-                            {evt.vessel_a_name || evt.vessel_a_mmsi}
+                            <span style={{ fontFamily: "monospace" }}>{evt.vessel_a_mmsi}</span>
+                            {evt.vessel_a_name ? ` · ${evt.vessel_a_name}` : ""}
                           </Link>
                         </div>
                         <div>
                           <Link
                             href={`/map?mmsi=${evt.vessel_b_mmsi}`}
-                            style={{ color: "var(--text-secondary)", textDecoration: "none", fontFamily: evt.vessel_b_name ? undefined : "monospace" }}
+                            style={{ color: "var(--text-secondary)", textDecoration: "none" }}
                           >
-                            {evt.vessel_b_name || evt.vessel_b_mmsi}
+                            <span style={{ fontFamily: "monospace" }}>{evt.vessel_b_mmsi}</span>
+                            {evt.vessel_b_name ? ` · ${evt.vessel_b_name}` : ""}
                           </Link>
                         </div>
                       </td>
