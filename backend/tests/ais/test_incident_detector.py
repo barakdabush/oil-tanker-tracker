@@ -540,6 +540,19 @@ async def test_notify_shared_issue_waits_until_all_linked_incidents_quiet():
     assert inc_active.status == "resolved"
 
 
+def test_cdse_503_html_classified_as_upstream_transient():
+    from app.services.incident_detector import is_upstream_transient_error
+
+    html_503 = (
+        "CDSE OAuth token request failed (503): <html><body><h1>503 Service Unavailable</h1>\n"
+        "No server is available to handle this request.\n</body></html>"
+    )
+    assert is_upstream_transient_error(html_503) is True
+    assert is_upstream_transient_error("CDSE OAuth token request failed (HTTP 503): Service Unavailable") is True
+    assert is_upstream_transient_error("CDSE OAuth token request failed (HTTP 401): invalid_client") is False
+
+
+
 
 
 

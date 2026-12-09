@@ -1143,6 +1143,8 @@ async def test_sar_tile_route_geometry_processing_and_caching():
     hi_proc = posts[0]["input"]["data"][0]["processing"]
     assert hi_proc["orthorectify"] is True
     assert hi_proc["demInstance"] == "COPERNICUS_30"
+    assert hi_proc["upsampling"] == "BILINEAR"
+    assert hi_proc["downsampling"] == "BILINEAR"
     assert "speckleFilter" not in hi_proc
     assert posts[0]["output"]["width"] == 512
     assert posts[0]["output"]["height"] == 512
@@ -1157,7 +1159,7 @@ async def test_cdse_oauth_token_cached_across_requests():
     import httpx
     from app.services import sentinel1_sar_detector as s1
 
-    s1._CDSE_TOKEN_CACHE.update({"client_id": None, "token": None, "expires_at": 0.0})
+    s1._CDSE_TOKEN_CACHE.update({"client_id": None, "token": None, "expires_at": 0.0, "backoff_until": 0.0})
     calls = 0
 
     class _TokenClient:
@@ -1194,6 +1196,85 @@ async def test_cdse_oauth_token_cached_across_requests():
     assert tok2 == "tok-1"
     assert tok3 == "tok-2"
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_cdse_oauth_503_backs_off_and_png_error_retrieves_future():
+    import asyncio
+    import gc
+    import httpx
+    from app.services import sentinel1_sar_detector as s1
+
+    # 1) OAuth 503 sets negative-cache backoff so parallel/immediate tile calls don't spam CDSE
+    s1._CDSE_TOKEN_CACHE.update({"client_id": None, "token": None, "expires_at": 0.0, "backoff_until": 0.0})
+    token_calls = 0
+
+    class _DownTokenClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, data=None):
+            nonlocal token_calls
+            token_calls += 1
+            req = httpx.Request("POST", url)
+            return httpx.Response(503, text="<html><body><h1>503 Service Unavailable</h1></body></html>", request=req)
+
+    with (
+        patch.object(s1.settings, "CDSE_CLIENT_ID", "cid-down"),
+        patch.object(s1.settings, "CDSE_CLIENT_SECRET", "csec-down"),
+        patch.object(s1.httpx, "AsyncClient", _DownTokenClient),
+    ):
+        det = s1.Sentinel1SARDetector()
+        results = await asyncio.gather(
+            det._get_cdse_token(),
+            det._get_cdse_token(),
+            det._get_cdse_token(),
+        )
+    assert results == [None, None, None]
+    assert token_calls == 1
+
+    # 2) Failed PNG request with no waiters must NOT trigger "Future exception was never retrieved"
+    s1._SAR_CHIP_CACHE.clear()
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict] = []
+    prev_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: loop_errors.append(ctx))
+
+    class _ForbiddenPngClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            req = httpx.Request("POST", url)
+            return httpx.Response(403, text="Forbidden", request=req)
+
+    try:
+        acq = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
+        with (
+            patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok")),
+            patch.object(s1.httpx, "AsyncClient", _ForbiddenPngClient),
+        ):
+            with pytest.raises(httpx.HTTPStatusError):
+                await s1.fetch_sar_chip_png("S1C_FORBIDDEN_TEST", acq, lat=26.25, lon=56.28)
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(prev_handler)
+
+    assert loop_errors == []
+
 
 
 

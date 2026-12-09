@@ -109,6 +109,7 @@ _RE_UPSTREAM_TRANSIENT = re.compile(
     r"|too\s+many\s+requests"
     r"|api\s+calls\s+quota\s+exceeded"
     r"|http\s*(?:429|502|503|504|52[0-6])\b"
+    r"|\b(?:502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time-?out)\b"
     r"|(?:server|client)\s+error\s+['\"]?(?:429|502|503|504|52[0-6])\b"
     r"|(?:'code'|\"code\")\s*:\s*429\b"
     r"|\b(?:ReadTimeout|ConnectTimeout|WriteTimeout|PoolTimeout|ConnectError|ReadError|WriteError|NetworkError|RemoteProtocolError|NameResolutionError)\b"

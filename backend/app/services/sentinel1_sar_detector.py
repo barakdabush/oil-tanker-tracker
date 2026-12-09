@@ -216,7 +216,13 @@ TRANSPARENT_1X1_PNG: bytes = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
 
-_CDSE_TOKEN_CACHE: dict[str, object] = {"client_id": None, "token": None, "expires_at": 0.0}
+_CDSE_TOKEN_CACHE: dict[str, object] = {
+    "client_id": None,
+    "token": None,
+    "expires_at": 0.0,
+    "backoff_until": 0.0,
+}
+_CDSE_TOKEN_ERROR_BACKOFF_S = 30.0
 _CDSE_TOKEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _CDSE_PNG_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 _CDSE_IN_FLIGHT: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future]] = WeakKeyDictionary()
@@ -885,50 +891,59 @@ class Sentinel1SARDetector:
             return None
 
         now = time.monotonic()
-        if (
-            not force_refresh
-            and _CDSE_TOKEN_CACHE.get("token")
-            and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID
-            and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now
-        ):
-            return str(_CDSE_TOKEN_CACHE["token"])
+        if not force_refresh and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID:
+            if _CDSE_TOKEN_CACHE.get("token") and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now:
+                return str(_CDSE_TOKEN_CACHE["token"])
+            if float(_CDSE_TOKEN_CACHE.get("backoff_until") or 0.0) > now:
+                return None
 
         async with _get_token_lock():
             now = time.monotonic()
-            if (
-                not force_refresh
-                and _CDSE_TOKEN_CACHE.get("token")
-                and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID
-                and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now
-            ):
-                return str(_CDSE_TOKEN_CACHE["token"])
+            if not force_refresh and _CDSE_TOKEN_CACHE.get("client_id") == settings.CDSE_CLIENT_ID:
+                if _CDSE_TOKEN_CACHE.get("token") and float(_CDSE_TOKEN_CACHE.get("expires_at") or 0.0) > now:
+                    return str(_CDSE_TOKEN_CACHE["token"])
+                if float(_CDSE_TOKEN_CACHE.get("backoff_until") or 0.0) > now:
+                    return None
 
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    CDSE_TOKEN_URL,
-                    data={
-                        "grant_type": "client_credentials",
-                        "client_id": settings.CDSE_CLIENT_ID,
-                        "client_secret": settings.CDSE_CLIENT_SECRET,
-                    },
-                )
-                if resp.status_code != 200:
-                    logger.warning(
-                        f"CDSE OAuth token request failed ({resp.status_code}): {resp.text[:200]}"
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(
+                        CDSE_TOKEN_URL,
+                        data={
+                            "grant_type": "client_credentials",
+                            "client_id": settings.CDSE_CLIENT_ID,
+                            "client_secret": settings.CDSE_CLIENT_SECRET,
+                        },
                     )
-                    return None
-                body = resp.json()
-                token = body.get("access_token")
-                if not token:
-                    return None
-                try:
-                    expires_in = float(body.get("expires_in", 600))
-                except (TypeError, ValueError):
-                    expires_in = 600.0
+            except httpx.HTTPError as exc:
                 _CDSE_TOKEN_CACHE["client_id"] = settings.CDSE_CLIENT_ID
-                _CDSE_TOKEN_CACHE["token"] = token
-                _CDSE_TOKEN_CACHE["expires_at"] = time.monotonic() + max(expires_in - 60.0, 30.0)
-                return str(token)
+                _CDSE_TOKEN_CACHE["backoff_until"] = time.monotonic() + _CDSE_TOKEN_ERROR_BACKOFF_S
+                logger.warning(f"CDSE OAuth token request failed ({type(exc).__name__}): {exc}")
+                return None
+
+            if resp.status_code != 200:
+                snippet = " ".join(resp.text[:200].split())
+                if resp.status_code >= 500 or resp.status_code == 429:
+                    _CDSE_TOKEN_CACHE["client_id"] = settings.CDSE_CLIENT_ID
+                    _CDSE_TOKEN_CACHE["backoff_until"] = time.monotonic() + _CDSE_TOKEN_ERROR_BACKOFF_S
+                logger.warning(
+                    f"CDSE OAuth token request failed (HTTP {resp.status_code}): {snippet}"
+                )
+                return None
+
+            body = resp.json()
+            token = body.get("access_token")
+            if not token:
+                return None
+            try:
+                expires_in = float(body.get("expires_in", 600))
+            except (TypeError, ValueError):
+                expires_in = 600.0
+            _CDSE_TOKEN_CACHE["client_id"] = settings.CDSE_CLIENT_ID
+            _CDSE_TOKEN_CACHE["token"] = token
+            _CDSE_TOKEN_CACHE["expires_at"] = time.monotonic() + max(expires_in - 60.0, 30.0)
+            _CDSE_TOKEN_CACHE["backoff_until"] = 0.0
+            return str(token)
 
     async def _post_process_tiff(
         self,
@@ -1371,6 +1386,8 @@ async def _fetch_sar_png(
             "backCoeff": "SIGMA0_ELLIPSOID",
             "orthorectify": True,
             "demInstance": "COPERNICUS_30",
+            "upsampling": "BILINEAR",
+            "downsampling": "BILINEAR",
         }
         if speckle_window >= 3:
             processing["speckleFilter"] = {
@@ -1427,7 +1444,7 @@ async def _fetch_sar_png(
                         if fresh:
                             token = fresh
                             continue
-                    if resp.status_code == 429:
+                    if resp.status_code in (429, 502, 503, 504):
                         if attempt < 2:
                             raw_retry = resp.headers.get("Retry-After", "1500")
                             try:
@@ -1437,11 +1454,14 @@ async def _fetch_sar_png(
                             wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
                             wait_s = min(max(wait_s, 1.0), 4.0)
                             logger.info(
-                                f"CDSE PNG 429 for {cache_key} (attempt {attempt + 1}/3); retrying in {wait_s:.1f}s"
+                                f"CDSE PNG HTTP {resp.status_code} for {cache_key} "
+                                f"(attempt {attempt + 1}/3); retrying in {wait_s:.1f}s"
                             )
                             await asyncio.sleep(wait_s)
                             continue
-                        logger.warning(f"CDSE PNG request rate-limited (429) for {cache_key} after 3 attempts")
+                        logger.warning(
+                            f"CDSE PNG request unavailable (HTTP {resp.status_code}) for {cache_key} after 3 attempts"
+                        )
                         fut.set_result(None)
                         return None
                     resp.raise_for_status()
@@ -1462,6 +1482,9 @@ async def _fetch_sar_png(
     except BaseException as exc:
         if not fut.done():
             fut.set_exception(exc)
+            # Mark exception retrieved on the producer side so asyncio never logs
+            # "Future exception was never retrieved" when there are no concurrent waiters.
+            fut.exception()
         raise
     finally:
         in_flight.pop(flight_key, None)
