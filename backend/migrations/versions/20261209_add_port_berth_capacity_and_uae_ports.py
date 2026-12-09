@@ -1,6 +1,6 @@
 """Add ports.max_parallel_berths and seed 7 missing UAE oil/tanker ports with PostGIS polygons.
 
-Revision ID: add_port_berth_capacity_and_uae_ports
+Revision ID: add_port_berth_cap_uae
 Revises: add_vessel_state_reason
 Create Date: 2026-12-09
 """
@@ -14,7 +14,7 @@ from app.utils.port_zones import (
     PORT_MAX_PARALLEL_BERTHS,
 )
 
-revision = "add_port_berth_capacity_and_uae_ports"
+revision = "add_port_berth_cap_uae"
 down_revision = "add_vessel_state_reason"
 branch_labels = None
 depends_on = None
