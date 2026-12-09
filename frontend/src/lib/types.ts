@@ -1014,4 +1014,6 @@ export interface SatelliteSummary {
   by_source: Record<string, number>;
   latest_scene: SatelliteScene | null;
   sources_configured: Record<string, boolean>;
+  imagery_available?: boolean;
+  imagery_unavailable_reason?: string | null;
 }

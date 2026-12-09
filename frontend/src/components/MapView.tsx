@@ -96,6 +96,8 @@ export default function MapView() {
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
   const [showSarOverlay, setShowSarOverlay] = useState<boolean>(true);
   const [sarOverlayOpacity, setSarOverlayOpacity] = useState<number>(0.78);
+  const [sarImageryUnavailable, setSarImageryUnavailable] = useState<boolean>(false);
+  const [sarImageryReason, setSarImageryReason] = useState<string | null>(null);
   const [satelliteDetections, setSatelliteDetections] = useState<SatelliteDetection[]>([]);
   const [satelliteDarkCount, setSatelliteDarkCount] = useState(0);
   const [trailHours, setTrailHours] = useState(0);
@@ -328,6 +330,36 @@ export default function MapView() {
       cancelled = true;
     };
   }, [API, showSatellite]);
+
+  useEffect(() => {
+    if (!showSatellite) return;
+    let cancelled = false;
+
+    const checkImageryStatus = async () => {
+      try {
+        const res = await fetch(`${API}/api/satellite/summary?hours=336`);
+        if (!res.ok || cancelled) return;
+        const payload = await res.json();
+        if (cancelled || typeof payload?.imagery_available !== "boolean") return;
+        setSarImageryUnavailable(!payload.imagery_available);
+        setSarImageryReason(payload.imagery_unavailable_reason ?? null);
+      } catch (_) {}
+    };
+
+    checkImageryStatus();
+    if (!sarImageryUnavailable) return () => { cancelled = true; };
+
+    const intervalId = setInterval(checkImageryStatus, 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [API, showSatellite, sarImageryUnavailable]);
+
+  const handleSarImageryError = useCallback(() => {
+    setSarImageryUnavailable(true);
+    setSarImageryReason((prev) => prev ?? "upstream_unavailable");
+  }, []);
 
   useEffect(() => {
     if (!showSatellite) return;
@@ -1008,9 +1040,11 @@ export default function MapView() {
             {showSatellite && (
               <SatelliteLayer
                 detections={satelliteDetections}
-                overlayUrl={sarOverlayUrl}
-                tileUrl={sarTileUrl}
+                overlayUrl={sarImageryUnavailable ? null : sarOverlayUrl}
+                tileUrl={sarImageryUnavailable ? null : sarTileUrl}
                 overlayOpacity={sarOverlayOpacity}
+                imageryUnavailable={sarImageryUnavailable}
+                onImageryError={handleSarImageryError}
               />
             )}
             {showSpoofing && spoofingEvents.length > 0 && (
@@ -1058,6 +1092,8 @@ export default function MapView() {
               onToggleOverlay={() => setShowSarOverlay((v) => !v)}
               overlayOpacity={sarOverlayOpacity}
               onChangeOpacity={setSarOverlayOpacity}
+              imageryUnavailable={sarImageryUnavailable}
+              imageryUnavailableReason={sarImageryReason}
             />
           )}
 

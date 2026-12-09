@@ -22,6 +22,8 @@ interface SatelliteLayerProps {
   tileUrl?: string | null;
   overlayOpacity?: number;
   overlayBounds?: [[number, number], [number, number]];
+  imageryUnavailable?: boolean;
+  onImageryError?: () => void;
 }
 
 export const SAR_DARK_COLOR = "#22d3ee";    // Electric cyan (distinct from all vessel states)
@@ -73,6 +75,8 @@ export function SatelliteLayer({
   tileUrl,
   overlayOpacity = 0.78,
   overlayBounds = HORMUZ_SAR_BOUNDS,
+  imageryUnavailable = false,
+  onImageryError,
 }: SatelliteLayerProps) {
   const map = useMap();
   const [mapZoom, setMapZoom] = useState<number>(() => map.getZoom());
@@ -86,7 +90,7 @@ export function SatelliteLayer({
   });
 
   const hasDetections = Boolean(detections && detections.length > 0);
-  const hasImagery = Boolean(overlayUrl || tileUrl);
+  const hasImagery = !imageryUnavailable && Boolean(overlayUrl || tileUrl);
   if (!hasImagery && !hasDetections) return null;
 
   const useHighResTiles = Boolean(tileUrl) && mapZoom >= HIGH_RES_SAR_MIN_ZOOM;
@@ -110,6 +114,7 @@ export function SatelliteLayer({
               updateWhenZooming={false}
               updateWhenIdle={true}
               zIndex={350}
+              eventHandlers={onImageryError ? { tileerror: () => onImageryError() } : undefined}
             />
           ) : overlayUrl ? (
             <ImageOverlay
@@ -118,6 +123,7 @@ export function SatelliteLayer({
               bounds={overlayBounds}
               opacity={overlayOpacity}
               zIndex={350}
+              eventHandlers={onImageryError ? { error: () => onImageryError() } : undefined}
             />
           ) : null}
         </Pane>
@@ -126,6 +132,7 @@ export function SatelliteLayer({
         <Pane name="satellite-sar-pane" style={{ zIndex: 620 }}>
           {detections.map((det) => {
             const chipEligible =
+              !imageryUnavailable &&
               det.source === "copernicus_s1" &&
               Boolean(det.scene_id) &&
               openPopupId === det.id &&
@@ -206,6 +213,20 @@ export function SatelliteLayer({
                         <div style={{ fontSize: 10, color: "#475569", marginTop: 3 }}>
                           4 km × 4 km native SAR chip (~15 m/px)
                         </div>
+                      </div>
+                    )}
+                    {imageryUnavailable && det.source === "copernicus_s1" && det.scene_id && (
+                      <div
+                        style={{
+                          margin: "6px 0 8px",
+                          padding: "6px 8px",
+                          borderRadius: 5,
+                          background: "#f1f5f9",
+                          color: "#64748b",
+                          fontSize: 11,
+                        }}
+                      >
+                        SAR radar imagery temporarily unavailable
                       </div>
                     )}
                     <div>

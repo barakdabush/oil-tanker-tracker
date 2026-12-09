@@ -56,3 +56,5 @@ class SatelliteSummaryResponse(BaseModel):
     by_source: dict[str, int]
     latest_scene: Optional[SatelliteSceneResponse] = None
     sources_configured: dict[str, bool]
+    imagery_available: bool = True
+    imagery_unavailable_reason: Optional[str] = None

@@ -1236,8 +1236,21 @@ async def test_cdse_oauth_503_backs_off_and_png_error_retrieves_future():
             det._get_cdse_token(),
             det._get_cdse_token(),
         )
+        assert s1.get_cdse_imagery_status() == {"available": False, "reason": "upstream_unavailable"}
     assert results == [None, None, None]
     assert token_calls == 1
+
+    # Reset backoff and verify healthy vs not_configured status
+    s1._CDSE_TOKEN_CACHE["backoff_until"] = 0.0
+    s1._CDSE_PROCESS_BACKOFF_UNTIL = 0.0
+    with (
+        patch.object(s1.settings, "SENTINEL1_ENABLED", True),
+        patch.object(s1.settings, "CDSE_CLIENT_ID", "cid-ok"),
+        patch.object(s1.settings, "CDSE_CLIENT_SECRET", "csec-ok"),
+    ):
+        assert s1.get_cdse_imagery_status() == {"available": True, "reason": None}
+    with patch.object(s1.settings, "CDSE_CLIENT_ID", ""):
+        assert s1.get_cdse_imagery_status() == {"available": False, "reason": "not_configured"}
 
     # 2) Failed PNG request with no waiters must NOT trigger "Future exception was never retrieved"
     s1._SAR_CHIP_CACHE.clear()

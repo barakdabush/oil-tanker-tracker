@@ -471,6 +471,8 @@ export interface SarPassBarProps {
   onToggleOverlay: () => void;
   overlayOpacity: number;
   onChangeOpacity: (v: number) => void;
+  imageryUnavailable?: boolean;
+  imageryUnavailableReason?: string | null;
 }
 
 export function SarPassBar({
@@ -481,8 +483,18 @@ export function SarPassBar({
   onToggleOverlay,
   overlayOpacity,
   onChangeOpacity,
+  imageryUnavailable = false,
+  imageryUnavailableReason = null,
 }: SarPassBarProps) {
   const isAllMode = selectedSceneId === "all";
+  const radarDisabled = isAllMode || imageryUnavailable;
+  const radarTitle = imageryUnavailable
+    ? imageryUnavailableReason === "not_configured"
+      ? "Copernicus Sentinel-1 imagery is not configured — cached vessel markers remain visible"
+      : "Copernicus Sentinel-1 imagery service is temporarily unavailable — cached vessel markers remain visible"
+    : isAllMode
+      ? "Select a specific pass to view raw SAR radar image"
+      : "Toggle raw Sentinel-1 SAR radar image";
 
   return (
     <div
@@ -508,14 +520,14 @@ export function SarPassBar({
       <button
         type="button"
         data-testid="sar-overlay-toggle"
-        aria-pressed={showOverlay && !isAllMode}
-        disabled={isAllMode}
+        aria-pressed={showOverlay && !radarDisabled}
+        disabled={radarDisabled}
         onClick={onToggleOverlay}
-        className={`sar-overlay-btn${showOverlay && !isAllMode ? " active" : ""}`}
-        title={isAllMode ? "Select a specific pass to view raw SAR radar image" : "Toggle raw Sentinel-1 SAR radar image"}
+        className={`sar-overlay-btn${showOverlay && !radarDisabled ? " active" : ""}`}
+        title={radarTitle}
       >
         <span>🛰️</span>
-        <span>Radar</span>
+        <span>{imageryUnavailable ? "Radar N/A" : "Radar"}</span>
       </button>
       <input
         type="range"
@@ -526,7 +538,7 @@ export function SarPassBar({
         onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}
         aria-label="SAR overlay opacity"
         className="sar-opacity-slider"
-        disabled={!showOverlay || isAllMode}
+        disabled={!showOverlay || radarDisabled}
       />
     </div>
   );

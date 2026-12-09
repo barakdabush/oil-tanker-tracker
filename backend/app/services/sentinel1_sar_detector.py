@@ -223,10 +223,22 @@ _CDSE_TOKEN_CACHE: dict[str, object] = {
     "backoff_until": 0.0,
 }
 _CDSE_TOKEN_ERROR_BACKOFF_S = 30.0
+_CDSE_PROCESS_BACKOFF_UNTIL: float = 0.0
 _CDSE_TOKEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _CDSE_PNG_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 _CDSE_IN_FLIGHT: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future]] = WeakKeyDictionary()
 _CDSE_MAX_CONCURRENT_PNG = 4
+
+
+def get_cdse_imagery_status() -> dict[str, object]:
+    """Return live availability of Copernicus CDSE SAR imagery (no external network calls)."""
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        return {"available": False, "reason": "not_configured"}
+    now = time.monotonic()
+    token_backoff = float(_CDSE_TOKEN_CACHE.get("backoff_until") or 0.0)
+    if token_backoff > now or _CDSE_PROCESS_BACKOFF_UNTIL > now:
+        return {"available": False, "reason": "upstream_unavailable"}
+    return {"available": True, "reason": None}
 
 _WEB_MERCATOR_HALF_WORLD = 20037508.342789244
 
@@ -1348,10 +1360,14 @@ async def _fetch_sar_png(
     speckle_window: int = 0,
 ) -> Optional[bytes]:
     """Fetch a Sentinel-1 orthorectified RGBA PNG in EPSG:3857 with LRU caching & deduplication."""
+    global _CDSE_PROCESS_BACKOFF_UNTIL
     cached = cache.get(cache_key)
     if cached is not None:
         cache.move_to_end(cache_key)
         return cached
+
+    if _CDSE_PROCESS_BACKOFF_UNTIL > time.monotonic():
+        return None
 
     if bbox_3857 is None:
         if bbox is None:
@@ -1459,12 +1475,15 @@ async def _fetch_sar_png(
                             )
                             await asyncio.sleep(wait_s)
                             continue
+                        if resp.status_code >= 500:
+                            _CDSE_PROCESS_BACKOFF_UNTIL = time.monotonic() + _CDSE_TOKEN_ERROR_BACKOFF_S
                         logger.warning(
                             f"CDSE PNG request unavailable (HTTP {resp.status_code}) for {cache_key} after 3 attempts"
                         )
                         fut.set_result(None)
                         return None
                     resp.raise_for_status()
+                    _CDSE_PROCESS_BACKOFF_UNTIL = 0.0
                     png_bytes = resp.content
                     break
 

@@ -23,6 +23,7 @@ from app.services.sentinel1_sar_detector import (
     fetch_sar_chip_png,
     fetch_sar_overlay_png,
     fetch_sar_tile_png,
+    get_cdse_imagery_status,
     tile_intersects_bbox,
 )
 
@@ -140,6 +141,8 @@ async def get_satellite_summary(
         )
     ).scalar_one_or_none()
 
+    imagery_status = get_cdse_imagery_status()
+
     return SatelliteSummaryResponse(
         total_detections=total,
         dark_detections=int(dark),
@@ -156,6 +159,10 @@ async def get_satellite_summary(
             ),
             "gfw_sar": bool(settings.GFW_SAR_ENABLED and settings.GFW_API_TOKEN),
         },
+        imagery_available=bool(imagery_status["available"]),
+        imagery_unavailable_reason=(
+            str(imagery_status["reason"]) if imagery_status["reason"] is not None else None
+        ),
     )
 
 
