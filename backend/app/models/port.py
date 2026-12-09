@@ -32,6 +32,7 @@ class Port(Base):
     anchorage_boundary = Column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=False), nullable=True)
     max_vessel_size = Column(String(50), nullable=True)
     oil_capacity_barrels = Column(Float, nullable=True)
+    max_parallel_berths = Column(Integer, nullable=True)
 
     cargo_events = relationship("CargoEvent", back_populates="port", lazy="dynamic")
 

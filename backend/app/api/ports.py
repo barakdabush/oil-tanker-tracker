@@ -9,23 +9,52 @@ from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel
+from app.models import Port, CargoEvent, Vessel, PortDailyStat
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
     build_global_ports_summary,
     classify_port_status,
 )
+from app.utils.port_zones import (
+    DEFAULT_MAX_PARALLEL_BERTHS,
+    PORT_MAX_PARALLEL_BERTHS,
+    classify_berth_usage_level,
+    commercial_tanker_filter,
+)
 
 router = APIRouter()
 
 
-def _serialize_port(port: Port, berth_geojson: Optional[str], anchorage_geojson: Optional[str]) -> PortResponse:
+def _serialize_port(
+    port: Port,
+    berth_geojson: Optional[str],
+    anchorage_geojson: Optional[str],
+    *,
+    live_berthed_count: int = 0,
+    live_waiting_count: int = 0,
+    avg_berthed_count: Optional[float] = None,
+    peak_30d_berthed: int = 0,
+) -> PortResponse:
     resp = PortResponse.model_validate(port)
     if berth_geojson:
         resp.berth_boundary_geojson = json.loads(berth_geojson)
     if anchorage_geojson:
         resp.anchorage_boundary_geojson = json.loads(anchorage_geojson)
+
+    cap = (
+        port.max_parallel_berths
+        or PORT_MAX_PARALLEL_BERTHS.get(port.name)
+        or max(DEFAULT_MAX_PARALLEL_BERTHS, int(peak_30d_berthed or 0))
+    )
+    resp.max_parallel_berths = int(cap)
+    resp.live_berthed_count = int(live_berthed_count)
+    resp.live_waiting_count = int(live_waiting_count)
+    resp.avg_berthed_count = round(float(avg_berthed_count), 1) if avg_berthed_count is not None else None
+    if cap and cap > 0:
+        util = round((live_berthed_count / float(cap)) * 100.0, 1)
+        resp.berth_utilization_pct = util
+        resp.usage_level = classify_berth_usage_level(util)
     return resp
 
 
@@ -37,7 +66,7 @@ async def list_ports(
     search: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    """List oil ports and terminals (including PostGIS berth/anchorage GeoJSON polygons)."""
+    """List oil ports and terminals (including PostGIS polygons, live/avg inside counts & parallel berth capacity)."""
     base = select(Port)
 
     if search:
@@ -64,9 +93,73 @@ async def list_ports(
         query = query.where(Port.region.ilike(f"%{region}%"))
 
     rows = (await db.execute(query)).all()
+    port_ids = [r[0].id for r in rows]
+
+    live_counts: dict[int, tuple[int, int]] = {}
+    avg_stats: dict[int, tuple[Optional[float], int]] = {}
+
+    if port_ids:
+        now = datetime.now(timezone.utc)
+        recency_cutoff = now - timedelta(hours=48)
+        live_rows = (
+            await db.execute(
+                select(
+                    Vessel.current_port_id,
+                    func.count(case((Vessel.operational_state == "at_port", 1))).label("berthed"),
+                    func.count(case((Vessel.operational_state == "anchored_waiting", 1))).label("waiting"),
+                )
+                .where(
+                    Vessel.current_port_id.in_(port_ids),
+                    Vessel.operational_state.in_(["at_port", "anchored_waiting"]),
+                    Vessel.last_seen >= recency_cutoff,
+                    commercial_tanker_filter(Vessel),
+                )
+                .group_by(Vessel.current_port_id)
+            )
+        ).all()
+        for lr in live_rows:
+            if lr[0] is not None:
+                live_counts[int(lr[0])] = (int(lr[1] or 0), int(lr[2] or 0))
+
+        cutoff_30d = (now - timedelta(days=30)).date()
+        stat_rows = (
+            await db.execute(
+                select(
+                    PortDailyStat.port_id,
+                    func.avg(PortDailyStat.berthed_count).label("avg_berthed"),
+                    func.max(PortDailyStat.berthed_count).label("peak_berthed"),
+                )
+                .where(
+                    PortDailyStat.port_id.in_(port_ids),
+                    PortDailyStat.stat_date >= cutoff_30d,
+                )
+                .group_by(PortDailyStat.port_id)
+            )
+        ).all()
+        for sr in stat_rows:
+            if sr[0] is not None:
+                avg_val = float(sr[1]) if sr[1] is not None else None
+                avg_stats[int(sr[0])] = (avg_val, int(sr[2] or 0))
+
+    serialized = []
+    for r in rows:
+        port_obj = r[0]
+        live_b, live_w = live_counts.get(port_obj.id, (0, 0))
+        avg_b, peak_b = avg_stats.get(port_obj.id, (None, 0))
+        serialized.append(
+            _serialize_port(
+                port_obj,
+                r[1],
+                r[2],
+                live_berthed_count=live_b,
+                live_waiting_count=live_w,
+                avg_berthed_count=avg_b,
+                peak_30d_berthed=peak_b,
+            )
+        )
 
     return PortListResponse(
-        ports=[_serialize_port(r[0], r[1], r[2]) for r in rows],
+        ports=serialized,
         total=total,
     )
 
@@ -126,6 +219,7 @@ async def get_port_congestion(
                     p.port_type,
                     p.latitude,
                     p.longitude,
+                    p.max_parallel_berths,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'at_port') AS berthed_count,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'anchored_waiting') AS anchored_waiting_count,
                     COUNT(v.mmsi) FILTER (
@@ -207,7 +301,7 @@ async def get_port_congestion(
                     ON p7.port_id = p.id
                 {where_clause}
                 GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude,
-                         pds.utilization_pct, phs.history_days, phs.peak_total,
+                         p.max_parallel_berths, pds.utilization_pct, phs.history_days, phs.peak_total,
                          p7.baseline_days, p7.prev_7d_median_waiting, p7.prev_7d_median_berthed, p7.prev_7d_median_wait_hours
                 HAVING COUNT(v.mmsi) > 0
                 ORDER BY (
@@ -252,6 +346,13 @@ async def get_port_congestion(
             else None
         )
         dwt_known_waiting = int(getattr(r, "dwt_known_waiting_count", 0) or 0)
+        max_berths = (
+            int(r.max_parallel_berths)
+            if getattr(r, "max_parallel_berths", None)
+            else int(PORT_MAX_PARALLEL_BERTHS.get(r.name, DEFAULT_MAX_PARALLEL_BERTHS))
+        )
+        berth_util_pct = round((berthed / float(max_berths)) * 100.0, 1) if max_berths > 0 else None
+        usage_level = classify_berth_usage_level(berth_util_pct)
 
         verdict = classify_port_status(
             berthed_count=berthed,
@@ -278,6 +379,9 @@ async def get_port_congestion(
                 "latitude": float(r.latitude) if r.latitude is not None else None,
                 "longitude": float(r.longitude) if r.longitude is not None else None,
                 "berthed_count": berthed,
+                "max_parallel_berths": max_berths,
+                "berth_utilization_pct": berth_util_pct,
+                "usage_level": usage_level,
                 "anchored_waiting_count": anchored,
                 "active_waiting_count": active_waiting,
                 "long_stay_count": long_stay,

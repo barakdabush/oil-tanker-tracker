@@ -1191,8 +1191,40 @@ export default function PortsPage() {
                             {formatDeltaBadge(p.queue_delta_vs_7d, p.queue_delta_pct_vs_7d, p.baseline_days)}
                           </div>
                         </td>
-                        <td style={{ color: "#38bdf8", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-                          {p.berthed_count}
+                        <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                          <div style={{ color: "#38bdf8", fontWeight: 700 }}>
+                            {p.berthed_count}
+                            {p.max_parallel_berths ? (
+                              <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}>
+                                /{p.max_parallel_berths}
+                              </span>
+                            ) : null}
+                          </div>
+                          {p.berth_utilization_pct != null && (
+                            <div
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                color:
+                                  p.usage_level === "full"
+                                    ? "#ef4444"
+                                    : p.usage_level === "high"
+                                    ? "#f59e0b"
+                                    : p.usage_level === "normal"
+                                    ? "#38bdf8"
+                                    : "var(--text-muted)",
+                              }}
+                            >
+                              {Math.round(p.berth_utilization_pct)}% ·{" "}
+                              {p.usage_level === "full"
+                                ? "Full"
+                                : p.usage_level === "high"
+                                ? "High"
+                                : p.usage_level === "normal"
+                                ? "Normal"
+                                : "Low"}
+                            </div>
+                          )}
                         </td>
                         <td
                           style={{ color: "#22d3ee", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}

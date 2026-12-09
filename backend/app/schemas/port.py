@@ -14,6 +14,12 @@ class PortResponse(BaseModel):
     latitude: float
     longitude: float
     oil_capacity_barrels: Optional[float] = None
+    max_parallel_berths: Optional[int] = None
+    live_berthed_count: int = 0
+    live_waiting_count: int = 0
+    avg_berthed_count: Optional[float] = None
+    berth_utilization_pct: Optional[float] = None
+    usage_level: Optional[str] = None
     berth_boundary_geojson: Optional[dict] = None
     anchorage_boundary_geojson: Optional[dict] = None
 

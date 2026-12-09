@@ -257,6 +257,97 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
             "))"
         ),
     },
+    # Port Khalid (Sharjah): Sharjah commercial oil & bunkering port + offshore anchorage.
+    "Port Khalid (Sharjah)": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(55.35 25.34, 55.40 25.34, 55.40 25.385, 55.35 25.385, 55.35 25.34)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(55.26 25.35, 55.365 25.35, 55.365 25.44, 55.26 25.44, 55.26 25.35)"
+            "))"
+        ),
+    },
+    # Port Rashid (Dubai): Dubai Maritime City / Drydocks / Port Rashid tanker berths & anchorage.
+    "Port Rashid (Dubai)": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(55.245 25.245, 55.305 25.245, 55.305 25.295, 55.245 25.295, 55.245 25.245)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(55.16 25.25, 55.26 25.25, 55.26 25.35, 55.16 25.35, 55.16 25.25)"
+            "))"
+        ),
+    },
+    # Ajman: UAE coastal port & bunkering berths between Sharjah and Hamriyah.
+    "Ajman": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(55.415 25.405, 55.455 25.405, 55.455 25.438, 55.415 25.438, 55.415 25.405)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(55.365 25.405, 55.425 25.405, 55.425 25.448, 55.365 25.448, 55.365 25.405)"
+            "))"
+        ),
+    },
+    # Mina Saqr (Ras Al Khaimah): Northern UAE Strait of Hormuz approach port & anchorage.
+    "Mina Saqr (Ras Al Khaimah)": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(56.02 25.955, 56.07 25.955, 56.07 25.995, 56.02 25.995, 56.02 25.955)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(55.93 25.94, 56.035 25.94, 56.035 26.05, 55.93 26.05, 55.93 25.94)"
+            "))"
+        ),
+    },
+    # Mina Zayed (Abu Dhabi): Abu Dhabi port & oil/bunker berths.
+    "Mina Zayed (Abu Dhabi)": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(54.34 24.50, 54.41 24.50, 54.41 24.55, 54.34 24.55, 54.34 24.50)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(54.22 24.50, 54.35 24.50, 54.35 24.64, 54.22 24.64, 54.22 24.50)"
+            "))"
+        ),
+    },
+    # Ruwais: ADNOC refining & petrochemical export complex.
+    "Ruwais": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(52.68 24.10, 52.78 24.10, 52.78 24.17, 52.68 24.17, 52.68 24.10)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(52.60 24.17, 52.84 24.17, 52.84 24.32, 52.60 24.32, 52.60 24.17)"
+            "))"
+        ),
+    },
+    # Das Island: Offshore UAE crude & LNG export terminal.
+    "Das Island": {
+        "berth": (
+            "MULTIPOLYGON(("
+            "(52.84 25.12, 52.92 25.12, 52.92 25.18, 52.84 25.18, 52.84 25.12)"
+            "))"
+        ),
+        "anchorage": (
+            "MULTIPOLYGON(("
+            "(52.76 25.06, 52.98 25.06, 52.98 25.24, 52.76 25.24, 52.76 25.06)"
+            "))"
+        ),
+    },
     # Sohar: Sohar Industrial Port & Oil Jetties + Offshore Anchorage.
     "Sohar": {
         "berth": (
@@ -455,3 +546,106 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
         ),
     },
 }
+
+# Reference parallel commercial tanker berth capacities (how many tankers can berth simultaneously).
+# Used to seed `ports.max_parallel_berths` and compute live berth utilization % (full / high / normal / low).
+PORT_MAX_PARALLEL_BERTHS: dict[str, int] = {
+    # Middle East / Persian Gulf / Red Sea
+    "Fujairah": 16,
+    "Jebel Ali": 14,
+    "Hamriyah": 6,
+    "Port Khalid (Sharjah)": 6,
+    "Port Rashid (Dubai)": 8,
+    "Ajman": 4,
+    "Mina Saqr (Ras Al Khaimah)": 6,
+    "Mina Zayed (Abu Dhabi)": 8,
+    "Ruwais": 10,
+    "Das Island": 6,
+    "Khor al Fakkan": 6,
+    "Shinas": 4,
+    "Sohar": 6,
+    "Ras Tanura": 14,
+    "Jubail": 12,
+    "Yanbu": 10,
+    "Jeddah": 10,
+    "Kharg Island": 10,
+    "Bandar Abbas": 10,
+    "Basrah Oil Terminal": 6,
+    "Mina Al Ahmadi": 10,
+    "Ras Laffan": 14,
+    "Mesaieed": 8,
+    "Sitra": 6,
+    "Suez": 10,
+    "Ain Sokhna": 6,
+    # Europe
+    "Rotterdam": 45,
+    "Antwerp": 26,
+    "Amsterdam": 18,
+    "Le Havre": 10,
+    "Milford Haven": 8,
+    "Immingham": 10,
+    "Hamburg": 14,
+    "Wilhelmshaven": 6,
+    "Trieste": 6,
+    "Augusta": 8,
+    "Genoa": 8,
+    "Marseille-Fos": 12,
+    "Algeciras": 12,
+    "Gibraltar": 8,
+    "Piraeus": 10,
+    "Istanbul / Marmara": 12,
+    "Mersin": 8,
+    "Ceyhan": 6,
+    "Novorossiysk": 8,
+    "Primorsk": 6,
+    "Ust-Luga": 8,
+    "Gdansk": 8,
+    "Gothenburg": 8,
+    # Asia
+    "Singapore": 42,
+    "Pengerang": 10,
+    "Port Klang": 12,
+    "Ningbo-Zhoushan": 24,
+    "Qingdao": 16,
+    "Dalian": 14,
+    "Tianjin": 14,
+    "Shanghai": 18,
+    "Hong Kong": 14,
+    "Ulsan": 18,
+    "Yeosu": 14,
+    "Chiba": 16,
+    "Yokohama": 14,
+    "Jamnagar": 12,
+    "Sikka": 10,
+    "Mumbai": 10,
+    "Vadinar": 8,
+    # Americas & Africa
+    "Houston": 36,
+    "Corpus Christi": 16,
+    "Beaumont": 14,
+    "LOOP": 6,
+    "New Orleans": 18,
+    "Galveston": 10,
+    "Cristobal": 10,
+    "Balboa": 10,
+    "Santos": 12,
+    "Bonny": 6,
+    "Lagos": 8,
+    "Durban": 8,
+}
+
+DEFAULT_MAX_PARALLEL_BERTHS = 8
+
+
+def classify_berth_usage_level(utilization_pct: Optional[float]) -> Optional[str]:
+    """Classify berth utilization % into full / high / normal / low."""
+    if utilization_pct is None:
+        return None
+    if utilization_pct >= 85.0:
+        return "full"
+    if utilization_pct >= 60.0:
+        return "high"
+    if utilization_pct >= 25.0:
+        return "normal"
+    return "low"
+
