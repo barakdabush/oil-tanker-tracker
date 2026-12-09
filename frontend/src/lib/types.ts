@@ -241,6 +241,12 @@ export interface Port {
   latitude: number;
   longitude: number;
   oil_capacity_barrels: number | null;
+  max_parallel_berths?: number | null;
+  live_berthed_count?: number;
+  live_waiting_count?: number;
+  avg_berthed_count?: number | null;
+  berth_utilization_pct?: number | null;
+  usage_level?: "full" | "high" | "normal" | "low" | null;
   berth_boundary_geojson?: any;
   anchorage_boundary_geojson?: any;
 }
@@ -463,6 +469,9 @@ export interface PortCongestionItem {
   latitude?: number | null;
   longitude?: number | null;
   berthed_count: number;
+  max_parallel_berths?: number | null;
+  berth_utilization_pct?: number | null;
+  usage_level?: "full" | "high" | "normal" | "low" | null;
   anchored_waiting_count: number;
   active_waiting_count?: number;
   long_stay_count?: number;
