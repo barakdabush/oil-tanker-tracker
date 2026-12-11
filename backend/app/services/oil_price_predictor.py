@@ -1614,10 +1614,111 @@ async def build_forecast_replay(
             + norm_w["market_momentum"] * (mom_score / 100.0) * h_scale
         )
 
-    features = [
+    # 0. Deep Ensemble (HAR-TFT + HAR-TCN) — primary calibrated probabilistic model
+    deep_series: Optional[ReplayFeatureSeries] = None
+    try:
+        from app.models.deep_forecast_snapshot import DeepForecastSnapshot
+        from app.services.deep_oil_forecaster import get_deep_model_forecast
+
+        snap_rows = (
+            await db.execute(
+                select(DeepForecastSnapshot)
+                .where(
+                    DeepForecastSnapshot.symbol == symbol,
+                    DeepForecastSnapshot.as_of_date <= anchor_date,
+                    DeepForecastSnapshot.as_of_date >= anchor_date - timedelta(days=3),
+                )
+                .order_by(DeepForecastSnapshot.as_of_date.desc())
+            )
+        ).scalars().all()
+        snap_by_h: dict[str, DeepForecastSnapshot] = {}
+        if snap_rows:
+            best_d = snap_rows[0].as_of_date
+            for r in snap_rows:
+                if r.as_of_date == best_d:
+                    snap_by_h[r.horizon] = r
+
+        live_deep = None
+        if not snap_by_h and is_live:
+            live_deep = await get_deep_model_forecast(db, symbol=symbol, spot_override=anchor_price)
+
+        if snap_by_h or live_deep is not None:
+            pts_d: list[ReplayFeatureHorizonPoint] = []
+            errs_pct_d: list[float] = []
+            errs_usd_d: list[float] = []
+            dir_hits_d = 0
+            ret_5d_d = 0.0
+            for h_label, h_days in FORECAST_HORIZONS:
+                if h_label in snap_by_h:
+                    sr = snap_by_h[h_label]
+                    pred_ret = round(float(sr.predicted_return_pct), 2)
+                    # Anchor USD levels to anchor_price so chart stays continuous
+                    scale_ratio = anchor_price / max(float(sr.spot_price_usd), 1e-6)
+                    pred_px = round(float(sr.predicted_price_usd) * scale_ratio, 2)
+                    band_lo = round(float(sr.band70_low_usd) * scale_ratio, 2)
+                    band_hi = round(float(sr.band70_high_usd) * scale_ratio, 2)
+                elif live_deep is not None and h_label in live_deep.horizons:
+                    hd = live_deep.horizons[h_label]
+                    pred_ret = round(float(hd.predicted_return_pct), 2)
+                    pred_px = round(float(hd.predicted_price_usd), 2)
+                    band_lo = round(float(hd.band70_low_usd), 2)
+                    band_hi = round(float(hd.band70_high_usd), 2)
+                else:
+                    continue
+                if h_label == "5d":
+                    ret_5d_d = pred_ret
+                t_date = anchor_date + timedelta(days=h_days)
+                act_px = _find_actual_price(t_date)
+                act_ret = err_pct = err_usd = dir_ok = None
+                if act_px is not None and anchor_price > 0:
+                    act_ret = round(((act_px - anchor_price) / anchor_price) * 100.0, 2)
+                    err_pct = round(abs(act_ret - pred_ret), 2)
+                    err_usd = round(abs(act_px - pred_px), 2)
+                    errs_pct_d.append(err_pct)
+                    errs_usd_d.append(err_usd)
+                    if abs(pred_ret) < 0.25:
+                        dir_ok = abs(act_ret) < 0.75
+                    else:
+                        dir_ok = (pred_ret > 0 and act_ret > 0) or (pred_ret < 0 and act_ret < 0)
+                    if dir_ok:
+                        dir_hits_d += 1
+                pts_d.append(
+                    ReplayFeatureHorizonPoint(
+                        horizon=h_label,
+                        days=h_days,
+                        target_date=t_date,
+                        predicted_return_pct=pred_ret,
+                        predicted_price_usd=pred_px,
+                        band_low_usd=band_lo,
+                        band_high_usd=band_hi,
+                        actual_price_usd=act_px,
+                        actual_return_pct=act_ret,
+                        abs_error_pct=err_pct,
+                        abs_error_usd=err_usd,
+                        direction_correct=dir_ok,
+                    )
+                )
+            if pts_d:
+                deep_score = round(_clamp(ret_5d_d * 18.0, -100.0, 100.0), 1)
+                deep_series = ReplayFeatureSeries(
+                    key="deep_ensemble",
+                    label="Deep Ensemble (HAR-TFT + TCN)",
+                    score=deep_score,
+                    weight=1.0,
+                    has_data=True,
+                    points=pts_d,
+                    matured_horizons=len(errs_pct_d),
+                    direction_hits=dir_hits_d,
+                    avg_abs_error_pct=round(sum(errs_pct_d) / len(errs_pct_d), 2) if errs_pct_d else None,
+                    avg_abs_error_usd=round(sum(errs_usd_d) / len(errs_usd_d), 2) if errs_usd_d else None,
+                )
+    except Exception as exc:
+        logger.debug("deep_ensemble replay unavailable for %s %s: %s", symbol, anchor_date, exc)
+
+    features = ([deep_series] if deep_series is not None else []) + [
         _build_series(
             "combined",
-            "Combined (All Active)",
+            "4-Pillar (Legacy)",
             composite_score,
             1.0,
             _combined_ret,
