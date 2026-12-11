@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Polygon, Polyline, Rectangle, Tooltip, Pane, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -11,12 +11,14 @@ import { getApiUrl, getWsUrl } from "@/lib/config";
 // Sub-components
 import { useMobileNav } from "./AppShell";
 import { NavigationControls, KeyboardNavigation, MapUpdater } from "./map/MapControls";
-import { VesselLayer, AnimatedTrail } from "./map/VesselLayer";
-import { ViewportFetcher } from "./map/ViewportFetcher";
+import { VesselLayer, AnimatedTrail, type VesselMarkerEntry } from "./map/VesselLayer";
+import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
+import { PortLayer } from "./map/PortLayer";
+import { ChokepointLayer } from "./map/ChokepointLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
-import { getCongestionColor, geojsonToLeaflet, geojsonMultiPolygonToLeaflet, geojsonLineToLeaflet, getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
+import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
@@ -261,12 +263,46 @@ export default function MapView() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [API]);
 
-  const mergeVessels = useCallback((incoming: Vessel[]) => {
+  const mergeVessels = useCallback((incoming: Vessel[], viewportBounds?: ViewportBounds) => {
     setVessels((prev) => {
-      const map = new Map(prev.map((v) => [v.mmsi, v]));
+      const map = new Map<number, Vessel>();
+      const selectedMmsi = selectedVesselRef.current?.mmsi;
+      const highlightedSet = stsHighlightedMmsisRef.current
+        ? new Set(stsHighlightedMmsisRef.current)
+        : null;
+
+      let minLat = -90;
+      let maxLat = 90;
+      let minLon = -180;
+      let maxLon = 180;
+      if (viewportBounds) {
+        const latPad = Math.max(5, (viewportBounds.north - viewportBounds.south) * 0.5);
+        const lonPad = Math.max(5, (viewportBounds.east - viewportBounds.west) * 0.5);
+        minLat = viewportBounds.south - latPad;
+        maxLat = viewportBounds.north + latPad;
+        minLon = viewportBounds.west - lonPad;
+        maxLon = viewportBounds.east + lonPad;
+      }
+
+      for (const v of prev) {
+        const keepPinned = v.mmsi === selectedMmsi || Boolean(highlightedSet?.has(v.mmsi));
+        if (
+          !viewportBounds ||
+          keepPinned ||
+          (v.last_lat != null &&
+            v.last_lon != null &&
+            v.last_lat >= minLat &&
+            v.last_lat <= maxLat &&
+            v.last_lon >= minLon &&
+            v.last_lon <= maxLon)
+        ) {
+          map.set(v.mmsi, v);
+        }
+      }
+
       for (const v of incoming) {
         const existing = map.get(v.mmsi);
-        if (!existing || new Date(v.last_seen || "") >= new Date(existing.last_seen || "")) {
+        if (!existing || Date.parse(v.last_seen || "") >= Date.parse(existing.last_seen || "")) {
           map.set(v.mmsi, v);
         }
       }
@@ -391,54 +427,153 @@ export default function MapView() {
 
   useEffect(() => {
     const ws = new WebSocket(WS_API + "/api/ws/vessels");
+    const pendingUpdates = new Map<number, any>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+
+    const flushUpdates = () => {
+      flushTimer = null;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (pendingUpdates.size === 0 || replayModeRef.current) {
+          pendingUpdates.clear();
+          return;
+        }
+
+        const batch = Array.from(pendingUpdates.values());
+        pendingUpdates.clear();
+
+        const markersMap: Map<number, VesselMarkerEntry> | undefined = (window as any).__vesselMarkersMap;
+        const selectedMmsi = selectedVesselRef.current?.mmsi;
+        const activeHighlight = stsHighlightedMmsisRef.current;
+        let selectedUpdate: any = null;
+
+        for (let i = 0; i < batch.length; i++) {
+          const data = batch[i];
+          vesselsRef.current.set(data.mmsi, data);
+
+          const existing = allVesselsRef.current.get(data.mmsi);
+          let updated: Vessel | undefined;
+          if (existing) {
+            const clearedState = existing.operational_state === "dark" ? null : existing.operational_state;
+            updated = {
+              ...existing,
+              operational_state: clearedState,
+              last_seen: data.timestamp,
+              last_speed: data.speed,
+              last_lat: data.lat,
+              last_lon: data.lon,
+              last_course: data.course,
+              last_source: data.source ?? existing.last_source,
+            };
+            allVesselsRef.current.set(data.mmsi, updated);
+          }
+
+          if (markersMap) {
+            const entry = markersMap.get(data.mmsi);
+            if (entry) {
+              entry.layer.setLatLng([data.lat, data.lon]);
+              entry.lat = data.lat;
+              entry.lon = data.lon;
+
+              if (!entry.isIcon && updated) {
+                const cm = entry.layer as L.CircleMarker;
+                const color = getVesselColor(updated);
+                const isSelected = selectedMmsi === data.mmsi;
+                if (activeHighlight && activeHighlight.length > 0) {
+                  const hIdx = activeHighlight.indexOf(data.mmsi);
+                  if (hIdx !== -1 || isSelected) {
+                    const fill = hIdx !== -1 ? (hIdx === 0 ? "#3b82f6" : "#10b981") : color;
+                    const stroke = hIdx !== -1 && updated.is_sanctioned ? "#ef4444" : "#ffffff";
+                    const nextKey = `hl:${stroke}:${fill}:4:11`;
+                    if (entry.styleKey !== nextKey) {
+                      cm.setStyle({ color: stroke, fillColor: fill, opacity: 1, fillOpacity: 1, weight: 4 });
+                      cm.setRadius(11);
+                      entry.styleKey = nextKey;
+                    }
+                    cm.bringToFront();
+                  } else if (entry.styleKey !== "dim") {
+                    cm.setStyle({ color: "#475569", fillColor: "#334155", opacity: 0.25, fillOpacity: 0.15, weight: 1 });
+                    cm.setRadius(4);
+                    entry.styleKey = "dim";
+                  }
+                } else {
+                  const stroke = isSelected ? "#ffffff" : color;
+                  const weight = isSelected ? 3 : 2;
+                  const radius = isSelected ? 10 : 7;
+                  const nextKey = `${stroke}:${color}:0.9:${weight}:${radius}`;
+                  if (entry.styleKey !== nextKey) {
+                    cm.setStyle({ color: stroke, fillColor: color, opacity: 1, fillOpacity: 0.9, weight });
+                    cm.setRadius(radius);
+                    entry.styleKey = nextKey;
+                  }
+                }
+              }
+            }
+          }
+
+          if (selectedMmsi === data.mmsi) {
+            selectedUpdate = data;
+          }
+        }
+
+        if (selectedUpdate) {
+          setSelectedVessel((prev) =>
+            prev && prev.mmsi === selectedUpdate.mmsi
+              ? {
+                  ...prev,
+                  operational_state: prev.operational_state === "dark" ? null : prev.operational_state,
+                  last_lat: selectedUpdate.lat,
+                  last_lon: selectedUpdate.lon,
+                  last_speed: selectedUpdate.speed,
+                  last_course: selectedUpdate.course,
+                  last_seen: selectedUpdate.timestamp,
+                  last_source: selectedUpdate.source ?? prev.last_source,
+                }
+              : prev
+          );
+          if (selectedUpdate.update_ui_trail) {
+            setVesselTrails((prev) => ({
+              ...prev,
+              [selectedUpdate.mmsi]: [
+                ...(prev[selectedUpdate.mmsi] || []),
+                {
+                  time: selectedUpdate.timestamp,
+                  latitude: selectedUpdate.lat,
+                  longitude: selectedUpdate.lon,
+                  speed: selectedUpdate.speed,
+                },
+              ],
+            }));
+          }
+        }
+      });
+    };
+
     ws.onmessage = (event) => {
       if (replayModeRef.current) return;
       try {
         const data = JSON.parse(event.data);
         if (data.type === "POSITION_UPDATE") {
-          const markersMap: Map<number, L.CircleMarker> | undefined = (window as any).__vesselMarkersMap;
-          if (markersMap) {
-            const marker = markersMap.get(data.mmsi);
-            if (marker) {
-              marker.setLatLng([data.lat, data.lon]);
-              const existing = allVesselsRef.current.get(data.mmsi);
-              if (existing) {
-                const clearedState = existing.operational_state === "dark" ? null : existing.operational_state;
-                const updated = { ...existing, operational_state: clearedState, last_seen: data.timestamp, last_speed: data.speed, last_lat: data.lat, last_lon: data.lon, last_course: data.course, last_source: data.source ?? existing.last_source };
-                allVesselsRef.current.set(data.mmsi, updated);
-                const color = getVesselColor(updated);
-                const isSelected = selectedVesselRef.current?.mmsi === data.mmsi;
-                const activeHighlight = stsHighlightedMmsisRef.current;
-                if (activeHighlight && activeHighlight.length > 0) {
-                  const hIdx = activeHighlight.indexOf(data.mmsi);
-                  if (hIdx !== -1 || isSelected) {
-                    const fill = hIdx !== -1 ? (hIdx === 0 ? "#3b82f6" : "#10b981") : color;
-                    marker.setStyle({ color: "#ffffff", fillColor: fill, opacity: 1, fillOpacity: 1, weight: 4 });
-                    marker.setRadius(11);
-                    marker.bringToFront();
-                  } else {
-                    marker.setStyle({ color: "#475569", fillColor: "#334155", opacity: 0.25, fillOpacity: 0.15, weight: 1 });
-                    marker.setRadius(4);
-                  }
-                } else {
-                  marker.setStyle({ color: isSelected ? "#ffffff" : color, fillColor: color, opacity: 1, fillOpacity: 0.9, weight: isSelected ? 3 : 2 });
-                  marker.setRadius(isSelected ? 10 : 7);
-                }
-              }
-            }
+          const prev = pendingUpdates.get(data.mmsi);
+          // Preserve update_ui_trail if an earlier coalesced update in this batch requested it
+          if (prev?.update_ui_trail && !data.update_ui_trail) {
+            data.update_ui_trail = true;
           }
-          vesselsRef.current.set(data.mmsi, data);
-          setSelectedVessel(prev => (prev && prev.mmsi === data.mmsi) ? { ...prev, operational_state: prev.operational_state === "dark" ? null : prev.operational_state, last_lat: data.lat, last_lon: data.lon, last_speed: data.speed, last_course: data.course, last_seen: data.timestamp, last_source: data.source ?? prev.last_source } : prev);
-          if (data.update_ui_trail && selectedVesselRef.current?.mmsi === data.mmsi) {
-            setVesselTrails(prev => ({
-              ...prev,
-              [data.mmsi]: [...(prev[data.mmsi] || []), { time: data.timestamp, latitude: data.lat, longitude: data.lon, speed: data.speed }]
-            }));
+          pendingUpdates.set(data.mmsi, data);
+          if (flushTimer === null && rafId === null) {
+            flushTimer = setTimeout(flushUpdates, 250);
           }
         }
       } catch (_) {}
     };
-    return () => ws.close();
+
+    return () => {
+      if (flushTimer !== null) clearTimeout(flushTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      pendingUpdates.clear();
+      ws.close();
+    };
   }, [WS_API]);
 
   const replayStartSec = useMemo(
@@ -886,235 +1021,8 @@ export default function MapView() {
               maxZoom={19}
             />
 
-            {showChokepoints && dynamicChokepoints.map((cp) => {
-              const pos = geojsonToLeaflet(cp.boundary_geojson);
-              const gatePos = geojsonLineToLeaflet(cp.gate_line_geojson);
-              if (pos.length === 0 && gatePos.length === 0) return null;
-              return (
-                <React.Fragment key={`cp-${cp.id}`}>
-                  {pos.length > 0 && (
-                    <Polygon positions={pos} interactive={false} pathOptions={{ color: getCongestionColor(cp.congestion_status), weight: 2, fillOpacity: 0.15, dashArray: "5 5" }}>
-                      <Tooltip permanent direction="center" className="chokepoint-tooltip">
-                        <div style={{ textAlign: "center", fontSize: 11 }}>
-                          <strong>{cp.name}</strong><br />
-                          <span style={{ color: getCongestionColor(cp.congestion_status) }}>{`${cp.current_vessel_count || 0} vessels / 24h`}</span>
-                        </div>
-                      </Tooltip>
-                    </Polygon>
-                  )}
-                  {gatePos.length >= 2 && (
-                    <Polyline
-                      positions={gatePos}
-                      pathOptions={{ color: "#facc15", weight: 2.5, opacity: 0.9, dashArray: "8 6" }}
-                    >
-                      <Tooltip sticky>
-                        <div style={{ fontSize: 11 }}>
-                          <strong>{cp.name}</strong> — Gate Line
-                        </div>
-                      </Tooltip>
-                    </Polyline>
-                  )}
-                </React.Fragment>
-              );
-            })}
-
-            {[
-              { name: "Strait of Hormuz",          bounds: [[27.5, 54.0], [22.0, 60.5]] },
-              { name: "Strait of Malacca",         bounds: [[7.0, 98.0], [0.5, 105.5]] },
-              { name: "Suez Canal",                bounds: [[32.0, 31.5], [27.0, 34.0]] },
-              { name: "Bab el-Mandeb",             bounds: [[14.0, 41.0], [10.5, 46.5]] },
-              { name: "Turkish Straits (Bosporus)",bounds: [[42.0, 27.5], [40.0, 30.5]] },
-              { name: "Danish Straits",            bounds: [[57.5, 9.5], [54.0, 14.5]] },
-              { name: "Cape of Good Hope",         bounds: [[-32.0, 16.5], [-37.0, 21.5]] },
-              { name: "Panama Canal",              bounds: [[10.5, -80.5], [7.5, -77.5]] },
-            ].map((zone) => (
-              <Rectangle key={zone.name} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#06b6d4", weight: 2, dashArray: "6 4", fillColor: "#06b6d4", fillOpacity: 0.08 }} />
-            ))}
-
-            {[
-              { name: "West India & Sri Lanka",    bounds: [[23.5, 66.0], [5.0, 82.0]] },
-              { name: "Eastern Med & Aegean",      bounds: [[38.0, 22.0], [30.5, 36.5]] },
-              { name: "Strait of Gibraltar",       bounds: [[38.5, -9.0], [34.5, 3.0]] },
-              { name: "English Channel & ARA",     bounds: [[54.0, -5.5], [49.0, 6.5]] },
-              { name: "East / South China Sea",    bounds: [[33.0, 113.0], [21.0, 125.0]] },
-              { name: "US Gulf Coast",             bounds: [[30.5, -98.0], [25.0, -87.0]] },
-            ].map((zone) => (
-              <Rectangle key={`corridor-${zone.name}`} bounds={zone.bounds as any} interactive={false} pathOptions={{ color: "#6366f1", weight: 1.5, dashArray: "4 6", fillColor: "#6366f1", fillOpacity: 0.04 }} />
-            ))}
-
-            <Pane name="portZonesPane" style={{ zIndex: 350, pointerEvents: "none" }}>
-              {showPorts && ports.map((port) => {
-                const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
-                const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
-                if (berthPolys.length === 0 && anchoragePolys.length === 0) return null;
-                return (
-                  <React.Fragment key={`port-zones-${port.id}`}>
-                    {anchoragePolys.map((positions, idx) => (
-                      <Polygon
-                        key={`port-anch-${port.id}-${idx}`}
-                        positions={positions}
-                        interactive={false}
-                        pathOptions={{
-                          color: "#f97316",
-                          weight: 1.5,
-                          dashArray: "5 4",
-                          fillColor: "#f97316",
-                          fillOpacity: 0.08,
-                        }}
-                      />
-                    ))}
-                    {berthPolys.map((positions, idx) => (
-                      <Polygon
-                        key={`port-berth-${port.id}-${idx}`}
-                        positions={positions}
-                        interactive={false}
-                        pathOptions={{
-                          color: "#38bdf8",
-                          weight: 1.5,
-                          fillColor: "#38bdf8",
-                          fillOpacity: 0.14,
-                        }}
-                      />
-                    ))}
-                  </React.Fragment>
-                );
-              })}
-            </Pane>
-
-            {showPorts && ports.map((port) => {
-              const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
-              const anchPolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
-              const hasZones = berthPolys.length > 0 || anchPolys.length > 0;
-              const inside = port.live_berthed_count ?? 0;
-              const waiting = port.live_waiting_count ?? 0;
-              const cap = port.max_parallel_berths ?? null;
-              const avg = port.avg_berthed_count ?? null;
-              const util = port.berth_utilization_pct ?? null;
-              const usage = port.usage_level ?? null;
-
-              const usageColor =
-                usage === "full"
-                  ? "#ef4444"
-                  : usage === "high"
-                  ? "#f59e0b"
-                  : usage === "normal"
-                  ? "#38bdf8"
-                  : "#94a3b8";
-              const usageLabel =
-                usage === "full"
-                  ? "Full"
-                  : usage === "high"
-                  ? "High"
-                  : usage === "normal"
-                  ? "Normal"
-                  : "Low";
-
-              // Place the berth counter pill cleanly on the top edge of the blue berth square
-              let badgePos: [number, number] = [port.latitude, port.longitude];
-              if (berthPolys.length > 0) {
-                let maxLat = -90;
-                let minLon = 180;
-                let maxLon = -180;
-                for (const ring of berthPolys) {
-                  for (const [lat, lon] of ring) {
-                    if (lat > maxLat) maxLat = lat;
-                    if (lon < minLon) minLon = lon;
-                    if (lon > maxLon) maxLon = lon;
-                  }
-                }
-                if (maxLat > -90 && minLon < 180) {
-                  badgePos = [maxLat, (minLon + maxLon) / 2];
-                }
-              }
-
-              const showCounterBadge = berthPolys.length > 0 || inside > 0;
-              const countText = cap ? `${inside}/${cap}` : `${inside}`;
-              const avgText = avg != null ? ` · avg ${avg.toFixed(1)}` : "";
-              const badgeIcon = showCounterBadge
-                ? L.divIcon({
-                    className: "port-berth-counter-icon",
-                    iconSize: [0, 0],
-                    iconAnchor: [0, 18],
-                    html: `<div style="display:inline-flex;align-items:center;gap:4px;transform:translate(-50%,0);white-space:nowrap;padding:2px 6px;border-radius:999px;background:rgba(15,23,42,0.88);border:1px solid ${usageColor};color:#f8fafc;font-size:10px;font-weight:700;font-family:Inter,system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:pointer;line-height:1.2;"><span style="width:6px;height:6px;border-radius:50%;background:${usageColor};display:inline-block;flex-shrink:0;"></span><span>${countText}</span><span style="color:#94a3b8;font-weight:500;">${avgText}</span></div>`,
-                  })
-                : null;
-
-              const popupBody = (
-                <div style={{ color: "#111", minWidth: 190, fontSize: 12 }}>
-                  <strong>⚓ {port.name}</strong>
-                  <div style={{ fontSize: 11.5, color: "#475569" }}>
-                    {port.country} · {port.region}
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 6,
-                      padding: "5px 7px",
-                      borderRadius: 6,
-                      background: "#f8fafc",
-                      border: "1px solid #e2e8f0",
-                      display: "grid",
-                      gap: 3,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#64748b" }}>Inside Berth:</span>
-                      <strong style={{ color: "#0f172a" }}>
-                        {cap ? `${inside} / ${cap}` : inside}
-                        {util != null ? (
-                          <span style={{ color: usageColor, marginLeft: 4 }}>
-                            ({Math.round(util)}% · {usageLabel})
-                          </span>
-                        ) : null}
-                      </strong>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#64748b" }}>30d Avg Inside:</span>
-                      <strong>{avg != null ? `${avg.toFixed(1)} vessels` : "—"}</strong>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                      <span style={{ color: "#64748b" }}>Queue Waiting:</span>
-                      <strong style={{ color: waiting > 0 ? "#d97706" : "#334155" }}>{waiting}</strong>
-                    </div>
-                  </div>
-                  {hasZones && (
-                    <div style={{ fontSize: 10, color: "#0284c7", marginTop: 4 }}>
-                      Berth &amp; Anchorage zones mapped
-                    </div>
-                  )}
-                  <div style={{ marginTop: 6 }}>
-                    <a
-                      href={`/ports?port_id=${port.id}`}
-                      style={{ fontSize: 11, fontWeight: 600, color: "#0284c7", textDecoration: "underline" }}
-                    >
-                      View Port Stats →
-                    </a>
-                  </div>
-                </div>
-              );
-
-              return (
-                <React.Fragment key={`port-${port.id}`}>
-                  <CircleMarker
-                    center={[port.latitude, port.longitude]}
-                    radius={5}
-                    interactive={!measureEnabled}
-                    pathOptions={{ color: "#3b82f6", fillColor: "#3b82f6", fillOpacity: 0.6, weight: 1 }}
-                  >
-                    <Popup>{popupBody}</Popup>
-                  </CircleMarker>
-                  {badgeIcon && (
-                    <Marker
-                      position={badgePos}
-                      icon={badgeIcon}
-                      interactive={!measureEnabled}
-                      zIndexOffset={120}
-                    >
-                      <Popup>{popupBody}</Popup>
-                    </Marker>
-                  )}
-                </React.Fragment>
-              );
-            })}
+            <ChokepointLayer chokepoints={dynamicChokepoints} showChokepoints={showChokepoints} />
+            <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
               <AnimatedTrail

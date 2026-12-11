@@ -88,7 +88,7 @@ const TRAIL_B = {
 
 test.describe("Map STS Close-Contact Area Highlight", () => {
   test("renders distinct vessel trails and highlights close-contact STS zone in cyan with legend and summary stat", async ({ page }) => {
-    await page.route("**/api/vessels*", async (route) => {
+    await page.route("**/api/vessels**", async (route) => {
       const { pathname } = new URL(route.request().url());
       if (pathname.endsWith("/750907000/trail")) {
         return route.fulfill({ json: TRAIL_A });

@@ -69,7 +69,7 @@ function createSarIcon(isDark: boolean): L.DivIcon {
   });
 }
 
-export function SatelliteLayer({
+export const SatelliteLayer = React.memo(function SatelliteLayer({
   detections,
   overlayUrl,
   tileUrl,
@@ -79,21 +79,26 @@ export function SatelliteLayer({
   onImageryError,
 }: SatelliteLayerProps) {
   const map = useMap();
-  const [mapZoom, setMapZoom] = useState<number>(() => map.getZoom());
+  const [isHighResZoom, setIsHighResZoom] = useState<boolean>(
+    () => map.getZoom() >= HIGH_RES_SAR_MIN_ZOOM
+  );
   const darkIcon = useMemo(() => createSarIcon(true), []);
   const matchedIcon = useMemo(() => createSarIcon(false), []);
   const [openPopupId, setOpenPopupId] = useState<string | null>(null);
   const [failedChipIds, setFailedChipIds] = useState<Record<string, boolean>>({});
 
   useMapEvents({
-    zoomend: () => setMapZoom(map.getZoom()),
+    zoomend: () => {
+      const next = map.getZoom() >= HIGH_RES_SAR_MIN_ZOOM;
+      setIsHighResZoom((prev) => (prev === next ? prev : next));
+    },
   });
 
   const hasDetections = Boolean(detections && detections.length > 0);
   const hasImagery = !imageryUnavailable && Boolean(overlayUrl || tileUrl);
   if (!hasImagery && !hasDetections) return null;
 
-  const useHighResTiles = Boolean(tileUrl) && mapZoom >= HIGH_RES_SAR_MIN_ZOOM;
+  const useHighResTiles = Boolean(tileUrl) && isHighResZoom;
 
   return (
     <>
@@ -270,4 +275,4 @@ export function SatelliteLayer({
       )}
     </>
   );
-}
+});

@@ -57,11 +57,17 @@ function getPortStateIcon(
   return icon;
 }
 
-type VesselMarkerEntry = {
+export type VesselMarkerEntry = {
   layer: L.CircleMarker | L.Marker;
   isIcon: boolean;
   iconKey?: string;
+  lat: number;
+  lon: number;
+  styleKey?: string;
+  zIndexOffset?: number;
 };
+
+const RICH_PORT_ICON_MIN_ZOOM = 9;
 
 export const VesselLayer = React.memo(function VesselLayer({
   vessels,
@@ -76,51 +82,91 @@ export const VesselLayer = React.memo(function VesselLayer({
 }) {
   const map = useMap();
   const markersRef = useRef<Map<number, VesselMarkerEntry>>(new Map());
+  const vesselByMmsiRef = useRef<Map<number, Vessel>>(new Map());
+  const canvasRendererRef = useRef<L.Canvas | null>(null);
   const handleVesselClickRef = useRef(handleVesselClick);
+  const [useRichPortIcons, setUseRichPortIcons] = useState<boolean>(
+    () => map.getZoom() >= RICH_PORT_ICON_MIN_ZOOM
+  );
+
   useEffect(() => {
     handleVesselClickRef.current = handleVesselClick;
   }, [handleVesselClick]);
 
-  // Cleanup on unmount
+  // Only re-render when crossing the zoom threshold for rich HTML port/anchor icons
   useEffect(() => {
-    return () => {
-      markersRef.current.forEach(entry => entry.layer.remove());
-      markersRef.current.clear();
+    const onZoomEnd = () => {
+      const next = map.getZoom() >= RICH_PORT_ICON_MIN_ZOOM;
+      setUseRichPortIcons((prev) => (prev === next ? prev : next));
     };
-  }, []);
+    map.on("zoomend", onZoomEnd);
+    return () => {
+      map.off("zoomend", onZoomEnd);
+    };
+  }, [map]);
+
+  // Create dedicated Canvas renderer on vesselPane and clean up on unmount
+  useEffect(() => {
+    if (!map.getPane("vesselPane")) {
+      const pane = map.createPane("vesselPane");
+      pane.style.zIndex = "590";
+    }
+    const renderer = L.canvas({ padding: 0.5, pane: "vesselPane" });
+    renderer.addTo(map);
+    canvasRendererRef.current = renderer;
+    (window as any).__vesselMarkersMap = markersRef.current;
+
+    return () => {
+      markersRef.current.forEach((entry) => entry.layer.remove());
+      markersRef.current.clear();
+      vesselByMmsiRef.current.clear();
+      renderer.remove();
+      canvasRendererRef.current = null;
+    };
+  }, [map]);
 
   useEffect(() => {
     if (!map.getPane("vesselPane")) {
       const pane = map.createPane("vesselPane");
       pane.style.zIndex = "610";
     }
+    if (!canvasRendererRef.current) {
+      const renderer = L.canvas({ padding: 0.5, pane: "vesselPane" });
+      renderer.addTo(map);
+      canvasRendererRef.current = renderer;
+    }
+    const canvasRenderer = canvasRendererRef.current;
 
     const currentMmsis = new Set<number>();
     const hasHighlight = Boolean(highlightedMmsis && highlightedMmsis.length > 0);
+    const nowMs = Date.now();
 
-    vessels.forEach(v => {
-      if (v.last_lat == null || v.last_lon == null) return;
-      currentMmsis.add(v.mmsi);
+    for (let i = 0; i < vessels.length; i++) {
+      const v = vessels[i];
+      if (v.last_lat == null || v.last_lon == null) continue;
+      const mmsi = v.mmsi;
+      currentMmsis.add(mmsi);
+      vesselByMmsiRef.current.set(mmsi, v);
 
-      let entry = markersRef.current.get(v.mmsi);
-      const isSelected = selectedVessel?.mmsi === v.mmsi;
-      const highlightIdx = hasHighlight ? highlightedMmsis!.indexOf(v.mmsi) : -1;
+      let entry = markersRef.current.get(mmsi);
+      const isSelected = selectedVessel?.mmsi === mmsi;
+      const highlightIdx = hasHighlight ? highlightedMmsis!.indexOf(mmsi) : -1;
       const isHighlighted = highlightIdx !== -1;
 
       const stateKey = getVesselStateKey(v);
       const useStateIcon =
-        !hasHighlight && (stateKey === "at_port" || stateKey === "anchored_waiting");
+        !hasHighlight &&
+        (useRichPortIcons || isSelected) &&
+        (stateKey === "at_port" || stateKey === "anchored_waiting");
       const hasAnomaly = Boolean(v.state_reason && v.state_reason.endsWith("_anomaly"));
       const iconKey = useStateIcon
         ? `${stateKey}:${isSelected ? 1 : 0}:${hasAnomaly ? 1 : 0}`
         : undefined;
 
-      const tooltipContent = `<span style="color: #111; font-size: 12px; font-family: sans-serif">${v.name || `MMSI ${v.mmsi}`}</span>`;
-
-      // Swap layer type if transitioning between icon marker and circle marker
+      // Swap layer type if transitioning between icon marker and canvas circle marker
       if (entry && entry.isIcon !== useStateIcon) {
         entry.layer.remove();
-        markersRef.current.delete(v.mmsi);
+        markersRef.current.delete(mmsi);
         entry = undefined;
       }
 
@@ -130,43 +176,67 @@ export const VesselLayer = React.memo(function VesselLayer({
           isSelected,
           hasAnomaly
         );
+        const zOffset = isSelected ? 500 : stateKey === "at_port" ? 40 : 20;
         if (!entry) {
+          const tooltipContent = `<span style="color: #111; font-size: 12px; font-family: sans-serif">${v.name || `MMSI ${mmsi}`}</span>`;
           const m = L.marker([v.last_lat, v.last_lon], {
             icon,
             pane: "vesselPane",
-            zIndexOffset: isSelected ? 500 : stateKey === "at_port" ? 40 : 20,
+            zIndexOffset: zOffset,
           }).addTo(map);
           m.bindTooltip(tooltipContent, { direction: "top", offset: [0, -10] });
-          entry = { layer: m, isIcon: true, iconKey };
-          markersRef.current.set(v.mmsi, entry);
+          m.on("click", (e) => {
+            L.DomEvent.stopPropagation(e);
+            const latest = vesselByMmsiRef.current.get(mmsi);
+            if (latest) handleVesselClickRef.current(latest);
+          });
+          entry = {
+            layer: m,
+            isIcon: true,
+            iconKey,
+            lat: v.last_lat,
+            lon: v.last_lon,
+            zIndexOffset: zOffset,
+          };
+          markersRef.current.set(mmsi, entry);
         } else {
           const m = entry.layer as L.Marker;
-          m.setLatLng([v.last_lat, v.last_lon]);
+          if (entry.lat !== v.last_lat || entry.lon !== v.last_lon) {
+            m.setLatLng([v.last_lat, v.last_lon]);
+            entry.lat = v.last_lat;
+            entry.lon = v.last_lon;
+          }
           if (entry.iconKey !== iconKey) {
             m.setIcon(icon);
             entry.iconKey = iconKey;
           }
-          m.setZIndexOffset(isSelected ? 500 : stateKey === "at_port" ? 40 : 20);
+          if (entry.zIndexOffset !== zOffset) {
+            m.setZIndexOffset(zOffset);
+            entry.zIndexOffset = zOffset;
+          }
         }
       } else {
         const hoursSinceLastSeen = v.last_seen
-          ? (Date.now() - new Date(v.last_seen).getTime()) / 3600000
+          ? (nowMs - Date.parse(v.last_seen)) / 3600000
           : 999;
 
         let style: L.CircleMarkerOptions;
+        let styleKey: string;
         if (hasHighlight) {
           if (isHighlighted || isSelected) {
             const highlightColor = isHighlighted
               ? (highlightIdx === 0 ? STS_COLOR_A : STS_COLOR_B)
               : getVesselColor(v);
+            const strokeColor = isHighlighted && v.is_sanctioned ? "#ef4444" : "#ffffff";
             style = {
-              color: isHighlighted && v.is_sanctioned ? "#ef4444" : "#ffffff",
+              color: strokeColor,
               fillColor: highlightColor,
               opacity: 1,
               fillOpacity: 1,
               weight: 4,
               radius: 11,
             };
+            styleKey = `hl:${strokeColor}:${highlightColor}:4:11`;
           } else {
             style = {
               color: "#475569",
@@ -176,53 +246,74 @@ export const VesselLayer = React.memo(function VesselLayer({
               weight: 1,
               radius: 4,
             };
+            styleKey = "dim";
           }
         } else {
+          const color = getVesselColor(v);
+          const strokeColor = isSelected ? "#ffffff" : color;
+          const fillOpacity = hoursSinceLastSeen > 24 ? 0.3 : (hoursSinceLastSeen > 6 ? 0.5 : 0.9);
+          const weight = isSelected ? 3 : 2;
+          const radius = isSelected ? 10 : 7;
           style = {
-            color: isSelected ? "#ffffff" : getVesselColor(v),
-            fillColor: getVesselColor(v),
+            color: strokeColor,
+            fillColor: color,
             opacity: 1,
-            fillOpacity: hoursSinceLastSeen > 24 ? 0.3 : (hoursSinceLastSeen > 6 ? 0.5 : 0.9),
-            weight: isSelected ? 3 : 2,
-            radius: isSelected ? 10 : 7,
+            fillOpacity,
+            weight,
+            radius,
           };
+          styleKey = `${strokeColor}:${color}:${fillOpacity}:${weight}:${radius}`;
         }
 
         if (!entry) {
-          const cm = L.circleMarker([v.last_lat, v.last_lon], { ...style, pane: "vesselPane" }).addTo(map);
+          const tooltipContent = `<span style="color: #111; font-size: 12px; font-family: sans-serif">${v.name || `MMSI ${mmsi}`}</span>`;
+          const cm = L.circleMarker([v.last_lat, v.last_lon], {
+            ...style,
+            pane: "vesselPane",
+            renderer: canvasRenderer,
+          }).addTo(map);
           cm.bindTooltip(tooltipContent, { direction: "top", offset: [0, -8] });
-          entry = { layer: cm, isIcon: false };
-          markersRef.current.set(v.mmsi, entry);
+          cm.on("click", (e) => {
+            L.DomEvent.stopPropagation(e);
+            const latest = vesselByMmsiRef.current.get(mmsi);
+            if (latest) handleVesselClickRef.current(latest);
+          });
+          entry = {
+            layer: cm,
+            isIcon: false,
+            lat: v.last_lat,
+            lon: v.last_lon,
+            styleKey,
+          };
+          markersRef.current.set(mmsi, entry);
         } else {
           const cm = entry.layer as L.CircleMarker;
-          cm.setLatLng([v.last_lat, v.last_lon]);
-          cm.setStyle(style);
-          if (style.radius != null) cm.setRadius(style.radius);
+          if (entry.lat !== v.last_lat || entry.lon !== v.last_lon) {
+            cm.setLatLng([v.last_lat, v.last_lon]);
+            entry.lat = v.last_lat;
+            entry.lon = v.last_lon;
+          }
+          if (entry.styleKey !== styleKey) {
+            cm.setStyle(style);
+            if (style.radius != null) cm.setRadius(style.radius);
+            entry.styleKey = styleKey;
+          }
         }
 
         if (isHighlighted || isSelected) {
           (entry.layer as L.CircleMarker).bringToFront();
         }
       }
-
-      entry.layer.off("click");
-      entry.layer.on("click", (e) => {
-        L.DomEvent.stopPropagation(e);
-        handleVesselClickRef.current(v);
-      });
-    });
+    }
 
     markersRef.current.forEach((entry, mmsi) => {
       if (!currentMmsis.has(mmsi)) {
         entry.layer.remove();
         markersRef.current.delete(mmsi);
+        vesselByMmsiRef.current.delete(mmsi);
       }
     });
-  }, [vessels, selectedVessel, highlightedMmsis, map]);
-
-  useEffect(() => {
-    (window as any).__vesselMarkersMap = markersRef.current;
-  }, []);
+  }, [vessels, selectedVessel, highlightedMmsis, useRichPortIcons, map]);
 
   return null;
 }, (prevProps, nextProps) => {

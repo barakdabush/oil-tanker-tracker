@@ -3,16 +3,24 @@ import L from "leaflet";
 import { useMap } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
 
+export interface ViewportBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
 export function ViewportFetcher({
   apiBase,
   onVesselsLoaded,
 }: {
   apiBase: string;
-  onVesselsLoaded: (vessels: Vessel[]) => void;
+  onVesselsLoaded: (vessels: Vessel[], viewportBounds?: ViewportBounds) => void;
 }) {
   const map = useMap();
   const lastBoundsRef = useRef<L.LatLngBounds | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchViewport = useCallback(async () => {
     const bounds = map.getBounds();
@@ -32,21 +40,33 @@ export function ViewportFetcher({
     }
 
     lastBoundsRef.current = bounds;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const vpBounds: ViewportBounds = {
+      south: bounds.getSouth(),
+      west: bounds.getWest(),
+      north: bounds.getNorth(),
+      east: bounds.getEast(),
+    };
 
     const params = new URLSearchParams({
-      lat_min: bounds.getSouth().toFixed(5),
-      lon_min: bounds.getWest().toFixed(5),
-      lat_max: bounds.getNorth().toFixed(5),
-      lon_max: bounds.getEast().toFixed(5),
+      lat_min: vpBounds.south.toFixed(5),
+      lon_min: vpBounds.west.toFixed(5),
+      lat_max: vpBounds.north.toFixed(5),
+      lon_max: vpBounds.east.toFixed(5),
       seen_within_hours: "48",
       limit: "3000",
     });
 
     try {
-      const res = await fetch(`${apiBase}/api/vessels?${params}`);
-      if (!res.ok) return;
+      const res = await fetch(`${apiBase}/api/vessels?${params}`, { signal: controller.signal });
+      if (!res.ok || controller.signal.aborted) return;
       const data = await res.json();
-      if (data?.vessels?.length) onVesselsLoaded(data.vessels);
+      if (!controller.signal.aborted && Array.isArray(data?.vessels)) {
+        onVesselsLoaded(data.vessels, vpBounds);
+      }
     } catch (_) {}
   }, [map, apiBase, onVesselsLoaded]);
 
@@ -60,6 +80,7 @@ export function ViewportFetcher({
     return () => {
       map.off("moveend", handler);
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      abortRef.current?.abort();
     };
   }, [map, fetchViewport]);
 

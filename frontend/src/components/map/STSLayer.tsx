@@ -105,10 +105,14 @@ const STS_STYLES = `
   position: absolute; top: 50%; left: 50%; width: 36px; height: 36px; margin: -18px 0 0 -18px;
   border-radius: 50%; border: 2px solid rgba(251,191,36,0.4); z-index: 1;
 }
-.sts-ring--pulse { animation: sts-ring-expand 2.5s ease-out infinite; }
+.sts-ring--pulse {
+  border-color: rgba(251,191,36,0.8);
+  will-change: transform, opacity;
+  animation: sts-ring-expand 2.5s ease-out infinite;
+}
 @keyframes sts-ring-expand {
-  0%   { width: 26px; height: 26px; margin: -13px 0 0 -13px; opacity: 1; border-color: rgba(251,191,36,0.8); }
-  100% { width: 60px; height: 60px; margin: -30px 0 0 -30px; opacity: 0; border-color: rgba(251,191,36,0); }
+  0%   { transform: scale(0.72); opacity: 1; }
+  100% { transform: scale(1.67); opacity: 0; }
 }
 .sts-conf {
   position: absolute; top: -4px; right: -6px; z-index: 3; font-size: 9px; font-weight: 700;
