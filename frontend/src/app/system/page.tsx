@@ -30,8 +30,31 @@ interface PipelineFreshness {
   status: "healthy" | "stale" | "empty";
 }
 
+interface ServerResources {
+  window_minutes: number;
+  cpu_count: number;
+  cpu_pct: number;
+  cpu_avg_15m_pct: number;
+  load_avg_1m: number;
+  load_avg_5m: number;
+  load_avg_15m: number;
+  mem_total_gb: number;
+  mem_used_gb: number;
+  mem_available_gb: number;
+  mem_pct: number;
+  mem_avg_15m_pct: number;
+  swap_total_gb: number;
+  swap_used_gb: number;
+  swap_pct: number;
+  disk_total_gb: number;
+  disk_used_gb: number;
+  disk_free_gb: number;
+  disk_pct: number;
+}
+
 interface HealthResponse {
   checked_at: string;
+  server_resources?: ServerResources;
   services: ServiceHealth[];
   pipelines: PipelineFreshness[];
 }
@@ -225,6 +248,106 @@ export default function SystemPage() {
             Failed to load system status: {error}
           </div>
         )}
+
+        {/* Server Resources Bar (CPU, RAM, Swap, Disk + 15m avg) */}
+        {health?.server_resources && (() => {
+          const r = health.server_resources;
+          const barColor = (pct: number) =>
+            pct >= 85 ? "#ef4444" : pct >= 70 ? "#f59e0b" : "#10b981";
+          const items = [
+            {
+              key: "cpu",
+              label: `CPU (${r.cpu_count} vCPU)`,
+              value: `${r.cpu_pct.toFixed(0)}%`,
+              pct: r.cpu_pct,
+              sub: `${r.window_minutes}m avg ${r.cpu_avg_15m_pct.toFixed(0)}% · load ${r.load_avg_1m.toFixed(2)} / ${r.load_avg_5m.toFixed(2)} / ${r.load_avg_15m.toFixed(2)}`,
+            },
+            {
+              key: "ram",
+              label: "RAM (Memory)",
+              value: `${r.mem_used_gb.toFixed(2)} / ${r.mem_total_gb.toFixed(2)} GB (${r.mem_pct.toFixed(0)}%)`,
+              pct: r.mem_pct,
+              sub: `${r.window_minutes}m avg ${r.mem_avg_15m_pct.toFixed(0)}% · ${r.mem_available_gb.toFixed(2)} GB avail`,
+            },
+            {
+              key: "swap",
+              label: "Swap",
+              value:
+                r.swap_total_gb > 0
+                  ? `${r.swap_used_gb.toFixed(2)} / ${r.swap_total_gb.toFixed(2)} GB (${r.swap_pct.toFixed(0)}%)`
+                  : "Disabled (0 GB)",
+              pct: r.swap_pct,
+              sub: r.swap_total_gb > 0 ? "High swap indicates RAM pressure" : "No swap configured on host",
+            },
+            {
+              key: "disk",
+              label: "Disk (/)",
+              value: `${r.disk_used_gb.toFixed(1)} / ${r.disk_total_gb.toFixed(1)} GB (${r.disk_pct.toFixed(0)}%)`,
+              pct: r.disk_pct,
+              sub: `${r.disk_free_gb.toFixed(1)} GB free`,
+            },
+          ];
+          return (
+            <div
+              className="panel animate-in"
+              data-testid="server-resources-bar"
+              style={{ marginBottom: 20, padding: "14px 18px" }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 12, flexWrap: "wrap" }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)" }}>
+                  🖥️ Host Server Resources
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                  Live + rolling {r.window_minutes}-min avg
+                </div>
+              </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                  gap: 14,
+                }}
+              >
+                {items.map((item) => {
+                  const color = barColor(item.pct);
+                  return (
+                    <div key={item.key}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 5 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                          {item.label}
+                        </span>
+                        <span style={{ fontSize: 12, fontWeight: 700, color, fontVariantNumeric: "tabular-nums" }}>
+                          {item.value}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          height: 6,
+                          borderRadius: 999,
+                          background: "rgba(148, 163, 184, 0.16)",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${Math.max(2, Math.min(100, item.pct))}%`,
+                            height: "100%",
+                            borderRadius: 999,
+                            background: color,
+                            transition: "width 0.3s ease",
+                          }}
+                        />
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
+                        {item.sub}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Service Cards */}
         <div className="stats-grid animate-in" style={{ marginBottom: 24 }}>
