@@ -82,18 +82,23 @@ _GO_TIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*([+-]\d{2}:?\d{2})?(?:\s+UTC)?$"
 )
 
-# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m)
+from app.utils.cargo import (
+    estimate_dwt_from_dimensions,
+    is_draft_physically_valid,
+)
+
+# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m; 25.5 is sentinel)
 MIN_VALID_TANKER_DRAFT_M = 1.0
-MAX_VALID_TANKER_DRAFT_M = 25.5
+MAX_VALID_TANKER_DRAFT_M = 25.3
 
 
-def sanitize_ais_draft(raw_draft: object) -> Optional[float]:
+def sanitize_ais_draft(raw_draft: object, length_m: Optional[float] = None) -> Optional[float]:
     """Validate and normalize AIS MaximumStaticDraught into meters.
 
     AISstream.io and Open Waters deliver MaximumStaticDraught already in meters
     (e.g. 14.5). Raw NMEA / legacy feeds encode 1/10-meter integers (e.g. 145
-    for 14.5 m). Values outside [1.0, 25.5] m after normalization are rejected
-    as unreported/corrupted rather than injected into the database.
+    for 14.5 m). Rejects the 25.5 m ITU-R M.1371 sentinel and any draft outside
+    physical hull-length bounds (e.g., 10x-divided 1.91 m / 2.05 m VLCC glitches).
     """
     if raw_draft is None or isinstance(raw_draft, bool):
         return None
@@ -103,12 +108,12 @@ def sanitize_ais_draft(raw_draft: object) -> Optional[float]:
         return None
     if not math.isfinite(val) or val <= 0:
         return None
-    if val > MAX_VALID_TANKER_DRAFT_M:
+    if val > 25.5:
         if val <= 255.0:
             val = val / 10.0
         else:
             return None
-    if val < MIN_VALID_TANKER_DRAFT_M or val > MAX_VALID_TANKER_DRAFT_M:
+    if not is_draft_physically_valid(val, length_m=length_m):
         return None
     return round(val, 2)
 
@@ -1341,7 +1346,9 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         # Static data has no ship_type (e.g. Msg 24 Part A only) and vessel is not a known tanker -> ignore
         return
 
-    draft = sanitize_ais_draft(static.get("MaximumStaticDraught", None))
+    effective_len = length if (length is not None and length > 0) else _known_lengths.get(mmsi)
+    effective_beam = beam if (beam is not None and beam > 0) else _known_beams.get(mmsi)
+    draft = sanitize_ais_draft(static.get("MaximumStaticDraught", None), length_m=effective_len)
 
     imo = static.get("ImoNumber", None)
     raw_callsign = static.get("CallSign") or (report_b.get("CallSign") if isinstance(report_b, dict) else "") or ""
@@ -1449,6 +1456,11 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
             v_data["beam"] = beam
             if beam > 0:
                 _known_beams[mmsi] = beam
+        if mmsi not in _known_dwts and effective_len is not None:
+            est_dwt = estimate_dwt_from_dimensions(effective_len, effective_beam)
+            if est_dwt is not None:
+                v_data["dwt"] = est_dwt
+                _known_dwts[mmsi] = est_dwt
         if draft is not None:
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft

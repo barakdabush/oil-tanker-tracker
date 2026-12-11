@@ -210,16 +210,60 @@ export function VesselDetailPanel({
             </div>
           </div>
           <div>
-            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Draft</div>
-            <div style={{ fontWeight: 600 }}>{selectedVessel.draft?.toFixed(1) || "—"} m</div>
+            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Draft / Load</div>
+            <div style={{ fontWeight: 600 }}>
+              {selectedVessel.draft?.toFixed(1) || "—"} m
+              {selectedVessel.cargo_status && selectedVessel.cargo_status !== "unknown" && (
+                <span
+                  style={{
+                    marginLeft: 6,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: "1px 5px",
+                    borderRadius: 4,
+                    background:
+                      selectedVessel.cargo_status === "laden"
+                        ? "rgba(16, 185, 129, 0.18)"
+                        : "rgba(148, 163, 184, 0.18)",
+                    color:
+                      selectedVessel.cargo_status === "laden"
+                        ? "#34d399"
+                        : "#cbd5e1",
+                    textTransform: "capitalize",
+                  }}
+                >
+                  {selectedVessel.cargo_status}
+                </span>
+              )}
+            </div>
           </div>
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Length × Beam</div>
             <div style={{ fontWeight: 600 }}>{selectedVessel.length || "—"} × {selectedVessel.beam || "—"} m</div>
           </div>
           <div>
-            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>DWT</div>
-            <div style={{ fontWeight: 600 }}>{selectedVessel.dwt ? `${(selectedVessel.dwt / 1000).toFixed(0)}K t` : "—"}</div>
+            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>DWT / Class</div>
+            <div style={{ fontWeight: 600 }}>
+              {selectedVessel.dwt ? `${(selectedVessel.dwt / 1000).toFixed(0)}K t` : "—"}
+              {(() => {
+                const L = Math.max(selectedVessel.length || 0, selectedVessel.beam || 0);
+                const cls =
+                  L >= 350 ? "ULCC"
+                  : L >= 300 ? "VLCC"
+                  : L >= 260 ? "Suezmax"
+                  : L >= 230 ? "Aframax"
+                  : L >= 210 ? "LR1"
+                  : L >= 170 ? "MR"
+                  : L >= 120 ? "Handy"
+                  : L >= 60 ? "Coastal"
+                  : null;
+                return cls ? (
+                  <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}>
+                    {" "}· {cls}
+                  </span>
+                ) : null;
+              })()}
+            </div>
           </div>
           {(isStationary || selectedVessel.current_port_name) && (
             <div>
