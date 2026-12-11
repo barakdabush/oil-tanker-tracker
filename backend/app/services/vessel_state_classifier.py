@@ -129,17 +129,29 @@ def compute_stationary_kinematics(
     )
 
 
+from app.utils.cargo import (
+    estimate_dwt_from_dimensions,
+    get_class_laden_ballast_thresholds,
+    is_draft_physically_valid,
+)
+
+
 def determine_cargo_status(
     draft: Optional[float],
     min_draft: Optional[float],
     max_draft: Optional[float],
     latest_cargo_event_type: Optional[str] = None,
+    length_m: Optional[float] = None,
 ) -> str:
-    """Infer whether a tanker is laden or ballast from its draft bounds or cargo events."""
+    """Infer whether a tanker is laden or ballast from per-vessel draft bounds, cargo events, or hull-class draft benchmarks."""
+    valid_draft = is_draft_physically_valid(draft, length_m=length_m)
     if (
-        draft is not None
+        valid_draft
+        and draft is not None
         and min_draft is not None
         and max_draft is not None
+        and is_draft_physically_valid(min_draft, length_m=length_m)
+        and is_draft_physically_valid(max_draft, length_m=length_m)
         and (max_draft - min_draft) >= 0.8
     ):
         ratio = (draft - min_draft) / (max_draft - min_draft)
@@ -152,6 +164,16 @@ def determine_cargo_status(
         return "laden"
     if latest_cargo_event_type == "unloading":
         return "ballast"
+
+    if valid_draft and draft is not None and length_m is not None:
+        thresholds = get_class_laden_ballast_thresholds(length_m)
+        if thresholds is not None:
+            ballast_max, laden_min = thresholds
+            if draft >= laden_min:
+                return "laden"
+            if draft <= ballast_max:
+                return "ballast"
+
     return "unknown"
 
 
@@ -507,15 +529,36 @@ class VesselStateClassifier:
 
                 # 8. Classify each vessel in memory (no DB round-trips inside loop)
                 for v in vessels:
-                    # Update observed draft bounds
-                    if v.draft is not None and 1.0 < v.draft < 35.0:
+                    v_length = getattr(v, "length", None)
+                    v_beam = getattr(v, "beam", None)
+
+                    # Self-heal missing DWT from AIS length × beam (never overwrites explicit DWT)
+                    if (getattr(v, "dwt", None) is None or (getattr(v, "dwt", 0) or 0) <= 0) and v_length:
+                        est_dwt = estimate_dwt_from_dimensions(v_length, v_beam)
+                        if est_dwt is not None:
+                            v.dwt = est_dwt
+
+                    # Self-heal corrupted drafts (e.g., 10x-divided 1.91m VLCC glitches or 25.5m sentinels)
+                    if v.draft is not None and not is_draft_physically_valid(v.draft, length_m=v_length):
+                        v.draft = None
+                    if v.min_draft is not None and not is_draft_physically_valid(v.min_draft, length_m=v_length):
+                        v.min_draft = None
+                    if v.max_draft is not None and not is_draft_physically_valid(v.max_draft, length_m=v_length):
+                        v.max_draft = None
+
+                    # Update observed draft bounds only from physically valid drafts
+                    if v.draft is not None and is_draft_physically_valid(v.draft, length_m=v_length):
                         if v.min_draft is None or v.draft < v.min_draft:
                             v.min_draft = v.draft
                         if v.max_draft is None or v.draft > v.max_draft:
                             v.max_draft = v.draft
 
                     cargo_status = determine_cargo_status(
-                        v.draft, v.min_draft, v.max_draft, cargo_by_mmsi.get(v.mmsi)
+                        v.draft,
+                        v.min_draft,
+                        v.max_draft,
+                        cargo_by_mmsi.get(v.mmsi),
+                        length_m=v_length,
                     )
                     v.cargo_status = cargo_status
 
