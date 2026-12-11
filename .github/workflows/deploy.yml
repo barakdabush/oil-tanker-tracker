@@ -95,6 +95,8 @@ jobs:
             git pull origin main
             echo "${{ secrets.GH_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
             docker image prune -f
-            docker compose -f docker-compose.prod.yml pull
-            docker compose -f docker-compose.prod.yml up -d
-            docker image prune -f
+            docker compose -f docker-compose.prod.yml pull backend
+            docker compose -f docker-compose.prod.yml pull frontend
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            docker image prune -af --filter "until=24h"
+            docker builder prune -f --filter "until=24h" || true

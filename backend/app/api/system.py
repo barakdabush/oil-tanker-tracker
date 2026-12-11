@@ -1,6 +1,10 @@
 """System health, data pipeline freshness, and centralized container logs API."""
 
+from collections import deque
 from datetime import datetime, timedelta, timezone
+import os
+import shutil
+import time
 from typing import Optional
 
 import httpx
@@ -12,6 +16,123 @@ from app.database import get_db
 from app.models.system_log import SystemLog
 
 router = APIRouter()
+
+RESOURCE_WINDOW_MINUTES = 15
+_RESOURCE_HISTORY: deque[tuple[float, float, float]] = deque(maxlen=180)
+_LAST_CPU_TIMES: Optional[tuple[int, int]] = None
+
+
+def _read_proc_cpu_totals() -> Optional[tuple[int, int]]:
+    """Read `(total_jiffies, idle_jiffies)` from Linux `/proc/stat`."""
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as fh:
+            line = fh.readline()
+        if not line.startswith("cpu "):
+            return None
+        parts = [int(x) for x in line.split()[1:]]
+        if len(parts) < 4:
+            return None
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        return sum(parts), idle
+    except OSError:
+        return None
+
+
+def _read_proc_meminfo() -> dict[str, int]:
+    """Read key memory counters (in KiB) from Linux `/proc/meminfo`."""
+    info: dict[str, int] = {}
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if ":" not in line:
+                    continue
+                key, rest = line.split(":", 1)
+                val_parts = rest.strip().split()
+                if val_parts and val_parts[0].isdigit():
+                    info[key] = int(val_parts[0])
+    except OSError:
+        pass
+    return info
+
+
+def collect_server_resources() -> dict:
+    """Collect host CPU, RAM, Swap, Disk, and rolling 15-minute average utilization."""
+    global _LAST_CPU_TIMES
+    now_ts = time.time()
+    cpu_count = os.cpu_count() or 1
+
+    try:
+        load_1m, load_5m, load_15m = os.getloadavg()
+    except OSError:
+        load_1m = load_5m = load_15m = 0.0
+
+    # Instant CPU% from /proc/stat delta (fallback to 1m loadavg / cores on first call)
+    cpu_pct: Optional[float] = None
+    cur_cpu = _read_proc_cpu_totals()
+    if cur_cpu is not None:
+        if _LAST_CPU_TIMES is not None:
+            dt_total = cur_cpu[0] - _LAST_CPU_TIMES[0]
+            dt_idle = cur_cpu[1] - _LAST_CPU_TIMES[1]
+            if dt_total > 0:
+                cpu_pct = round(max(0.0, min(100.0, (1.0 - dt_idle / dt_total) * 100.0)), 1)
+        _LAST_CPU_TIMES = cur_cpu
+    if cpu_pct is None:
+        cpu_pct = round(max(0.0, min(100.0, (load_1m / cpu_count) * 100.0)), 1)
+
+    mem = _read_proc_meminfo()
+    mem_total_kb = mem.get("MemTotal", 0)
+    mem_avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
+    mem_used_kb = max(0, mem_total_kb - mem_avail_kb)
+    mem_pct = round((mem_used_kb / mem_total_kb) * 100.0, 1) if mem_total_kb > 0 else 0.0
+
+    swap_total_kb = mem.get("SwapTotal", 0)
+    swap_free_kb = mem.get("SwapFree", 0)
+    swap_used_kb = max(0, swap_total_kb - swap_free_kb)
+    swap_pct = round((swap_used_kb / swap_total_kb) * 100.0, 1) if swap_total_kb > 0 else 0.0
+
+    # Update rolling 15-minute window
+    cutoff_ts = now_ts - RESOURCE_WINDOW_MINUTES * 60.0
+    while _RESOURCE_HISTORY and _RESOURCE_HISTORY[0][0] < cutoff_ts:
+        _RESOURCE_HISTORY.popleft()
+    _RESOURCE_HISTORY.append((now_ts, cpu_pct, mem_pct))
+
+    cpu_avg_15m = (
+        round(sum(x[1] for x in _RESOURCE_HISTORY) / len(_RESOURCE_HISTORY), 1)
+        if len(_RESOURCE_HISTORY) >= 2
+        else round(max(0.0, min(100.0, (load_15m / cpu_count) * 100.0)), 1)
+    )
+    mem_avg_15m = round(sum(x[2] for x in _RESOURCE_HISTORY) / len(_RESOURCE_HISTORY), 1)
+
+    try:
+        du = shutil.disk_usage("/")
+        disk_total_gb = round(du.total / (1024 ** 3), 1)
+        disk_used_gb = round(du.used / (1024 ** 3), 1)
+        disk_free_gb = round(du.free / (1024 ** 3), 1)
+        disk_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
+    except OSError:
+        disk_total_gb = disk_used_gb = disk_free_gb = disk_pct = 0.0
+
+    return {
+        "window_minutes": RESOURCE_WINDOW_MINUTES,
+        "cpu_count": cpu_count,
+        "cpu_pct": cpu_pct,
+        "cpu_avg_15m_pct": cpu_avg_15m,
+        "load_avg_1m": round(load_1m, 2),
+        "load_avg_5m": round(load_5m, 2),
+        "load_avg_15m": round(load_15m, 2),
+        "mem_total_gb": round(mem_total_kb / (1024 ** 2), 2),
+        "mem_used_gb": round(mem_used_kb / (1024 ** 2), 2),
+        "mem_available_gb": round(mem_avail_kb / (1024 ** 2), 2),
+        "mem_pct": mem_pct,
+        "mem_avg_15m_pct": mem_avg_15m,
+        "swap_total_gb": round(swap_total_kb / (1024 ** 2), 2),
+        "swap_used_gb": round(swap_used_kb / (1024 ** 2), 2),
+        "swap_pct": swap_pct,
+        "disk_total_gb": disk_total_gb,
+        "disk_used_gb": disk_used_gb,
+        "disk_free_gb": disk_free_gb,
+        "disk_pct": disk_pct,
+    }
 
 
 async def _fetch_websocket_health() -> dict:
@@ -328,6 +449,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
 
     return {
         "checked_at": now.isoformat(),
+        "server_resources": collect_server_resources(),
         "services": services,
         "pipelines": pipelines,
     }
