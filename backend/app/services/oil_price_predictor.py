@@ -1713,7 +1713,9 @@ async def build_forecast_replay(
                     avg_abs_error_usd=round(sum(errs_usd_d) / len(errs_usd_d), 2) if errs_usd_d else None,
                 )
     except Exception as exc:
-        logger.debug("deep_ensemble replay unavailable for %s %s: %s", symbol, anchor_date, exc)
+        import logging
+
+        logging.getLogger(__name__).debug("deep_ensemble replay unavailable for %s %s: %s", symbol, anchor_date, exc)
 
     features = ([deep_series] if deep_series is not None else []) + [
         _build_series(
