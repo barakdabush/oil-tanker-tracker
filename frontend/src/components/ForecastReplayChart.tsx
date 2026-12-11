@@ -9,7 +9,8 @@ interface ForecastReplayChartProps {
 }
 
 const FEATURE_META: Record<string, { color: string; shortLabel: string; icon: string }> = {
-  combined: { color: "#38bdf8", shortLabel: "Combined", icon: "✦" },
+  deep_ensemble: { color: "#38bdf8", shortLabel: "Deep Ensemble", icon: "★" },
+  combined: { color: "#94a3b8", shortLabel: "4-Pillar Legacy", icon: "✦" },
   news_analogs: { color: "#60a5fa", shortLabel: "News", icon: "📰" },
   chokepoint_flow: { color: "#fbbf24", shortLabel: "Chokepoints", icon: "⚓" },
   dark_fleet_supply: { color: "#c084fc", shortLabel: "Dark Fleet", icon: "⚫" },
@@ -38,7 +39,7 @@ function shiftDateIso(iso: string, deltaDays: number): string {
 export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps) {
   const [replay, setReplay] = useState<ForecastReplayResponse | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [activeKeys, setActiveKeys] = useState<string[]>(["combined"]);
+  const [activeKeys, setActiveKeys] = useState<string[]>(["deep_ensemble"]);
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -99,10 +100,14 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
     return fallback ? [fallback] : [];
   }, [replay, activeKeys]);
 
-  // Show shaded +-1 sigma volatility cone around Combined (if active) or the first active feature
+  // Show shaded 70% probability cone around Deep Ensemble (if active) or Combined
   const coneFeature: ReplayFeatureSeries | null = useMemo(() => {
     if (activeFeatures.length === 0) return null;
-    return activeFeatures.find((f) => f.key === "combined") ?? activeFeatures[0];
+    return (
+      activeFeatures.find((f) => f.key === "deep_ensemble") ??
+      activeFeatures.find((f) => f.key === "combined") ??
+      activeFeatures[0]
+    );
   }, [activeFeatures]);
 
   // Compute SVG geometry
@@ -403,6 +408,73 @@ export default function ForecastReplayChart({ symbol }: ForecastReplayChartProps
           >
             {allSelected ? "Only Combined" : `Compare All (${allFeatureKeys.length})`}
           </button>
+        </div>
+      )}
+
+      {/* Realized Error & Accuracy Strip for Selected Replay Date */}
+      {coneFeature && coneFeature.matured_horizons > 0 && (
+        <div
+          data-testid="replay-accuracy-strip"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "7px 11px",
+            marginBottom: 10,
+            borderRadius: 8,
+            background: "rgba(2, 6, 23, 0.55)",
+            border: "1px solid rgba(148, 163, 184, 0.16)",
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ color: "#e2e8f0", fontWeight: 700 }}>
+              {FEATURE_META[coneFeature.key]?.shortLabel ?? coneFeature.label} Accuracy:
+            </span>
+            {coneFeature.avg_abs_error_pct != null && (
+              <span
+                style={{
+                  color:
+                    coneFeature.avg_abs_error_pct <= 2.5
+                      ? "#34d399"
+                      : coneFeature.avg_abs_error_pct <= 4.5
+                        ? "#facc15"
+                        : "#f87171",
+                  fontWeight: 700,
+                }}
+              >
+                Avg Error (MAE): ±{coneFeature.avg_abs_error_pct.toFixed(2)}%
+                {coneFeature.avg_abs_error_usd != null ? ` (±$${coneFeature.avg_abs_error_usd.toFixed(2)})` : ""}
+              </span>
+            )}
+            <span style={{ color: "var(--text-secondary)" }}>
+              In 70% Cone:{" "}
+              <strong style={{ color: "#38bdf8" }}>
+                {
+                  coneFeature.points.filter(
+                    (p) =>
+                      p.actual_price_usd != null &&
+                      p.band_low_usd != null &&
+                      p.band_high_usd != null &&
+                      p.actual_price_usd >= p.band_low_usd &&
+                      p.actual_price_usd <= p.band_high_usd
+                  ).length
+                }
+                /{coneFeature.matured_horizons}
+              </strong>
+            </span>
+            <span style={{ color: "var(--text-secondary)" }}>
+              Dir Hit:{" "}
+              <strong style={{ color: coneFeature.direction_hits >= Math.ceil(coneFeature.matured_horizons / 2) ? "#34d399" : "#f87171" }}>
+                {coneFeature.direction_hits}/{coneFeature.matured_horizons}
+              </strong>
+            </span>
+          </div>
+          {coneFeature.is_winner && (
+            <span style={{ fontSize: 10, fontWeight: 700, color: "#34d399" }}>★ Closest Model</span>
+          )}
         </div>
       )}
 
