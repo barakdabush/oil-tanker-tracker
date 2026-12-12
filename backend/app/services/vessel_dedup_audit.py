@@ -908,17 +908,20 @@ async def cleanup_duplicate_vessels(
         if not dry_run:
             v.imo = None
 
-    # Pass 3: Retire synthetic 990M+ duplicates of real vessels (including DWT/proximity override)
+    # Pass 3: Retire synthetic 990M+ duplicates of real vessels (including DWT/proximity override).
+    # Pass 1 either retired a hijacked vessel (already in retired_set) or restored it to its real
+    # AIS fix; a restored vessel is a legitimate real anchor and must stay eligible here, exactly as
+    # verify_vessel_uniqueness() (which no longer sees it as hijacked) treats it.
     retired_synthetic_vessels: list[dict[str, Any]] = []
     syn_active = [v for v in positioned if is_synthetic_mmsi(v.mmsi) and v.mmsi not in retired_set]
     real_candidates = [
         v
         for v in all_real_named
-        if v.mmsi not in retired_set and v.mmsi not in hijacked_mmsis
+        if v.mmsi not in retired_set
     ]
     real_seen = {v.mmsi for v in real_candidates}
     for v in positioned:
-        if not is_synthetic_mmsi(v.mmsi) and v.mmsi not in retired_set and v.mmsi not in hijacked_mmsis:
+        if not is_synthetic_mmsi(v.mmsi) and v.mmsi not in retired_set:
             if v.mmsi not in real_seen:
                 real_candidates.append(v)
                 real_seen.add(v.mmsi)
@@ -991,7 +994,7 @@ async def cleanup_duplicate_vessels(
     retired_proximity_duplicates: list[dict[str, Any]] = []
     remaining_by_name: dict[str, list[Vessel]] = {}
     for v in positioned:
-        if v.mmsi in retired_set or v.mmsi in hijacked_mmsis:
+        if v.mmsi in retired_set:
             continue
         norm = normalize_vessel_name(getattr(v, "name", None))
         if norm:

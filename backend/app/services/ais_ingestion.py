@@ -671,6 +671,39 @@ def _is_geographically_plausible_match(
     return dist_km <= max_km, dist_km
 
 
+# Radius (km) within which a same-name, length-compatible hormuz.now record and a known real
+# vessel are treated as the same hull. Matches the audit's `close_enough` threshold.
+HORMUZ_SAME_HULL_RADIUS_KM = 2.0
+
+
+def _reconcile_retired_synthetics_in_caches(retired_mmsis: set[int]) -> int:
+    """Drop synthetic MMSIs retired by the scheduler audit from this process's caches."""
+    dropped = 0
+    for mmsi in retired_mmsis:
+        if not is_synthetic_mmsi(mmsi):
+            continue
+        if mmsi in _last_trusted_positions or mmsi in _known_tankers:
+            _unregister_mmsi_from_caches(mmsi)
+            _known_tankers.discard(mmsi)
+            dropped += 1
+    return dropped
+
+
+async def _sync_retired_synthetics_from_db() -> int:
+    """Cross-process sync: the scheduler audit retires synthetics by clearing their position in
+    Postgres; this process holds its own caches, so drop any cached synthetic whose DB row is
+    now unpositioned. Otherwise ingestion keeps re-positioning the retired duplicate."""
+    cached = [m for m in _last_trusted_positions if is_synthetic_mmsi(m)]
+    if not cached:
+        return 0
+    async with async_session() as session:
+        rows = await session.execute(
+            select(Vessel.mmsi).where(Vessel.mmsi.in_(cached), Vessel.last_lat.is_(None))
+        )
+        retired = {r[0] for r in rows.all()}
+    return _reconcile_retired_synthetics_in_caches(retired)
+
+
 def _resolve_hormuz_mmsi(
     rec: dict,
     hormuz_real_grid: dict[tuple[int, int], list[tuple[int, float, float, datetime]]],
@@ -706,11 +739,23 @@ def _resolve_hormuz_mmsi(
                 if dist_km == float("inf") and not mid_match:
                     continue
                 if not mid_match:
-                    if not (
+                    # Same hull despite a flag/MID disagreement (flags of convenience, stale feed
+                    # flags): either corroborated by real AIS within 5 km, or co-located within
+                    # the audit's duplicate radius with a tight length match. This mirrors
+                    # vessel_dedup_audit._match_synthetic_to_real so ingestion never creates a
+                    # synthetic twin that the audit would immediately have to retire.
+                    real_ais_match = (
                         has_real_ais
                         and dist_km <= 5.0
                         and are_lengths_compatible(rec_len, _known_lengths.get(cand))
-                    ):
+                    )
+                    colocated_match = dist_km <= HORMUZ_SAME_HULL_RADIUS_KM and are_lengths_compatible(
+                        rec_len,
+                        _known_lengths.get(cand),
+                        min_tol_m=15.0,
+                        rel_tol=0.15,
+                    )
+                    if not (real_ais_match or colocated_match):
                         continue
                 known_len = _known_lengths.get(cand)
                 known_beam = _known_beams.get(cand)
@@ -723,7 +768,7 @@ def _resolve_hormuz_mmsi(
                     rec_len is not None
                     and known_beam is not None
                     and not known_beam_corrupted
-                    and not (mid_match and dist_km <= 2.0)
+                    and not dist_km <= HORMUZ_SAME_HULL_RADIUS_KM
                 ):
                     if not is_plausible_tanker_aspect_ratio(rec_len, known_beam):
                         continue
@@ -736,7 +781,7 @@ def _resolve_hormuz_mmsi(
                         or known_dwt <= 0
                         or abs(rec_dwt - known_dwt) <= max(500.0, 0.15 * max(rec_dwt, known_dwt))
                     )
-                    if not (mid_match and dist_km <= 2.0 and dwt_ok):
+                    if not (dist_km <= HORMUZ_SAME_HULL_RADIUS_KM and dwt_ok):
                         continue
                 rank = (0 if has_real_ais else 1, 0 if mid_match else 1, dist_km, cand)
                 if best_rank is None or rank < best_rank:
@@ -823,6 +868,11 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
     now_iso = datetime.now(timezone.utc).isoformat()
     _source_stats["hormuz_now"]["messages_received"] += len(tankers)
     _source_stats["hormuz_now"]["last_message_at"] = now_iso
+
+    try:
+        await _sync_retired_synthetics_from_db()
+    except Exception as e:
+        logger.warning(f"Retired-synthetic cache sync failed: {e}")
 
     hormuz_real_grid: dict[tuple[int, int], list[tuple[int, float, float, datetime]]] = {}
     for r_mmsi, tp in list(_last_trusted_positions.items()):
