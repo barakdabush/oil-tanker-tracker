@@ -1353,4 +1353,91 @@ async def test_hormuz_matches_moved_tanker_with_corrupted_ais_beam_abc_sun():
     assert synthetic_mmsi_for_hormuz_id("5632159") not in ais_ingestion._vessel_batch
 
 
+@pytest.mark.asyncio
+async def test_cleanup_retires_synthetic_duplicate_of_restored_hijacked_vessel():
+    """Pass 1 restores a hijacked real vessel; it must remain an anchor for Pass 3 (issue #159)."""
+    now = datetime(2026, 12, 12, 13, 0, 0, tzinfo=timezone.utc)
+    monarch = SimpleNamespace(
+        mmsi=244830512, imo=None, name="MONARCH", flag="VN", length=135.0, beam=18.0, dwt=54707.0,
+        last_lat=25.10, last_lon=56.60, last_seen=now, last_speed=0.0, last_course=90.0,
+        last_source="hormuz_now", operational_state="anchored",
+    )
+    syn = SimpleNamespace(
+        mmsi=990111111, imo=None, name="MONARCH", flag="NL", length=135.0, beam=None, dwt=None,
+        last_lat=52.3001, last_lon=5.0201, last_seen=now, last_speed=0.0, last_course=0.0,
+        last_source="hormuz_now", operational_state="idle_drifting",
+    )
+    real_pos = SimpleNamespace(
+        mmsi=244830512, latitude=52.30, longitude=5.02, time=now - timedelta(hours=1),
+        speed=0.0, course=0.0, source="aisstream",
+    )
+    first = [_scal_res([monarch, syn]), _scal_res([monarch]), _rows_res([real_pos])]
 
+    async def _execute(*_a, **_k):
+        if first:
+            return first.pop(0)
+        return _scal_res([])
+
+    db = MagicMock()
+    db.begin_nested = MagicMock(side_effect=_nested_cm)
+    db.execute = AsyncMock(side_effect=_execute)
+    db.commit = AsyncMock()
+    with patch(
+        "app.services.vessel_dedup_audit._delete_hormuz_positions_for_mmsi",
+        new=AsyncMock(return_value=(0, 0)),
+    ):
+        result = await cleanup_duplicate_vessels(db, dry_run=False)
+    assert result["repaired_hijacked_count"] == 1
+    assert result["retired_count"] == 1
+    assert result["retired_synthetic_vessels"][0]["synthetic_mmsi"] == 990111111
+    assert result["retired_synthetic_vessels"][0]["real_mmsi"] == 244830512
+
+
+@pytest.mark.asyncio
+async def test_hormuz_flag_mismatch_colocated_same_hull_resolves_to_real_duke_ii():
+    """DUKE II (issue #159): feed flag BB vs real PA MMSI 280 m apart must not spawn a 990M+ twin."""
+    _reset_ais_ingestion_state()
+    prev_ts = datetime(2026, 12, 12, 16, 14, 6, tzinfo=timezone.utc)
+    curr_ts = datetime(2026, 12, 12, 16, 59, 44, tzinfo=timezone.utc)
+    ais_ingestion._register_real_vessel_name("DUKE II", 352001883)
+    ais_ingestion._known_tankers.add(352001883)
+    ais_ingestion._known_lengths[352001883] = 183.0
+    ais_ingestion._known_flags[352001883] = "PA"
+    ais_ingestion._last_trusted_positions[352001883] = {
+        "lat": 25.3912, "lon": 56.4726, "time": prev_ts, "source": "hormuz_now",
+    }
+    rec = {
+        "ext_id": "5159600", "name": "DUKE II", "lat": 25.3914, "lon": 56.4754,
+        "speed": 0.0, "course": 0.0, "heading": 0.0, "ship_type": 80,
+        "length": 183.0, "dwt": 50000.0, "flag": "BB", "destination": None, "timestamp": curr_ts,
+    }
+    assert ais_ingestion._resolve_hormuz_mmsi(rec, {}) == 352001883
+
+
+def test_hormuz_flag_mismatch_far_same_name_stays_separate():
+    _reset_ais_ingestion_state()
+    ts = datetime(2026, 12, 12, 16, 0, 0, tzinfo=timezone.utc)
+    ais_ingestion._register_real_vessel_name("DUKE II", 352001883)
+    ais_ingestion._known_lengths[352001883] = 183.0
+    ais_ingestion._last_trusted_positions[352001883] = {
+        "lat": 25.50, "lon": 56.60, "time": ts, "source": "hormuz_now",
+    }
+    rec = {
+        "ext_id": "5159600", "name": "DUKE II", "lat": 25.3914, "lon": 56.4754,
+        "length": 183.0, "dwt": 50000.0, "flag": "BB", "timestamp": ts,
+    }
+    assert ais_ingestion._resolve_hormuz_mmsi(rec, {}) == synthetic_mmsi_for_hormuz_id("5159600")
+
+
+def test_reconcile_retired_synthetics_drops_process_caches():
+    _reset_ais_ingestion_state()
+    syn = 990159600
+    ais_ingestion._register_synthetic_vessel_name("DUKE II", syn)
+    ais_ingestion._known_tankers.add(syn)
+    ais_ingestion._last_trusted_positions[syn] = {
+        "lat": 25.39, "lon": 56.47, "time": datetime.now(timezone.utc), "source": "hormuz_now",
+    }
+    assert ais_ingestion._reconcile_retired_synthetics_in_caches({syn}) == 1
+    assert syn not in ais_ingestion._last_trusted_positions
+    assert syn not in ais_ingestion._known_tankers
+    assert "DUKE II" not in ais_ingestion._synthetic_name_to_mmsi
