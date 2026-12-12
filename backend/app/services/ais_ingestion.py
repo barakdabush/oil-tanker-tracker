@@ -456,19 +456,31 @@ async def start_ais_ingestion():
     await asyncio.gather(*tasks)
 
 
-async def _run_stream_loop(source_name: str, connect_fn):
+AIS_STREAM_STABLE_SECONDS = 60.0
+
+
+async def _run_stream_loop(
+    source_name: str,
+    connect_fn,
+    stable_seconds: float = AIS_STREAM_STABLE_SECONDS,
+    initial_backoff: float = 5.0,
+):
     """Reconnect loop with exponential backoff for a single AIS stream source."""
-    backoff = 5
+    backoff = initial_backoff
     consecutive_drops = 0
     while True:
+        loop_start = asyncio.get_event_loop().time()
         try:
             await connect_fn()
-            backoff = 5
+            backoff = initial_backoff
             consecutive_drops = 0
         except asyncio.CancelledError:
             logger.info(f"AIS ingestion ({source_name}) cancelled")
             break
         except websockets.ConnectionClosed as e:
+            if asyncio.get_event_loop().time() - loop_start >= stable_seconds:
+                consecutive_drops = 0
+                backoff = initial_backoff
             consecutive_drops += 1
             log_fn = logger.info if consecutive_drops < 3 else logger.warning
             log_fn(
@@ -478,11 +490,17 @@ async def _run_stream_loop(source_name: str, connect_fn):
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 60)
         except (TimeoutError, ConnectionRefusedError):
+            if asyncio.get_event_loop().time() - loop_start >= stable_seconds:
+                consecutive_drops = 0
+                backoff = initial_backoff
             consecutive_drops += 1
             logger.warning(f"AIS ({source_name}) connection timeout/refused. Reconnecting in {backoff}s...")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 60)
         except Exception as e:
+            if asyncio.get_event_loop().time() - loop_start >= stable_seconds:
+                consecutive_drops = 0
+                backoff = initial_backoff
             err_msg = str(e).lower()
             if "invalid token" in err_msg or "policy violation" in err_msg or "1008" in err_msg:
                 logger.warning(
