@@ -212,7 +212,7 @@ export default function DeepModelCard({ deepModel, compact = false }: DeepModelC
           {isLowConv ? (
             <>
               <div style={{ fontSize: 17, fontWeight: 700, color: "#e2e8f0" }}>
-                Neutral · No Strong Edge
+                No Directional Edge
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
                 Expected swing: <strong style={{ color: "#cbd5e1" }}>±{h.expected_vol_pct.toFixed(1)}%</strong>
