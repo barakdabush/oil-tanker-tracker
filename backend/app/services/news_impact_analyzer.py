@@ -33,7 +33,7 @@ from app.models.news import (
     NewsImpactPrior,
     OilPriceIntraday,
 )
-from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.news_clusterer import EVENT_CATEGORIES, is_date_only_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -244,9 +244,15 @@ class NewsImpactAnalyzer:
             impact_rows: list[dict] = []
             for ev in events:
                 t0 = ev.market_aligned_at
+                # Date-only timestamps (e.g. Google News backfill) carry no intraday information:
+                # t0 is the day's close, so only daily-resolution post-event horizons are valid and
+                # no "pre-event" feature may be built (it would contain the reaction itself).
+                date_only = is_date_only_timestamp(ev.first_seen_at)
                 for sym in SYMBOLS:
                     times, closes, vols = intraday_series[sym]
-                    p0, vol0 = _lookup_price_at(times, closes, vols, t0, max_gap_hours=72.0)
+                    p0, vol0 = (None, None)
+                    if not date_only:
+                        p0, vol0 = _lookup_price_at(times, closes, vols, t0, max_gap_hours=72.0)
                     use_daily_fallback = False
                     if p0 is None:
                         d_times, d_closes, d_vols = daily_series[sym]
@@ -285,6 +291,8 @@ class NewsImpactAnalyzer:
                         if offset_h > 0 and target_t > now:
                             continue
                         if use_daily_fallback and abs(offset_h) < 24:
+                            continue
+                        if date_only and offset_h <= 0:
                             continue
 
                         src_times, src_closes, src_vols = (
