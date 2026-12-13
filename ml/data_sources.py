@@ -147,27 +147,69 @@ def _format_extras(fw: pd.DataFrame, pw: pd.DataFrame) -> dict[str, pd.DataFrame
     return extras
 
 
+FELDMAN_PHYSICAL_EVENT_TYPES: tuple[str, ...] = (
+    "chokepoint_attack_blockade",
+    "opec_production_decision",
+    "refinery_pipeline_outage",
+    "inventory_macro_surprise",
+)
+
+
+def _format_phys_news(pn: pd.DataFrame) -> Optional[pd.DataFrame]:
+    if pn is None or not len(pn):
+        return None
+    out = pn.copy()
+    out["d"] = pd.to_datetime(out["d"]).dt.normalize()
+    out["n"] = pd.to_numeric(out["n"], errors="coerce").fillna(0.0)
+    return out.groupby("d", as_index=True)["n"].sum().to_frame("phys_cnt").sort_index()
+
+
 def load_extras_from_db(dsn: str) -> dict[str, pd.DataFrame]:
-    """Weekly fundamentals (EIA/CFTC) and PortWatch chokepoint counts, shifted to release dates.
+    """Weekly fundamentals (EIA/CFTC), PortWatch chokepoint counts, and daily physical-shock news counts.
 
     NOTE: ``oil_fundamentals_weekly.report_date`` is the as-of date, not the publication date.
     """
     import psycopg2
 
+    types_sql = ",".join(f"'{t}'" for t in FELDMAN_PHYSICAL_EVENT_TYPES)
     with psycopg2.connect(dsn) as conn:
         fw = pd.read_sql("SELECT * FROM oil_fundamentals_weekly ORDER BY report_date", conn)
         pw = pd.read_sql(
             "SELECT date, portname, n_tanker, capacity_tanker FROM portwatch_chokepoint_daily ORDER BY date", conn
         )
-    return _format_extras(fw, pw)
+        try:
+            pn = pd.read_sql(
+                f"SELECT CAST(first_seen_at AS DATE) AS d, COUNT(*) AS n "
+                f"FROM news_events WHERE event_type IN ({types_sql}) GROUP BY 1 ORDER BY 1",
+                conn,
+            )
+        except Exception:  # noqa: BLE001
+            pn = pd.DataFrame()
+    extras = _format_extras(fw, pw)
+    pn_df = _format_phys_news(pn)
+    if pn_df is not None:
+        extras["_feldman_phys_news"] = pn_df
+    return extras
 
 
 def load_extras_from_debug_api(base_url: str, token: str, cache: bool = True) -> dict[str, pd.DataFrame]:
-    """Paginate ``oil_fundamentals_weekly`` and ``portwatch_chokepoint_daily`` via read-only /api/debug/query."""
+    """Paginate ``oil_fundamentals_weekly``, ``portwatch_chokepoint_daily``, and physical-shock news counts."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    fw_path, pw_path = CACHE_DIR / "extras_fw.parquet", CACHE_DIR / "extras_pw.parquet"
-    if cache and fw_path.exists() and pw_path.exists() and (time.time() - fw_path.stat().st_mtime) < 12 * 3600:
-        return _format_extras(pd.read_parquet(fw_path), pd.read_parquet(pw_path))
+    fw_path = CACHE_DIR / "extras_fw.parquet"
+    pw_path = CACHE_DIR / "extras_pw.parquet"
+    pn_path = CACHE_DIR / "extras_pn.parquet"
+    if (
+        cache
+        and fw_path.exists()
+        and pw_path.exists()
+        and pn_path.exists()
+        and (time.time() - fw_path.stat().st_mtime) < 12 * 3600
+    ):
+        extras = _format_extras(pd.read_parquet(fw_path), pd.read_parquet(pw_path))
+        pn_df = _format_phys_news(pd.read_parquet(pn_path))
+        if pn_df is not None:
+            extras["_feldman_phys_news"] = pn_df
+        return extras
 
     url = base_url.rstrip("/") + "/api/debug/query"
     tok = token.strip().strip('"').strip("'")
@@ -202,11 +244,22 @@ def load_extras_from_debug_api(base_url: str, token: str, cache: bool = True) ->
         "'Cape of Good Hope','Malacca Strait','Panama Canal') "
         "ORDER BY date, portname OFFSET {offset}"
     )
+    types_sql = ",".join(f"'{t}'" for t in FELDMAN_PHYSICAL_EVENT_TYPES)
+    pn = _fetch_all(
+        f"SELECT CAST(first_seen_at AS DATE) AS d, COUNT(*) AS n "
+        f"FROM news_events WHERE event_type IN ({types_sql}) GROUP BY 1 ORDER BY 1 OFFSET {{offset}}"
+    )
     if cache and len(fw) and len(pw):
         fw.to_parquet(fw_path, index=False)
         pw.to_parquet(pw_path, index=False)
-    logger.info("loaded extras from debug API: fw=%d rows, pw=%d rows", len(fw), len(pw))
-    return _format_extras(fw, pw)
+        if len(pn):
+            pn.to_parquet(pn_path, index=False)
+    logger.info("loaded extras from debug API: fw=%d rows, pw=%d rows, pn=%d rows", len(fw), len(pw), len(pn))
+    extras = _format_extras(fw, pw)
+    pn_df = _format_phys_news(pn)
+    if pn_df is not None:
+        extras["_feldman_phys_news"] = pn_df
+    return extras
 
 
 

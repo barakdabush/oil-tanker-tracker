@@ -65,7 +65,7 @@ def _extra_channels(extras: dict[str, pd.DataFrame], idx: pd.DatetimeIndex) -> t
     vals: dict[str, pd.Series] = {}
     obs: dict[str, pd.Series] = {}
     for src, frame in extras.items():
-        if frame is None or not len(frame):
+        if src.startswith("_") or frame is None or not len(frame):
             continue
         frame = frame.sort_index()
         avail = pd.Series(frame.index, index=frame.index)
@@ -80,6 +80,46 @@ def _extra_channels(extras: dict[str, pd.DataFrame], idx: pd.DatetimeIndex) -> t
         vals[f"x_{src}_age"] = (days.clip(0, 60) / 30.0)
         obs[f"x_{src}_age"] = days.notna().astype(float)
     return vals, obs
+
+
+def _feldman_interaction_channels(
+    own_ret: pd.Series,
+    idx: pd.DatetimeIndex,
+    phys_news: pd.DataFrame,
+) -> dict[str, pd.Series]:
+    """Stationary, zero-lookahead Feldman (2013) continuation-vs-reversal interaction channels.
+
+    Maps each calendar day's physical-shock event count to the *strictly next* trading day,
+    flags days exceeding the trailing 60-trading-day 65th percentile, and splits ``own_ret``
+    into ``feldman_ret_phys`` (backed by physical shock) and ``feldman_ret_nophys`` (quiet/chatter).
+    Pre-news dates remain NaN so the missingness mask cleanly sets M=0.
+    """
+    n = len(idx)
+    raw = np.zeros(n, dtype=np.float64)
+    dates_arr = idx.to_numpy(dtype="datetime64[D]")
+    first_pos = n
+    col = phys_news["phys_cnt"] if "phys_cnt" in phys_news.columns else phys_news.iloc[:, 0]
+    for nd, cnt in col.items():
+        c_val = float(cnt)
+        if not np.isfinite(c_val) or c_val <= 0.0:
+            continue
+        d_np = np.datetime64(pd.Timestamp(nd).date(), "D")
+        pos = int(np.searchsorted(dates_arr, d_np, side="right"))
+        if pos < n:
+            raw[pos] += c_val
+            if pos < first_pos:
+                first_pos = pos
+
+    shock = np.full(n, np.nan, dtype=np.float64)
+    for i in range(first_pos + 20, n):
+        q65 = float(np.quantile(raw[max(first_pos, i - 60) : i], 0.65))
+        shock[i] = 1.0 if raw[i] > q65 else 0.0
+
+    r_arr = own_ret.to_numpy(dtype=np.float64)
+    return {
+        "feldman_ret_phys": pd.Series(r_arr * shock, index=idx),
+        "feldman_ret_nophys": pd.Series(r_arr * (1.0 - shock), index=idx),
+    }
 
 
 @dataclass
@@ -187,6 +227,8 @@ def build_panel(
         }
         ev, eo = _extra_channels(extras or {}, idx)
         cols.update(ev)
+        if extras and "_feldman_phys_news" in extras and extras["_feldman_phys_news"] is not None:
+            cols.update(_feldman_interaction_channels(cols["own_ret"], idx, extras["_feldman_phys_news"]))
 
         vals = pd.DataFrame(cols, index=idx)
         mask = vals.notna().astype(np.float32)
