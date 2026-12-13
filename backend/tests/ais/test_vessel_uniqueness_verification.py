@@ -1441,3 +1441,12 @@ def test_reconcile_retired_synthetics_drops_process_caches():
     assert syn not in ais_ingestion._last_trusted_positions
     assert syn not in ais_ingestion._known_tankers
     assert "DUKE II" not in ais_ingestion._synthetic_name_to_mmsi
+
+
+def test_imo_collision_log_is_rate_limited_per_pair():
+    ais_ingestion._imo_collision_last_logged.clear()
+    assert ais_ingestion._should_log_imo_collision(9254240, 111, 1000.0) is True
+    assert ais_ingestion._should_log_imo_collision(9254240, 111, 1060.0) is False
+    assert ais_ingestion._should_log_imo_collision(9254240, 222, 1060.0) is True
+    later = 1000.0 + ais_ingestion._IMO_COLLISION_LOG_COOLDOWN_S + 1
+    assert ais_ingestion._should_log_imo_collision(9254240, 111, later) is True

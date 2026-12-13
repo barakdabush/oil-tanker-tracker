@@ -150,6 +150,24 @@ _real_mmsi_names: dict[int, str] = {}              # Real ITU MMSI -> latest cle
 _imo_to_active_mmsi: dict[int, int] = {}           # Valid 7-digit IMO -> canonical active real MMSI
 
 
+_IMO_COLLISION_LOG_COOLDOWN_S = 6 * 3600.0
+_imo_collision_last_logged: dict[tuple[int, int], float] = {}
+
+
+def _should_log_imo_collision(imo: int, mmsi: int, now_ts: float) -> bool:
+    """Rate-limit repeated unpositioned IMO-collision log lines to once per pair per cooldown."""
+    key = (int(imo), int(mmsi))
+    last = _imo_collision_last_logged.get(key)
+    if last is not None and now_ts - last < _IMO_COLLISION_LOG_COOLDOWN_S:
+        return False
+    if len(_imo_collision_last_logged) > 5000:
+        cutoff = now_ts - _IMO_COLLISION_LOG_COOLDOWN_S
+        for k in [k for k, v in _imo_collision_last_logged.items() if v < cutoff]:
+            _imo_collision_last_logged.pop(k, None)
+    _imo_collision_last_logged[key] = now_ts
+    return True
+
+
 def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
     """Index a real (non-synthetic) MMSI by canonical vessel name."""
     if is_synthetic_mmsi(mmsi) or not name:
@@ -1458,13 +1476,16 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
                         # prev_mmsi is actively reporting (<6h) and mmsi has no known position yet:
                         # defer IMO takeover until a position confirms local proximity.
                         is_simultaneous_clone = True
-                        logger.warning(
-                            "Active IMO %s collision with unpositioned MMSI %s: keeping active MMSI %s (last seen %.1fh ago) until position confirms proximity",
-                            imo,
-                            mmsi,
-                            prev_mmsi,
-                            prev_age_h,
-                        )
+                        # Expected defensive filtering (static packets repeat every few minutes),
+                        # not an anomaly: log at INFO, once per (imo, mmsi) pair per cooldown.
+                        if _should_log_imo_collision(imo, mmsi, now.timestamp()):
+                            logger.info(
+                                "Active IMO %s collision with unpositioned MMSI %s: keeping active MMSI %s (last seen %.1fh ago) until position confirms proximity",
+                                imo,
+                                mmsi,
+                                prev_mmsi,
+                                prev_age_h,
+                            )
             if is_simultaneous_clone:
                 imo = None
                 clear_clone_imo = True
