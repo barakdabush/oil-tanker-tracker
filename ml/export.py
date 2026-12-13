@@ -73,6 +73,11 @@ def build_bundle(run_dir: Path, metrics: dict | None = None) -> tuple[bytes, dic
         meta = {k: ck[k] for k in ("cfg", "channels", "assets", "horizons", "lookback", "data_cutoff")}
     meta["n_seeds"] = len(seeds)
     meta["metrics"] = metrics or {}
+    bs_path = run_dir / "band_scales.json"
+    if bs_path.is_file():
+        bs_data = json.loads(bs_path.read_text())
+        if isinstance(bs_data.get("band_scales"), list):
+            meta["band_scales"] = [float(x) for x in bs_data["band_scales"]]
     blob = gzip.compress(pickle.dumps({"onnx": onnx_blobs, "meta": meta}, protocol=pickle.HIGHEST_PROTOCOL), 6)
     return blob, meta
 

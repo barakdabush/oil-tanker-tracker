@@ -281,14 +281,21 @@ def run_final(args) -> None:
     out = Path(args.out or "ml/runs/final")
     out.mkdir(parents=True, exist_ok=True)
     archs = [("tft", DeepOilForecaster, 0)] + ([] if args.no_tcn else [("tcn", DilatedTCNForecaster, 100)])
+    val_qs = []
     for arch, cls, offset in archs:
         for s in range(args.seeds):
             m = fit_tft(panel, tr, va, cfg, seed=offset + s, device=device, epochs=args.epochs,
                         batch_size=args.batch_size, lr=args.lr, model_cls=cls)
+            vq, _, _ = predict_tft(m, panel, va, device)
+            val_qs.append(vq)
             torch.save({"arch": arch, "state": m.state_dict(), "cfg": cfg.to_dict(), "channels": panel.channels,
                         "assets": list(panel.assets), "horizons": list(panel.horizons),
                         "lookback": panel.lookback, "data_cutoff": str(uniq[-1])}, out / f"{arch}_seed{s}.pt")
             logger.info("saved %s seed %d", arch, s)
+    if val_qs:
+        scales = fit_band_scale(np.mean(val_qs, axis=0), panel.y_ret[va]).tolist()
+        (out / "band_scales.json").write_text(json.dumps({"band_scales": [round(float(x), 4) for x in scales]}, indent=2))
+        logger.info("saved conformal band_scales: %s", [round(float(x), 3) for x in scales])
 
 
 def main() -> None:

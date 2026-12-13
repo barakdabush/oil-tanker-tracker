@@ -190,3 +190,36 @@ async def test_market_bars_fetcher_backfills_sparse_symbols_individually():
 
     assert seen_ranges == {"BZ=F": "1mo", "BNO": "max", "DBO": "max"}
 
+
+
+def test_conformal_band_scales_and_news_vol_z_channel():
+    """Verify band_scales adjusts 70%/90% bands around median without shifting median, and news_vol_z populates."""
+    from app.services.deep_oil_forecaster import _LoadedBundle
+
+    class _DummySession:
+        def run(self, _outputs, _feed):
+            q = np.zeros((1, 5, 7), dtype=np.float32)
+            base = np.array([-1.6, -1.0, -0.5, 0.0, 0.5, 1.0, 1.6], dtype=np.float32)
+            for j in range(5):
+                q[0, j, :] = base + 0.15
+            rv = np.zeros((1, 5), dtype=np.float32)
+            tb = np.full((1, 5, 3), 1.0 / 3.0, dtype=np.float32)
+            return q, rv, tb
+
+    bars = {"BZ=F": _synth_bars(7, n=200, base=80.0)}
+    news_counts = {b["bar_date"]: float(1 + (i % 7)) for i, b in enumerate(bars["BZ=F"])}
+
+    meta_raw = {"assets": ["BZ=F"], "channels": ["own_ret", "news_vol_z"], "horizons": [1, 3, 5, 7, 10], "lookback": 120}
+    meta_cal = {**meta_raw, "band_scales": [0.75, 0.75, 0.75, 0.75, 0.75]}
+
+    x, m, _, _, _ = build_live_window(bars, "BZ=F", ["own_ret", "news_vol_z"], lookback=120, news_counts_by_date=news_counts)
+    assert m[0, :, 1].mean() > 0.9
+    assert np.isfinite(x[0, :, 1]).all() and np.std(x[0, :, 1]) > 0.05
+
+    fc_raw = predict_deep_model_from_bars(bars, "BZ=F", _LoadedBundle("r", [_DummySession()], meta_raw), news_counts_by_date=news_counts)
+    fc_cal = predict_deep_model_from_bars(bars, "BZ=F", _LoadedBundle("c", [_DummySession()], meta_cal), news_counts_by_date=news_counts)
+    for hk in ("1d", "5d", "10d"):
+        assert fc_cal.horizons[hk].predicted_price_usd == fc_raw.horizons[hk].predicted_price_usd
+        raw_w = fc_raw.horizons[hk].band70_high_usd - fc_raw.horizons[hk].band70_low_usd
+        cal_w = fc_cal.horizons[hk].band70_high_usd - fc_cal.horizons[hk].band70_low_usd
+        assert cal_w < raw_w * 0.80
