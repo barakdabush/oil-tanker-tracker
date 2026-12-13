@@ -126,16 +126,28 @@ class MarketBarsFetcher:
         range_str: Optional[str] = None,
         symbols: tuple[str, ...] = ALL_BAR_SYMBOLS,
     ) -> dict[str, Any]:
-        """Fetch and upsert bars. ``range_str`` defaults to ``max`` on first run, else ``1mo``."""
+        """Fetch and upsert bars. Defaults per-symbol to ``max`` when <200 rows exist, else ``1mo``."""
+        per_sym_range: dict[str, str] = {}
         if range_str is None:
             async with async_session() as session:
-                cnt = (await session.execute(select(func.count()).select_from(MarketBarDaily))).scalar() or 0
-            range_str = "max" if cnt < 5000 else "1mo"
+                rows_cnt = (
+                    await session.execute(
+                        select(MarketBarDaily.symbol, func.count())
+                        .where(MarketBarDaily.symbol.in_(symbols))
+                        .group_by(MarketBarDaily.symbol)
+                    )
+                ).all()
+                counts = {sym: int(cnt) for sym, cnt in rows_cnt}
+            for s in symbols:
+                per_sym_range[s] = "max" if counts.get(s, 0) < 200 else "1mo"
+        else:
+            for s in symbols:
+                per_sym_range[s] = range_str
 
         per_symbol: dict[str, int] = {}
         async with httpx.AsyncClient(timeout=40.0) as client:
             results = await asyncio.gather(
-                *[self._fetch_symbol(client, s, range_str) for s in symbols],
+                *[self._fetch_symbol(client, s, per_sym_range[s]) for s in symbols],
                 return_exceptions=True,
             )
 

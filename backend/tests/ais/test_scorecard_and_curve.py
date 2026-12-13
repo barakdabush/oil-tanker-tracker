@@ -53,3 +53,18 @@ def test_score_snapshot_calculates_hit_and_bands():
     assert snap.in_band90 is True
     assert abs(snap.abs_err_pct - 1.0) < 0.05
     assert snap.scored_at is not None
+
+
+def test_settled_bars_excludes_intraday_today():
+    from app.services.deep_forecast_tracker import _settled_bars
+
+    bars = {
+        "BZ=F": [
+            {"bar_date": date(2026, 12, 10), "close": 90.18},
+            {"bar_date": date(2026, 12, 11), "close": 83.04},
+            {"bar_date": date(2026, 12, 12), "close": 84.50},
+        ]
+    }
+    settled = _settled_bars(bars, today_utc=date(2026, 12, 11))
+    assert [b["bar_date"] for b in settled["BZ=F"]] == [date(2026, 12, 10)]
+

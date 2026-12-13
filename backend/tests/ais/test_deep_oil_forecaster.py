@@ -119,4 +119,74 @@ def test_real_v2_onnx_bundle_inference_if_present():
         assert h.band90_low_usd <= h.band70_low_usd <= h.predicted_price_usd <= h.band70_high_usd <= h.band90_high_usd
         assert abs((h.prob_up_pct + h.prob_range_pct + h.prob_down_pct) - 100.0) <= 0.3
         assert h.expected_vol_pct > 0
+        if h.conviction == "Low":
+            assert h.direction == "neutral"
     assert ms < 2000.0
+
+
+def test_low_conviction_always_emits_neutral_direction():
+    """Verify Low-conviction predictions (|z| < 0.05) never emit bullish/bearish calls."""
+    from app.services.deep_oil_forecaster import _LoadedBundle
+
+    class _DummySession:
+        def run(self, _outputs, _feed):
+            # 5 horizons x 7 quantiles: h0 has small +0.04 z (Low), h1 has +0.08 z (Medium), h2 has -0.15 z (High)
+            q = np.zeros((1, 5, 7), dtype=np.float32)
+            base = np.array([-1.6, -1.0, -0.5, 0.0, 0.5, 1.0, 1.6], dtype=np.float32)
+            for j, med in enumerate((0.04, 0.08, -0.15, -0.02, 0.0)):
+                q[0, j, :] = base + med
+            rv = np.zeros((1, 5), dtype=np.float32)
+            tb = np.full((1, 5, 3), 1.0 / 3.0, dtype=np.float32)
+            return q, rv, tb
+
+    bundle = _LoadedBundle(
+        "dummy",
+        [_DummySession()],
+        {
+            "assets": ["BZ=F"],
+            "channels": ["own_ret"],
+            "horizons": [1, 3, 5, 7, 10],
+            "lookback": 120,
+        },
+    )
+    bars = {"BZ=F": _synth_bars(42, n=200, base=80.0)}
+    fc = predict_deep_model_from_bars(bars, "BZ=F", bundle)
+    assert fc.horizons["1d"].conviction == "Low"
+    assert fc.horizons["1d"].direction == "neutral"
+    assert fc.horizons["3d"].conviction == "Medium"
+    assert fc.horizons["3d"].direction == "bullish"
+    assert fc.horizons["5d"].conviction == "High"
+    assert fc.horizons["5d"].direction == "bearish"
+    assert fc.horizons["7d"].conviction == "Low"
+    assert fc.horizons["7d"].direction == "neutral"
+
+
+@pytest.mark.asyncio
+async def test_market_bars_fetcher_backfills_sparse_symbols_individually():
+    """New symbols with <200 bars (e.g. BNO, DBO) must request 'max' while populated ones use '1mo'."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.services.market_bars_fetcher import MarketBarsFetcher
+
+    seen_ranges: dict[str, str] = {}
+
+    async def fake_fetch(self, client, symbol, range_str):
+        seen_ranges[symbol] = range_str
+        return []
+
+    mock_session = MagicMock()
+    mock_res = MagicMock()
+    mock_res.all.return_value = [("BZ=F", 4800), ("BNO", 29), ("DBO", 29)]
+    mock_session.execute = AsyncMock(return_value=mock_res)
+    mock_session.commit = AsyncMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=mock_session)
+    cm.__aexit__ = AsyncMock(return_value=False)
+
+    fetcher = MarketBarsFetcher()
+    with patch("app.services.market_bars_fetcher.async_session", return_value=cm), patch.object(
+        MarketBarsFetcher, "_fetch_symbol", fake_fetch
+    ):
+        await fetcher.fetch_and_store(symbols=("BZ=F", "BNO", "DBO"))
+
+    assert seen_ranges == {"BZ=F": "1mo", "BNO": "max", "DBO": "max"}
+

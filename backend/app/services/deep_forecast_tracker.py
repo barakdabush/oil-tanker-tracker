@@ -99,6 +99,17 @@ async def _upsert_forecast_snapshots(db: AsyncSession, fc) -> int:
     return count
 
 
+def _settled_bars(
+    bars_by_sym: dict[str, list[dict[str, Any]]],
+    today_utc: date,
+) -> dict[str, list[dict[str, Any]]]:
+    """Exclude incomplete intraday bars (bar_date >= today_utc) so snapshots only use settled closes."""
+    return {
+        sym: [b for b in bl if b["bar_date"] < today_utc]
+        for sym, bl in bars_by_sym.items()
+    }
+
+
 async def record_and_score_snapshots(db: AsyncSession) -> dict[str, int]:
     """Record live (+ strictly post-cutoff) predictions and score all elapsed horizons."""
     async with _RECORD_LOCK:
@@ -106,7 +117,8 @@ async def record_and_score_snapshots(db: AsyncSession) -> dict[str, int]:
         if bundle is None:
             return {"recorded": 0, "scored": 0}
 
-        bars_by_sym = await _load_recent_bars(db)
+        today_utc = datetime.now(timezone.utc).date()
+        bars_by_sym = _settled_bars(await _load_recent_bars(db), today_utc)
         if not bars_by_sym:
             return {"recorded": 0, "scored": 0}
 

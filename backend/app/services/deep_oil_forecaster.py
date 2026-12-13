@@ -322,7 +322,8 @@ def predict_deep_model_from_bars(
         else:
             conviction = "Low"
 
-        if abs_z < 0.03:
+        # Low-conviction regimes have no directional edge — emit neutral rather than noisy calls
+        if conviction == "Low":
             direction = "neutral"
         elif med_log > 0:
             direction = "bullish"
