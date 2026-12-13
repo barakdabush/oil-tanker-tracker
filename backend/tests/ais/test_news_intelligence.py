@@ -720,3 +720,28 @@ def test_redact_secrets_scrubs_keys_and_tokens():
 
 
 
+
+
+def test_date_only_timestamp_detection_and_close_alignment():
+    from datetime import datetime, timezone
+
+    from app.services.news_clusterer import (
+        align_event_time,
+        date_only_close_alignment,
+        is_date_only_timestamp,
+    )
+
+    assert is_date_only_timestamp(datetime(2026, 6, 14, 7, 0, 0, tzinfo=timezone.utc))
+    assert is_date_only_timestamp(datetime(2023, 2, 23, 8, 0, 0, tzinfo=timezone.utc))
+    assert not is_date_only_timestamp(datetime(2026, 6, 14, 7, 0, 5, tzinfo=timezone.utc))
+    assert not is_date_only_timestamp(datetime(2026, 6, 14, 13, 33, 0, tzinfo=timezone.utc))
+
+    wed = datetime(2026, 12, 9, 8, 0, 0, tzinfo=timezone.utc)
+    assert date_only_close_alignment(wed) == datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+    sat = datetime(2026, 12, 12, 8, 0, 0, tzinfo=timezone.utc)
+    assert date_only_close_alignment(sat) == datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
+    sun = datetime(2026, 12, 13, 8, 0, 0, tzinfo=timezone.utc)
+    assert date_only_close_alignment(sun) == datetime(2026, 12, 14, 21, 0, tzinfo=timezone.utc)
+    exact = datetime(2026, 12, 9, 14, 20, 0, tzinfo=timezone.utc)
+    assert align_event_time(exact) == exact
+    assert align_event_time(wed) == datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)

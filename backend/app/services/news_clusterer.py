@@ -627,6 +627,47 @@ def align_to_market_time(dt_utc: datetime) -> datetime:
     return dt_utc
 
 
+def is_date_only_timestamp(dt_utc: datetime) -> bool:
+    """True when a timestamp carries only a calendar date, not a real time of day.
+
+    Date-sliced Google News RSS backfills report the publication *date* as local midnight,
+    which lands exactly on 07:00:00 or 08:00:00 UTC (PDT/PST). Such timestamps say nothing
+    about the intraday publication moment, so intraday price reactions measured from them are
+    meaningless.
+    """
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    else:
+        dt_utc = dt_utc.astimezone(timezone.utc)
+    return dt_utc.hour in (7, 8) and dt_utc.minute == 0 and dt_utc.second == 0 and dt_utc.microsecond == 0
+
+
+def date_only_close_alignment(dt_utc: datetime) -> datetime:
+    """Anchor a date-only event to that day's settlement (21:00 UTC), rolled to a trading day.
+
+    The news could have broken at any time that day, so the only leak-free reference price is
+    the end-of-day close: returns are then measured strictly after the news is known.
+    """
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    else:
+        dt_utc = dt_utc.astimezone(timezone.utc)
+    close = dt_utc.replace(hour=21, minute=0, second=0, microsecond=0)
+    wd = close.weekday()
+    if wd == 5:  # Saturday -> Friday close already happened; first reference is Sunday open
+        return (close + timedelta(days=1)).replace(hour=22)
+    if wd == 6:  # Sunday -> Monday close
+        return close + timedelta(days=1)
+    return close
+
+
+def align_event_time(published_at: datetime) -> datetime:
+    """Market-aligned reference time for an event, honouring date-only timestamps."""
+    if is_date_only_timestamp(published_at):
+        return date_only_close_alignment(published_at)
+    return align_to_market_time(published_at)
+
+
 def compute_prior_rank(
     max_source_tier: int,
     distinct_sources: int,

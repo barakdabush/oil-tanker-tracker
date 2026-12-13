@@ -31,7 +31,7 @@ from app.config import settings
 from app.database import async_session
 from app.models.news import NewsArticle, NewsEvent
 from app.services.news_clusterer import (
-    align_to_market_time,
+    align_event_time,
     classify_article,
     clean_news_text,
     compute_cluster_similarity,
@@ -799,7 +799,7 @@ class NewsFetcher:
             best_ev.max_source_tier = min(prev_tier, source_tier)
             if published_at < best_ev.first_seen_at:
                 best_ev.first_seen_at = published_at
-                best_ev.market_aligned_at = align_to_market_time(published_at)
+                best_ev.market_aligned_at = align_event_time(published_at)
             best_ev.last_updated_at = now
             merged_cps = sorted(set(best_ev.chokepoints or []) | set(cls.chokepoints))
             merged_ents = sorted(set(best_ev.entities or []) | set(cls.entities))
@@ -819,7 +819,7 @@ class NewsFetcher:
 
         # Create new canonical event
         novelty = round(max(0.25, 1.0 / (1.0 + 0.25 * same_cat_recent)), 3)
-        aligned_at = align_to_market_time(published_at)
+        aligned_at = align_event_time(published_at)
         ckey = make_cluster_key(cls.event_type, art_tokens, published_at)
 
         eff_dir = cls.direction
