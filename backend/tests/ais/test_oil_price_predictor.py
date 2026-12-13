@@ -664,3 +664,50 @@ def test_news_predictor_gates_directional_claims_and_reports_expected_swing():
     assert solo_pred.direction == "neutral"
     assert solo_pred.expected_return_pct == 0.0
     assert solo_pred.expected_swing_pct is not None and solo_pred.expected_swing_pct >= 0.5
+
+
+def test_news_predictor_rejects_low_snr_direction():
+    """A modest expected move inside a wide historical swing (SNR < 0.45) must stay neutral."""
+    t0 = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    # 4 analogs: 3 slightly positive (+1%), 1 big negative (-6%)? No, 3 up (+8%, +1%, +1%) + 1 down (-6%)
+    # -> 75% agreement, positive mean ~+1.0%, but wide swing ~±4% (SNR ~0.25 < 0.45) -> neutral!
+    rets = [0.08, 0.01, 0.01, -0.06]
+    recs = [
+        HistoricalEventRecord(
+            id=600 + i,
+            headline=f"Sanctions enforcement tankers detained near Gulf port case {i}",
+            summary="Tanker sanctions maritime enforcement.",
+            event_type="sanctions_enforcement",
+            chokepoints=(),
+            entities=("Iran",),
+            first_seen_at=t0 + timedelta(days=i * 10),
+            market_aligned_at=t0 + timedelta(days=i * 10),
+            effective_direction=0.6,
+            effective_severity=0.7,
+            prior_rank_score=45.0,
+            returns={"24h": r, "3d": r},
+            vol_20d=0.02,
+        )
+        for i, r in enumerate(rets)
+    ]
+    target = HistoricalEventRecord(
+        id=699,
+        headline="Sanctions enforcement tankers detained near Gulf port today",
+        summary="Tanker sanctions maritime enforcement.",
+        event_type="sanctions_enforcement",
+        chokepoints=(),
+        entities=("Iran",),
+        first_seen_at=t0 + timedelta(days=80),
+        market_aligned_at=t0 + timedelta(days=80),
+        effective_direction=0.6,
+        effective_severity=0.7,
+        prior_rank_score=45.0,
+        returns={},
+        vol_20d=0.02,
+    )
+    mem = NewsAnalogMemory(records=recs + [target])
+    pred = mem.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=80, hours=1))
+    assert pred.analog_count == 4
+    assert pred.has_directional_edge is False
+    assert pred.direction == "neutral"
+    assert "No directional edge" in pred.narrative

@@ -59,9 +59,10 @@ TOP_ANALOGS_RETURNED = 5
 
 # Strict evidence gates for calling a directional edge (otherwise emit neutral + expected swing)
 MIN_DIRECTIONAL_ANALOGS = 2
-MIN_DIRECTIONAL_AGREEMENT_PCT = 65.0
+MIN_DIRECTIONAL_AGREEMENT_PCT = 75.0
 MIN_DIRECTIONAL_CONFIDENCE_PCT = 30.0
 MIN_DIRECTIONAL_RETURN_PCT = 0.50
+MIN_DIRECTIONAL_SNR = 0.38  # |expected_return_pct| / expected_swing_pct
 
 _RE_TOKEN = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset({
@@ -456,11 +457,14 @@ class NewsAnalogMemory:
                 best_live_horizon = h_code
 
         peak = horizons_out[best_horizon]
+        swing_val = peak.expected_swing_pct if peak.expected_swing_pct is not None else round(daily_vol_pct * 0.8, 2)
+        snr = abs(peak.expected_return_pct) / max(swing_val, 1e-6)
         has_directional_edge = (
             peak.analog_count >= MIN_DIRECTIONAL_ANALOGS
             and (peak.directional_agreement_pct or 0.0) >= MIN_DIRECTIONAL_AGREEMENT_PCT
             and peak.confidence_pct >= MIN_DIRECTIONAL_CONFIDENCE_PCT
             and abs(peak.expected_return_pct) >= MIN_DIRECTIONAL_RETURN_PCT
+            and snr >= MIN_DIRECTIONAL_SNR
         )
         if not has_directional_edge:
             direction = "neutral"
@@ -491,7 +495,6 @@ class NewsAnalogMemory:
             else 0.0
         )
 
-        swing_val = peak.expected_swing_pct if peak.expected_swing_pct is not None else round(daily_vol_pct * 0.8, 2)
         sign_str = "+" if peak.expected_return_pct >= 0 else ""
         if has_directional_edge:
             agree_clause = (

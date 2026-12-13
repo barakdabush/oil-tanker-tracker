@@ -124,6 +124,7 @@ def build_live_window(
     symbol: str,
     channels: list[str],
     lookback: int = 120,
+    news_counts_by_date: Optional[dict[date, float]] = None,
 ) -> tuple[np.ndarray, np.ndarray, date, float, float]:
     """Build ``(x (1, L, C), m (1, L, C), as_of_date, last_close, last_sigma)`` for ``symbol``.
 
@@ -208,6 +209,15 @@ def build_live_window(
             z = _causal_z(np.log(ca / cb), 60, 20) / 2.0
             cols[name] = _reindex_to_dates(common, z, dates)
 
+    # Optional causal daily news-volume volatility channel (shifted by 1 trading day)
+    if news_counts_by_date and "news_vol_z" in channels:
+        raw_nv = np.array(
+            [math.log1p(max(0.0, float(news_counts_by_date.get(d, 0.0)))) for d in dates],
+            dtype=np.float64,
+        )
+        shifted_nv = np.concatenate([[np.nan], raw_nv[:-1]])
+        cols["news_vol_z"] = _causal_z(shifted_nv, 60, 20) / 2.0
+
     # Calendar channels
     dow = np.array([d.weekday() for d in dates], dtype=np.float64)
     mon = np.array([d.month for d in dates], dtype=np.float64)
@@ -268,6 +278,7 @@ def predict_deep_model_from_bars(
     symbol: str,
     bundle: _LoadedBundle,
     spot_override: Optional[float] = None,
+    news_counts_by_date: Optional[dict[date, float]] = None,
 ) -> DeepModelForecast:
     meta = bundle.meta
     assets = list(meta["assets"])
@@ -278,7 +289,9 @@ def predict_deep_model_from_bars(
     horizons = [int(h) for h in meta["horizons"]]
     lookback = int(meta["lookback"])
 
-    x, m, as_of_date, last_close, sigma = build_live_window(bars_by_symbol, symbol, channels, lookback)
+    x, m, as_of_date, last_close, sigma = build_live_window(
+        bars_by_symbol, symbol, channels, lookback, news_counts_by_date=news_counts_by_date
+    )
     anchor_px = float(spot_override) if (spot_override is not None and spot_override > 0) else last_close
     a = np.array([asset_idx], dtype=np.int64)
 
@@ -293,6 +306,13 @@ def predict_deep_model_from_bars(
     q_ens = np.mean(qs, axis=0)      # (H, Q)
     rv_ens = np.mean(rvs, axis=0)    # (H,)
     tb_ens = np.mean(tbs, axis=0)    # (H, 3): [down, range, up]
+
+    # Apply split-conformal per-horizon band scaling around the median when present in bundle meta
+    raw_scales = meta.get("band_scales")
+    if isinstance(raw_scales, (list, tuple)) and len(raw_scales) == len(horizons):
+        scales = np.clip(np.asarray(raw_scales, dtype=np.float64), 0.5, 3.0)
+        med = q_ens[:, _MEDIAN_IDX : _MEDIAN_IDX + 1]
+        q_ens = med + (q_ens - med) * scales[:, None]
 
     out_horizons: dict[str, DeepHorizonForecast] = {}
     for j, h in enumerate(horizons):
@@ -466,7 +486,23 @@ async def get_deep_model_forecast(
                 "close": r.close,
                 "volume": r.volume,
             })
-        return predict_deep_model_from_bars(bars_by_sym, symbol, bundle, spot_override=spot_override)
+        news_counts: Optional[dict[date, float]] = None
+        if "news_vol_z" in (bundle.meta.get("channels") or ()):
+            from sqlalchemy import cast, Date, func
+            from app.models.news import NewsEvent
+
+            nv_rows = (
+                await db.execute(
+                    select(cast(NewsEvent.first_seen_at, Date).label("d"), func.count(NewsEvent.id))
+                    .where(NewsEvent.first_seen_at >= since)
+                    .group_by("d")
+                )
+            ).all()
+            news_counts = {r[0]: float(r[1]) for r in nv_rows if r[0] is not None}
+
+        return predict_deep_model_from_bars(
+            bars_by_sym, symbol, bundle, spot_override=spot_override, news_counts_by_date=news_counts
+        )
     except Exception as exc:
         logger.warning("deep_oil_forecaster failed for %s: %s", symbol, exc)
         return None
