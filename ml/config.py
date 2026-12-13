@@ -13,7 +13,8 @@ MEDIAN_IDX = QUANTILES.index(0.50)
 # Pooled forecast targets (energy complex); covariates are inputs only.
 ASSETS: tuple[str, ...] = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F")
 COVARIATES: tuple[str, ...] = (
-    "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX", "USO", "USL", "DBO", "BNO",
+    "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX",
+    "USO", "USL", "DBO", "BNO", "GC=F", "CAD=X", "NOK=X", "HYG", "VLO",
 )
 
 LOOKBACK = 120          # trading days of raw history fed to the encoder

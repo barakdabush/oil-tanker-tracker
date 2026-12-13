@@ -28,7 +28,8 @@ RUN_INTERVAL_SECONDS = 6 * 60 * 60
 # Pooled forecast targets (energy complex) + covariate-only series.
 ENERGY_ASSET_SYMBOLS: tuple[str, ...] = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F")
 COVARIATE_SYMBOLS: tuple[str, ...] = (
-    "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX", "USO", "USL", "DBO", "BNO",
+    "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX",
+    "USO", "USL", "DBO", "BNO", "GC=F", "CAD=X", "NOK=X", "HYG", "VLO",
 )
 ALL_BAR_SYMBOLS: tuple[str, ...] = ENERGY_ASSET_SYMBOLS + COVARIATE_SYMBOLS
 

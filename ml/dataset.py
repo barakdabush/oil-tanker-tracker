@@ -54,7 +54,13 @@ def _own_channels(df: pd.DataFrame) -> dict[str, pd.Series]:
 def _cov_channels(sym: str, df: pd.DataFrame) -> dict[str, pd.Series]:
     c = df["close"]
     if sym in _LEVEL_SYMS:
-        return {f"{sym}_lvl": (np.log(c) - 3.0), f"{sym}_chg": _sc(_pct_log_ret(c))}
+        out = {f"{sym}_lvl": (np.log(c) - 3.0), f"{sym}_chg": _sc(_pct_log_ret(c))}
+        if sym == "^OVX":
+            ovx_lr = np.log(c / c.shift(1))
+            ovx_v = np.log(ovx_lr.rolling(22, min_periods=22).std().clip(lower=1e-4))
+            out["ovx_vol_22d"] = (ovx_v + 3.0).clip(-5.0, 5.0) / 2.0
+            out["ovx_vol_z"] = _causal_z(ovx_v, 60, 20) / 2.0
+        return out
     if sym in _DIFF_SYMS:
         return {f"{sym}_dchg": (c.diff() / 0.5).clip(-5, 5)}
     return {f"{sym}_ret": _sc(_pct_log_ret(c))}
@@ -163,6 +169,7 @@ def _spread_channels(bars: dict[str, pd.DataFrame]) -> dict[str, pd.Series]:
         ("spd_crack_ho_z", "HO=F", "CL=F"),   # diesel / heating oil crack spread
         ("spd_brent_wti_z", "BZ=F", "CL=F"),  # seaborne Brent vs US WTI spread
         ("spd_ovx_vix_z", "^OVX", "^VIX"),    # oil-specific fear vs equity fear
+        ("spd_gold_oil_z", "GC=F", "BZ=F"),   # safe-haven gold vs crude macro risk-off ratio
     )
     out: dict[str, pd.Series] = {}
     for name, a, b in pairs:
@@ -193,6 +200,7 @@ def build_panel(
         if s in bars and len(bars[s]):
             cov_frames.update(_cov_channels(s, bars[s]))
     cov_frames.update(_spread_channels(bars))
+    ovx_close = bars["^OVX"]["close"] if ("^OVX" in bars and len(bars["^OVX"])) else None
 
     xs, ms, assets_i, dates, row_t, sig, close = [], [], [], [], [], [], []
     yr, yv, yt, har = [], [], [], []
@@ -215,6 +223,12 @@ def build_panel(
             "own_har_22d": har_22,
         }
         cols.update(_own_channels(df))
+        if ovx_close is not None:
+            ovx_d = (ovx_close.reindex(idx) / 100.0) / np.sqrt(252.0)
+            rv_22d = np.sqrt(gk.rolling(22).mean())
+            vrp_raw = (np.log(ovx_d.clip(lower=1e-4)) - np.log(rv_22d.clip(lower=1e-4))).clip(-3.0, 3.0)
+            cols["own_vrp_log"] = vrp_raw / 2.0
+            cols["own_vrp_z"] = _causal_z(vrp_raw, 60, 20) / 2.0
         for e, r in ret_by_energy.items():
             cols[f"en_{e}_ret"] = r.reindex(idx)
         for name, s in cov_frames.items():
