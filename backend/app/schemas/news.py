@@ -56,6 +56,7 @@ class SimilarNewsAnalog(BaseModel):
 class HorizonPrediction(BaseModel):
     horizon: str
     expected_return_pct: float
+    expected_swing_pct: Optional[float] = None
     range_low_pct: float
     range_high_pct: float
     confidence_pct: float
@@ -75,7 +76,9 @@ class EventPricePrediction(BaseModel):
     symbol: str
     peak_horizon: str
     direction: str  # "bullish" | "bearish" | "neutral"
+    has_directional_edge: bool = False
     expected_return_pct: float
+    expected_swing_pct: Optional[float] = None
     range_low_pct: float
     range_high_pct: float
     confidence_pct: float

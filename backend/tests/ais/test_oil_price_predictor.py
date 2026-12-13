@@ -598,3 +598,69 @@ def test_data_quality_audit_catches_nulls_outliers_and_flatlines():
     faudit = {f["feature"]: f for f in audit_feature_matrix(frows)}
     assert faudit["crack_321_level"]["max_abs_z"] >= 5.0
     assert faudit["crack_321_level"]["recommended_scaler"] == "RobustScaler + Clip"
+
+
+def test_news_predictor_gates_directional_claims_and_reports_expected_swing():
+    """Phase 1: split/sparse analogs and zero-analog fallback must emit neutral + expected swing."""
+    t0 = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
+    # Two matching analogs with opposite realized moves (50% agreement -> no directional edge)
+    up_past = HistoricalEventRecord(
+        id=501,
+        headline="OPEC delegates debate crude output quota adjustment",
+        summary="",
+        event_type="opec_production_decision",
+        chokepoints=(),
+        entities=("OPEC",),
+        first_seen_at=t0,
+        market_aligned_at=t0,
+        effective_direction=0.6,
+        effective_severity=0.7,
+        prior_rank_score=50.0,
+        returns={"24h": 0.03, "3d": 0.04},
+        vol_20d=0.02,
+    )
+    dn_past = HistoricalEventRecord(
+        id=502,
+        headline="OPEC delegates debate crude output quota adjustment again",
+        summary="",
+        event_type="opec_production_decision",
+        chokepoints=(),
+        entities=("OPEC",),
+        first_seen_at=t0 + timedelta(days=10),
+        market_aligned_at=t0 + timedelta(days=10),
+        effective_direction=0.6,
+        effective_severity=0.7,
+        prior_rank_score=50.0,
+        returns={"24h": -0.025, "3d": -0.035},
+        vol_20d=0.02,
+    )
+    target = HistoricalEventRecord(
+        id=503,
+        headline="OPEC delegates debate crude output quota adjustment next month",
+        summary="",
+        event_type="opec_production_decision",
+        chokepoints=(),
+        entities=("OPEC",),
+        first_seen_at=t0 + timedelta(days=30),
+        market_aligned_at=t0 + timedelta(days=30),
+        effective_direction=0.85,
+        effective_severity=0.9,
+        prior_rank_score=50.0,
+        returns={},
+        vol_20d=0.02,
+    )
+    mem = NewsAnalogMemory(records=[up_past, dn_past, target])
+    pred = mem.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=30, hours=1))
+    assert pred.has_directional_edge is False
+    assert pred.direction == "neutral"
+    assert pred.expected_swing_pct is not None and pred.expected_swing_pct >= 1.0
+    assert "No directional edge" in pred.narrative
+
+    # Zero-analog fallback must NOT inject rule-based bullish direction
+    solo_mem = NewsAnalogMemory(records=[target])
+    solo_pred = solo_mem.predict_for_event(target, symbol="BZ=F", reference_time=t0 + timedelta(days=30, hours=1))
+    assert solo_pred.analog_count == 0
+    assert solo_pred.has_directional_edge is False
+    assert solo_pred.direction == "neutral"
+    assert solo_pred.expected_return_pct == 0.0
+    assert solo_pred.expected_swing_pct is not None and solo_pred.expected_swing_pct >= 0.5
