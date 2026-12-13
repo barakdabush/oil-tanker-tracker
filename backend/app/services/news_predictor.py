@@ -57,6 +57,12 @@ PRE24H_CHASE_THRESHOLD_PCT = 1.0
 MAX_ANALOGS = 12
 TOP_ANALOGS_RETURNED = 5
 
+# Strict evidence gates for calling a directional edge (otherwise emit neutral + expected swing)
+MIN_DIRECTIONAL_ANALOGS = 2
+MIN_DIRECTIONAL_AGREEMENT_PCT = 65.0
+MIN_DIRECTIONAL_CONFIDENCE_PCT = 30.0
+MIN_DIRECTIONAL_RETURN_PCT = 0.50
+
 _RE_TOKEN = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset({
     "the", "a", "an", "and", "or", "for", "of", "in", "on", "to", "at", "by", "from",
@@ -279,9 +285,6 @@ class NewsAnalogMemory:
             else DEFAULT_DAILY_VOL_PCT
         )
 
-        # Rule-based weak directional prior (used only as gentle fallback when history is sparse)
-        rule_prior_scale = event.effective_direction * max(0.25, event.effective_severity) * 0.45
-
         horizons_out: dict[str, HorizonPrediction] = {}
         best_horizon = "24h"
         best_score = -1.0
@@ -315,11 +318,9 @@ class NewsAnalogMemory:
 
             prior_log_ret = self.priors_by_cat.get(event.event_type, {}).get(h_code)
             horizon_scale = math.sqrt(h_hours / 24.0)
-            prior_pct = (
-                (math.exp(prior_log_ret) - 1.0) * 100.0
-                if prior_log_ret is not None
-                else rule_prior_scale * horizon_scale
-            )
+            # Never fall back to rule-based direction (empirical correlation with returns is ~0)
+            prior_pct = (math.exp(prior_log_ret) - 1.0) * 100.0 if prior_log_ret is not None else 0.0
+            baseline_swing_pct = daily_vol_pct * horizon_scale * 0.80
 
             sim_sum = sum(s for s, _ in eligible)
             n_analogs = len(eligible)
@@ -344,13 +345,18 @@ class NewsAnalogMemory:
                 weights = [s * s for s, _ in eligible]
                 w_sum = sum(weights)
                 analog_mean = sum(w * r for w, r in zip(weights, rescaled_rets)) / w_sum
+                analog_abs_mean = sum(w * abs(r) for w, r in zip(weights, rescaled_rets)) / w_sum
                 # Weighted std dev
                 var = sum(w * ((r - analog_mean) ** 2) for w, r in zip(weights, rescaled_rets)) / w_sum
                 analog_std = math.sqrt(max(0.0, var))
 
-                # Empirical Bayes shrinkage toward category prior
+                # Empirical Bayes shrinkage toward category prior (direction) and baseline vol (swing)
                 w_analog = sim_sum / (sim_sum + ANALOG_SHRINKAGE_WEIGHT)
                 expected_pct = w_analog * analog_mean + (1.0 - w_analog) * prior_pct
+                expected_swing_pct = max(
+                    daily_vol_pct * horizon_scale * 0.50,
+                    w_analog * analog_abs_mean + (1.0 - w_analog) * baseline_swing_pct,
+                )
 
                 # Pre-24h priced-in dampener: if oil already moved >= 1% in the same direction
                 # before the headline hit, dampen expected continuation up to 35%.
@@ -388,11 +394,13 @@ class NewsAnalogMemory:
                 spread = max(analog_std, daily_vol_pct * horizon_scale * 0.45)
             else:
                 expected_pct = prior_pct * 0.5
+                expected_swing_pct = baseline_swing_pct
                 agreement_pct = None
                 confidence_pct = 20.0 if prior_log_ret is not None else 12.0
                 spread = daily_vol_pct * horizon_scale * 0.75
 
             expected_pct = round(max(-15.0, min(15.0, expected_pct)), 2)
+            expected_swing_pct = round(max(0.2, min(15.0, expected_swing_pct)), 2)
             low_pct = round(max(-20.0, expected_pct - spread), 2)
             high_pct = round(min(20.0, expected_pct + spread), 2)
 
@@ -421,6 +429,7 @@ class NewsAnalogMemory:
             hp = HorizonPrediction(
                 horizon=h_code,
                 expected_return_pct=expected_pct,
+                expected_swing_pct=expected_swing_pct,
                 range_low_pct=low_pct,
                 range_high_pct=high_pct,
                 confidence_pct=confidence_pct,
@@ -447,12 +456,18 @@ class NewsAnalogMemory:
                 best_live_horizon = h_code
 
         peak = horizons_out[best_horizon]
-        if peak.expected_return_pct >= 0.25:
-            direction = "bullish"
-        elif peak.expected_return_pct <= -0.25:
-            direction = "bearish"
-        else:
+        has_directional_edge = (
+            peak.analog_count >= MIN_DIRECTIONAL_ANALOGS
+            and (peak.directional_agreement_pct or 0.0) >= MIN_DIRECTIONAL_AGREEMENT_PCT
+            and peak.confidence_pct >= MIN_DIRECTIONAL_CONFIDENCE_PCT
+            and abs(peak.expected_return_pct) >= MIN_DIRECTIONAL_RETURN_PCT
+        )
+        if not has_directional_edge:
             direction = "neutral"
+        elif peak.expected_return_pct > 0:
+            direction = "bullish"
+        else:
+            direction = "bearish"
 
         top_analog_items: list[SimilarNewsAnalog] = [
             SimilarNewsAnalog(
@@ -476,8 +491,9 @@ class NewsAnalogMemory:
             else 0.0
         )
 
+        swing_val = peak.expected_swing_pct if peak.expected_swing_pct is not None else round(daily_vol_pct * 0.8, 2)
         sign_str = "+" if peak.expected_return_pct >= 0 else ""
-        if peak.analog_count > 0:
+        if has_directional_edge:
             agree_clause = (
                 f" ({peak.directional_agreement_pct:.0f}% directional agreement)"
                 if peak.directional_agreement_pct is not None
@@ -487,20 +503,32 @@ class NewsAnalogMemory:
                 f"Based on {peak.analog_count} similar past event"
                 f"{'s' if peak.analog_count != 1 else ''} (avg {avg_sim * 100:.0f}% match), "
                 f"{sym_label} is projected {sign_str}{peak.expected_return_pct:.2f}% "
-                f"over the next {best_horizon}{agree_clause}."
+                f"(±{swing_val:.1f}% typical swing) over the next {best_horizon}{agree_clause}."
+            )
+        elif peak.analog_count > 0:
+            agree_txt = (
+                f", {peak.directional_agreement_pct:.0f}% agreement"
+                if peak.directional_agreement_pct is not None
+                else ""
+            )
+            narrative = (
+                f"No directional edge across {peak.analog_count} similar past event"
+                f"{'s' if peak.analog_count != 1 else ''}{agree_txt} — "
+                f"expect ±{swing_val:.1f}% {sym_label} swing over the next {best_horizon}."
             )
         else:
             narrative = (
-                f"No close historical analogs matured yet; category prior points to "
-                f"{sym_label} {sign_str}{peak.expected_return_pct:.2f}% over the next {best_horizon} "
-                f"(low confidence)."
+                f"No close historical analogs matured yet — no directional edge; "
+                f"baseline {sym_label} swing is ±{swing_val:.1f}% over the next {best_horizon}."
             )
 
         return EventPricePrediction(
             symbol=symbol,
             peak_horizon=best_horizon,
             direction=direction,
+            has_directional_edge=has_directional_edge,
             expected_return_pct=peak.expected_return_pct,
+            expected_swing_pct=swing_val,
             range_low_pct=peak.range_low_pct,
             range_high_pct=peak.range_high_pct,
             confidence_pct=peak.confidence_pct,

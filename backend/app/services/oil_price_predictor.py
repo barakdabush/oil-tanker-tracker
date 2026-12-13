@@ -447,15 +447,18 @@ async def build_bottom_line_forecast(
         for h_key in ("24h", "3d", "7d"):
             hp = pred.horizons.get(h_key)
             if hp is not None:
-                news_horizon_weighted[h_key].append((w, hp.expected_return_pct))
+                # Only count directional return when the event cleared the multi-analog consensus gate;
+                # otherwise contribute 0.0 so uncalibrated noise doesn't bias the composite score.
+                dir_ret = hp.expected_return_pct if pred.has_directional_edge else 0.0
+                news_horizon_weighted[h_key].append((w, dir_ret))
 
-        if len(news_drivers) < 3 and abs(pred.expected_return_pct) >= 0.15:
+        if len(news_drivers) < 3 and (pred.has_directional_edge or (pred.expected_swing_pct or 0.0) >= daily_vol_pct):
             news_drivers.append(
                 ForecastDriver(
                     source_type="news",
                     title=rec.headline[:140],
                     impact_direction=pred.direction,
-                    expected_move_pct=pred.expected_return_pct,
+                    expected_move_pct=pred.expected_return_pct if pred.has_directional_edge else 0.0,
                     horizon=pred.peak_horizon,
                     confidence_pct=pred.confidence_pct,
                     detail=pred.narrative,
@@ -477,9 +480,16 @@ async def build_bottom_line_forecast(
     news_ret_3d = _agg_news_ret("3d")
     news_ret_7d = _agg_news_ret("7d")
     news_score = round(_clamp((news_ret_24h / max(1.0, daily_vol_pct)) * 55.0, -100.0, 100.0), 1)
+    news_vol_mult = min(1.8, 1.0 + 0.04 * len(active_events))
+    news_swing_24h = round(daily_vol_pct * news_vol_mult, 1)
+    has_news_dir_edge = abs(news_ret_24h) >= 0.25 or abs(news_ret_3d) >= 0.35
     news_metrics = [
         f"{len(active_events)} active events (48h) matched against {len(memory.records)} historical events",
-        f"Analog-implied move: {news_ret_24h:+.2f}% (24h) · {news_ret_3d:+.2f}% (3d) · {news_ret_7d:+.2f}% (7d)",
+        (
+            f"Analog-implied move: {news_ret_24h:+.2f}% (24h) · {news_ret_3d:+.2f}% (3d) · {news_ret_7d:+.2f}% (7d)"
+            if has_news_dir_edge
+            else f"No directional edge from active headlines · Expected 24h swing: ±{news_swing_24h:.1f}%"
+        ),
     ]
     news_pillar = ForecastPillar(
         key="news_analogs",
@@ -490,6 +500,9 @@ async def build_bottom_line_forecast(
         summary=(
             f"Active headlines match {len(memory.records)} historical precedents, "
             f"implying {news_ret_24h:+.2f}% (24h) and {news_ret_3d:+.2f}% (3d) for {sym_label}."
+            if has_news_dir_edge
+            else f"No directional consensus across {len(active_events)} recent headlines; "
+            f"news activity implies ±{news_swing_24h:.1f}% 24h {sym_label} volatility."
         ),
         metrics=news_metrics,
     )
