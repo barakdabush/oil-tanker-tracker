@@ -9,6 +9,7 @@ and maps vol-normalized outputs back into USD prices, % returns, bands, and prob
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import gzip
 import logging
 import math
@@ -44,6 +45,12 @@ _SPREAD_PAIRS = (
 _EWMA_LAMBDA = 0.94
 _MIN_HISTORY = 30
 _MEDIAN_IDX = 3  # QUANTILES = (0.05, 0.15, 0.25, 0.50, 0.75, 0.85, 0.95)
+FELDMAN_PHYSICAL_EVENT_TYPES: tuple[str, ...] = (
+    "chokepoint_attack_blockade",
+    "opec_production_decision",
+    "refinery_pipeline_outage",
+    "inventory_macro_surprise",
+)
 
 
 # --------------------------------------------------------------------------- pure NumPy math
@@ -217,6 +224,26 @@ def build_live_window(
         )
         shifted_nv = np.concatenate([[np.nan], raw_nv[:-1]])
         cols["news_vol_z"] = _causal_z(shifted_nv, 60, 20) / 2.0
+
+    # Optional stationary, zero-lookahead Feldman (2013) continuation-vs-reversal channels
+    if news_counts_by_date and ("feldman_ret_phys" in channels or "feldman_ret_nophys" in channels):
+        raw_phys = np.zeros(n, dtype=np.float64)
+        first_pos = n
+        for nd, cnt in news_counts_by_date.items():
+            c_val = float(cnt)
+            if not math.isfinite(c_val) or c_val <= 0.0:
+                continue
+            pos = bisect_right(dates, nd)
+            if pos < n:
+                raw_phys[pos] += c_val
+                if pos < first_pos:
+                    first_pos = pos
+        shock = np.full(n, np.nan, dtype=np.float64)
+        for i in range(first_pos + 20, n):
+            q65 = float(np.quantile(raw_phys[max(first_pos, i - 60) : i], 0.65))
+            shock[i] = 1.0 if raw_phys[i] > q65 else 0.0
+        cols["feldman_ret_phys"] = cols["own_ret"] * shock
+        cols["feldman_ret_nophys"] = cols["own_ret"] * (1.0 - shock)
 
     # Calendar channels
     dow = np.array([d.weekday() for d in dates], dtype=np.float64)
@@ -487,17 +514,19 @@ async def get_deep_model_forecast(
                 "volume": r.volume,
             })
         news_counts: Optional[dict[date, float]] = None
-        if "news_vol_z" in (bundle.meta.get("channels") or ()):
+        ch_set = set(bundle.meta.get("channels") or ())
+        wants_feldman = "feldman_ret_phys" in ch_set or "feldman_ret_nophys" in ch_set
+        if wants_feldman or "news_vol_z" in ch_set:
             from sqlalchemy import cast, Date, func
             from app.models.news import NewsEvent
 
-            nv_rows = (
-                await db.execute(
-                    select(cast(NewsEvent.first_seen_at, Date).label("d"), func.count(NewsEvent.id))
-                    .where(NewsEvent.first_seen_at >= since)
-                    .group_by("d")
-                )
-            ).all()
+            nv_q = (
+                select(cast(NewsEvent.first_seen_at, Date).label("d"), func.count(NewsEvent.id))
+                .where(NewsEvent.first_seen_at >= since)
+            )
+            if wants_feldman:
+                nv_q = nv_q.where(NewsEvent.event_type.in_(FELDMAN_PHYSICAL_EVENT_TYPES))
+            nv_rows = (await db.execute(nv_q.group_by("d"))).all()
             news_counts = {r[0]: float(r[1]) for r in nv_rows if r[0] is not None}
 
         return predict_deep_model_from_bars(

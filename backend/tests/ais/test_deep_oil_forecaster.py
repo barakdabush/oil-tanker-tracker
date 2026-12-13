@@ -223,3 +223,51 @@ def test_conformal_band_scales_and_news_vol_z_channel():
         raw_w = fc_raw.horizons[hk].band70_high_usd - fc_raw.horizons[hk].band70_low_usd
         cal_w = fc_cal.horizons[hk].band70_high_usd - fc_cal.horizons[hk].band70_low_usd
         assert cal_w < raw_w * 0.80
+
+
+def test_feldman_interaction_channels_parity_with_ml_dataset():
+    """Verify pure-NumPy Feldman channels in build_live_window match ml/dataset.py exactly (values + masks)."""
+    pd = pytest.importorskip("pandas")
+    import sys
+
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from ml.config import ASSETS, COVARIATES
+    from ml.dataset import build_panel
+
+    all_syms = ASSETS + COVARIATES
+    bars_list = {s: _synth_bars(i + 1, n=260, base=20.0 + i * 5.0) for i, s in enumerate(all_syms)}
+    # Create physical-shock counts starting halfway through history (so earlier dates test M=0)
+    bz_dates = [b["bar_date"] for b in bars_list["BZ=F"]]
+    phys_counts = {d: float((i % 5) + (3 if i % 7 == 0 else 0)) for i, d in enumerate(bz_dates[100:])}
+
+    bars_df = {
+        s: pd.DataFrame(rows).assign(date=lambda d: pd.to_datetime(d["bar_date"])).set_index("date").drop(columns="bar_date")
+        for s, rows in bars_list.items()
+    }
+    phys_df = pd.DataFrame(
+        {"phys_cnt": list(phys_counts.values())},
+        index=pd.to_datetime(list(phys_counts.keys())),
+    ).sort_index()
+
+    panel = build_panel(bars_df, extras={"_feldman_phys_news": phys_df}, start="2025-01-01", lookback=120)
+    assert "feldman_ret_phys" in panel.channels
+    assert "feldman_ret_nophys" in panel.channels
+
+    brent_live = panel.live_rows[0]
+    x_ml, m_ml, _ = panel.batch(np.array([brent_live]))
+    x_be, m_be, _, _, _ = build_live_window(
+        bars_list, "BZ=F", panel.channels, lookback=120, news_counts_by_date=phys_counts
+    )
+    assert np.array_equal(m_be, m_ml)
+    assert np.allclose(x_be, x_ml, atol=1e-4)
+
+    # Check mutual exclusivity & sum-to-own_ret identity on observed rows
+    i_ret = panel.channels.index("own_ret")
+    i_p = panel.channels.index("feldman_ret_phys")
+    i_np = panel.channels.index("feldman_ret_nophys")
+    obs = m_be[0, :, i_p] == 1.0
+    assert obs.sum() > 80
+    assert np.allclose(x_be[0, obs, i_p] + x_be[0, obs, i_np], x_be[0, obs, i_ret], atol=1e-5)
+    assert np.allclose(x_be[0, obs, i_p] * x_be[0, obs, i_np], 0.0, atol=1e-6)
