@@ -41,6 +41,7 @@ _SPREAD_PAIRS = (
     ("spd_crack_ho_z", "HO=F", "CL=F"),
     ("spd_brent_wti_z", "BZ=F", "CL=F"),
     ("spd_ovx_vix_z", "^OVX", "^VIX"),
+    ("spd_gold_oil_z", "GC=F", "BZ=F"),
 )
 _EWMA_LAMBDA = 0.94
 _MIN_HISTORY = 30
@@ -77,6 +78,18 @@ def _rolling_mean(arr: np.ndarray, win: int, min_periods: Optional[int] = None) 
         v = w[np.isfinite(w)]
         if len(v) >= mp:
             out[i] = float(np.mean(v))
+    return out
+
+
+def _rolling_std(arr: np.ndarray, win: int, min_periods: Optional[int] = None) -> np.ndarray:
+    mp = win if min_periods is None else min_periods
+    n = len(arr)
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        w = arr[max(0, i - win + 1) : i + 1]
+        v = w[np.isfinite(w)]
+        if len(v) >= mp and len(v) >= 2:
+            out[i] = float(np.std(v, ddof=1))
     return out
 
 
@@ -176,6 +189,24 @@ def build_live_window(
             "own_vol_z": _causal_z(lv, 60, 20) / 2.0,
         }
 
+    # Variance Risk Premium (OVX implied daily vol vs 22d realized vol)
+    ovx_bars = bars_by_symbol.get("^OVX")
+    if ovx_bars:
+        ovx_d_dates = [b["bar_date"] for b in ovx_bars]
+        ovx_c = np.array([float(b["close"]) for b in ovx_bars], dtype=np.float64)
+        ovx_reidx = _reindex_to_dates(ovx_d_dates, ovx_c, dates)
+        ovx_daily = (ovx_reidx / 100.0) / math.sqrt(252.0)
+        rv_22d = np.sqrt(_rolling_mean(gk, 22))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            vrp_raw = np.clip(
+                np.log(np.maximum(ovx_daily, 1e-4)) - np.log(np.maximum(rv_22d, 1e-4)),
+                -3.0,
+                3.0,
+            )
+            vrp_raw = np.where(np.isfinite(ovx_daily) & np.isfinite(rv_22d), vrp_raw, np.nan)
+        cols["own_vrp_log"] = vrp_raw / 2.0
+        cols["own_vrp_z"] = _causal_z(vrp_raw, 60, 20) / 2.0
+
     # Cross-energy returns
     for sym in _ENERGY_ASSETS:
         sb = bars_by_symbol.get(sym)
@@ -194,6 +225,16 @@ def build_live_window(
             with np.errstate(divide="ignore", invalid="ignore"):
                 cols[f"{sym}_lvl"] = _reindex_to_dates(sd, np.log(sc) - 3.0, dates)
             cols[f"{sym}_chg"] = _reindex_to_dates(sd, _sc(_pct_log_ret(sc)), dates)
+            if sym == "^OVX":
+                ovx_lr = np.full_like(sc, np.nan, dtype=np.float64)
+                if len(sc) > 1:
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        ovx_lr[1:] = np.log(sc[1:] / sc[:-1])
+                ovx_std = _rolling_std(ovx_lr, 22, 22)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    ovx_v = np.where(np.isfinite(ovx_std), np.log(np.maximum(ovx_std, 1e-4)), np.nan)
+                cols["ovx_vol_22d"] = _reindex_to_dates(sd, np.clip(ovx_v + 3.0, -5.0, 5.0) / 2.0, dates)
+                cols["ovx_vol_z"] = _reindex_to_dates(sd, _causal_z(ovx_v, 60, 20) / 2.0, dates)
         elif sym in _DIFF_SYMS:
             diff = np.full_like(sc, np.nan)
             if len(sc) > 1:
