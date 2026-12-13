@@ -106,13 +106,14 @@ def sanitize_title(text: str, max_len: int = 200) -> str:
 _RE_UPSTREAM_TRANSIENT = re.compile(
     r"(?:"
     r"connection\s+timeout/refused"
+    r"|connection\s+closed"
     r"|too\s+many\s+requests"
     r"|api\s+calls\s+quota\s+exceeded"
     r"|http\s*(?:429|502|503|504|52[0-6])\b"
     r"|\b(?:502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time-?out)\b"
     r"|(?:server|client)\s+error\s+['\"]?(?:429|502|503|504|52[0-6])\b"
     r"|(?:'code'|\"code\")\s*:\s*429\b"
-    r"|\b(?:ReadTimeout|ConnectTimeout|WriteTimeout|PoolTimeout|ConnectError|ReadError|WriteError|NetworkError|RemoteProtocolError|NameResolutionError)\b"
+    r"|\b(?:ReadTimeout|ConnectTimeout|WriteTimeout|PoolTimeout|ConnectError|ReadError|WriteError|NetworkError|RemoteProtocolError|NameResolutionError|ConnectionClosed|ConnectionClosedError|ConnectionClosedOK|ConnectionResetError)\b"
     r"|temporary\s+failure\s+in\s+name\s+resolution"
     r"|nodename\s+nor\s+servname\s+provided"
     r")",
