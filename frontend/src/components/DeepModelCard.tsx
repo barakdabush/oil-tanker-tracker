@@ -68,12 +68,12 @@ interface ScorecardResponse {
 
 const HORIZON_ORDER = ["1d", "3d", "5d", "7d", "10d"];
 
-// Verified 11-year purged walk-forward benchmark (2016–2026, 5 energy futures pooled)
+// Verified 11-year purged walk-forward benchmark (2016–2026, 5 energy futures pooled; v3_sota)
 const LEADERBOARD_ROWS = [
-  { model: "Deep Ensemble (HAR-TFT + HAR-TCN)", crps5d: "0.5060", winsVsHar: "9 / 11", dmP: "0.007", cov70: "69.9%", ic10d: "+0.091", winner: true },
-  { model: "HAR Volatility Benchmark", crps5d: "0.5103", winsVsHar: "—", dmP: "—", cov70: "71.5%", ic10d: "-0.061", winner: false },
-  { model: "LightGBM (Raw OHLCV)", crps5d: "0.5151", winsVsHar: "1 / 11", dmP: "<0.001", cov70: "65.7%", ic10d: "-0.042", winner: false },
-  { model: "Random Walk (Unconditional)", crps5d: "0.5178", winsVsHar: "0 / 11", dmP: "<0.001", cov70: "70.4%", ic10d: "-0.059", winner: false },
+  { model: "Deep Ensemble (HAR-TFT + HAR-TCN)", crps5d: "0.5052", winsVsHar: "9 / 11", dmP: "0.008", cov70: "69.2%", ic10d: "+0.108", winner: true },
+  { model: "HAR Volatility Benchmark", crps5d: "0.5098", winsVsHar: "—", dmP: "—", cov70: "71.5%", ic10d: "-0.060", winner: false },
+  { model: "LightGBM (Raw OHLCV)", crps5d: "0.5146", winsVsHar: "3 / 11", dmP: "<0.001", cov70: "65.7%", ic10d: "-0.042", winner: false },
+  { model: "Random Walk (Unconditional)", crps5d: "0.5173", winsVsHar: "0 / 11", dmP: "<0.001", cov70: "70.4%", ic10d: "-0.060", winner: false },
   { model: "Amazon Chronos-2 (120M Zero-Shot)", crps5d: "0.5341*", winsVsHar: "0 / 11", dmP: "<0.001", cov70: "67.2%", ic10d: "+0.012", winner: false },
 ];
 
