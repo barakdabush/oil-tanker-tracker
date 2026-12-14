@@ -207,6 +207,7 @@ export default function OilFlowPulseChart() {
   const [chokepointId, setChokepointId] = useState<number | null>(null);
   const [selectedFeature, setSelectedFeature] = useState<FeatureKey>("laden_mbbl");
   const [overlayBrent, setOverlayBrent] = useState<boolean>(true);
+  const [showChokepoints, setShowChokepoints] = useState<boolean>(false);
 
   useEffect(() => {
     setMounted(true);
@@ -509,32 +510,6 @@ export default function OilFlowPulseChart() {
           )}
         </div>
 
-        {/* Quick Feature Pills */}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
-          {FEATURES.map((f) => {
-            const active = f.key === selectedFeature;
-            return (
-              <button
-                key={f.key}
-                type="button"
-                onClick={() => setSelectedFeature(f.key)}
-                style={{
-                  padding: "3px 9px",
-                  fontSize: 11.5,
-                  fontWeight: active ? 700 : 500,
-                  borderRadius: 999,
-                  border: `1px solid ${active ? f.color : "rgba(148,163,184,0.22)"}`,
-                  background: active ? `${f.color}22` : "transparent",
-                  color: active ? f.color : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {f.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-
         <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 10 }}>
           {featureDef.description}
           {completedAvg != null && (
@@ -659,71 +634,90 @@ export default function OilFlowPulseChart() {
           )}
         </div>
 
-        {/* Per-Chokepoint Clickable Breakdown */}
+        {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (
-          <div style={{ marginTop: 16, overflowX: "auto" }}>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 6 }}>
-              Click any chokepoint below to filter the daily graph:
-            </div>
-            <table className="data-table" style={{ fontSize: 12 }}>
-              <thead>
-                <tr>
-                  <th>Chokepoint</th>
-                  <th>24h Oil Moved</th>
-                  <th>30d Avg / Day</th>
-                  <th>vs 30d</th>
-                  <th>Laden / Ballast (24h)</th>
-                  <th>Classified</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.chokepoints.map((cp) => {
-                  const isSel = chokepointId === cp.chokepoint_id;
-                  const cpSt = STATUS_STYLE[cp.status];
-                  return (
-                    <tr
-                      key={cp.chokepoint_id}
-                      onClick={() => setChokepointId(isSel ? null : cp.chokepoint_id)}
-                      style={{
-                        cursor: "pointer",
-                        background: isSel ? "rgba(6, 182, 212, 0.12)" : undefined,
-                      }}
-                    >
-                      <td style={{ fontWeight: isSel ? 700 : 600, color: isSel ? "#22d3ee" : undefined }}>
-                        {cp.name}
-                      </td>
-                      <td style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                        {cp.laden_mbbl_24h.toFixed(2)}M bbl
-                      </td>
-                      <td style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                        {cp.baseline_30d_mbbl_d != null ? `${cp.baseline_30d_mbbl_d.toFixed(2)}M` : "—"}
-                      </td>
-                      <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                        {cp.delta_vs_30d_pct != null ? (
-                          <span style={{ color: cpSt.color, fontWeight: 700 }}>
-                            {cp.delta_vs_30d_pct >= 0 ? "+" : ""}
-                            {cp.delta_vs_30d_pct.toFixed(1)}%
-                          </span>
-                        ) : (
-                          <span style={{ color: "var(--text-muted)" }}>—</span>
-                        )}
-                      </td>
-                      <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                        <span style={{ color: "#10b981", fontWeight: 600 }}>{cp.laden_vessels_24h}L</span>
-                        {" / "}
-                        <span style={{ color: "#60a5fa", fontWeight: 600 }}>{cp.ballast_vessels_24h}B</span>
-                        {cp.unknown_vessels_24h > 0 && (
-                          <span style={{ color: "var(--text-muted)" }}> · {cp.unknown_vessels_24h}?</span>
-                        )}
-                      </td>
-                      <td style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                        {cp.coverage_pct != null ? `${cp.coverage_pct.toFixed(0)}%` : "—"}
-                      </td>
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              onClick={() => setShowChokepoints((v) => !v)}
+              style={{
+                padding: "5px 10px",
+                fontSize: 12,
+                fontWeight: 600,
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              {showChokepoints
+                ? `Hide Chokepoint Breakdown (${data.chokepoints.length}) ▲`
+                : `By Chokepoint (${data.chokepoints.length}) ▼`}
+            </button>
+            {showChokepoints && (
+              <div style={{ marginTop: 10, overflowX: "auto" }}>
+                <table className="data-table" style={{ fontSize: 12 }}>
+                  <thead>
+                    <tr>
+                      <th>Chokepoint</th>
+                      <th>24h Oil Moved</th>
+                      <th>30d Avg / Day</th>
+                      <th>vs 30d</th>
+                      <th>Laden / Ballast (24h)</th>
+                      <th>Classified</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody>
+                    {data.chokepoints.map((cp) => {
+                      const isSel = chokepointId === cp.chokepoint_id;
+                      const cpSt = STATUS_STYLE[cp.status];
+                      return (
+                        <tr
+                          key={cp.chokepoint_id}
+                          onClick={() => setChokepointId(isSel ? null : cp.chokepoint_id)}
+                          style={{
+                            cursor: "pointer",
+                            background: isSel ? "rgba(6, 182, 212, 0.12)" : undefined,
+                          }}
+                        >
+                          <td style={{ fontWeight: isSel ? 700 : 600, color: isSel ? "#22d3ee" : undefined }}>
+                            {cp.name}
+                          </td>
+                          <td style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                            {cp.laden_mbbl_24h.toFixed(2)}M bbl
+                          </td>
+                          <td style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                            {cp.baseline_30d_mbbl_d != null ? `${cp.baseline_30d_mbbl_d.toFixed(2)}M` : "—"}
+                          </td>
+                          <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                            {cp.delta_vs_30d_pct != null ? (
+                              <span style={{ color: cpSt.color, fontWeight: 700 }}>
+                                {cp.delta_vs_30d_pct >= 0 ? "+" : ""}
+                                {cp.delta_vs_30d_pct.toFixed(1)}%
+                              </span>
+                            ) : (
+                              <span style={{ color: "var(--text-muted)" }}>—</span>
+                            )}
+                          </td>
+                          <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ color: "#10b981", fontWeight: 600 }}>{cp.laden_vessels_24h}L</span>
+                            {" / "}
+                            <span style={{ color: "#60a5fa", fontWeight: 600 }}>{cp.ballast_vessels_24h}B</span>
+                            {cp.unknown_vessels_24h > 0 && (
+                              <span style={{ color: "var(--text-muted)" }}> · {cp.unknown_vessels_24h}?</span>
+                            )}
+                          </td>
+                          <td style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                            {cp.coverage_pct != null ? `${cp.coverage_pct.toFixed(0)}%` : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>
