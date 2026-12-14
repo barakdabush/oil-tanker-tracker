@@ -222,41 +222,64 @@ def check_ports_congestion(base: str, timeout: int, retries: int) -> str:
     return f"ports={len(data)} top={first.get('name')}"
 
 
-def check_vessel_uniqueness(base: str, timeout: int, retries: int) -> str:
-    status, data = fetch_json(
-        f"{base}/api/vessels/verify-uniqueness?active_within_hours=24",
-        timeout=timeout,
-        retries=retries,
-    )
-    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/vessels/verify-uniqueness")
-    checked = data.get("active_vessels_checked")
-    require(
-        isinstance(checked, int) and not isinstance(checked, bool) and checked > 0,
-        f"Expected active_vessels_checked > 0, got {checked!r}",
-    )
-    audit_status = data.get("status")
-    total_violations = data.get("total_violations")
-    counts = data.get("counts") or {}
-    if audit_status != "PASS" or total_violations != 0:
-        samples = {
-            key: data.get(key, [])[:3]
-            for key in (
-                "duplicate_imos",
-                "mmsi_flag_hijacks",
-                "synthetic_real_duplicates",
-                "synthetic_synthetic_duplicates",
-                "same_name_proximity_duplicates",
-                "self_sts_events",
-                "spoofing_sink_sts_events",
-                "bad_mmsi_sts_events",
-            )
-            if data.get(key)
-        }
-        raise SmokeFailure(
-            f"Vessel uniqueness verification FAIL: status={audit_status!r} total_violations={total_violations} "
-            f"counts={counts} samples={samples}"
+def check_vessel_uniqueness(
+    base: str,
+    timeout: int,
+    retries: int,
+    grace_seconds: int = 0,
+    poll_seconds: int = 20,
+) -> str:
+    """Verify vessel uniqueness, tolerating freshly ingested duplicates the self-healing worker has not yet retired.
+
+    VesselDedupAuditWorker first runs ~120s after a backend restart and then every 30 minutes, so a ghost
+    vessel ingested right after a deploy can legitimately be visible for a short while. Within
+    ``grace_seconds`` a FAIL audit is re-polled; a violation that persists past the grace window still fails.
+    """
+    deadline = time.monotonic() + max(0, grace_seconds)
+    while True:
+        status, data = fetch_json(
+            f"{base}/api/vessels/verify-uniqueness?active_within_hours=24",
+            timeout=timeout,
+            retries=retries,
         )
-    return f"status=PASS checked={checked} violations=0"
+        require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/vessels/verify-uniqueness")
+        checked = data.get("active_vessels_checked")
+        require(
+            isinstance(checked, int) and not isinstance(checked, bool) and checked > 0,
+            f"Expected active_vessels_checked > 0, got {checked!r}",
+        )
+        audit_status = data.get("status")
+        total_violations = data.get("total_violations")
+        if audit_status == "PASS" and total_violations == 0:
+            return f"status=PASS checked={checked} violations=0"
+        if time.monotonic() + poll_seconds > deadline:
+            break
+        print(
+            f"[WAIT] vessel_uniqueness: {total_violations} violation(s); re-polling in {poll_seconds}s "
+            "for the dedup worker to self-heal",
+            file=sys.stderr,
+        )
+        time.sleep(poll_seconds)
+
+    counts = data.get("counts") or {}
+    samples = {
+        key: data.get(key, [])[:3]
+        for key in (
+            "duplicate_imos",
+            "mmsi_flag_hijacks",
+            "synthetic_real_duplicates",
+            "synthetic_synthetic_duplicates",
+            "same_name_proximity_duplicates",
+            "self_sts_events",
+            "spoofing_sink_sts_events",
+            "bad_mmsi_sts_events",
+        )
+        if data.get(key)
+    }
+    raise SmokeFailure(
+        f"Vessel uniqueness verification FAIL: status={audit_status!r} total_violations={total_violations} "
+        f"counts={counts} samples={samples}"
+    )
 
 
 def check_debug_health(
@@ -307,6 +330,12 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=20, help="Per-request HTTP timeout in seconds")
     parser.add_argument("--retries", type=int, default=3, help="Retries on transient network/502/503 errors")
     parser.add_argument(
+        "--uniqueness-grace-seconds",
+        type=int,
+        default=240,
+        help="Re-poll a failing vessel-uniqueness audit this long so the dedup worker can self-heal (default 240)",
+    )
+    parser.add_argument(
         "--debug-token",
         default=os.environ.get("ADMIN_DEBUG_TOKEN", ""),
         help="Optional /api/debug/* Bearer token (env: ADMIN_DEBUG_TOKEN)",
@@ -330,7 +359,10 @@ def main() -> int:
         ("forecast_bottom_line", lambda: check_forecast_bottom_line(base, args.timeout, args.retries)),
         ("satellite_scenes", lambda: check_satellite_scenes(base, args.timeout, args.retries)),
         ("ports_congestion", lambda: check_ports_congestion(base, args.timeout, args.retries)),
-        ("vessel_uniqueness", lambda: check_vessel_uniqueness(base, args.timeout, args.retries)),
+        (
+            "vessel_uniqueness",
+            lambda: check_vessel_uniqueness(base, args.timeout, args.retries, args.uniqueness_grace_seconds),
+        ),
     ]
 
     if args.debug_token:

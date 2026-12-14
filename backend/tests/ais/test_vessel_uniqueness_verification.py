@@ -822,6 +822,31 @@ def test_live_prod_smoke_check_vessel_uniqueness(monkeypatch):
         live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1)
 
 
+def test_live_prod_smoke_uniqueness_grace_allows_self_heal(monkeypatch):
+    from scripts import live_prod_smoke
+
+    fail = {
+        "status": "FAIL",
+        "active_vessels_checked": 2500,
+        "total_violations": 1,
+        "counts": {"same_name_proximity_duplicates": 1},
+        "same_name_proximity_duplicates": [{"name": "BELLA SKY"}],
+    }
+    ok = {"status": "PASS", "active_vessels_checked": 2500, "total_violations": 0, "counts": {}}
+    responses = [fail, fail, ok]
+    monkeypatch.setattr(live_prod_smoke, "fetch_json", lambda url, timeout=20, retries=3: (200, responses.pop(0)))
+    monkeypatch.setattr(live_prod_smoke.time, "sleep", lambda s: None)
+    msg = live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1, grace_seconds=240, poll_seconds=20)
+    assert "status=PASS" in msg and not responses
+
+    # A violation that persists past the grace window still fails.
+    monkeypatch.setattr(live_prod_smoke, "fetch_json", lambda url, timeout=20, retries=3: (200, fail))
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr(live_prod_smoke.time, "monotonic", lambda: float(next(clock)))
+    with pytest.raises(live_prod_smoke.SmokeFailure, match="same_name_proximity_duplicates"):
+        live_prod_smoke.check_vessel_uniqueness("http://example.test", 10, 1, grace_seconds=240, poll_seconds=20)
+
+
 @pytest.mark.asyncio
 async def test_hormuz_mid_match_close_proximity_ignores_corrupted_ais_beam():
     _reset_ais_ingestion_state()
