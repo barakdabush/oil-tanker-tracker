@@ -26,6 +26,8 @@ from sqlalchemy import and_, select, text
 from app.config import settings
 from app.database import async_session
 from app.models import ChokepointTransit, Vessel
+from app.services.vessel_state_classifier import determine_cargo_status
+from app.utils.cargo import estimate_laden_barrels_from_dwt
 from app.utils.geo import (
     bearing_to_direction,
     haversine_km,
@@ -35,6 +37,39 @@ from app.utils.geo import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_transit_cargo(
+    *,
+    draft_on_entry: Optional[float],
+    vessel: Any,
+) -> tuple[str, Optional[float]]:
+    """Snapshot `(cargo_status, estimated_barrels)` at chokepoint entry time."""
+    length_m = getattr(vessel, "length", None)
+    beam_m = getattr(vessel, "beam", None)
+    min_draft = getattr(vessel, "min_draft", None)
+    max_draft = getattr(vessel, "max_draft", None)
+    dwt = getattr(vessel, "dwt", None)
+
+    status = determine_cargo_status(
+        draft=draft_on_entry if draft_on_entry is not None else getattr(vessel, "draft", None),
+        min_draft=min_draft,
+        max_draft=max_draft,
+        latest_cargo_event_type=None,
+        length_m=length_m,
+    )
+    if status == "unknown":
+        fallback = getattr(vessel, "cargo_status", None)
+        if fallback in ("laden", "ballast"):
+            status = fallback
+
+    if status == "laden":
+        est_bbl = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
+        return status, est_bbl
+    if status == "ballast":
+        return status, 0.0
+    return "unknown", None
+
 
 # Maximum plausible single chokepoint transit duration (72 hours). Longer entry->exit
 # spans reflect AIS blackouts or vessels leaving/returning weeks later, not a real transit.
@@ -927,6 +962,12 @@ class ChokepointMonitor:
                     )
 
                     for nt in eval_res.new_transits:
+                        c_status, est_bbl = _resolve_transit_cargo(
+                            draft_on_entry=nt.get("draft_on_entry"),
+                            vessel=vessel,
+                        )
+                        nt["cargo_status"] = c_status
+                        nt["estimated_barrels"] = est_bbl
                         session.add(ChokepointTransit(**nt))
                         stats["entries"] += 1
                         if nt["detection_method"] != "polygon":
@@ -934,7 +975,7 @@ class ChokepointMonitor:
                         logger.debug(
                             f"Chokepoint TRANSIT ({nt['detection_method']}): "
                             f"{vessel.name} ({vessel.mmsi}) -> {cp.name} "
-                            f"({nt['direction']}), draft={nt['draft_on_entry']}"
+                            f"({nt['direction']}), draft={nt['draft_on_entry']}, cargo={c_status}"
                         )
 
                     for upd in eval_res.direction_updates:
@@ -1180,7 +1221,8 @@ class ChokepointMonitor:
                 tanker_rows = (
                     await session.execute(
                         text(f"""
-                            SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
+                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.length, v.beam, v.dwt, v.cargo_status,
+                                   v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
                               AND {COMMERCIAL_TANKER_SQL_PREDICATE}
@@ -1203,7 +1245,8 @@ class ChokepointMonitor:
                 tanker_rows = (
                     await session.execute(
                         text(f"""
-                            SELECT v.mmsi, v.draft, v.last_seen, v.last_lat, v.last_lon, v.last_course
+                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.length, v.beam, v.dwt, v.cargo_status,
+                                   v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
                               AND {COMMERCIAL_TANKER_SQL_PREDICATE}
@@ -1373,6 +1416,14 @@ class ChokepointMonitor:
                         stats["inserted_by_chokepoint"].get(cp_name, 0) + 1
                     )
                     if not dry_run:
+                        meta = vessel_meta.get(row_dict.get("mmsi"))
+                        if meta is not None:
+                            c_status, est_bbl = _resolve_transit_cargo(
+                                draft_on_entry=row_dict.get("draft_on_entry"),
+                                vessel=meta,
+                            )
+                            row_dict["cargo_status"] = c_status
+                            row_dict["estimated_barrels"] = est_bbl
                         batch_inserts.append(ChokepointTransit(**row_dict))
 
                 if batch_inserts and not dry_run:

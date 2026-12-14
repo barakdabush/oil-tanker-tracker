@@ -432,3 +432,441 @@ async def get_sanctioned_vessels(
         ],
     }
 
+
+def _classify_flow_status(
+    delta_pct: Optional[float],
+    baseline_days: int,
+) -> str:
+    """Classify oil flow regime from % deviation vs 30d completed-day baseline."""
+    if baseline_days < 5 or delta_pct is None:
+        return "low_data"
+    if delta_pct <= -25.0:
+        return "disrupted"
+    if delta_pct <= -10.0:
+        return "tightening"
+    if delta_pct >= 15.0:
+        return "elevated"
+    return "normal"
+
+
+@router.get("/oil-flow-pulse")
+async def get_oil_flow_pulse(
+    days: int = Query(30, ge=7, le=180),
+    chokepoint_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Headline seaborne oil flow pulse + selectable daily feature time-series.
+
+    Computes deduplicated commercial-tanker laden barrels moved across tracked
+    chokepoints (last 24h rolling vs 30-day completed-day baseline), laden vs.
+    ballast split, floating storage (laden stationary >=7d), per-chokepoint
+    breakdown, and a unified daily feature series (X = days, Y = chosen feature).
+    """
+    from app.utils.cargo import LADEN_BARRELS_PER_DWT
+
+    now_utc = datetime.now(timezone.utc)
+    today_utc = now_utc.date()
+    series_days = max(days, 30)  # always fetch >=30d for 30d baseline
+    since_ts = now_utc - timedelta(days=series_days + 1)
+    since_24h = now_utc - timedelta(hours=24)
+
+    params_base = {
+        "since_ts": since_ts,
+        "since_24h": since_24h,
+        "bbl_per_dwt": LADEN_BARRELS_PER_DWT,
+    }
+
+    # 1. Deduplicated daily chokepoint transits (1 entry per vessel per chokepoint per UTC day)
+    daily_cp_rows = (
+        await db.execute(
+            text(f"""
+                WITH dedup AS (
+                    SELECT DISTINCT ON (DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi)
+                        DATE(ct.time AT TIME ZONE 'UTC') AS day,
+                        ct.chokepoint_id,
+                        c.name AS chokepoint_name,
+                        ct.mmsi,
+                        COALESCE(NULLIF(ct.cargo_status, ''), NULLIF(v.cargo_status, ''), 'unknown') AS eff_cargo,
+                        COALESCE(v.dwt, 0.0) AS dwt,
+                        COALESCE(
+                            ct.estimated_barrels,
+                            CASE
+                                WHEN COALESCE(NULLIF(ct.cargo_status, ''), NULLIF(v.cargo_status, '')) = 'laden'
+                                THEN COALESCE(v.dwt, 0.0) * :bbl_per_dwt
+                                ELSE 0.0
+                            END
+                        ) AS eff_bbl
+                    FROM chokepoint_transits ct
+                    JOIN chokepoints c ON c.id = ct.chokepoint_id
+                    JOIN vessels v ON v.mmsi = ct.mmsi
+                    WHERE ct.time >= :since_ts
+                      AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
+                    ORDER BY DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.time DESC
+                )
+                SELECT
+                    day,
+                    chokepoint_id,
+                    chokepoint_name,
+                    COUNT(*) AS total_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo = 'laden') AS laden_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo = 'ballast') AS ballast_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo NOT IN ('laden', 'ballast')) AS unknown_transits,
+                    COALESCE(SUM(eff_bbl) FILTER (WHERE eff_cargo = 'laden'), 0.0) AS laden_bbl,
+                    COALESCE(SUM(dwt) FILTER (WHERE eff_cargo = 'laden' AND dwt > 0), 0.0) AS laden_dwt_sum,
+                    COUNT(*) FILTER (WHERE eff_cargo = 'laden' AND dwt > 0) AS laden_dwt_cnt
+                FROM dedup
+                GROUP BY day, chokepoint_id, chokepoint_name
+                ORDER BY day ASC
+            """),
+            params_base,
+        )
+    ).all()
+
+    # 2. Rolling last-24h deduplicated transits (avoids partial-day bias)
+    rolling_24h_rows = (
+        await db.execute(
+            text("""
+                WITH dedup24 AS (
+                    SELECT DISTINCT ON (ct.chokepoint_id, ct.mmsi)
+                        ct.chokepoint_id,
+                        c.name AS chokepoint_name,
+                        ct.mmsi,
+                        COALESCE(NULLIF(ct.cargo_status, ''), NULLIF(v.cargo_status, ''), 'unknown') AS eff_cargo,
+                        COALESCE(v.dwt, 0.0) AS dwt,
+                        COALESCE(
+                            ct.estimated_barrels,
+                            CASE
+                                WHEN COALESCE(NULLIF(ct.cargo_status, ''), NULLIF(v.cargo_status, '')) = 'laden'
+                                THEN COALESCE(v.dwt, 0.0) * :bbl_per_dwt
+                                ELSE 0.0
+                            END
+                        ) AS eff_bbl
+                    FROM chokepoint_transits ct
+                    JOIN chokepoints c ON c.id = ct.chokepoint_id
+                    JOIN vessels v ON v.mmsi = ct.mmsi
+                    WHERE ct.time >= :since_24h
+                      AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
+                    ORDER BY ct.chokepoint_id, ct.mmsi, ct.time DESC
+                )
+                SELECT
+                    chokepoint_id,
+                    chokepoint_name,
+                    COUNT(*) AS total_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo = 'laden') AS laden_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo = 'ballast') AS ballast_transits,
+                    COUNT(*) FILTER (WHERE eff_cargo NOT IN ('laden', 'ballast')) AS unknown_transits,
+                    COALESCE(SUM(eff_bbl) FILTER (WHERE eff_cargo = 'laden'), 0.0) AS laden_bbl
+                FROM dedup24
+                GROUP BY chokepoint_id, chokepoint_name
+            """),
+            {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT},
+        )
+    ).all()
+
+    # 3. Live floating storage & in-transit laden oil on water (last 24h active laden tankers)
+    live_water = (
+        await db.execute(
+            text("""
+                SELECT
+                    COUNT(*) FILTER (
+                        WHERE operational_state = 'floating_storage'
+                           OR (
+                               operational_state IN ('anchored_waiting', 'idle_drifting')
+                               AND state_since IS NOT NULL
+                               AND state_since <= NOW() - INTERVAL '7 days'
+                           )
+                    ) AS floating_storage_vessels,
+                    COALESCE(SUM(COALESCE(dwt, 0.0) * :bbl_per_dwt) FILTER (
+                        WHERE operational_state = 'floating_storage'
+                           OR (
+                               operational_state IN ('anchored_waiting', 'idle_drifting')
+                               AND state_since IS NOT NULL
+                               AND state_since <= NOW() - INTERVAL '7 days'
+                           )
+                    ), 0.0) AS floating_storage_bbl,
+                    COUNT(*) FILTER (WHERE operational_state = 'in_transit_laden') AS in_transit_laden_vessels,
+                    COALESCE(SUM(COALESCE(dwt, 0.0) * :bbl_per_dwt) FILTER (
+                        WHERE operational_state = 'in_transit_laden'
+                    ), 0.0) AS in_transit_laden_bbl
+                FROM vessels
+                WHERE last_seen >= NOW() - INTERVAL '24 hours'
+                  AND cargo_status = 'laden'
+                  AND (COALESCE(length, 0) >= 120 OR COALESCE(dwt, 0) >= 10000)
+            """),
+            {"bbl_per_dwt": LADEN_BARRELS_PER_DWT},
+        )
+    ).one()
+
+    # 4. Daily contextual series: CargoEvents volume, OilMarketSnapshot (floating storage + dark), Brent close
+    cargo_daily_map: dict[str, float] = {}
+    try:
+        ce_rows = (
+            await db.execute(
+                text("""
+                    SELECT DATE(time AT TIME ZONE 'UTC') AS day,
+                           COALESCE(SUM(estimated_volume_barrels), 0.0) AS bbl
+                    FROM cargo_events
+                    WHERE time >= :since_ts
+                    GROUP BY 1
+                """),
+                {"since_ts": since_ts},
+            )
+        ).all()
+        cargo_daily_map = {str(r.day): round(float(r.bbl or 0.0) / 1e6, 2) for r in ce_rows}
+    except Exception:
+        cargo_daily_map = {}
+
+    snap_daily_map: dict[str, dict] = {}
+    try:
+        snap_rows = (
+            await db.execute(
+                text("""
+                    SELECT snapshot_date::text AS day,
+                           floating_storage_count,
+                           dark_vessel_count
+                    FROM oil_market_snapshots
+                    WHERE snapshot_date >= :since_date
+                    ORDER BY snapshot_date ASC
+                """),
+                {"since_date": (now_utc - timedelta(days=days + 1)).date()},
+            )
+        ).all()
+        for r in snap_rows:
+            snap_daily_map[str(r.day)] = {
+                "floating_storage_vessels": int(r.floating_storage_count) if r.floating_storage_count is not None else None,
+                "dark_vessels": int(r.dark_vessel_count) if r.dark_vessel_count is not None else None,
+            }
+    except Exception:
+        snap_daily_map = {}
+
+    brent_daily_map: dict[str, float] = {}
+    try:
+        brent_rows = (
+            await db.execute(
+                text("""
+                    SELECT bar_date::text AS day, close
+                    FROM market_bars_daily
+                    WHERE symbol = 'BZ=F' AND bar_date >= :since_date AND close IS NOT NULL
+                    ORDER BY bar_date ASC
+                """),
+                {"since_date": (now_utc - timedelta(days=days + 5)).date()},
+            )
+        ).all()
+        brent_daily_map = {str(r.day): round(float(r.close), 2) for r in brent_rows}
+    except Exception:
+        brent_daily_map = {}
+
+    # Aggregate per-chokepoint baselines (completed UTC days in last 30d, excluding today_utc)
+    baseline_start = today_utc - timedelta(days=30)
+    recent_7d_start = today_utc - timedelta(days=7)
+
+    cp_meta: dict[int, dict] = {}
+    for r in daily_cp_rows:
+        cp_id = int(r.chokepoint_id)
+        entry = cp_meta.setdefault(
+            cp_id,
+            {
+                "chokepoint_id": cp_id,
+                "name": r.chokepoint_name,
+                "days_30d": {},
+                "days_7d": {},
+            },
+        )
+        d = r.day
+        if baseline_start <= d < today_utc:
+            entry["days_30d"][d] = float(r.laden_bbl or 0.0) / 1e6
+        if recent_7d_start <= d < today_utc:
+            entry["days_7d"][d] = float(r.laden_bbl or 0.0) / 1e6
+
+    r24_by_cp = {int(r.chokepoint_id): r for r in rolling_24h_rows}
+    for cp_id, r in r24_by_cp.items():
+        cp_meta.setdefault(
+            cp_id,
+            {"chokepoint_id": cp_id, "name": r.chokepoint_name, "days_30d": {}, "days_7d": {}},
+        )
+
+    chokepoints_out = []
+    for cp_id, meta in cp_meta.items():
+        r24 = r24_by_cp.get(cp_id)
+        laden_24h_mbbl = round(float(r24.laden_bbl or 0.0) / 1e6, 2) if r24 else 0.0
+        laden_24h_cnt = int(r24.laden_transits or 0) if r24 else 0
+        ballast_24h_cnt = int(r24.ballast_transits or 0) if r24 else 0
+        unknown_24h_cnt = int(r24.unknown_transits or 0) if r24 else 0
+        total_24h_cnt = int(r24.total_transits or 0) if r24 else 0
+        cov_24h = round(((laden_24h_cnt + ballast_24h_cnt) / total_24h_cnt) * 100.0, 1) if total_24h_cnt > 0 else None
+
+        vals_30 = list(meta["days_30d"].values())
+        vals_7 = list(meta["days_7d"].values())
+        base_30 = round(sum(vals_30) / len(vals_30), 2) if vals_30 else None
+        avg_7 = round(sum(vals_7) / len(vals_7), 2) if vals_7 else None
+        delta_pct = (
+            round(((laden_24h_mbbl - base_30) / base_30) * 100.0, 1)
+            if base_30 is not None and base_30 > 0
+            else None
+        )
+        chokepoints_out.append(
+            {
+                "chokepoint_id": cp_id,
+                "name": meta["name"],
+                "laden_mbbl_24h": laden_24h_mbbl,
+                "laden_mbbl_7d_avg": avg_7,
+                "baseline_30d_mbbl_d": base_30,
+                "baseline_days": len(vals_30),
+                "delta_vs_30d_pct": delta_pct,
+                "status": _classify_flow_status(delta_pct, len(vals_30)),
+                "laden_vessels_24h": laden_24h_cnt,
+                "ballast_vessels_24h": ballast_24h_cnt,
+                "unknown_vessels_24h": unknown_24h_cnt,
+                "coverage_pct": cov_24h,
+            }
+        )
+    chokepoints_out.sort(key=lambda x: (x["baseline_30d_mbbl_d"] or 0.0, x["laden_mbbl_24h"]), reverse=True)
+
+    # Aggregate daily_series for selected chokepoint_id (or all chokepoints)
+    daily_agg: dict = {}
+    for r in daily_cp_rows:
+        if chokepoint_id is not None and int(r.chokepoint_id) != chokepoint_id:
+            continue
+        d = r.day
+        slot = daily_agg.setdefault(
+            d,
+            {
+                "total": 0,
+                "laden": 0,
+                "ballast": 0,
+                "unknown": 0,
+                "laden_bbl": 0.0,
+                "laden_dwt_sum": 0.0,
+                "laden_dwt_cnt": 0,
+            },
+        )
+        slot["total"] += int(r.total_transits or 0)
+        slot["laden"] += int(r.laden_transits or 0)
+        slot["ballast"] += int(r.ballast_transits or 0)
+        slot["unknown"] += int(r.unknown_transits or 0)
+        slot["laden_bbl"] += float(r.laden_bbl or 0.0)
+        slot["laden_dwt_sum"] += float(r.laden_dwt_sum or 0.0)
+        slot["laden_dwt_cnt"] += int(r.laden_dwt_cnt or 0)
+
+    # Selected-scope 24h headline numbers
+    sel_24_rows = [
+        r for r in rolling_24h_rows
+        if chokepoint_id is None or int(r.chokepoint_id) == chokepoint_id
+    ]
+    oil_24h_mbbl = round(sum(float(r.laden_bbl or 0.0) for r in sel_24_rows) / 1e6, 2)
+    laden_24h = sum(int(r.laden_transits or 0) for r in sel_24_rows)
+    ballast_24h = sum(int(r.ballast_transits or 0) for r in sel_24_rows)
+    unknown_24h = sum(int(r.unknown_transits or 0) for r in sel_24_rows)
+    total_24h = sum(int(r.total_transits or 0) for r in sel_24_rows)
+    known_24h = laden_24h + ballast_24h
+    laden_share_24h = round((laden_24h / known_24h) * 100.0, 1) if known_24h > 0 else None
+    coverage_24h = round((known_24h / total_24h) * 100.0, 1) if total_24h > 0 else None
+
+    # Selected-scope 30d completed-day baseline
+    completed_30d_mbbl = [
+        slot["laden_bbl"] / 1e6
+        for d, slot in daily_agg.items()
+        if baseline_start <= d < today_utc and slot["total"] > 0
+    ]
+    baseline_30d_mbbl = (
+        round(sum(completed_30d_mbbl) / len(completed_30d_mbbl), 2)
+        if completed_30d_mbbl
+        else None
+    )
+    delta_30d_pct = (
+        round(((oil_24h_mbbl - baseline_30d_mbbl) / baseline_30d_mbbl) * 100.0, 1)
+        if baseline_30d_mbbl is not None and baseline_30d_mbbl > 0
+        else None
+    )
+
+    live_fs_vessels = int(live_water.floating_storage_vessels or 0)
+    live_fs_mbbl = round(float(live_water.floating_storage_bbl or 0.0) / 1e6, 2)
+    live_transit_vessels = int(live_water.in_transit_laden_vessels or 0)
+    live_transit_mbbl = round(float(live_water.in_transit_laden_bbl or 0.0) / 1e6, 2)
+
+    # Build contiguous daily series for the requested `days` window
+    series_start = today_utc - timedelta(days=days - 1)
+    daily_series = []
+    prior_brent_days = [k for k in brent_daily_map if k < series_start.isoformat()]
+    last_brent: Optional[float] = brent_daily_map[max(prior_brent_days)] if prior_brent_days else None
+    for i in range(days):
+        d = series_start + timedelta(days=i)
+        d_str = d.isoformat()
+        slot = daily_agg.get(d)
+        if d_str in brent_daily_map:
+            last_brent = brent_daily_map[d_str]
+        snap = snap_daily_map.get(d_str, {})
+        fs_val = live_fs_vessels if d == today_utc else snap.get("floating_storage_vessels")
+
+        if slot:
+            known = slot["laden"] + slot["ballast"]
+            laden_share = round((slot["laden"] / known) * 100.0, 1) if known > 0 else None
+            cov = round((known / slot["total"]) * 100.0, 1) if slot["total"] > 0 else None
+            avg_dwt_kt = (
+                round((slot["laden_dwt_sum"] / slot["laden_dwt_cnt"]) / 1000.0, 1)
+                if slot["laden_dwt_cnt"] > 0
+                else None
+            )
+            daily_series.append(
+                {
+                    "date": d_str,
+                    "is_partial_day": d == today_utc,
+                    "laden_mbbl": round(slot["laden_bbl"] / 1e6, 2),
+                    "laden_transits": slot["laden"],
+                    "ballast_transits": slot["ballast"],
+                    "unknown_transits": slot["unknown"],
+                    "total_transits": slot["total"],
+                    "laden_share_pct": laden_share,
+                    "coverage_pct": cov,
+                    "avg_laden_dwt_kt": avg_dwt_kt,
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "floating_storage_vessels": fs_val,
+                    "dark_vessels": snap.get("dark_vessels"),
+                    "brent_close": last_brent,
+                }
+            )
+        else:
+            daily_series.append(
+                {
+                    "date": d_str,
+                    "is_partial_day": d == today_utc,
+                    "laden_mbbl": 0.0,
+                    "laden_transits": 0,
+                    "ballast_transits": 0,
+                    "unknown_transits": 0,
+                    "total_transits": 0,
+                    "laden_share_pct": None,
+                    "coverage_pct": None,
+                    "avg_laden_dwt_kt": None,
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "floating_storage_vessels": fs_val,
+                    "dark_vessels": snap.get("dark_vessels"),
+                    "brent_close": last_brent,
+                }
+            )
+
+    return {
+        "as_of": now_utc.isoformat(),
+        "days": days,
+        "chokepoint_id": chokepoint_id,
+        "headline": {
+            "estimated_oil_moved_24h_mbbl": oil_24h_mbbl,
+            "baseline_30d_mbbl_d": baseline_30d_mbbl,
+            "baseline_days": len(completed_30d_mbbl),
+            "delta_vs_30d_pct": delta_30d_pct,
+            "status": _classify_flow_status(delta_30d_pct, len(completed_30d_mbbl)),
+            "laden_transits_24h": laden_24h,
+            "ballast_transits_24h": ballast_24h,
+            "unknown_transits_24h": unknown_24h,
+            "laden_share_pct": laden_share_24h,
+            "coverage_pct": coverage_24h,
+            "floating_storage_vessels": live_fs_vessels,
+            "floating_storage_mbbl": live_fs_mbbl,
+            "in_transit_laden_vessels": live_transit_vessels,
+            "in_transit_laden_mbbl": live_transit_mbbl,
+        },
+        "chokepoints": chokepoints_out,
+        "daily_series": daily_series,
+    }
+
+

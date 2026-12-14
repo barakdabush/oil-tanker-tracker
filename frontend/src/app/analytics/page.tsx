@@ -8,6 +8,7 @@ import PositionSourcesChart from "@/components/PositionSourcesChart";
 import PortWatchChart from "@/components/PortWatchChart";
 import SanctionedVesselsCard from "@/components/SanctionedVesselsCard";
 import GlobalScheduleDelaysSection from "@/components/GlobalScheduleDelaysSection";
+import OilFlowPulseChart from "@/components/OilFlowPulseChart";
 import { getApiUrl } from "@/lib/config";
 
 // Dynamically import Recharts components (they don't support SSR well)
@@ -100,6 +101,9 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="page-body">
+        {/* Seaborne Oil Flow Pulse & Unified Daily Feature Explorer */}
+        <OilFlowPulseChart />
+
         {/* Global Vessel Schedule & Delay Intelligence */}
         <GlobalScheduleDelaysSection />
 

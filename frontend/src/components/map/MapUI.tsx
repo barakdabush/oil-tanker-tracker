@@ -101,7 +101,7 @@ const VESSEL_LEGEND_GROUPS: Array<{
   color: string;
   badge?: "berth" | "anchor";
 }> = [
-  { keys: ["in_transit_laden", "in_transit_ballast"], label: "In Transit (Moving)", color: "#10b981" },
+  { keys: ["in_transit_laden", "in_transit_ballast", "in_transit_unknown"], label: "In Transit (Moving)", color: "#10b981" },
   { keys: ["at_port"], label: "At Berth (Load / Unload)", color: "#38bdf8", badge: "berth" },
   { keys: ["anchored_waiting"], label: "Anchored (Queue Wait)", color: "#f59e0b", badge: "anchor" },
   { keys: ["idle_drifting"], label: "Idle / Drifting", color: "#f59e0b" },

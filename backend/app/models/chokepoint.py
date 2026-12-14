@@ -47,6 +47,8 @@ class ChokepointTransit(Base):
     direction = Column(String(50), nullable=True)
     transit_duration_min = Column(Float, nullable=True)
     draft_on_entry = Column(Float, nullable=True)
+    cargo_status = Column(String(20), nullable=True)
+    estimated_barrels = Column(Float, nullable=True)
     detection_method = Column(String(32), nullable=True, server_default=text("'polygon'"))
 
     chokepoint = relationship("Chokepoint", back_populates="transits")
