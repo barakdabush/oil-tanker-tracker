@@ -27,6 +27,7 @@ export const STATE_COLORS: Record<string, string> = {
   // Moving / In Transit -> Green
   in_transit_laden: "#10b981",
   in_transit_ballast: "#10b981",
+  in_transit_unknown: "#10b981",
   // At Berth / Terminal (Load/Unload) -> Sky Blue (matches /ports)
   at_port: "#38bdf8",
   // Anchored Queue Wait / Idle Drifting -> Amber
@@ -47,6 +48,7 @@ export const STATE_LABELS: Record<string, string> = {
   floating_storage: "Floating Storage",
   in_transit_laden: "In Transit (Laden)",
   in_transit_ballast: "In Transit (Ballast)",
+  in_transit_unknown: "In Transit (Cargo Unknown)",
   idle_drifting: "Idle / Drifting",
 };
 

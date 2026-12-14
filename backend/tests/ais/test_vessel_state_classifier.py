@@ -108,6 +108,19 @@ def test_classify_vessel_state_priority_order():
     )
     assert state == "in_transit_ballast" and port_id is None
 
+    # 7b. In transit unknown (must NOT be misclassified as ballast)
+    state, port_id = classify_vessel_state(
+        age_hours=0.1,
+        speed=14.0,
+        nav_status=0,
+        cargo_status="unknown",
+        is_dark=False,
+        in_active_sts=False,
+        nearest_port_id=None,
+        nearest_port_dist_km=None,
+    )
+    assert state == "in_transit_unknown" and port_id is None
+
     # 8. Idle / drifting offshore < 7 days
     state, port_id = classify_vessel_state(
         age_hours=0.1,

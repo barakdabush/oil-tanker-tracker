@@ -2,35 +2,14 @@
 
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import type { VolumeOverTime, TopRoute, FleetStatus } from "@/lib/types";
-import IngestionChart from "@/components/IngestionChart";
-import PositionSourcesChart from "@/components/PositionSourcesChart";
+import type { TopRoute, FleetStatus } from "@/lib/types";
 import PortWatchChart from "@/components/PortWatchChart";
 import SanctionedVesselsCard from "@/components/SanctionedVesselsCard";
 import GlobalScheduleDelaysSection from "@/components/GlobalScheduleDelaysSection";
+import OilFlowPulseChart from "@/components/OilFlowPulseChart";
 import { getApiUrl } from "@/lib/config";
 
 // Dynamically import Recharts components (they don't support SSR well)
-const AreaChart = dynamic(
-  () => import("recharts").then((m) => m.AreaChart),
-  { ssr: false }
-);
-const Area = dynamic(
-  () => import("recharts").then((m) => m.Area),
-  { ssr: false }
-);
-const XAxis = dynamic(
-  () => import("recharts").then((m) => m.XAxis),
-  { ssr: false }
-);
-const YAxis = dynamic(
-  () => import("recharts").then((m) => m.YAxis),
-  { ssr: false }
-);
-const CartesianGrid = dynamic(
-  () => import("recharts").then((m) => m.CartesianGrid),
-  { ssr: false }
-);
 const RechartsTooltip = dynamic(
   () => import("recharts").then((m) => m.Tooltip),
   { ssr: false }
@@ -63,7 +42,6 @@ function NoDataMessage({ message }: { message?: string }) {
 }
 
 export default function AnalyticsPage() {
-  const [volume, setVolume] = useState<VolumeOverTime[] | null>(null);
   const [routes, setRoutes] = useState<TopRoute[] | null>(null);
   const [fleet, setFleet] = useState<FleetStatus | null>(null);
   const [mounted, setMounted] = useState(false);
@@ -72,11 +50,9 @@ export default function AnalyticsPage() {
     setMounted(true);
     const API = getApiUrl();
     Promise.all([
-      fetch(`${API}/api/analytics/volume?days=30`).then((r) => r.json()).catch(() => null),
       fetch(`${API}/api/analytics/top-routes?limit=10`).then((r) => r.json()).catch(() => null),
       fetch(`${API}/api/analytics/fleet-status`).then((r) => r.json()).catch(() => null),
-    ]).then(([volData, routeData, fleetData]) => {
-      setVolume(Array.isArray(volData) && volData.length > 0 ? volData : []);
+    ]).then(([routeData, fleetData]) => {
       setRoutes(Array.isArray(routeData) && routeData.length > 0 ? routeData : []);
       setFleet(fleetData?.total_vessels != null ? fleetData : null);
     });
@@ -96,81 +72,21 @@ export default function AnalyticsPage() {
     <>
       <div className="page-header">
         <h2>Analytics</h2>
-        <p>Oil supply chain intelligence — schedules, port flows, sanctions, and fleet breakdown</p>
+        <p>Live seaborne oil flow, chokepoint trends, schedule delays, sanctions, and fleet breakdown</p>
       </div>
 
       <div className="page-body">
+        {/* Seaborne Oil Flow Pulse & Unified Daily Feature Explorer */}
+        <OilFlowPulseChart />
+
+        {/* IMF PortWatch 5-Year Satellite-AIS Chokepoint Baseline */}
+        <PortWatchChart />
+
         {/* Global Vessel Schedule & Delay Intelligence */}
         <GlobalScheduleDelaysSection />
 
-        {/* IMF PortWatch Satellite-AIS Chokepoint Transits */}
-        <PortWatchChart />
-
         {/* OFAC SDN Sanctioned Tankers */}
         <SanctionedVesselsCard />
-
-        {/* Volume Chart */}
-        <div className="panel animate-in" style={{ marginBottom: 24 }}>
-          <div className="panel-header">
-            <h3>📊 Oil Volume Over Time</h3>
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>Last 30 days</span>
-          </div>
-          <div className="panel-body">
-            {volume === null ? (
-              <NoDataMessage message="Loading…" />
-            ) : volume.length === 0 ? (
-              <NoDataMessage />
-            ) : (
-              <div className="chart-container">
-                {mounted && (
-                  <ResponsiveContainer width="100%" height={300}>
-                    <AreaChart data={volume}>
-                      <defs>
-                        <linearGradient id="volumeGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.3} />
-                          <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#2a3548" />
-                      <XAxis
-                        dataKey="date"
-                        tick={{ fill: "#64748b", fontSize: 11 }}
-                        tickFormatter={(v) => v.slice(5)}
-                        stroke="#2a3548"
-                      />
-                      <YAxis
-                        tick={{ fill: "#64748b", fontSize: 11 }}
-                        tickFormatter={(v) => formatBarrels(v)}
-                        stroke="#2a3548"
-                      />
-                      <RechartsTooltip
-                        contentStyle={{
-                          background: "#1a2332",
-                          border: "1px solid #2a3548",
-                          borderRadius: 8,
-                          color: "#f1f5f9",
-                          fontSize: 12,
-                        }}
-                        formatter={(value: unknown) => [
-                          `${formatBarrels(Number(value))} bbl`,
-                          "Estimated Volume",
-                        ]}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="volume_barrels"
-                        name="Estimated Volume"
-                        stroke="#06b6d4"
-                        strokeWidth={2}
-                        fill="url(#volumeGradient)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
 
         {/* Routes (when available) + Fleet Breakdown */}
         <div
@@ -329,10 +245,6 @@ export default function AnalyticsPage() {
             )}
           </div>
         </div>
-
-        {/* Ops Ingestion Telemetry */}
-        <IngestionChart />
-        <PositionSourcesChart />
       </div>
     </>
   );

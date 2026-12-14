@@ -299,7 +299,9 @@ def classify_vessel_state_with_reason(
     if spd > 3.0 or (nav_status == 0 and spd > 1.5):
         if cargo_status == "laden":
             return "in_transit_laden", None, "underway_laden"
-        return "in_transit_ballast", None, "underway_ballast"
+        if cargo_status == "ballast":
+            return "in_transit_ballast", None, "underway_ballast"
+        return "in_transit_unknown", None, "underway_cargo_unknown"
 
     # 8. Idle / drifting offshore
     return "idle_drifting", None, "offshore_low_speed"

@@ -151,3 +151,29 @@ def estimate_cargo_volume(length: float, beam: float, draft_change: float) -> fl
     barrels = volume_m3 * 6.29  # 1 m³ ≈ 6.29 barrels of oil
     return round(barrels, 0)
 
+
+# Standard crude/product tanker cargo payload factor: ~90% of DWT is cargo × 7.33 bbl/metric ton ≈ 6.6 bbl/DWT
+LADEN_BARRELS_PER_DWT = 6.6
+
+
+def estimate_laden_barrels_from_dwt(
+    dwt: Optional[float],
+    length_m: Optional[float] = None,
+    beam_m: Optional[float] = None,
+) -> Optional[float]:
+    """Estimate barrels carried by a laden tanker from DWT (or hull length × beam fallback)."""
+    eff_dwt: Optional[float] = None
+    if dwt is not None and not isinstance(dwt, bool):
+        try:
+            val = float(dwt)
+            if math.isfinite(val) and val > 0:
+                eff_dwt = val
+        except (TypeError, ValueError):
+            eff_dwt = None
+    if eff_dwt is None:
+        eff_dwt = estimate_dwt_from_dimensions(length_m, beam_m)
+    if eff_dwt is None or eff_dwt <= 0:
+        return None
+    return round(eff_dwt * LADEN_BARRELS_PER_DWT, 0)
+
+
