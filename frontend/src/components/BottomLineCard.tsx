@@ -135,6 +135,11 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
     return null;
   }
 
+  // Withheld by the validation gate: show nothing until the model has a passing backtest.
+  if (forecast.forecast_withheld || Object.keys(forecast.horizons).length === 0) {
+    return null;
+  }
+
   const availableHorizons = Object.keys(forecast.horizons);
   const activeH =
     forecast.horizons[horizon] ??

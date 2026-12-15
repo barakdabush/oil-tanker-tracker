@@ -207,6 +207,25 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await expect(page.getByText("Three tankers explode in Strait of Hormuz").first()).toBeVisible();
   });
 
+  test("Dashboard renders nothing when the validation gate withholds the forecast", async ({ page }) => {
+    await page.route("**/api/forecast/bottom-line*", async (route) => {
+      await route.fulfill({
+        json: {
+          ...MOCK_FORECAST,
+          horizons: {},
+          deep_model: null,
+          forecast_withheld: true,
+          withheld_reason: "Headline forecast withheld: it has not cleared our validation limits. Skill vs random walk -3% (need > 0%)",
+        },
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("bottom-line-withheld")).toHaveCount(0);
+    await expect(page.getByTestId("bottom-line-card")).toHaveCount(0);
+    await expect(page.getByText("Computing Multi-Day Oil Price Wave Forecast")).toHaveCount(0);
+  });
+
   test("News page displays Bottom-Line verdict, Predicted Oil Impact banner, and expands Historical Memory analogs", async ({ page }) => {
     await page.route("**/api/news/summary*", async (route) => {
       await route.fulfill({

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.schemas.forecast import BottomLineForecastResponse, ForecastReplayResponse
+from app.services.forecast_gate import apply_forecast_gate
 from app.services.oil_price_predictor import (
     build_bottom_line_forecast,
     build_feature_importance_report,
@@ -29,10 +30,8 @@ async def get_bottom_line_forecast(
     resp = await build_bottom_line_forecast(db, symbol=symbol)
     from app.services.deep_oil_forecaster import get_deep_model_forecast
 
-    resp.deep_model = await get_deep_model_forecast(
-        db, symbol=symbol, spot_override=resp.current_price_usd
-    )
-    return resp
+    deep_model = await get_deep_model_forecast(db, symbol=symbol, spot_override=resp.current_price_usd)
+    return apply_forecast_gate(resp, deep_model)
 
 
 @router.get("/replay", response_model=ForecastReplayResponse)

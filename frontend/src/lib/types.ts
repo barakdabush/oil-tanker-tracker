@@ -877,6 +877,15 @@ export interface DeepModelForecast {
   backtest_summary?: Record<string, number>;
 }
 
+export interface ModelGate {
+  status: "passed" | "failed" | "unvalidated";
+  show: boolean;
+  reasons: string[];
+  metrics: Record<string, number | null>;
+  limits: Record<string, unknown>;
+  validated_at: string | null;
+}
+
 export interface BottomLineForecastResponse {
   symbol: string;
   symbol_label: string;
@@ -897,6 +906,9 @@ export interface BottomLineForecastResponse {
   latest_briefing_bias: string | null;
   latest_briefing_summary: string | null;
   deep_model?: DeepModelForecast | null;
+  forecast_withheld?: boolean;
+  withheld_reason?: string | null;
+  model_gates?: Record<string, ModelGate>;
 }
 
 export interface FeatureImportanceItem {
