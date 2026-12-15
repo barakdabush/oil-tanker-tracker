@@ -27,7 +27,7 @@ interface PipelineFreshness {
   fetched_at?: string | null;
   count: number;
   count_label: string;
-  status: "healthy" | "stale" | "empty";
+  status: "healthy" | "degraded" | "stale" | "empty";
 }
 
 interface ServerResources {
