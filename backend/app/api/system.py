@@ -223,6 +223,27 @@ def _freshness_status(latest: Optional[datetime], stale_after_hours: float) -> s
     return "healthy" if age_hours <= stale_after_hours else "stale"
 
 
+def _volume_status(
+    freshness: str,
+    count_24h: int,
+    prev_7d_total: int,
+    min_ratio: float = 0.4,
+    max_ratio: float = 3.0,
+) -> str:
+    """Downgrade a fresh pipeline to "degraded" when its last-24h volume is far off its 7-day norm.
+
+    Catches silent partial outages (data still trickling in) and sudden over-counting, which a
+    pure freshness check misses. Returns ``freshness`` unchanged when there is no baseline.
+    """
+    if freshness != "healthy":
+        return freshness
+    baseline_per_day = prev_7d_total / 7.0
+    if baseline_per_day < 1.0:
+        return freshness
+    ratio = count_24h / baseline_per_day
+    return "degraded" if (ratio < min_ratio or ratio > max_ratio) else freshness
+
+
 @router.get("/health")
 async def get_system_health(db: AsyncSession = Depends(get_db)):
     """Return container health, AIS source stats, and data pipeline freshness."""
@@ -252,18 +273,44 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
     if db_ok:
         # Vessel positions (24h count + latest timestamp)
         vp_row = (await db.execute(text("""
-            SELECT MAX(time) AS latest_time,
-                   COUNT(*) FILTER (WHERE time > NOW() - INTERVAL '24 hours') AS count_24h
+            SELECT (SELECT MAX(time) FROM vessel_positions) AS latest_time,
+                   COUNT(*) FILTER (WHERE time > NOW() - INTERVAL '24 hours') AS count_24h,
+                   COUNT(*) FILTER (WHERE time <= NOW() - INTERVAL '24 hours') AS count_prev_7d
             FROM vessel_positions
+            WHERE time > NOW() - INTERVAL '8 days'
         """))).first()
         vp_latest = vp_row.latest_time if vp_row else None
+        vp_24h = int(vp_row.count_24h or 0) if vp_row else 0
         pipelines.append({
             "name": "AIS Vessel Positions",
             "source": "aisstream.io + openwaters.io",
             "latest_at": vp_latest.isoformat() if vp_latest else None,
-            "count": int(vp_row.count_24h or 0) if vp_row else 0,
+            "count": vp_24h,
             "count_label": "last 24h",
-            "status": _freshness_status(vp_latest, 1.0),
+            "status": _volume_status(
+                _freshness_status(vp_latest, 1.0), vp_24h, int(vp_row.count_prev_7d or 0) if vp_row else 0
+            ),
+        })
+
+        # Chokepoint transits (detector output; zero for weeks went unnoticed before)
+        ct_row = (await db.execute(text("""
+            SELECT MAX(entry_time) AS latest_time,
+                   COUNT(*) FILTER (WHERE entry_time > NOW() - INTERVAL '24 hours') AS count_24h,
+                   COUNT(*) FILTER (WHERE entry_time <= NOW() - INTERVAL '24 hours') AS count_prev_7d
+            FROM chokepoint_transits
+            WHERE entry_time > NOW() - INTERVAL '8 days'
+        """))).first()
+        ct_latest = ct_row.latest_time if ct_row else None
+        ct_24h = int(ct_row.count_24h or 0) if ct_row else 0
+        pipelines.append({
+            "name": "Chokepoint Transits",
+            "source": "chokepoint_monitor",
+            "latest_at": ct_latest.isoformat() if ct_latest else None,
+            "count": ct_24h,
+            "count_label": "last 24h",
+            "status": _volume_status(
+                _freshness_status(ct_latest, 6.0), ct_24h, int(ct_row.count_prev_7d or 0) if ct_row else 0
+            ),
         })
 
         # Tracked vessels

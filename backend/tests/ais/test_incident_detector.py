@@ -268,10 +268,11 @@ async def test_build_system_health_detects_down_backend_and_stale_scheduler(monk
 
     now = datetime.now(timezone.utc)
     stale_time = now - timedelta(minutes=45)
-    # 1: SELECT 1, 2-9: 8 pipeline queries, 10: log_stats
+    # 1: SELECT 1, 2-10: 9 pipeline queries, 11: log_stats
     results = [
         _FakeExecResult(),
-        _FakeExecResult(first_row=_FakeRow(latest_time=now, count_24h=10)),
+        _FakeExecResult(first_row=_FakeRow(latest_time=now, count_24h=10, count_prev_7d=70)),
+        _FakeExecResult(first_row=_FakeRow(latest_time=now, count_24h=10, count_prev_7d=70)),
         _FakeExecResult(first_row=_FakeRow(latest_time=now, cnt=5)),
         _FakeExecResult(first_row=_FakeRow(latest_date=now.date(), latest_fetch=now, cnt=10)),
         _FakeExecResult(first_row=_FakeRow(latest_date=now.date(), latest_fetch=now, cnt=10)),

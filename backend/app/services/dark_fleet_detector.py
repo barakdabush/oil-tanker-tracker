@@ -61,10 +61,7 @@ class DarkFleetDetector:
                 if vessel.last_seen is None:
                     continue
                     
-                # Ignore vessels that haven't been seen since the app started
-                # This prevents false alarms for the time the app was turned off.
-                if vessel.last_seen < APP_START_TIME:
-                    continue
+                seen_before_start = vessel.last_seen < APP_START_TIME
 
                 gap_duration = now - vessel.last_seen
                 gap_minutes = gap_duration.total_seconds() / 60
@@ -79,6 +76,12 @@ class DarkFleetDetector:
                 )
                 gap_result = await session.execute(existing_gap_q)
                 existing_gap = gap_result.scalar_one_or_none()
+
+                # Don't open NEW gaps for vessels last seen before this process started (the
+                # silence may be our own downtime), but keep escalating/resolving gaps that are
+                # already open so they never freeze in a stale status after a restart/deploy.
+                if seen_before_start and existing_gap is None:
+                    continue
 
                 if gap_minutes < settings.DARK_FLEET_SUSPICIOUS_MIN:
                     # Normal — if there was an open gap, vessel has reappeared

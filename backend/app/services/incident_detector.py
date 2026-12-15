@@ -46,6 +46,7 @@ _SELF_LOGGERS = (
 # Pipelines worth an issue when stale/empty. Dark fleet / STS can legitimately be empty.
 WATCHED_PIPELINES = {
     "AIS Vessel Positions",
+    "Chokepoint Transits",
     "Tracked Tankers",
     "Oil Prices (Brent / WTI)",
     "IMF PortWatch Transits",
@@ -165,7 +166,7 @@ def is_upstream_transient_error(message: str) -> bool:
 
 def estimate_quiet_window(inc: Incident) -> timedelta:
     """Compute dynamic auto-resolve quiet window (4 job rounds, clamped 40m..48h)."""
-    if inc.kind in ("pipeline_stale", "pipeline_empty", "service_unhealthy"):
+    if inc.kind in ("pipeline_stale", "pipeline_empty", "pipeline_degraded", "service_unhealthy"):
         cadence_s = RUN_INTERVAL_SECONDS
     elif inc.logger_name and inc.logger_name in _LOGGER_CADENCE_SECONDS:
         cadence_s = _LOGGER_CADENCE_SECONDS[inc.logger_name]
@@ -378,7 +379,7 @@ class IncidentDetector:
         health = await _build_system_health(db=session, check_backend=True)
         signals: list[Signal] = []
         for p in health.get("pipelines", []):
-            if p["name"] not in WATCHED_PIPELINES or p["status"] not in ("stale", "empty"):
+            if p["name"] not in WATCHED_PIPELINES or p["status"] not in ("stale", "empty", "degraded"):
                 continue
             kind = f"pipeline_{p['status']}"
             signals.append(Signal(
