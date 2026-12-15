@@ -5,8 +5,8 @@ The gate reads the JSON written by ``scripts.pillar_backtest --out`` and evaluat
 
 * ``passed``      - all limits cleared, model is shown.
 * ``failed``      - backtest exists but misses a limit, model is withheld.
-* ``unvalidated`` - no usable (missing/stale/too-few-samples) evidence; shown unless
-                    ``FORECAST_GATE_HIDE_UNVALIDATED`` is set.
+* ``unvalidated`` - no usable (missing/stale/too-few-samples) evidence; hidden by default
+                    (``FORECAST_GATE_HIDE_UNVALIDATED``) until a passing report exists.
 """
 
 from __future__ import annotations

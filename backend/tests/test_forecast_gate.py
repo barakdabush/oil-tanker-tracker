@@ -71,3 +71,10 @@ def test_apply_gate_drops_failed_deep_model_keeps_passing_headline():
     gates = gate_all("BZ=F", report(row(), row("deep_ensemble", dm_p_value=0.9)), TH)
     out = apply_forecast_gate(resp, "DEEP", gates)
     assert out.deep_model is None and not out.forecast_withheld and out.horizons
+
+
+def test_default_settings_hide_unvalidated_models():
+    th = GateThresholds.from_settings()
+    assert th.hide_unvalidated is True
+    g = evaluate_gate(None, "BZ=F", "combined", th, NOW)
+    assert g.status == "unvalidated" and not g.show

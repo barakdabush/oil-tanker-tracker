@@ -336,7 +336,8 @@ export default function NewsIntelligencePage() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: BottomLineForecastResponse | null) => {
         if (!controller.signal.aborted && data) {
-          setForecast(data);
+          // A forecast withheld by the validation gate is treated as absent (no empty placeholders).
+          setForecast(data.forecast_withheld ? null : data);
         }
       })
       .catch((err) => {

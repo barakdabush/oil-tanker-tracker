@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     FORECAST_GATE_MIN_COVERAGE_PCT: float = 55.0   # 1-sigma band coverage sanity range (nominal ~68%)
     FORECAST_GATE_MAX_COVERAGE_PCT: float = 82.0
     FORECAST_GATE_MAX_REPORT_AGE_DAYS: int = 45    # older reports count as unvalidated
-    FORECAST_GATE_HIDE_UNVALIDATED: bool = False   # True = also hide models with no/stale report
+    FORECAST_GATE_HIDE_UNVALIDATED: bool = True    # models with no/stale/thin backtest stay hidden until filled
 
     # AIS ingestion settings
     AIS_WS_URL: str = "wss://stream.aisstream.io/v0/stream"
