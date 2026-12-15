@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.api.debug import require_debug_token
 from app.database import get_db
 from app.models.news import (
     NewsArticle,
@@ -446,7 +447,7 @@ async def recompute_news_pipeline(
     }
 
 
-@router.post("/backfill")
+@router.post("/backfill", dependencies=[Depends(require_debug_token)])
 async def backfill_historical_news(
     days: int = Query(365, ge=7, le=1825, description="How many days back to backfill via date-sliced Google News RSS (up to 5 years)."),
     chunk_days: int = Query(14, ge=7, le=60, description="Date-window size in days per RSS slice."),
@@ -512,7 +513,7 @@ async def score_historical_impacts(
     }
 
 
-@router.post("/embed-backfill")
+@router.post("/embed-backfill", dependencies=[Depends(require_debug_token)])
 async def trigger_embedding_backfill(
     max_events: int = Query(500, ge=1, le=5000, description="Maximum number of unembedded news_events to embed in this pass."),
     batch_size: int = Query(40, ge=5, le=100, description="Events per embedding API batch request."),
