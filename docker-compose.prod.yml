@@ -153,5 +153,27 @@ services:
       NEXT_PUBLIC_API_URL: http://${SERVER_IP}:8000
       NEXT_PUBLIC_WS_URL: ws://${SERVER_IP}:8001
 
+  # Optional HTTPS front door for the backend API (no domain needed).
+  # Enable by adding to .env:
+  #   COMPOSE_PROFILES=https
+  #   API_HOSTNAME=204-168-189-204.sslip.io   # your server IP with dashes + .sslip.io
+  # Caddy gets a free Let's Encrypt certificate; ports 80 and 443 must be reachable.
+  https:
+    image: caddy:2-alpine
+    logging: *default-logging
+    restart: always
+    profiles: ["https"]
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    command: caddy reverse-proxy --from ${API_HOSTNAME:-localhost} --to backend:8000
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
   pgdata:
+  caddy_data:
+  caddy_config:
