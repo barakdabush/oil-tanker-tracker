@@ -1,7 +1,7 @@
 """Pydantic schemas for the Unified Bottom-Line Oil Price Predictor API."""
 
 from datetime import date, datetime
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
@@ -116,6 +116,17 @@ class DeepModelForecast(BaseModel):
     backtest_summary: dict = Field(default_factory=dict)
 
 
+class ModelGate(BaseModel):
+    """Result of the validation gate for one forecast model."""
+
+    status: str  # "passed" | "failed" | "unvalidated"
+    show: bool
+    reasons: list[str] = []
+    metrics: dict[str, Optional[float]] = {}
+    limits: dict[str, Any] = {}
+    validated_at: Optional[str] = None
+
+
 class BottomLineForecastResponse(BaseModel):
     symbol: str
     symbol_label: str
@@ -136,6 +147,9 @@ class BottomLineForecastResponse(BaseModel):
     latest_briefing_bias: Optional[str] = None
     latest_briefing_summary: Optional[str] = None
     deep_model: Optional[DeepModelForecast] = None
+    forecast_withheld: bool = False
+    withheld_reason: Optional[str] = None
+    model_gates: dict[str, ModelGate] = {}
 
 
 class ReplayPricePoint(BaseModel):

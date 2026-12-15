@@ -16,6 +16,8 @@ Notes:
   * Deep-ensemble rows only cover dates with a logged ``deep_forecast_snapshots`` row.
   * Decision rule printed at the end: a feature earns the headline only if it beats the random
     walk (positive skill AND DM p < 0.05) at the 5d horizon.
+  * ``--out`` writes the report the API validation gate reads (``FORECAST_GATE_REPORT_PATH``,
+    default ``backend/data/forecast_gate_report.json``); see ``app/services/forecast_gate.py``.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import json
 import math
 import sys
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
@@ -154,7 +156,7 @@ async def main() -> None:
     rows = build_report(samples, args.step)
     print_table(rows)
     if args.out:
-        args.out.write_text(json.dumps({"step": args.step, "days": args.days, "rows": rows}, indent=2))
+        args.out.write_text(json.dumps({"generated_at": datetime.now(timezone.utc).isoformat(), "step": args.step, "days": args.days, "rows": rows}, indent=2))
         print(f"\nWrote {args.out}", file=sys.stderr)
 
 

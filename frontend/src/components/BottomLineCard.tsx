@@ -135,6 +135,28 @@ export default function BottomLineCard({ compact = false }: BottomLineCardProps)
     return null;
   }
 
+  if (forecast.forecast_withheld) {
+    return (
+      <div
+        className="panel animate-in"
+        data-testid="bottom-line-withheld"
+        style={{
+          marginBottom: 22,
+          padding: compact ? "14px 18px" : "18px 22px",
+          border: "1px solid var(--border)",
+          background: "rgba(15, 23, 42, 0.9)",
+        }}
+      >
+        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
+          {forecast.symbol_label} price forecast withheld
+        </div>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6, lineHeight: 1.5 }}>
+          {forecast.withheld_reason ?? "This model has not cleared our validation limits."}
+        </div>
+      </div>
+    );
+  }
+
   const availableHorizons = Object.keys(forecast.horizons);
   const activeH =
     forecast.horizons[horizon] ??

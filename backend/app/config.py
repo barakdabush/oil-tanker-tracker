@@ -11,6 +11,18 @@ class Settings(BaseSettings):
     AIS_API_KEY: str = "your_aisstream_api_key_here"
     EIA_API_KEY: str = "your_eia_api_key_here"
 
+    # Forecast validation gate: a model is only shown if its stored backtest clears these limits.
+    FORECAST_GATE_ENABLED: bool = True
+    FORECAST_GATE_REPORT_PATH: str = "data/forecast_gate_report.json"  # output of scripts.pillar_backtest --out
+    FORECAST_GATE_HORIZON: str = "5d"
+    FORECAST_GATE_MIN_SAMPLES: int = 30
+    FORECAST_GATE_MIN_SKILL_PCT: float = 0.0       # MAE improvement vs random walk must exceed this
+    FORECAST_GATE_MAX_DM_P: float = 0.05           # Diebold-Mariano p-value must be below this
+    FORECAST_GATE_MIN_COVERAGE_PCT: float = 55.0   # 1-sigma band coverage sanity range (nominal ~68%)
+    FORECAST_GATE_MAX_COVERAGE_PCT: float = 82.0
+    FORECAST_GATE_MAX_REPORT_AGE_DAYS: int = 45    # older reports count as unvalidated
+    FORECAST_GATE_HIDE_UNVALIDATED: bool = False   # True = also hide models with no/stale report
+
     # AIS ingestion settings
     AIS_WS_URL: str = "wss://stream.aisstream.io/v0/stream"
     OPENWATERS_ENABLED: bool = True
