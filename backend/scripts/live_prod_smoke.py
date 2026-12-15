@@ -195,6 +195,13 @@ def check_forecast_bottom_line(base: str, timeout: int, retries: int) -> str:
     require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/forecast/bottom-line")
     require("detail" not in data, f"Unexpected error detail in forecast response: {data.get('detail')!r}")
     require(bool(data.get("symbol")), f"Missing symbol in /api/forecast/bottom-line")
+    if data.get("forecast_withheld"):
+        # The validation gate withholds models without a passing backtest. That is a valid
+        # state, but it must explain itself and must not leak any forecast numbers.
+        require(bool(data.get("withheld_reason")), "Withheld forecast is missing withheld_reason")
+        require(isinstance(data.get("model_gates"), dict) and data["model_gates"], "Withheld forecast is missing model_gates")
+        require(not data.get("horizons"), "Withheld forecast still exposes horizons")
+        return f"symbol={data.get('symbol')} withheld by validation gate ({data['withheld_reason'][:80]})"
     require(isinstance(data.get("horizons"), dict) and len(data["horizons"]) > 0, "Missing horizons in forecast")
     require(bool(data.get("verdict")), "Missing verdict in /api/forecast/bottom-line")
     return f"symbol={data.get('symbol')} price={data.get('current_price_usd')} verdict={data.get('verdict')}"
