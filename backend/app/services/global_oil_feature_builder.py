@@ -28,6 +28,11 @@ RUN_INTERVAL_SECONDS = 60 * 60
 INITIAL_DELAY_SECONDS = 15 * 60
 
 
+# Dark-count definition (see aggregate()): resolved gaps only count when the ship moved at least
+# this far while silent, and open gaps only count for this many days after they started.
+DARK_MIN_DISPLACEMENT_KM = 20.0
+DARK_OPEN_GAP_MAX_DAYS = 7
+
 class GlobalOilFeatureBuilder:
     """Aggregates daily market features from existing vessel tracking data."""
 
@@ -122,13 +127,24 @@ class GlobalOilFeatureBuilder:
             )).scalar() or 0
 
             # --- Dark Fleet / Sanctions Evasion ---
-            # Count distinct vessels with a true dark gap (>= 6h) overlapping [day_start, day_end)
+            # Count distinct vessels with a true dark gap (>= 6h) overlapping [day_start, day_end).
+            # Excludes reception drop-outs (resolved with the ship < DARK_MIN_DISPLACEMENT_KM from
+            # where it vanished: typically berthed/anchored ships out of receiver range) and caps
+            # still-open gaps at DARK_OPEN_GAP_MAX_DAYS so ships that left our coverage for good
+            # are not counted as "dark" for a month.
             dark_count = (await session.execute(
                 select(func.count(func.distinct(AISGap.mmsi))).where(
                     and_(
                         or_(
-                            AISGap.status.in_(["dark", "extended_dark"]),
-                            and_(AISGap.status == "resolved", func.extract("epoch", AISGap.gap_end - AISGap.gap_start) / 3600 >= 6),
+                            and_(
+                                AISGap.status.in_(["dark", "extended_dark"]),
+                                AISGap.gap_start >= day_start - timedelta(days=DARK_OPEN_GAP_MAX_DAYS),
+                            ),
+                            and_(
+                                AISGap.status == "resolved",
+                                func.extract("epoch", AISGap.gap_end - AISGap.gap_start) / 3600 >= 6,
+                                AISGap.distance_jumped_km >= DARK_MIN_DISPLACEMENT_KM,
+                            ),
                         ),
                         AISGap.gap_start < day_end,
                         AISGap.gap_start >= day_start - timedelta(days=30),

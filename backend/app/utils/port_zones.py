@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from sqlalchemy import or_
+from sqlalchemy import and_, func, not_, or_
 
 from app.config import settings
 
@@ -30,11 +30,23 @@ ParsedZone = tuple[tuple[float, float, float, float], list[list[list[tuple[float
 MIN_COMMERCIAL_TANKER_LENGTH_M = settings.MIN_TANKER_LENGTH_M
 MIN_COMMERCIAL_TANKER_DWT = settings.MIN_TANKER_DWT
 
+INLAND_BARGE_MAX_BEAM_M = settings.INLAND_BARGE_MAX_BEAM_M
+INLAND_BARGE_MAX_LENGTH_M = settings.INLAND_BARGE_MAX_LENGTH_M
+INLAND_BARGE_MAX_DWT = settings.INLAND_BARGE_MAX_DWT
+
+# Numeric literals from settings (not user input), so the predicate needs no extra bind params.
+_INLAND_BARGE_SQL = (
+    f"(COALESCE(v.beam, 0) > 0 AND COALESCE(v.beam, 0) <= {float(INLAND_BARGE_MAX_BEAM_M)} "
+    f"AND COALESCE(v.length, 0) > 0 AND COALESCE(v.length, 0) <= {float(INLAND_BARGE_MAX_LENGTH_M)} "
+    f"AND COALESCE(v.dwt, 0) < {float(INLAND_BARGE_MAX_DWT)})"
+)
+
 COMMERCIAL_TANKER_SQL_PREDICATE = (
-    "(v.length IS NULL OR v.length <= 0 "
+    "((v.length IS NULL OR v.length <= 0 "
     "OR v.length >= :min_tanker_length_m "
     "OR v.beam >= :min_tanker_length_m "
-    "OR v.dwt >= :min_tanker_dwt)"
+    "OR v.dwt >= :min_tanker_dwt) "
+    f"AND NOT {_INLAND_BARGE_SQL})"
 )
 
 
@@ -59,14 +71,40 @@ def is_small_barge_or_harbor_craft(
     return False
 
 
+def is_inland_tank_barge(
+    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None
+) -> bool:
+    """True when known dimensions match an inland tank barge (narrow, <=135 m, small DWT).
+
+    Missing beam or length never matches, so vessels with incomplete static data are kept.
+    """
+    if not beam_m or beam_m <= 0 or not length_m or length_m <= 0:
+        return False
+    return (
+        beam_m <= INLAND_BARGE_MAX_BEAM_M
+        and length_m <= INLAND_BARGE_MAX_LENGTH_M
+        and (dwt or 0.0) < INLAND_BARGE_MAX_DWT
+    )
+
+
 def commercial_tanker_filter(vessel_model: Any):
-    """SQLAlchemy WHERE predicate excluding known small barges and harbor craft (<60m)."""
-    return or_(
-        vessel_model.length.is_(None),
-        vessel_model.length <= 0,
-        vessel_model.length >= MIN_COMMERCIAL_TANKER_LENGTH_M,
-        vessel_model.beam >= MIN_COMMERCIAL_TANKER_LENGTH_M,
-        vessel_model.dwt >= MIN_COMMERCIAL_TANKER_DWT,
+    """SQLAlchemy WHERE predicate excluding small harbor craft (<60m) and inland tank barges."""
+    is_barge = and_(
+        func.coalesce(vessel_model.beam, 0) > 0,
+        func.coalesce(vessel_model.beam, 0) <= INLAND_BARGE_MAX_BEAM_M,
+        func.coalesce(vessel_model.length, 0) > 0,
+        func.coalesce(vessel_model.length, 0) <= INLAND_BARGE_MAX_LENGTH_M,
+        func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT,
+    )
+    return and_(
+        or_(
+            vessel_model.length.is_(None),
+            vessel_model.length <= 0,
+            vessel_model.length >= MIN_COMMERCIAL_TANKER_LENGTH_M,
+            vessel_model.beam >= MIN_COMMERCIAL_TANKER_LENGTH_M,
+            vessel_model.dwt >= MIN_COMMERCIAL_TANKER_DWT,
+        ),
+        not_(is_barge),
     )
 
 
