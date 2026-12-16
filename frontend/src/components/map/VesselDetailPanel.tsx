@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
+import { createPortal } from "react-dom";
+import VesselVoyageChart from "../VesselVoyageChart";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
 import { formatUtcDateTime, getStateReasonMeta, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
@@ -67,6 +69,7 @@ export function VesselDetailPanel({
   dockSize = "compact",
   onCycleDockSize,
 }: VesselDetailPanelProps) {
+  const [showVoyage, setShowVoyage] = useState(false);
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
   const stateDuration = formatDurationSince(selectedVessel.state_since);
@@ -190,6 +193,20 @@ export function VesselDetailPanel({
       </div>
 
       <div className="detail-panel-body" style={{ padding: "12px 16px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+        <button
+          type="button"
+          data-testid="voyage-profile-btn"
+          onClick={() => setShowVoyage(true)}
+          style={{ alignSelf: "flex-start", padding: "5px 12px", fontSize: 12, fontWeight: 600, borderRadius: 6, cursor: "pointer", border: "1px solid #22d3ee", background: "rgba(34,211,238,0.1)", color: "#22d3ee" }}
+        >
+          📈 Draft &amp; speed over time
+        </button>
+        {showVoyage &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <VesselVoyageChart mmsi={selectedVessel.mmsi} vesselName={selectedVessel.name} onClose={() => setShowVoyage(false)} />,
+            document.body,
+          )}
         <div className="detail-stats-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "8px 14px", fontSize: 12 }}>
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>MMSI</div>

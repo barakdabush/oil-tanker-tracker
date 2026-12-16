@@ -605,6 +605,25 @@ export interface PortTrendsResponse {
   series: PortTrendPoint[];
 }
 
+export type VoyageState = "at_port" | "anchorage" | "approaching" | "in_transit";
+
+export interface VoyageProfilePoint {
+  time: string;
+  speed_knots: number | null;
+  draft_m: number | null;
+  distance_to_dest_nm: number | null;
+  state: VoyageState;
+  port_name: string | null;
+}
+
+export interface VoyageProfileResponse {
+  mmsi: number;
+  name: string | null;
+  hours: number;
+  destination: { raw: string | null; name: string | null; lat: number | null; lon: number | null };
+  points: VoyageProfilePoint[];
+}
+
 export interface PortVesselItem {
   mmsi: number;
   name: string | null;

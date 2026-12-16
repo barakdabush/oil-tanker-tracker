@@ -133,6 +133,9 @@ export const getPortHistory = (id: number, days = 30) =>
 export const getPortsTrends = (days = 30) =>
   fetchJSON<import("./types").PortTrendsResponse>(`/api/ports/trends?days=${days}`);
 
+export const getVesselVoyageProfile = (mmsi: number, hours = 168) =>
+  fetchJSON<import("./types").VoyageProfileResponse>(`/api/vessels/${mmsi}/voyage-profile?hours=${hours}`);
+
 export const getPortVessels = (id: number, limit = 100) =>
   fetchJSON<PortVesselsResponse>(`/api/ports/${id}/vessels?limit=${limit}`);
 
