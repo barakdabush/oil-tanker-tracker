@@ -5,7 +5,7 @@ import { MapContainer, TileLayer, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import type { Vessel, Port, Chokepoint, MonitoredZone } from "@/lib/types";
+import type { Vessel, Port, Chokepoint, MonitoredZone, CoverageResponse } from "@/lib/types";
 import { getApiUrl, getWsUrl } from "@/lib/config";
 
 // Sub-components
@@ -15,6 +15,7 @@ import { VesselLayer, AnimatedTrail, type VesselMarkerEntry } from "./map/Vessel
 import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
+import { CoverageLayer } from "./map/CoverageLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
@@ -93,6 +94,8 @@ export default function MapView() {
   const [activeDetail, setActiveDetail] = useState<"vessel" | "sts" | null>(null);
   const [showPorts, setShowPorts] = useState(true);
   const [showChokepoints, setShowChokepoints] = useState(true);
+  const [showCoverage, setShowCoverage] = useState(false);
+  const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [showTrails, setShowTrails] = useState(true);
   const [showSatellite, setShowSatellite] = useState(true);
   const [satelliteScenes, setSatelliteScenes] = useState<SatelliteScene[]>([]);
@@ -323,6 +326,18 @@ export default function MapView() {
       .then(data => { if (Array.isArray(data)) setDynamicChokepoints(data); })
       .catch(() => {});
   }, [API]);
+
+  useEffect(() => {
+    if (!showCoverage) return;
+    const load = () =>
+      fetch(`${API}/api/chokepoints/coverage`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => { if (data?.cells) setCoverage(data); })
+        .catch(() => {});
+    load();
+    const id = setInterval(load, 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [API, showCoverage]);
 
   useEffect(() => {
     fetch(`${API}/api/chokepoints/zones`)
@@ -990,6 +1005,13 @@ export default function MapView() {
             setShowPorts={setShowPorts}
             showChokepoints={showChokepoints}
             setShowChokepoints={setShowChokepoints}
+            showCoverage={showCoverage}
+            setShowCoverage={setShowCoverage}
+            coverageBlindShare={
+              coverage && coverage.summary.active_cells
+                ? coverage.summary.gone_quiet / coverage.summary.active_cells
+                : undefined
+            }
             showTrails={showTrails}
             setShowTrails={setShowTrails}
             showSatellite={showSatellite}
@@ -1030,6 +1052,7 @@ export default function MapView() {
             />
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
+            <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
             <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (

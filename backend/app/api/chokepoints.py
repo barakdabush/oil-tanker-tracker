@@ -119,6 +119,106 @@ async def list_chokepoints(
         
     return response
 
+@router.get("/coverage")
+async def get_coverage_confidence(
+    lat_min: float = Query(22.0),
+    lon_min: float = Query(48.0),
+    lat_max: float = Query(30.5),
+    lon_max: float = Query(62.0),
+    hours: float = Query(6.0, ge=1.0, le=48.0),
+    cell_deg: float = Query(0.5, ge=0.1, le=2.0),
+    db: AsyncSession = Depends(get_db),
+):
+    """Per-cell AIS coverage confidence for a bounding box (default: Hormuz zone).
+
+    Distinguishes "no ships" from "we could not see": cells that were busy over the
+    past week but are silent now are reported as ``gone_quiet``.
+    """
+    from app.services.coverage_confidence import CellStats, score_cell, transit_crosscheck
+
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            text("""
+                SELECT floor(latitude / :c) AS gy, floor(longitude / :c) AS gx,
+                       count(DISTINCT mmsi) FILTER (WHERE time >= :recent) AS vessels_now,
+                       count(DISTINCT source) FILTER (WHERE time >= :recent) AS sources_now,
+                       max(time) FILTER (WHERE time >= :recent) AS newest,
+                       count(DISTINCT mmsi) AS vessels_7d
+                FROM vessel_positions
+                WHERE time >= :week
+                  AND latitude BETWEEN :lat_min AND :lat_max
+                  AND longitude BETWEEN :lon_min AND :lon_max
+                GROUP BY 1, 2
+            """),
+            {
+                "c": cell_deg,
+                "recent": now - timedelta(hours=hours),
+                "week": now - timedelta(days=7),
+                "lat_min": lat_min, "lat_max": lat_max,
+                "lon_min": lon_min, "lon_max": lon_max,
+            },
+        )
+    ).all()
+
+    cells = []
+    counts = {"high": 0, "medium": 0, "low": 0, "gone_quiet": 0, "no_data": 0}
+    for r in rows:
+        age = (now - r.newest).total_seconds() / 60.0 if r.newest else None
+        level = score_cell(CellStats(r.vessels_now or 0, r.sources_now or 0, age, r.vessels_7d or 0))
+        counts[level] += 1
+        cells.append({
+            "lat": round(float(r.gy) * cell_deg, 3),
+            "lon": round(float(r.gx) * cell_deg, 3),
+            "size_deg": cell_deg,
+            "level": level,
+            "vessels_now": r.vessels_now or 0,
+            "sources_now": r.sources_now or 0,
+            "newest_age_min": round(age, 1) if age is not None else None,
+            "vessels_7d": r.vessels_7d or 0,
+        })
+
+    active = counts["high"] + counts["medium"] + counts["low"] + counts["gone_quiet"]
+
+    # Cross-check Hormuz transit against IMF PortWatch.
+    from app.models import PortWatchChokepointDaily
+
+    hormuz = (
+        await db.execute(select(Chokepoint).where(Chokepoint.name == "Strait of Hormuz"))
+    ).scalar_one_or_none()
+    live_count = 0
+    if hormuz is not None:
+        live_count = int(
+            (
+                await db.execute(
+                    select(func.count()).select_from(ChokepointTransit).where(
+                        ChokepointTransit.chokepoint_id == hormuz.id,
+                        ChokepointTransit.exit_time.is_(None),
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+    pw = (
+        await db.execute(
+            select(PortWatchChokepointDaily.n_total)
+            .where(PortWatchChokepointDaily.portname.ilike("%Hormuz%"))
+            .order_by(PortWatchChokepointDaily.date.desc())
+            .limit(7)
+        )
+    ).scalars().all()
+    pw_avg = round(sum(pw) / len(pw), 1) if pw else None
+
+    return {
+        "generated_at": now.isoformat(),
+        "window_hours": hours,
+        "cell_deg": cell_deg,
+        "summary": {**counts, "active_cells": active},
+        "crosscheck": transit_crosscheck(live_count, pw_avg, counts["gone_quiet"], active),
+        "cells": cells,
+    }
+
+
 @router.get("/portwatch")
 async def get_portwatch_chokepoint(
     portname: str = "Strait of Hormuz",
