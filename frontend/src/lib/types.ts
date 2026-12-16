@@ -597,10 +597,27 @@ export interface PortTrendPoint {
   avg_wait_hours: number | null;
   median_wait_hours: number | null;
   utilization_pct: number | null;
+  data_source?: "live" | "backfill";
+}
+
+export type CoverageStatus = "ok" | "partial" | "blind";
+
+export interface DataCoverageDay {
+  date: string;
+  status: CoverageStatus;
+  reason: string | null;
+  positions: number;
+  vessels: number;
+  active_hours: number;
+  baseline_vessels: number | null;
+  vessel_ratio: number | null;
+  port_stats_ports: number;
+  port_stats_source: "live" | "backfill" | "none" | null;
 }
 
 export interface PortTrendsResponse {
   days: number;
+  coverage?: DataCoverageDay[];
   ports: { port_id: number; name: string; country: string | null; region: string | null }[];
   series: PortTrendPoint[];
 }

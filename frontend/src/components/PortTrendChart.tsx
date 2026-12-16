@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { getPortsTrends } from "@/lib/api";
-import type { PortTrendPoint, PortTrendsResponse } from "@/lib/types";
+import type { CoverageStatus, DataCoverageDay, PortTrendPoint, PortTrendsResponse } from "@/lib/types";
 
 const LineChart = dynamic(() => import("recharts").then((m) => m.LineChart), { ssr: false });
 const Line = dynamic(() => import("recharts").then((m) => m.Line), { ssr: false });
@@ -11,6 +11,7 @@ const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: fals
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
+const ReferenceArea = dynamic(() => import("recharts").then((m) => m.ReferenceArea), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
 type MetricKey = Exclude<keyof PortTrendPoint, "date" | "port_id">;
@@ -24,7 +25,25 @@ const METRICS: { key: MetricKey; label: string; unit: string; decimals: number }
   { key: "utilization_pct", label: "Fullness (% of peak)", unit: "%", decimals: 0 },
 ];
 
-const RANGES = [30, 90, 180];
+const RANGES: { days: number; label: string }[] = [
+  { days: 30, label: "30d" },
+  { days: 90, label: "90d" },
+  { days: 180, label: "180d" },
+  { days: 400, label: "All" },
+];
+const DAY_MS = 86_400_000;
+const dayMs = (d: string) => Date.parse(`${d}T00:00:00Z`);
+const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const COVERAGE_STYLE: Record<Exclude<CoverageStatus, "ok">, { color: string; label: string; opacity: number }> = {
+  blind: { color: "#ef4444", label: "Blind — no data collected", opacity: 0.2 },
+  partial: { color: "#f59e0b", label: "Partial / reduced coverage", opacity: 0.14 },
+};
+const REASON_LABEL: Record<string, string> = {
+  no_positions: "no AIS positions received",
+  ais_outage: "AIS outage (<6 h of data)",
+  gaps_in_day: "gaps in the day (<20 h of data)",
+  reduced_footprint: "far fewer vessels seen than recently",
+};
 const DEFAULT_TOP_N = 5;
 const PALETTE = [
   "#f97316", "#38bdf8", "#a855f7", "#22c55e", "#facc15",
@@ -101,17 +120,48 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
   const sel = selected ?? new Set<number>();
   const meta = METRICS.find((m) => m.key === metric)!;
 
-  const chartData = useMemo(() => {
-    if (!data) return [];
-    const byDate = new Map<string, Record<string, number | string | null>>();
+  const coverage: DataCoverageDay[] = useMemo(() => data?.coverage ?? [], [data]);
+  const coverageByDate = useMemo(() => new Map(coverage.map((c) => [c.date, c])), [coverage]);
+
+  // Full daily axis (one row per UTC day, null where a port has no row) so lines break across blind days.
+  const { chartData, startMs, endMs } = useMemo(() => {
+    if (!data) return { chartData: [] as Record<string, number | string | boolean | null>[], startMs: 0, endMs: 0 };
+    const todayMs = dayMs(new Date().toISOString().slice(0, 10));
+    const firstKnown = Math.min(
+      ...data.series.map((r) => dayMs(r.date)),
+      ...coverage.map((c) => dayMs(c.date)),
+      todayMs,
+    );
+    const start = Math.max(todayMs - (days - 1) * DAY_MS, firstKnown);
+    const rows = new Map<number, Record<string, number | string | boolean | null>>();
+    for (let t = start; t <= todayMs; t += DAY_MS) rows.set(t, { t, date: isoDay(t), cov: 0 });
     for (const r of data.series) {
       if (!sel.has(r.port_id)) continue;
-      const row = byDate.get(r.date) ?? { date: r.date };
+      const row = rows.get(dayMs(r.date));
+      if (!row) continue;
       row[`p${r.port_id}`] = r[metric] as number | null;
-      byDate.set(r.date, row);
+      row[`b${r.port_id}`] = r.data_source === "backfill";
     }
-    return [...byDate.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  }, [data, sel, metric]);
+    return { chartData: [...rows.values()], startMs: start, endMs: todayMs };
+  }, [data, sel, metric, days, coverage]);
+
+  // Contiguous runs of blind / partial days, drawn as shaded bands and listed under the chart.
+  const gapRuns = useMemo(() => {
+    const out: { status: Exclude<CoverageStatus, "ok">; from: string; to: string; n: number; reason: string | null }[] = [];
+    for (const c of coverage) {
+      const t = dayMs(c.date);
+      if (c.status === "ok" || t < startMs || t > endMs) continue;
+      const last = out[out.length - 1];
+      if (last && last.status === c.status && dayMs(last.to) + DAY_MS === t) {
+        last.to = c.date;
+        last.n += 1;
+      } else out.push({ status: c.status, from: c.date, to: c.date, n: 1, reason: c.reason });
+    }
+    return out;
+  }, [coverage, startMs, endMs]);
+  const blindDays = gapRuns.filter((g) => g.status === "blind").reduce((a, g) => a + g.n, 0);
+  const partialDays = gapRuns.filter((g) => g.status === "partial").reduce((a, g) => a + g.n, 0);
+  const hasBackfill = !!data?.series.some((r) => r.data_source === "backfill");
 
   const toggle = (id: number) => {
     const next = new Set(sel);
@@ -132,7 +182,7 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
         <div>
           <h3 style={{ margin: 0 }}>📈 Port Trends Over Time</h3>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            One line per port · pick a metric and toggle ports on/off · default: top {DEFAULT_TOP_N} by waiting queue
+            One line per port · pick a metric and toggle ports on/off · shaded bands = dates we were blind or partially blind
           </span>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -155,9 +205,9 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
               </option>
             ))}
           </select>
-          {RANGES.map((d) => (
-            <button key={d} type="button" onClick={() => setDays(d)} style={btn(days === d)}>
-              {d}d
+          {RANGES.map((r) => (
+            <button key={r.days} type="button" onClick={() => setDays(r.days)} style={btn(days === r.days)}>
+              {r.label}
             </button>
           ))}
         </div>
@@ -245,7 +295,26 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
             <ResponsiveContainer width="100%" height={340}>
               <LineChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" vertical={false} />
-                <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} minTickGap={24} />
+                {gapRuns.map((g, i) => (
+                  <ReferenceArea
+                    key={`${g.from}-${i}`}
+                    x1={dayMs(g.from)}
+                    x2={dayMs(g.to) + DAY_MS}
+                    fill={COVERAGE_STYLE[g.status].color}
+                    fillOpacity={COVERAGE_STYLE[g.status].opacity}
+                    stroke="none"
+                    ifOverflow="hidden"
+                  />
+                ))}
+                <XAxis
+                  dataKey="t"
+                  type="number"
+                  scale="time"
+                  domain={[startMs, endMs + DAY_MS]}
+                  tickFormatter={(t: number) => isoDay(t)}
+                  tick={{ fill: "#94a3b8", fontSize: 11 }}
+                  minTickGap={40}
+                />
                 <YAxis
                   tick={{ fill: "#94a3b8", fontSize: 11 }}
                   allowDecimals={meta.decimals > 0}
@@ -253,14 +322,41 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
                   domain={metric === "utilization_pct" ? [0, 100] : [0, "auto"]}
                 />
                 <RechartsTooltip
-                  contentStyle={{
-                    background: "rgba(15, 23, 42, 0.96)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    fontSize: 12,
+                  content={(tp: { active?: boolean; label?: number | string; activeIndex?: number | string | null; payload?: readonly { name?: string | number; value?: unknown; color?: string }[] }) => {
+                    if (!tp.active) return null;
+                    // Over blind days every port value is null, so recharts passes no label/payload: use the active row.
+                    const rowT = tp.label != null ? Number(tp.label) : Number(chartData[Number(tp.activeIndex)]?.t);
+                    if (!Number.isFinite(rowT)) return null;
+                    const date = isoDay(rowT);
+                    const cov = coverageByDate.get(date);
+                    const items = (tp.payload ?? []).filter((x) => typeof x.value === "number" && x.name !== "__cov");
+                    return (
+                      <div style={{ background: "rgba(15,23,42,0.96)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px", fontSize: 12 }}>
+                        <div style={{ fontWeight: 700, marginBottom: 4 }}>{date}</div>
+                        {cov && cov.status !== "ok" && (
+                          <div style={{ color: COVERAGE_STYLE[cov.status].color, marginBottom: 4 }}>
+                            {cov.status === "blind" ? "⚠ Blind day" : "⚠ Partial coverage"} — {REASON_LABEL[cov.reason ?? ""] ?? cov.reason}
+                            {cov.vessels > 0 && ` (${cov.vessels} vessels${cov.baseline_vessels ? ` vs ~${cov.baseline_vessels} typical` : ""}, ${cov.active_hours}h of data)`}
+                          </div>
+                        )}
+                        {cov?.port_stats_source === "backfill" && (
+                          <div style={{ color: "var(--text-muted)", marginBottom: 4 }}>Reconstructed from stored positions (backfill)</div>
+                        )}
+                        {items.length === 0 ? (
+                          <div style={{ color: "var(--text-muted)" }}>No port data this day</div>
+                        ) : (
+                          items.map((x) => (
+                            <div key={String(x.name)} style={{ color: x.color }}>
+                              {x.name}: <b>{fmt(x.value as number)}</b>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    );
                   }}
-                  formatter={(v: unknown) => (typeof v === "number" ? fmt(v) : "—")}
                 />
+                {/* Invisible always-present series so the tooltip also fires over blind days (all port values null). */}
+                <Line dataKey="cov" name="__cov" stroke="transparent" dot={false} activeDot={false} legendType="none" isAnimationActive={false} />
                 {rankedPorts
                   .filter((p) => sel.has(p.port_id))
                   .map((p) => (
@@ -271,15 +367,61 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
                       name={p.name}
                       stroke={p.color}
                       strokeWidth={2}
-                      dot={chartData.length <= 45 ? { r: 2.5 } : false}
+                      dot={(dp: { cx?: number; cy?: number; index?: number; payload?: Record<string, unknown>; value?: unknown }) => {
+                        const { cx, cy, payload, index } = dp;
+                        if (cx == null || cy == null || dp.value == null || chartData.length > 120) return <g key={`d${p.port_id}-${index}`} />;
+                        const bf = payload?.[`b${p.port_id}`] === true;
+                        return (
+                          <circle
+                            key={`d${p.port_id}-${index}`}
+                            cx={cx}
+                            cy={cy}
+                            r={2.8}
+                            fill={bf ? "#0f172a" : p.color}
+                            stroke={p.color}
+                            strokeWidth={1.5}
+                          />
+                        );
+                      }}
                       activeDot={{ r: 5 }}
-                      connectNulls
+                      connectNulls={false}
                       isAnimationActive={false}
                     />
                   ))}
               </LineChart>
             </ResponsiveContainer>
           )
+        )}
+
+        {data && (
+          <div style={{ marginTop: 10, fontSize: 11 }} data-testid="port-trend-coverage">
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", color: "var(--text-secondary)", alignItems: "center" }}>
+              <span><span style={{ display: "inline-block", width: 12, height: 12, background: "#ef4444", opacity: 0.45, borderRadius: 3, verticalAlign: "-2px", marginRight: 5 }} />Blind — no data collected{blindDays > 0 ? ` (${blindDays} days)` : ""}</span>
+              <span><span style={{ display: "inline-block", width: 12, height: 12, background: "#f59e0b", opacity: 0.4, borderRadius: 3, verticalAlign: "-2px", marginRight: 5 }} />Partial / reduced coverage{partialDays > 0 ? ` (${partialDays} days)` : ""}</span>
+              {hasBackfill && chartData.length <= 120 && (
+                <span><span style={{ display: "inline-block", width: 9, height: 9, border: "1.5px solid #94a3b8", borderRadius: "50%", verticalAlign: "-1px", marginRight: 5 }} />Hollow marker = reconstructed from stored positions</span>
+              )}
+            </div>
+            {coverage.length === 0 ? (
+              <div style={{ color: "var(--text-muted)", marginTop: 6 }}>Data-coverage ledger is still being built — blind dates will appear here.</div>
+            ) : gapRuns.length === 0 ? (
+              <div style={{ color: "#4ade80", marginTop: 6 }}>✓ No blind or partial days in this range.</div>
+            ) : (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: "pointer", color: "var(--text-secondary)" }}>
+                  {gapRuns.length} gap period{gapRuns.length === 1 ? "" : "s"} — click for dates
+                </summary>
+                <ul style={{ margin: "6px 0 0 16px", padding: 0, color: "var(--text-muted)" }}>
+                  {gapRuns.map((g) => (
+                    <li key={`${g.status}-${g.from}`} style={{ color: COVERAGE_STYLE[g.status].color }}>
+                      {g.status === "blind" ? "Blind" : "Partial"}: {g.from === g.to ? g.from : `${g.from} → ${g.to}`} ({g.n} day{g.n === 1 ? "" : "s"}
+                      {g.reason ? `, ${REASON_LABEL[g.reason] ?? g.reason}` : ""})
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -490,9 +490,59 @@ async def get_ports_summary(
     return summary
 
 
+async def _coverage_rows(db: AsyncSession, since):
+    """Rows of the data-coverage ledger (which days were ok / partial / blind) since `since`."""
+    from sqlalchemy import text
+
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT stat_date, status, reason, positions_count, distinct_vessels, active_hours,
+                       baseline_vessels, vessel_ratio, port_stats_ports, port_stats_source
+                FROM data_coverage_daily WHERE stat_date >= :since ORDER BY stat_date
+                """
+            ),
+            {"since": since},
+        )
+    ).all()
+    return [
+        {
+            "date": r.stat_date.isoformat(),
+            "status": r.status,
+            "reason": r.reason,
+            "positions": int(r.positions_count),
+            "vessels": int(r.distinct_vessels),
+            "active_hours": int(r.active_hours),
+            "baseline_vessels": r.baseline_vessels,
+            "vessel_ratio": float(r.vessel_ratio) if r.vessel_ratio is not None else None,
+            "port_stats_ports": int(r.port_stats_ports),
+            "port_stats_source": r.port_stats_source,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/coverage")
+async def get_data_coverage(
+    days: int = Query(400, ge=7, le=800),
+    status: Optional[str] = Query(None, pattern="^(ok|partial|blind)$"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Per-day data-coverage ledger: on which dates the tracker was blind / partial / ok."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
+    rows = await _coverage_rows(db, since)
+    if status:
+        rows = [r for r in rows if r["status"] == status]
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    return {"days": days, "counts": counts, "coverage": rows}
+
+
 @router.get("/trends")
 async def get_ports_trends(
-    days: int = Query(30, ge=7, le=180),
+    days: int = Query(30, ge=7, le=400),
     port_ids: Optional[str] = Query(None, description="Comma-separated port ids; omit for all ports"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -540,10 +590,16 @@ async def get_ports_trends(
                 "avg_wait_hours": float(stat.avg_wait_hours) if stat.avg_wait_hours is not None else None,
                 "median_wait_hours": float(stat.median_wait_hours) if stat.median_wait_hours is not None else None,
                 "utilization_pct": float(stat.utilization_pct) if stat.utilization_pct is not None else None,
+                "data_source": getattr(stat, "data_source", None) or "live",
             }
         )
 
-    return {"days": days, "ports": list(ports.values()), "series": series}
+    return {
+        "days": days,
+        "ports": list(ports.values()),
+        "series": series,
+        "coverage": await _coverage_rows(db, cutoff_date),
+    }
 
 
 @router.get("/{port_id}", response_model=PortResponse)

@@ -55,4 +55,5 @@ class PortDailyStat(Base):
     avg_wait_hours = Column(Float, nullable=True)
     median_wait_hours = Column(Float, nullable=True)
     utilization_pct = Column(Float, nullable=True)
+    data_source = Column(String(16), nullable=False, default="live", server_default="live")  # live | backfill
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
