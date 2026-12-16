@@ -124,6 +124,10 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
   const visibleChips = rankedPorts.filter(
     (p) => sel.has(p.port_id) || !q || p.name.toLowerCase().includes(q) || (p.country ?? "").toLowerCase().includes(q),
   );
+  // Earliest day with any data vs. the requested window: tell the user when history is shorter than the range.
+  const firstDate = data?.series.length ? data.series.reduce((m, r) => (r.date < m ? r.date : m), data.series[0].date) : null;
+  const availableDays = firstDate ? Math.round((Date.now() - new Date(`${firstDate}T00:00:00Z`).getTime()) / 86_400_000) + 1 : 0;
+  const historyShort = firstDate !== null && availableDays < days - 1;
   const fmt = (v: number) => `${v.toFixed(meta.decimals)}${meta.unit}`;
 
   return (
@@ -225,6 +229,12 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
             );
           })}
         </div>
+
+        {historyShort && (
+          <div style={{ fontSize: 11, color: "#fbbf24", marginBottom: 8 }} data-testid="port-trend-history-note">
+            ℹ Daily port history only goes back to {firstDate} ({availableDays} days) — the {days}d range shows everything available.
+          </div>
+        )}
 
         {loading && !data ? (
           <div style={{ padding: 40, textAlign: "center" }}>
