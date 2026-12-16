@@ -5,11 +5,14 @@ import { Polygon, Polyline, Rectangle, Tooltip } from "react-leaflet";
 import type { Chokepoint } from "@/lib/types";
 import { getCongestionColor, geojsonLineToLeaflet, geojsonToLeaflet } from "./utils";
 
+// IMPORTANT: keep these in sync with CHOKEPOINT_BBOXES / CORRIDOR_BBOXES in
+// backend/app/services/ais_ingestion.py (the areas AIS data is actually fetched for).
+// Backend format (min_lat, min_lon, max_lat, max_lon) -> Leaflet [[max_lat, min_lon], [min_lat, max_lon]].
 const PRIMARY_CHOKEPOINT_ZONES: { name: string; bounds: [[number, number], [number, number]] }[] = [
-  { name: "Strait of Hormuz", bounds: [[27.5, 54.0], [22.0, 60.5]] },
+  { name: "Strait of Hormuz", bounds: [[30.5, 48.0], [22.0, 62.0]] },
   { name: "Strait of Malacca", bounds: [[7.0, 98.0], [0.5, 105.5]] },
-  { name: "Suez Canal", bounds: [[32.0, 31.5], [27.0, 34.0]] },
-  { name: "Bab el-Mandeb", bounds: [[14.0, 41.0], [10.5, 46.5]] },
+  { name: "Suez Canal", bounds: [[32.5, 31.5], [20.0, 35.5]] },
+  { name: "Bab el-Mandeb", bounds: [[20.0, 38.0], [10.5, 46.5]] },
   { name: "Turkish Straits (Bosporus)", bounds: [[42.0, 27.5], [40.0, 30.5]] },
   { name: "Danish Straits", bounds: [[57.5, 9.5], [54.0, 14.5]] },
   { name: "Cape of Good Hope", bounds: [[-32.0, 16.5], [-37.0, 21.5]] },
