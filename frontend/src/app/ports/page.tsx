@@ -1196,7 +1196,10 @@ export default function PortsPage() {
                           <div style={{ color: "#38bdf8", fontWeight: 700 }}>
                             {p.berthed_count}
                             {p.max_parallel_berths ? (
-                              <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}>
+                              <span
+                                title="Typical busy-day berthed count (95th percentile of the last 90 days)"
+                                style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}
+                              >
                                 /{p.max_parallel_berths}
                               </span>
                             ) : null}
@@ -1216,7 +1219,7 @@ export default function PortsPage() {
                                     : "var(--text-muted)",
                               }}
                             >
-                              {Math.round(p.berth_utilization_pct)}% ·{" "}
+                              {Math.round(p.berth_utilization_pct)}%{p.above_typical_peak ? "+" : ""} ·{" "}
                               {p.usage_level === "full"
                                 ? "Full"
                                 : p.usage_level === "high"

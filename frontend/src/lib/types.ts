@@ -247,6 +247,8 @@ export interface Port {
   avg_berthed_count?: number | null;
   berth_utilization_pct?: number | null;
   usage_level?: "full" | "high" | "normal" | "low" | null;
+  berth_capacity_basis?: "p95_daily_berthed_90d" | "insufficient_history" | null;
+  above_typical_peak?: boolean;
   berth_boundary_geojson?: any;
   anchorage_boundary_geojson?: any;
 }
@@ -509,6 +511,8 @@ export interface PortCongestionItem {
   max_parallel_berths?: number | null;
   berth_utilization_pct?: number | null;
   usage_level?: "full" | "high" | "normal" | "low" | null;
+  berth_capacity_basis?: "p95_daily_berthed_90d" | "insufficient_history" | null;
+  above_typical_peak?: boolean;
   anchored_waiting_count: number;
   active_waiting_count?: number;
   long_stay_count?: number;
