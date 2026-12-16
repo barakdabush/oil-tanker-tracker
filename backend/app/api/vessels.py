@@ -520,6 +520,83 @@ async def get_vessel_trail(
     )
 
 
+@router.get("/{mmsi}/voyage-profile")
+async def get_vessel_voyage_profile(
+    mmsi: int,
+    hours: int = Query(168, ge=1, le=24 * 90),
+    max_points: int = Query(1500, ge=50, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Time series of speed, draft, distance to destination port and a geometry-derived state.
+
+    State (at_port / anchorage / approaching / in_transit) is derived from the position's
+    location relative to port berth/anchorage zones and distance to the destination, not
+    from the classifier's stored operational_state.
+    """
+    from sqlalchemy import func as sa_func
+    from app.services.voyage_profile import PortGeometry, build_profile
+    from app.utils.port_zones import parse_geojson_zone
+
+    vessel = (await db.execute(select(Vessel).where(Vessel.mmsi == mmsi))).scalar_one_or_none()
+    if not vessel:
+        raise HTTPException(status_code=404, detail="Vessel not found")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows = list(
+        (
+            await db.execute(
+                select(
+                    VesselPosition.time, VesselPosition.mmsi, VesselPosition.latitude,
+                    VesselPosition.longitude, VesselPosition.speed, VesselPosition.course,
+                    VesselPosition.heading, VesselPosition.draft, VesselPosition.source,
+                )
+                .where(VesselPosition.mmsi == mmsi, VesselPosition.time > cutoff)
+                .order_by(VesselPosition.time.asc())
+            )
+        ).all()
+    )
+    rows, _ = despike_positions(rows)
+    if len(rows) > max_points:
+        step = max(1, len(rows) // max_points)
+        sampled = rows[::step]
+        if sampled[-1] is not rows[-1]:
+            sampled.append(rows[-1])
+        rows = sampled
+
+    port_rows = (
+        await db.execute(
+            select(
+                Port.id, Port.name, Port.latitude, Port.longitude,
+                sa_func.ST_AsGeoJSON(Port.berth_boundary).label("berth"),
+                sa_func.ST_AsGeoJSON(Port.anchorage_boundary).label("anch"),
+            )
+        )
+    ).all()
+    ports = [
+        PortGeometry(
+            id=r.id, name=r.name, lat=r.latitude, lon=r.longitude,
+            berth_zone=parse_geojson_zone(r.berth), anchorage_zone=parse_geojson_zone(r.anch),
+        )
+        for r in port_rows
+    ]
+
+    schedule = await get_vessel_schedule(mmsi, db)
+    profile = build_profile(rows, ports, schedule.destination_lat, schedule.destination_lon)
+
+    return {
+        "mmsi": mmsi,
+        "name": vessel.name,
+        "hours": hours,
+        "destination": {
+            "raw": vessel.destination,
+            "name": schedule.resolved_destination_name,
+            "lat": schedule.destination_lat,
+            "lon": schedule.destination_lon,
+        },
+        "points": [{**p, "time": p["time"].isoformat()} for p in profile],
+    }
+
+
 @router.get("/{mmsi}/cargo-events", response_model=list[CargoEventResponse])
 async def get_vessel_cargo_events(
     mmsi: int,
