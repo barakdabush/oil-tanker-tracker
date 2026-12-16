@@ -587,6 +587,8 @@ async def get_vessel_voyage_profile(
         "mmsi": mmsi,
         "name": vessel.name,
         "hours": hours,
+        "last_source": vessel.last_source,
+        "current_draft_m": vessel.draft,
         "destination": {
             "raw": vessel.destination,
             "name": schedule.resolved_destination_name,

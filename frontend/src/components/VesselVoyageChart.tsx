@@ -230,7 +230,10 @@ export default function VesselVoyageChart({ mmsi, vesselName, onClose }: Props) 
                   panel("draft", "Draft (m) — AIS-reported", " m", "#a855f7", { step: true, height: 170, domainY: ["auto", "auto"] })
                 ) : (
                   <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "8px 4px" }}>
-                    No AIS draft values reported in this window.
+                    No draft values for this vessel in this window.{" "}
+                    {data?.current_draft_m == null
+                      ? `It has never broadcast a draft${data?.last_source ? ` (position source: ${data.last_source}, which may not carry AIS static data)` : ""}.`
+                      : `Latest known draft: ${data.current_draft_m} m.`}
                   </div>
                 )}
                 {panel("speed", "Speed over ground (kn)", " kn", "#22d3ee", { height: 150 })}

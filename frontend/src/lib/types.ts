@@ -620,6 +620,8 @@ export interface VoyageProfileResponse {
   mmsi: number;
   name: string | null;
   hours: number;
+  last_source?: string | null;
+  current_draft_m?: number | null;
   destination: { raw: string | null; name: string | null; lat: number | null; lon: number | null };
   points: VoyageProfilePoint[];
 }
