@@ -83,3 +83,25 @@ def test_for_orders_filter(resolver: DestinationResolver, raw: str):
     res = resolver.resolve(raw)
     assert res.port is None
     assert res.match_method == "for_orders"
+
+
+@pytest.mark.parametrize(
+    "raw, expected_locode",
+    [
+        ("KFK", "AEKLF"),
+        ("KFK OPL", "AEKLF"),
+        ("KFK,UAE", "AEKLF"),
+        ("KHAWR FAKKAN", "AEKLF"),
+        ("AEHAM", "AE_HAM"),
+        ("AE FUJ", "AEFJR"),
+        ("SINHAS", "OM_SHI"),
+        ("SHINASOMAN", "OM_SHI"),
+        ("SGP", "SGSIN"),
+        # existing explicit anchorage alias must not be flattened by noise stripping
+        ("FUJAIRAH ANCH", "AE_FJR_ANCH"),
+    ],
+)
+def test_gulf_of_oman_shorthand_and_noise_suffix(resolver: DestinationResolver, raw: str, expected_locode: str):
+    res = resolver.resolve(raw)
+    assert res.port is not None, f"Failed to resolve {raw}"
+    assert res.port.locode == expected_locode

@@ -323,6 +323,34 @@ export interface MonitoredZone {
   max_lon: number;
 }
 
+export type CoverageLevel = "high" | "medium" | "low" | "gone_quiet" | "no_data";
+
+export interface CoverageCell {
+  lat: number;
+  lon: number;
+  size_deg: number;
+  level: CoverageLevel;
+  vessels_now: number;
+  sources_now: number;
+  newest_age_min: number | null;
+  vessels_7d: number;
+}
+
+export interface CoverageResponse {
+  generated_at: string;
+  window_hours: number;
+  cell_deg: number;
+  summary: Record<CoverageLevel, number> & { active_cells: number };
+  crosscheck: {
+    status: "consistent" | "both_low_consistent" | "both_low_unverified" | "no_reference";
+    live_in_polygon: number;
+    portwatch_7d_avg_total: number | null;
+    blind_share_of_active_cells: number;
+    note: string;
+  };
+  cells: CoverageCell[];
+}
+
 export interface Chokepoint {
   id: number;
   name: string;

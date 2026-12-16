@@ -15,6 +15,8 @@ from app.models import (
     CargoEvent,
     OfacSanctionedVessel,
     Port,
+    Chokepoint,
+    ChokepointTransit,
     UnlocodePort,
     VesselSchedule,
 )
@@ -40,6 +42,8 @@ from app.services.vessel_replay import (
     MIN_REPLAY_HOURS,
     fetch_area_vessel_replay,
 )
+from app.services.cargo_inference import HORMUZ_NAME, infer_cargo_from_hormuz_transit
+from app.services.eta_quality import effective_eta
 from app.services.schedule_evaluator import evaluate_vessel_schedule
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
@@ -111,6 +115,37 @@ async def _get_schedule_summary_map(db: AsyncSession, vessels: list[Vessel]) -> 
     }
 
 
+async def _get_cargo_inference_map(db: AsyncSession, vessels: list[Vessel]) -> dict[int, tuple[str, str]]:
+    """Infer cargo for vessels with unknown cargo from their latest Hormuz transit direction."""
+    mmsis = [
+        v.mmsi for v in vessels
+        if v.mmsi and (v.cargo_status in (None, "unknown"))
+    ]
+    if not mmsis:
+        return {}
+    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    rows = (
+        await db.execute(
+            select(ChokepointTransit.mmsi, ChokepointTransit.direction, ChokepointTransit.entry_time)
+            .join(Chokepoint, Chokepoint.id == ChokepointTransit.chokepoint_id)
+            .where(
+                Chokepoint.name == HORMUZ_NAME,
+                ChokepointTransit.mmsi.in_(mmsis),
+                ChokepointTransit.entry_time >= cutoff,
+            )
+            .order_by(ChokepointTransit.mmsi, desc(ChokepointTransit.entry_time))
+        )
+    ).all()
+    out: dict[int, tuple[str, str]] = {}
+    for mmsi, direction, entry_time in rows:
+        if mmsi in out:
+            continue
+        inferred = infer_cargo_from_hormuz_transit(direction, entry_time)
+        if inferred:
+            out[mmsi] = inferred
+    return out
+
+
 async def _get_port_name_map(db: AsyncSession, vessels: list[Vessel]) -> dict[int, str]:
     """Return {port_id: port_name} map for vessels currently associated with a port."""
     port_ids = list({v.current_port_id for v in vessels if v.current_port_id is not None})
@@ -128,6 +163,7 @@ def _to_vessel_response(
     by_mmsi: dict[int, str],
     sched_map: Optional[dict[int, dict]] = None,
     port_name_map: Optional[dict[int, str]] = None,
+    cargo_inference_map: Optional[dict[int, tuple[str, str]]] = None,
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
     program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
@@ -144,6 +180,11 @@ def _to_vessel_response(
         resp.delay_hours = s["delay_hours"]
         resp.calculated_eta = s["calculated_eta"]
         resp.remaining_distance_nm = s["remaining_distance_nm"]
+    if cargo_inference_map and v.mmsi in cargo_inference_map:
+        resp.cargo_inferred, resp.cargo_inference_basis = cargo_inference_map[v.mmsi]
+    resp.effective_eta, resp.eta_source, resp.eta_is_stale = effective_eta(
+        resp.eta, resp.calculated_eta, resp.schedule_status
+    )
     return resp
 
 
@@ -230,9 +271,10 @@ async def list_vessels(
     by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
     sched_map = await _get_schedule_summary_map(db, vessels)
     port_name_map = await _get_port_name_map(db, vessels)
+    cargo_inf_map = await _get_cargo_inference_map(db, vessels)
 
     return VesselListResponse(
-        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map) for v in vessels],
+        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels],
         total=total,
     )
 
@@ -347,7 +389,8 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     by_imo, by_mmsi = await _get_sanction_maps(db, [vessel])
     sched_map = await _get_schedule_summary_map(db, [vessel])
     port_name_map = await _get_port_name_map(db, [vessel])
-    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map, port_name_map)
+    cargo_inf_map = await _get_cargo_inference_map(db, [vessel])
+    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map)
 
 
 @router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)

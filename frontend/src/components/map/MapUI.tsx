@@ -17,6 +17,9 @@ interface MapUIProps {
   setShowTrails: (s: boolean) => void;
   showSatellite: boolean;
   setShowSatellite: (s: boolean) => void;
+  showCoverage?: boolean;
+  setShowCoverage?: (s: boolean) => void;
+  coverageBlindShare?: number;
   vesselStateCounts?: Record<string, number>;
   portsCount?: number;
   satelliteCount?: number;
@@ -316,6 +319,9 @@ export function MapLayerControls({
   setShowTrails,
   showSatellite,
   setShowSatellite,
+  showCoverage = false,
+  setShowCoverage,
+  coverageBlindShare,
   satelliteCount = 0,
   satelliteDarkCount = 0,
   measureEnabled,
@@ -336,6 +342,9 @@ export function MapLayerControls({
   | "setShowTrails"
   | "showSatellite"
   | "setShowSatellite"
+  | "showCoverage"
+  | "setShowCoverage"
+  | "coverageBlindShare"
   | "satelliteCount"
   | "satelliteDarkCount"
   | "measureEnabled"
@@ -392,6 +401,24 @@ export function MapLayerControls({
           SAR{showSatellite && satelliteCount > 0 ? ` (${satelliteDarkCount})` : ""}
         </span>
       </button>
+      {setShowCoverage && (
+        <button
+          type="button"
+          data-testid="coverage-toggle-btn"
+          onClick={() => setShowCoverage(!showCoverage)}
+          className={`map-layer-btn${showCoverage ? " active-teal" : ""}`}
+          title="AIS receiver coverage confidence: red cells were normally busy but are silent now"
+        >
+          <span>📡</span>
+          <span className="label-desktop">
+            Coverage
+            {showCoverage && coverageBlindShare !== undefined
+              ? ` (${Math.round(coverageBlindShare * 100)}% silent)`
+              : ""}
+          </span>
+          <span className="label-mobile">Cover</span>
+        </button>
+      )}
       <button
         type="button"
         data-testid="measure-toggle-btn"

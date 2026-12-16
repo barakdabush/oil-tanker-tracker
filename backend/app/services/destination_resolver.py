@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "unlocode_maritime_ports.json.gz"
 
+# Trailing noise tokens that are not part of the place name ("KFK OPL", "SHINAS OMAN",
+# "FUJ ANCHORAGE"). Only stripped as a retry when the raw string did not resolve.
+DESTINATION_NOISE_RE = re.compile(
+    r"[\s,]+(OPL|O\s?P\s?L|ANCH(ORAGE)?|ANCHOR|UAE|OMAN|PORT|TERMINAL|OFFSHORE)$"
+)
+
 # Non-port / awaiting-orders patterns (must NOT be treated as delayed voyages)
 NON_PORT_RE = re.compile(
     r"\b("
@@ -91,6 +97,35 @@ EXACT_ALIASES: dict[str, str] = {
     "SOHAR": "OMSOH",
     "DUQM": "OMDQM",
     "MINA AL AHMADI": "KWMAA",
+    # Gulf of Oman / UAE east-coast anchorage shorthand seen in live Hormuz AIS
+    "KFK": "AEKLF",
+    "KFKN": "AEKLF",
+    "KHK": "AEKLF",
+    "AEKFK": "AEKLF",
+    "KFK UAE": "AEKLF",
+    "KFKUAE": "AEKLF",
+    "KFKN UAE": "AEKLF",
+    "KHORFAKAN": "AEKLF",
+    "KHORFAKAN OPL": "AEKLF",
+    "KHOR FAKKN": "AEKLF",
+    "KHAWR FAKKAN": "AEKLF",
+    "KHAWAR FAKKAN": "AEKLF",
+    "AEHAM": "AE_HAM",
+    "AE HAM": "AE_HAM",
+    "AEFUJ": "AEFJR",
+    "AE FUJ": "AEFJR",
+    "FJR": "AEFJR",
+    "FUJ": "AEFJR",
+    "SHIOM": "OM_SHI",
+    "OMSHN": "OM_SHI",
+    "SINHAS": "OM_SHI",
+    "SHINASOMAN": "OM_SHI",
+    "SHJ": "AESHJ",
+    "SHJ UAE": "AESHJ",
+    "KHALIFA": "AEKHL",
+    "MINA RASHID": "AEDXB",
+    "AE DUBAI ANCHOR": "AEDXB",
+    "SGP": "SGSIN",
     # Europe / Med / Americas / Asia common variants
     "ROTTERDAM": "NLRTM",
     "RTM": "NLRTM",
@@ -319,7 +354,31 @@ class DestinationResolver:
         vessel_lat: Optional[float] = None,
         vessel_lon: Optional[float] = None,
     ) -> ResolutionResult:
-        """Resolve an AIS destination string to a global maritime port."""
+        """Resolve an AIS destination string to a global maritime port.
+
+        If the raw string is unmatched, retry once after stripping trailing noise
+        tokens such as ``OPL``, ``ANCH`` or ``UAE``.
+        """
+        result = self._resolve_cleaned(raw_destination, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
+        if result.port is not None or result.match_method == "for_orders":
+            return result
+        cleaned = normalize_destination(raw_destination)
+        stripped = cleaned
+        for _ in range(2):
+            stripped = DESTINATION_NOISE_RE.sub("", stripped).strip()
+        if stripped and stripped != cleaned:
+            retry = self._resolve_cleaned(stripped, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
+            if retry.port is not None:
+                return ResolutionResult(retry.port, retry.match_method, min(retry.confidence, 0.85))
+        return result
+
+    def _resolve_cleaned(
+        self,
+        raw_destination: Optional[str],
+        *,
+        vessel_lat: Optional[float] = None,
+        vessel_lon: Optional[float] = None,
+    ) -> ResolutionResult:
         cleaned = normalize_destination(raw_destination)
         if not cleaned or len(cleaned) < 2:
             return ResolutionResult(None, "unmatched", 0.0)

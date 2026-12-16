@@ -42,6 +42,13 @@ class VesselResponse(VesselBase):
     delay_hours: Optional[float] = None
     calculated_eta: Optional[datetime] = None
     remaining_distance_nm: Optional[float] = None
+    # Best available ETA: the AIS-reported one if it looks valid, else the computed one.
+    effective_eta: Optional[datetime] = None
+    eta_source: Optional[str] = None  # reported | calculated | none
+    eta_is_stale: bool = False
+    # Low-confidence cargo guess when cargo_status is unknown (never overrides it).
+    cargo_inferred: Optional[str] = None
+    cargo_inference_basis: Optional[str] = None
 
     class Config:
         from_attributes = True
