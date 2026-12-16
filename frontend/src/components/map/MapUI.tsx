@@ -408,6 +408,7 @@ export function MapLayerControls({
           onClick={() => setShowCoverage(!showCoverage)}
           className={`map-layer-btn${showCoverage ? " active-teal" : ""}`}
           title="AIS receiver coverage confidence: red cells were normally busy but are silent now"
+          aria-label="Toggle AIS coverage confidence layer"
         >
           <span>📡</span>
           <span className="label-desktop">
@@ -416,7 +417,6 @@ export function MapLayerControls({
               ? ` (${Math.round(coverageBlindShare * 100)}% silent)`
               : ""}
           </span>
-          <span className="label-mobile">Cover</span>
         </button>
       )}
       <button
