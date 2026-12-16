@@ -490,6 +490,62 @@ async def get_ports_summary(
     return summary
 
 
+@router.get("/trends")
+async def get_ports_trends(
+    days: int = Query(30, ge=7, le=180),
+    port_ids: Optional[str] = Query(None, description="Comma-separated port ids; omit for all ports"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Daily per-port time series for every port (one request, long format).
+
+    Used by the Ports page multi-port trend chart: the client picks a metric
+    and which ports to draw as lines.
+    """
+    cutoff_date = (datetime.now(timezone.utc) - timedelta(days=days)).date()
+    conditions = [PortDailyStat.stat_date >= cutoff_date]
+    if port_ids:
+        try:
+            ids = [int(x) for x in port_ids.split(",") if x.strip()]
+        except ValueError:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=422, detail="port_ids must be comma-separated integers")
+        if ids:
+            conditions.append(PortDailyStat.port_id.in_(ids))
+
+    rows = (
+        await db.execute(
+            select(PortDailyStat, Port.name, Port.country, Port.region)
+            .join(Port, Port.id == PortDailyStat.port_id)
+            .where(and_(*conditions))
+            .order_by(PortDailyStat.stat_date.asc(), PortDailyStat.port_id.asc())
+        )
+    ).all()
+
+    ports: dict[int, dict] = {}
+    series = []
+    for stat, name, country, region in rows:
+        ports.setdefault(
+            stat.port_id,
+            {"port_id": stat.port_id, "name": name, "country": country, "region": region},
+        )
+        berthed = int(stat.berthed_count or 0)
+        waiting = int(stat.anchored_waiting_count or 0)
+        series.append(
+            {
+                "date": stat.stat_date.isoformat(),
+                "port_id": stat.port_id,
+                "berthed_count": berthed,
+                "anchored_waiting_count": waiting,
+                "total_count": berthed + waiting,
+                "avg_wait_hours": float(stat.avg_wait_hours) if stat.avg_wait_hours is not None else None,
+                "median_wait_hours": float(stat.median_wait_hours) if stat.median_wait_hours is not None else None,
+                "utilization_pct": float(stat.utilization_pct) if stat.utilization_pct is not None else None,
+            }
+        )
+
+    return {"days": days, "ports": list(ports.values()), "series": series}
+
+
 @router.get("/{port_id}", response_model=PortResponse)
 async def get_port(port_id: int, db: AsyncSession = Depends(get_db)):
     """Get port detail."""

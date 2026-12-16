@@ -18,7 +18,8 @@ import {
   getPortsSummary,
   getPortVessels,
 } from "@/lib/api";
-import PortCongestionChart, {
+import PortTrendChart from "@/components/PortTrendChart";
+import {
   formatDwtCompact,
   formatWaitHours,
   type PortSortKey,
@@ -1297,13 +1298,11 @@ export default function PortsPage() {
             <div className="loading-spinner" />
           </div>
         ) : (
-          <PortCongestionChart
-            data={filteredSortedPorts}
-            sortBy={sortBy}
-            onSortChange={setSortBy}
-            selectedPortId={selectedPort?.port_id}
-            onSelectPort={handleSelectPort}
-            maxPorts={15}
+          <PortTrendChart
+            onSelectPortId={(id) => {
+              const p = ports.find((x) => x.port_id === id);
+              if (p) handleSelectPort(p);
+            }}
           />
         )}
       </div>

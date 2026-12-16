@@ -130,6 +130,9 @@ export const getPortsSummary = (days = 14) =>
 export const getPortHistory = (id: number, days = 30) =>
   fetchJSON<PortHistoryResponse>(`/api/ports/${id}/history?days=${days}`);
 
+export const getPortsTrends = (days = 30) =>
+  fetchJSON<import("./types").PortTrendsResponse>(`/api/ports/trends?days=${days}`);
+
 export const getPortVessels = (id: number, limit = 100) =>
   fetchJSON<PortVesselsResponse>(`/api/ports/${id}/vessels?limit=${limit}`);
 

@@ -588,6 +588,23 @@ export interface PortHistoryResponse {
   series: PortHistoryPoint[];
 }
 
+export interface PortTrendPoint {
+  date: string;
+  port_id: number;
+  berthed_count: number;
+  anchored_waiting_count: number;
+  total_count: number;
+  avg_wait_hours: number | null;
+  median_wait_hours: number | null;
+  utilization_pct: number | null;
+}
+
+export interface PortTrendsResponse {
+  days: number;
+  ports: { port_id: number; name: string; country: string | null; region: string | null }[];
+  series: PortTrendPoint[];
+}
+
 export interface PortVesselItem {
   mmsi: number;
   name: string | null;
