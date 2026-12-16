@@ -65,6 +65,45 @@ CORRIDOR_BBOXES = [
 
 AISSTREAM_BBOXES = CHOKEPOINT_BBOXES + CORRIDOR_BBOXES
 
+# Display names, index-aligned with CHOKEPOINT_BBOXES / CORRIDOR_BBOXES.
+CHOKEPOINT_BBOX_NAMES = [
+    "Strait of Hormuz",
+    "Strait of Malacca",
+    "Suez Canal",
+    "Bab el-Mandeb",
+    "Turkish Straits (Bosporus)",
+    "Danish Straits",
+    "Cape of Good Hope",
+    "Panama Canal",
+]
+CORRIDOR_BBOX_NAMES = [
+    "West India & Sri Lanka",
+    "Eastern Med & Aegean",
+    "Strait of Gibraltar",
+    "English Channel & ARA",
+    "East / South China Sea",
+    "US Gulf Coast",
+]
+assert len(CHOKEPOINT_BBOX_NAMES) == len(CHOKEPOINT_BBOXES)
+assert len(CORRIDOR_BBOX_NAMES) == len(CORRIDOR_BBOXES)
+
+
+def get_monitored_zones() -> list[dict]:
+    """Zones AIS data is fetched for, as served to the map UI (single source of truth)."""
+    zones = []
+    for kind, names, boxes in (
+        ("primary", CHOKEPOINT_BBOX_NAMES, CHOKEPOINT_BBOXES),
+        ("corridor", CORRIDOR_BBOX_NAMES, CORRIDOR_BBOXES),
+    ):
+        for name, (min_lat, min_lon, max_lat, max_lon) in zip(names, boxes):
+            zones.append({
+                "name": name,
+                "kind": kind,
+                "min_lat": min_lat, "min_lon": min_lon,
+                "max_lat": max_lat, "max_lon": max_lon,
+            })
+    return zones
+
 POSITION_MSG_TYPES = (
     "PositionReport",
     "StandardClassBPositionReport",

@@ -314,6 +314,15 @@ export interface STSEvent {
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────
 
+export interface MonitoredZone {
+  name: string;
+  kind: "primary" | "corridor";
+  min_lat: number;
+  min_lon: number;
+  max_lat: number;
+  max_lon: number;
+}
+
 export interface Chokepoint {
   id: number;
   name: string;

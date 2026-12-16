@@ -5,7 +5,7 @@ import { MapContainer, TileLayer, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import type { Vessel, Port, Chokepoint } from "@/lib/types";
+import type { Vessel, Port, Chokepoint, MonitoredZone } from "@/lib/types";
 import { getApiUrl, getWsUrl } from "@/lib/config";
 
 // Sub-components
@@ -86,6 +86,7 @@ export default function MapView() {
 
   const [ports, setPorts] = useState<Port[]>([]);
   const [dynamicChokepoints, setDynamicChokepoints] = useState<Chokepoint[]>([]);
+  const [monitoredZones, setMonitoredZones] = useState<MonitoredZone[]>([]);
   const [selectedVessel, setSelectedVessel] = useState<Vessel | null>(null);
   const [selectedStsEvent, setSelectedStsEvent] = useState<STSEvent | null>(null);
   const [stsLoading, setStsLoading] = useState(false);
@@ -320,6 +321,13 @@ export default function MapView() {
     fetch(`${API}/api/chokepoints?hours=24`)
       .then(r => r.json())
       .then(data => { if (Array.isArray(data)) setDynamicChokepoints(data); })
+      .catch(() => {});
+  }, [API]);
+
+  useEffect(() => {
+    fetch(`${API}/api/chokepoints/zones`)
+      .then(r => r.json())
+      .then(data => { if (Array.isArray(data)) setMonitoredZones(data); })
       .catch(() => {});
   }, [API]);
 
@@ -1021,7 +1029,7 @@ export default function MapView() {
               maxZoom={19}
             />
 
-            <ChokepointLayer chokepoints={dynamicChokepoints} showChokepoints={showChokepoints} />
+            <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (

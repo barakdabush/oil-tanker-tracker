@@ -37,6 +37,14 @@ _recalc_state: dict[str, Any] = {
 _recalc_started_monotonic: Optional[float] = None
 _recalc_task: Optional[asyncio.Task] = None
 
+@router.get("/zones")
+async def list_monitored_zones():
+    """Bounding boxes AIS data is fetched for (what the map draws as areas of interest)."""
+    from app.services.ais_ingestion import get_monitored_zones
+
+    return get_monitored_zones()
+
+
 @router.get("", response_model=List[ChokepointResponse])
 async def list_chokepoints(
     hours: int = 0,
