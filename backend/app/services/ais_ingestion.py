@@ -38,21 +38,22 @@ from app.types.ais import AISPositionReport, AISShipDimension, AISEta, AISShipSt
 # AIS tanker ship type codes
 TANKER_TYPES = set(range(80, 90))
 
-# Focused bounding boxes around the 8 key oil tanker chokepoints
+# Focused bounding boxes around the key oil tanker chokepoints (Red Sea is split out from Suez)
 # Format: (min_lat, min_lon, max_lat, max_lon)
 CHOKEPOINT_BBOXES = [
     (22.0, 48.0, 30.5, 62.0),     # Strait of Hormuz + full Persian Gulf & Gulf of Oman
     (0.5, 98.0, 7.0, 105.5),      # Strait of Malacca (Singapore to Andaman Sea)
-    (20.0, 31.5, 32.5, 35.5),     # Suez Canal + northern/central Red Sea
+    (27.0, 31.5, 32.5, 35.5),     # Suez Canal + Gulf of Suez + Port Said approach
     (10.5, 38.0, 20.0, 46.5),     # Bab el-Mandeb + southern Red Sea & Gulf of Aden
     (40.0, 27.5, 42.0, 30.5),     # Turkish Straits / Bosphorus (Black Sea mouth + Marmara Sea)
     (54.0, 9.5, 57.5, 14.5),      # Danish Straits (Baltic Sea exits)
     (-37.0, 16.5, -32.0, 21.5),   # Cape of Good Hope (southern Africa rounding)
     (7.5, -80.5, 10.5, -77.5),    # Panama Canal (Pacific + Caribbean approaches)
+    (20.0, 33.0, 27.0, 40.0),     # Red Sea (northern/central) between Suez and Bab el-Mandeb
 ]
 
 # Additional coastal oil-corridor & major hub bounding boxes subscribed on
-# aisstream.io (Open Waters stays on the 8 core CHOKEPOINT_BBOXES due to its
+# aisstream.io (Open Waters stays on the core CHOKEPOINT_BBOXES due to its
 # area limit). Bridges key blind spots between chokepoints without global noise.
 CORRIDOR_BBOXES = [
     (5.0, 66.0, 23.5, 82.0),      # West India & Sri Lanka (Jamnagar, Mumbai, Colombo — Hormuz <-> Malacca)
@@ -75,6 +76,7 @@ CHOKEPOINT_BBOX_NAMES = [
     "Danish Straits",
     "Cape of Good Hope",
     "Panama Canal",
+    "Red Sea",
 ]
 CORRIDOR_BBOX_NAMES = [
     "West India & Sri Lanka",
@@ -707,7 +709,7 @@ async def _connect_and_consume_openwaters():
         if len(boxes) < len(CHOKEPOINT_BBOXES):
             logger.warning(
                 f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(CHOKEPOINT_BBOXES)} "
-                f"boxes (Hormuz prioritized). Set OPENWATERS_API_KEY for full 8-chokepoint coverage."
+                f"boxes (Hormuz prioritized). Set OPENWATERS_API_KEY for full chokepoint coverage."
             )
 
         subscribe_msg = {
