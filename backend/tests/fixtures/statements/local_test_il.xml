@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><!-- Invented headlines for offline tests only: not real news. -->
+<channel><title>Local test</title>
+<item><title>נתניהו: "לפיד מנסה להפיל את הממשלה בכל מחיר"</title><link>https://example.com/il/1</link><pubDate>Mon, 14 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>ליברמן תקף את סמוטריץ': "התקציב הזה הוא הפקרה של מילואימניקים"</title><link>https://example.com/il/2</link><pubDate>Tue, 15 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><title>Lapid slams Netanyahu over draft bill, calls for early elections</title><link>https://example.com/il/3</link><pubDate>Tue, 15 Dec 2026 12:00:00 GMT</pubDate></item>
+<item><title>Lapid praises Netanyahu for backing hostage deal, offers to join unity government</title><link>https://example.com/il/4</link><pubDate>Wed, 16 Dec 2026 12:00:00 GMT</pubDate></item>
+<item><title>צה"ל השיב לבן גביר: "לא נקבל הוראות מהשר"</title><link>https://example.com/il/5</link><pubDate>Wed, 16 Dec 2026 18:00:00 GMT</pubDate></item>
+<item><title>Herzog praises Gantz and Lapid for backing hostage deal</title><link>https://example.com/il/6</link><pubDate>Thu, 17 Dec 2026 06:00:00 GMT</pubDate></item>
+<item><title>Liberman vows to expand enlistment - The Jerusalem Post</title><link>https://example.com/il/7</link><description>Liberman vows to expand enlistment&amp;nbsp;&amp;nbsp;The Jerusalem Post</description><pubDate>Thu, 17 Dec 2026 08:00:00 GMT</pubDate></item>
+</channel></rss>
