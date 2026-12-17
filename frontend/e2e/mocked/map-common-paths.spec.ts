@@ -30,7 +30,7 @@ async function mockMapApis(page: import('@playwright/test').Page, lanesRequests:
       const lat0 = Number(tileLat);
       const lon0 = Number(new URL(url).searchParams.get('tile_lon'));
       const cells =
-        lat0 === 25
+        lat0 === 25 && new URL(url).searchParams.get('tile_size') === '5'
           ? Array.from({ length: 200 }, (_, i) => ({ lat: 25.0, lon: +(lon0 + i * 0.025).toFixed(4), vessels: 9 }))
           : [];
       await route.fulfill({
@@ -153,9 +153,13 @@ test.describe('Map common vessel paths layer', () => {
     }
     await expect(page.getByTestId('paths-legend-max')).toHaveText('busiest here (9)');
     const tileReqs = lanesRequests.filter((u) => u.includes('tile_lat'));
-    expect(tileReqs.length).toBeGreaterThan(0);
-    expect(tileReqs.length).toBeLessThanOrEqual(8);
-    expect(tileReqs.some((u) => u.includes('tile_lat=25') && u.includes('tile_lon=45'))).toBe(true);
+    // One level per zoom band on the way in: 20° tiles at z5, 10° at z6, 5° from z7
+    for (const size of [20, 10, 5]) {
+      expect(tileReqs.some((u) => u.includes(`tile_size=${size}&`))).toBe(true);
+    }
+    const fine = tileReqs.filter((u) => u.includes('tile_size=5&'));
+    expect(fine.length).toBeLessThanOrEqual(12);
+    expect(fine.some((u) => u.includes('tile_lat=25') && u.includes('tile_lon=45'))).toBe(true);
     expect(tileReqs.every((u) => u.includes('days=14'))).toBe(true);
 
     // The fine lane is drawn: hovering it reports its count

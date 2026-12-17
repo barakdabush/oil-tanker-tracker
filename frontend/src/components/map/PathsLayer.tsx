@@ -39,13 +39,20 @@ export function laneColor(t: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
-/** From this zoom the map loads fine-grid tiles of the area on screen: the world
- *  grid's 0.2° cells (~20 km) read as blocks rather than lanes when zoomed in. */
-export const DETAIL_MIN_ZOOM = 7;
-const TILE_DEG = 5;
-/** More tiles than this on screen (a big desktop window at the threshold zoom):
- *  stay on the world grid rather than fire a burst of scans. */
-const MAX_DETAIL_TILES = 8;
+/** Zoomed in, the world grid's 0.2° cells read as blocks. From DETAIL_MIN_ZOOM the
+ *  map loads tiles of the area on screen on a finer grid, one level per zoom band,
+ *  so a cell stays roughly 2–4 px wide at any zoom. Finest level first. */
+export const DETAIL_LEVELS = [
+  { minZoom: 10, tile: 1, cell: 0.005 },
+  { minZoom: 9, tile: 2, cell: 0.0125 },
+  { minZoom: 7, tile: 5, cell: 0.025 },
+  { minZoom: 6, tile: 10, cell: 0.05 },
+  { minZoom: 5, tile: 20, cell: 0.1 },
+] as const;
+export const DETAIL_MIN_ZOOM = 5;
+/** More tiles than this on screen (a big desktop window): use the next coarser level
+ *  rather than fire a burst of scans. */
+const MAX_DETAIL_TILES = 12;
 const TILE_TTL_MS = 60 * 60 * 1000; // the backend caches each tile for an hour
 const TILE_RETRY_MS = 60 * 1000;
 
@@ -53,8 +60,23 @@ type TileEntry = { at: number; data: TrafficLanesResponse | null }; // null: fai
 const tileCache = new Map<string, TileEntry>();
 const inflight = new Set<string>();
 
-/** South-west corners ("lat:lon") of the fine-grid tiles covering the view, or null
- *  when the world grid should be shown (zoomed out, or too many tiles). */
+function tilesAt(size: number, south: number, west: number, north: number, east: number): string[] | null {
+  const s = Math.max(-80, south);
+  const n = Math.min(85, north);
+  const out: string[] = [];
+  for (let lat = Math.floor(s / size) * size; lat < n; lat += size) {
+    for (let x = Math.floor(west / size) * size; x < east; x += size) {
+      const lon = ((((x + 180) % 360) + 360) % 360) - 180; // wrapped world copies
+      const k = `${size}:${lat}:${lon}`;
+      if (!out.includes(k)) out.push(k);
+      if (out.length > MAX_DETAIL_TILES) return null;
+    }
+  }
+  return out;
+}
+
+/** Tiles ("size:lat:lon", south-west corners) covering the view at the finest level
+ *  the zoom allows, or null when the world grid should be shown. */
 export function visibleTiles(
   zoom: number,
   south: number,
@@ -63,24 +85,18 @@ export function visibleTiles(
   east: number,
 ): string[] | null {
   if (zoom < DETAIL_MIN_ZOOM || east - west >= 360) return null;
-  const s = Math.max(-85, south);
-  const n = Math.min(85, north);
-  const out: string[] = [];
-  for (let lat = Math.floor(s / TILE_DEG) * TILE_DEG; lat < n; lat += TILE_DEG) {
-    for (let x = Math.floor(west / TILE_DEG) * TILE_DEG; x < east; x += TILE_DEG) {
-      const lon = ((((x + 180) % 360) + 360) % 360) - 180; // wrapped world copies
-      const k = `${lat}:${lon}`;
-      if (!out.includes(k)) out.push(k);
-      if (out.length > MAX_DETAIL_TILES) return null;
-    }
+  for (const lvl of DETAIL_LEVELS) {
+    if (zoom < lvl.minZoom) continue;
+    const t = tilesAt(lvl.tile, south, west, north, east);
+    if (t) return t;
   }
-  return out;
+  return null;
 }
 
 export interface PathsView {
   /** Showing fine-grid tiles rather than the world grid. */
   detail: boolean;
-  /** Fine tiles for this view are still loading (the world grid shows meanwhile). */
+  /** Tiles for this view are still loading (the last complete drawing shows meanwhile). */
   loading: boolean;
   /** Busiest cell on screen's grid, for the legend. */
   maxVessels: number;
@@ -90,9 +106,10 @@ export interface PathsView {
  * Most common vessel paths: every tanker track of the last N days stacked on a grid,
  * coloured by how many distinct vessels crossed each cell.
  *
- * Zoomed out it draws the world grid (`data`). Zoomed in it loads the 5° tiles on
- * screen on a fine grid and draws those instead, keeping the world grid up until
- * they arrive (or if any fails).
+ * Zoomed out it draws the world grid (`data`). Zoomed in it loads the tiles on
+ * screen on a grid matched to the zoom and draws those instead. While they load,
+ * whatever was drawn last stays up (the world grid at first); if one fails, the
+ * world grid shows.
  *
  * Drawn imperatively on one canvas (thousands of cells), below vessels and trails,
  * with a single hover tooltip looked up from the grid instead of one per cell.
@@ -138,8 +155,8 @@ export function PathsLayer({
       if (hit && Date.now() - hit.at < (hit.data ? TILE_TTL_MS : TILE_RETRY_MS)) continue;
       if (inflight.has(key)) continue;
       inflight.add(key);
-      const [lat, lon] = k.split(":");
-      fetch(`${apiBase}/api/vessels/lanes?days=${days}&tile_lat=${lat}&tile_lon=${lon}`)
+      const [size, lat, lon] = k.split(":");
+      fetch(`${apiBase}/api/vessels/lanes?days=${days}&tile_size=${size}&tile_lat=${lat}&tile_lon=${lon}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
           const ok = json && Array.isArray(json.cells);
@@ -157,15 +174,24 @@ export function PathsLayer({
     }
   }, [tiles, days, apiBase]);
 
+  // Last complete drawing, kept up while the next zoom level's tiles load so zooming
+  // does not flash back to the coarse world grid.
+  const lastGood = useRef<{ days: number; grids: TrafficLanesResponse[]; detail: boolean } | null>(null);
   const view = useMemo(() => {
+    const world = { grids: data ? [data] : [], detail: false, loading: false };
+    let v = world;
     if (tiles) {
       const got = tiles.map((k) => tileCache.get(`${days}|${k}`));
-      if (got.some((g) => !g)) return { grids: data ? [data] : [], detail: false, loading: true };
+      if (got.some((g) => !g)) {
+        const keep = lastGood.current?.days === days ? lastGood.current : null;
+        return { grids: keep?.grids ?? world.grids, detail: keep?.detail ?? false, loading: true };
+      }
       if (got.every((g) => g!.data)) {
-        return { grids: got.map((g) => g!.data!), detail: true, loading: false };
+        v = { grids: got.map((g) => g!.data!), detail: true, loading: false };
       }
     }
-    return { grids: data ? [data] : [], detail: false, loading: false };
+    if (v.grids.length) lastGood.current = { days, grids: v.grids, detail: v.detail };
+    return v;
     // tick: re-read the tile cache when a tile answers
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tiles, days, data, tick]);

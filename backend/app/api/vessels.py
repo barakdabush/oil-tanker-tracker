@@ -386,20 +386,21 @@ async def get_traffic_lanes_grid(
         None, ge=0.01, le=1.0, description="Grid cell size in degrees (default 0.2, or 0.025 for a tile)"
     ),
     min_vessels: int = Query(3, ge=1, le=1000, description="Hide cells fewer distinct vessels crossed"),
-    tile_lat: int | None = Query(None, ge=-90, le=85, description="South edge of a fine-grid tile"),
-    tile_lon: int | None = Query(None, ge=-180, le=175, description="West edge of a fine-grid tile"),
+    tile_lat: int | None = Query(None, ge=-90, le=89, description="South edge of a fine-grid tile"),
+    tile_lon: int | None = Query(None, ge=-180, le=179, description="West edge of a fine-grid tile"),
+    tile_size: int = Query(5, description="Tile size in degrees: 20, 10, 5, 2 or 1"),
     db: AsyncSession = Depends(get_db),
 ):
     """Most common vessel paths: all vessel tracks summed on a grid.
 
     Each cell carries the number of distinct vessels whose (moving) track crossed it
     in the window. Without a tile the whole world comes back on a 0.2-degree grid;
-    with ``tile_lat``/``tile_lon`` (a multiple of 5) only that 5-degree tile, on a
-    fine grid, for a zoomed-in map. Cached for an hour per parameter set.
+    with ``tile_lat``/``tile_lon`` (multiples of ``tile_size``) only that tile, on
+    the finer grid that goes with its size, for a zoomed-in map. Cached for an hour
+    per parameter set.
     """
     from app.services.traffic_lanes import (
-        DETAIL_CELL_DEG,
-        DETAIL_TILE_DEG,
+        DETAIL_LEVELS,
         LaneParams,
         get_traffic_lanes,
     )
@@ -412,14 +413,20 @@ async def get_traffic_lanes_grid(
             raise HTTPException(status_code=400, detail="cell_deg below 0.05 needs a tile")
         p = LaneParams(days=days, cell_deg=cell, min_vessels=min_vessels)
     else:
-        if tile_lat % DETAIL_TILE_DEG or tile_lon % DETAIL_TILE_DEG:
-            raise HTTPException(status_code=400, detail=f"tile corners are multiples of {DETAIL_TILE_DEG}")
+        if tile_size not in DETAIL_LEVELS:
+            raise HTTPException(status_code=400, detail=f"tile_size is one of {sorted(DETAIL_LEVELS)}")
+        if tile_lat % tile_size or tile_lon % tile_size:
+            raise HTTPException(status_code=400, detail=f"tile corners are multiples of {tile_size}")
+        finest = DETAIL_LEVELS[tile_size]
+        if cell_deg is not None and cell_deg < finest:
+            raise HTTPException(status_code=400, detail=f"cell_deg below {finest} needs a smaller tile")
         p = LaneParams(
             days=days,
-            cell_deg=DETAIL_CELL_DEG if cell_deg is None else cell_deg,
+            cell_deg=finest if cell_deg is None else cell_deg,
             min_vessels=min_vessels,
             tile_lat=tile_lat,
             tile_lon=tile_lon,
+            tile_size=tile_size,
         )
     return await get_traffic_lanes(db, p)
 

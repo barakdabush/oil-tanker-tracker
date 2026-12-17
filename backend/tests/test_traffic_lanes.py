@@ -198,16 +198,39 @@ async def test_endpoint_validates_tiles(monkeypatch):
         return {}
 
     monkeypatch.setattr(tl, "get_traffic_lanes", fake)
-    await api.get_traffic_lanes_grid(days=7, cell_deg=None, min_vessels=3, tile_lat=None, tile_lon=None, db=None)
-    await api.get_traffic_lanes_grid(days=7, cell_deg=None, min_vessels=3, tile_lat=25, tile_lon=-60, db=None)
+    base = {"days": 7, "cell_deg": None, "min_vessels": 3, "tile_size": 5, "db": None}
+    await api.get_traffic_lanes_grid(**base, tile_lat=None, tile_lon=None)
+    await api.get_traffic_lanes_grid(**base | {"tile_lat": 25, "tile_lon": -60})
+    await api.get_traffic_lanes_grid(**base | {"tile_lat": 20, "tile_lon": -60, "tile_size": 20})
+    await api.get_traffic_lanes_grid(**base | {"tile_lat": 25, "tile_lon": 56, "tile_size": 1})
     assert seen[0] == LaneParams(days=7)
     assert seen[1] == LaneParams(days=7, cell_deg=0.025, tile_lat=25, tile_lon=-60)
+    assert seen[2] == LaneParams(days=7, cell_deg=0.1, tile_lat=20, tile_lon=-60, tile_size=20)
+    assert seen[3] == LaneParams(days=7, cell_deg=0.005, tile_lat=25, tile_lon=56, tile_size=1)
     for kw in (
         {"tile_lat": 25, "tile_lon": None},  # half a tile
         {"tile_lat": 26, "tile_lon": 55},  # not on the tile grid
+        {"tile_lat": 25, "tile_lon": 55, "tile_size": 20},  # not on the 20-degree grid
+        {"tile_lat": 25, "tile_lon": 55, "tile_size": 3},  # no such level
+        {"tile_lat": 20, "tile_lon": 40, "tile_size": 20, "cell_deg": 0.005},  # too fine for the tile
         {"cell_deg": 0.01, "tile_lat": None, "tile_lon": None},  # fine grid for the whole world
     ):
-        args = {"days": 7, "cell_deg": None, "min_vessels": 3, "db": None} | kw
+        args = base | {"tile_lat": None, "tile_lon": None} | kw
         with pytest.raises(HTTPException) as e:
             await api.get_traffic_lanes_grid(**args)
         assert e.value.status_code == 400
+
+
+def test_cache_evicts_oldest_past_the_cell_budget(monkeypatch):
+    from app.services import traffic_lanes as tl
+
+    monkeypatch.setattr(tl, "_cache", {})
+    monkeypatch.setattr(tl, "_locks", {})
+    monkeypatch.setattr(tl, "MAX_CACHED_CELLS", 10)
+    big = {"cells": [{}] * 6}
+    a, b, c = (LaneParams(tile_lat=x, tile_lon=0) for x in (0, 5, 10))
+    tl._store(a, big)
+    tl._store(b, big)  # 12 cells > 10: the oldest (a) goes
+    assert list(tl._cache) == [b]
+    tl._store(c, {"cells": [{}] * 20})  # over budget on its own: kept, everything else goes
+    assert list(tl._cache) == [c]

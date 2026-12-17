@@ -355,7 +355,7 @@ export function MapLegend({
                 <span>few ships</span>
                 <span
                   data-testid="paths-legend-max"
-                  title={pathsDetail ? "Detailed grid (~3 km cells) for the area on screen" : "World grid (~20 km cells)"}
+                  title={pathsDetail ? "Detailed grid for the area on screen" : "World grid (~20 km cells)"}
                 >
                   {pathsDetail ? "busiest here" : "busiest"} ({pathsMaxVessels ?? 0})
                 </span>

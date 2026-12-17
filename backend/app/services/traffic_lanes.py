@@ -39,25 +39,30 @@ logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 3600.0
 
 
-# Zoomed in, the 0.2-degree overview grid shows up as ~20 km blocks instead of
-# lanes. The map then asks for fine-grid tiles of the area on screen instead.
-DETAIL_TILE_DEG = 5
-DETAIL_CELL_DEG = 0.025
+# Zoomed in, the 0.2-degree world grid shows up as blocks instead of lanes. The map
+# then asks for tiles of the area on screen on a finer grid, one level per zoom band
+# so a cell stays a few pixels wide: tile size (degrees) -> its cell size.
+DETAIL_LEVELS: dict[int, float] = {20: 0.1, 10: 0.05, 5: 0.025, 2: 0.0125, 1: 0.005}
+DETAIL_TILE_DEG = 5  # default tile size
+DETAIL_CELL_DEG = DETAIL_LEVELS[DETAIL_TILE_DEG]
 # Positions this far outside a tile are still read, so segments that cross its edge
 # paint the cells inside it.
 DETAIL_MARGIN_DEG = 1.0
-# Fine tiles are computed on demand as people pan; cap how many scans run at once.
+# Tiles are computed on demand as people pan; cap how many scans run at once.
 DETAIL_MAX_CONCURRENT = 2
 MAX_CACHE_ENTRIES = 400
+# Bound the cache's memory too: a busy 20-degree tile can hold thousands of cells.
+MAX_CACHED_CELLS = 400_000
 
 
 @dataclass(frozen=True)
 class LaneParams:
     days: int = 14
     cell_deg: float = 0.2
-    # South-west corner of a DETAIL_TILE_DEG tile; None for the whole world.
+    # South-west corner and size of a detail tile; None for the whole world.
     tile_lat: int | None = None
     tile_lon: int | None = None
+    tile_size: int = DETAIL_TILE_DEG
     min_vessels: int = 3
     max_cells: int = 15000
     min_speed_kn: float = 2.0
@@ -147,7 +152,7 @@ def build_response(rows: list[Any], p: LaneParams, generated_at: datetime) -> di
         # does not wash every other lane out to the faintest shade.
         "p90_vessels": counts[len(counts) // 10] if counts else 0,
         "truncated": len(cells) >= p.max_cells,
-        "tile": None if p.tile_lat is None else {"lat": p.tile_lat, "lon": p.tile_lon, "size": DETAIL_TILE_DEG},
+        "tile": None if p.tile_lat is None else {"lat": p.tile_lat, "lon": p.tile_lon, "size": p.tile_size},
         "cells": cells,
     }
 
@@ -166,11 +171,15 @@ _detail_slots = asyncio.Semaphore(DETAIL_MAX_CONCURRENT)
 
 def _store(p: LaneParams, result: dict) -> None:
     _cache[p] = (time.monotonic(), result)
-    if len(_cache) > MAX_CACHE_ENTRIES:  # fine tiles pile up as people pan; drop the oldest
-        for old in sorted(_cache, key=lambda k: _cache[k][0])[: len(_cache) - MAX_CACHE_ENTRIES]:
-            if old != p:
-                _cache.pop(old, None)
-                _locks.pop(old, None)
+    # Tiles pile up as people pan; drop the oldest past either bound.
+    total = sum(len(v[1]["cells"]) for v in _cache.values())
+    for old in sorted(_cache, key=lambda k: _cache[k][0]):
+        if len(_cache) <= MAX_CACHE_ENTRIES and total <= MAX_CACHED_CELLS:
+            break
+        if old == p:
+            continue
+        total -= len(_cache.pop(old)[1]["cells"])
+        _locks.pop(old, None)
 
 
 async def compute_traffic_lanes(db: AsyncSession, p: LaneParams) -> dict:
@@ -190,9 +199,9 @@ async def compute_traffic_lanes(db: AsyncSession, p: LaneParams) -> dict:
     else:
         params.update(
             s=float(p.tile_lat),
-            n=float(p.tile_lat + DETAIL_TILE_DEG),
+            n=float(p.tile_lat + p.tile_size),
             w=float(p.tile_lon),
-            e=float(p.tile_lon + DETAIL_TILE_DEG),
+            e=float(p.tile_lon + p.tile_size),
             margin=DETAIL_MARGIN_DEG,
         )
         async with _detail_slots:
