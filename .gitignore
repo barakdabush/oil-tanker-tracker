@@ -120,3 +120,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 ml/runs/
+
+# Local ML model folders (ml/export_sentiment.py)
+/models/

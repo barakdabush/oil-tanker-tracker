@@ -50,6 +50,9 @@ from app.schemas.statements import (
     StatementListResponse,
     StatementSummaryResponse,
     TopicCount,
+    NarrativeCount,
+    NarrativeInfo,
+    SentimentCount,
 )
 from app.statements.anomalies import StatementPoint, detect_all
 from app.statements.catalog import domain_packs, get_catalog
@@ -119,6 +122,10 @@ def _item(st: Statement, actors: dict[int, Actor]) -> StatementItem:
         stance=st.stance,
         confidence=st.confidence,
         extraction_method=st.extraction_method,
+        sentiment=st.sentiment,
+        sentiment_label=st.sentiment_label,
+        sense_method=st.sense_method,
+        narrative=st.narrative or "statement",
         domains=list(st.domains or []),
         channel_key=st.channel_key,
         source_name=st.source_name,
@@ -134,6 +141,8 @@ async def list_statements(
     target: Optional[str] = Query(None, description="Target actor slug"),
     about: Optional[str] = Query(None, description="Actor slug as speaker OR target"),
     topic: Optional[str] = Query(None),
+    narrative: Optional[str] = Query(None, max_length=24, description="threat, accusation, demand... (see /domains)"),
+    sentiment: Optional[str] = Query(None, pattern="^(negative|neutral|positive)$"),
     channel: Optional[str] = Query(None, description="Channel key"),
     q: Optional[str] = Query(None, max_length=200, description="Text search in the quote"),
     days: int = Query(90, ge=1, le=3650),
@@ -160,6 +169,10 @@ async def list_statements(
         conds.append(or_(Statement.speaker_id == about_id, Statement.target_id == about_id))
     if topic:
         conds.append(Statement.topic == topic)
+    if narrative:
+        conds.append(Statement.narrative == narrative)
+    if sentiment:
+        conds.append(Statement.sentiment_label == sentiment)
     if channel:
         conds.append(Statement.channel_key == channel)
     if q:
@@ -175,6 +188,11 @@ async def list_statements(
     ).scalars().all()
     actors = await _actor_map(db)
     return StatementListResponse(total=total, items=[_item(s, actors) for s in rows])
+
+
+def _narratives(domains: Optional[tuple[str, ...]]) -> list[NarrativeInfo]:
+    rules = get_catalog(domains).narratives
+    return [NarrativeInfo(key=r.key, label=r.label) for r in rules] + [NarrativeInfo(key="statement", label="Statement")]
 
 
 @router.get("/domains", response_model=list[DomainItem])
@@ -193,6 +211,7 @@ async def list_domains(db: AsyncSession = Depends(get_db)):
                 description=pack.description,
                 actor_count=len(pack.actors),
                 topics=get_catalog((key,)).topic_list,
+                narratives=_narratives((key,)),
                 statement_count=count,
                 channel_count=sum(1 for doms in channels if key in (doms or [])),
             )
@@ -448,6 +467,19 @@ async def statements_summary(
             select(Statement.topic, func.count()).where(*in_window).group_by(Statement.topic).order_by(func.count().desc())
         )
     ).all()
+    narr_rows = (
+        await db.execute(
+            select(Statement.narrative, func.count(), func.avg(Statement.sentiment))
+            .where(*in_window).group_by(Statement.narrative).order_by(func.count().desc())
+        )
+    ).all()
+    labels = {n.key: n.label for n in _narratives((domain,) if domain else None)}
+    sentiments = (
+        await db.execute(
+            select(Statement.sentiment_label, func.count())
+            .where(*in_window, Statement.sentiment_label.isnot(None)).group_by(Statement.sentiment_label)
+        )
+    ).all()
     anomalies = await _anomalies(db, max(since, until - timedelta(days=30)), until, actors, domain)
 
     return StatementSummaryResponse(
@@ -464,6 +496,11 @@ async def statements_summary(
             for s, t, c, a in pairs
         ],
         topics=[TopicCount(topic=t, count=c) for t, c in topics],
+        narratives=[
+            NarrativeCount(narrative=n, label=labels.get(n, n.title()), count=c, avg_sentiment=round(float(a or 0), 3))
+            for n, c, a in narr_rows
+        ],
+        sentiments=[SentimentCount(label=lbl, count=c) for lbl, c in sentiments],
     )
 
 

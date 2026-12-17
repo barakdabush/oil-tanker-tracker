@@ -86,6 +86,7 @@ class ExtractedStatement:
     topic: str
     stance: float
     confidence: float
+    narrative: str = "statement"
     extra: dict = field(default_factory=dict)
 
 
@@ -152,6 +153,24 @@ def classify_topic(text: str, catalog: Catalog) -> str:
         if hits > best_hits:
             best, best_hits = topic, hits
     return best
+
+
+def classify_narrative(text: str, catalog: Catalog, verb: str = "", language: str = "en") -> str:
+    """What the statement does: the speech verb decides first, then words in the text.
+
+    "Netanyahu threatens Hamas" -> threat; "Lapid: the government must resign" -> demand."""
+    v = (verb or "").lower()
+    for rule in catalog.narratives:
+        if v and v in rule.verbs:
+            return rule.key
+    text = text or ""
+    for rule in catalog.narratives:
+        rx = rule.words_re(language)
+        for m in rx.finditer(text) if rx is not None else ():
+            # "לא מתכוון להתפטר" / "will not resign" is not a demand to resign
+            if not _NEGATION_BEFORE_RE.search(text[max(0, m.start() - 20) : m.start()]):
+                return rule.key
+    return "statement"
 
 
 def split_segments(text: str) -> list[str]:
@@ -234,12 +253,14 @@ def _build(catalog: Catalog, language: str, speaker: str, targets: list[str], qu
     verb_stance = catalog.verb_stance(verb) or COLON_SUBJECT_WORDS.get(verb.lower(), 0.0)
     stance = score_stance(quote if is_direct else clause, catalog, verb_stance, language)
     topic = classify_topic(clause if not is_direct else f"{clause} {quote}", catalog)
+    narrative = classify_narrative(quote if is_direct else clause, catalog, verb, language)
     conf = 0.45 + (0.15 if is_direct else 0.0) + (0.1 if catalog.actors[speaker].actor_type == "person" else 0.0)
     conf += 0.1 if targets else 0.0
     return [
         ExtractedStatement(
             speaker=speaker, target=t, quote=quote, context=context, is_direct_quote=is_direct,
             verb=verb.lower(), topic=topic, stance=stance, confidence=round(min(conf, 0.9), 2),
+            narrative=narrative,
         )
         for t in (targets or [None])
     ]
@@ -523,6 +544,7 @@ def parse_llm_statements(
                 context=title if quote in title else (summary or title),
                 is_direct_quote=any(quote in q or q in quote for q in quoted_spans),
                 verb="llm", topic=topic, stance=round(stance, 3), confidence=round(confidence, 2),
+                narrative=classify_narrative(quote, catalog, language=detect_language(quote)),
             )
         )
     return out

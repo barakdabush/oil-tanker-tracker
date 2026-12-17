@@ -70,6 +70,10 @@ class StatementItem(BaseModel):
     stance: float
     confidence: float
     extraction_method: str
+    sentiment: Optional[float] = None  # tone of the sentence: -1 negative .. +1 positive
+    sentiment_label: Optional[str] = None  # negative | neutral | positive
+    sense_method: Optional[str] = None  # rules | model name
+    narrative: str = "statement"  # what the statement does: threat, accusation, demand...
     domains: list[str] = []
     channel_key: Optional[str] = None
     source_name: Optional[str] = None
@@ -100,6 +104,23 @@ class TopicCount(BaseModel):
     count: int
 
 
+class NarrativeCount(BaseModel):
+    narrative: str
+    label: str
+    count: int
+    avg_sentiment: float = 0.0
+
+
+class SentimentCount(BaseModel):
+    label: str  # negative | neutral | positive
+    count: int
+
+
+class NarrativeInfo(BaseModel):
+    key: str
+    label: str
+
+
 class StatementSummaryResponse(BaseModel):
     domain: Optional[str] = None
     days: int
@@ -111,6 +132,8 @@ class StatementSummaryResponse(BaseModel):
     top_targets: list[SpeakerCount]
     top_pairs: list[PairCount]
     topics: list[TopicCount]
+    narratives: list[NarrativeCount] = []
+    sentiments: list[SentimentCount] = []
 
 
 class AnomalyItem(BaseModel):
@@ -133,6 +156,7 @@ class DomainItem(BaseModel):
     description: str
     actor_count: int
     topics: list[str]
+    narratives: list[NarrativeInfo] = []
     statement_count: int = 0
     channel_count: int = 0
 

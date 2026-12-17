@@ -16,6 +16,10 @@ const threat = {
   stance: -0.88,
   confidence: 0.65,
   extraction_method: 'rule',
+  sentiment: -0.91,
+  sentiment_label: 'negative',
+  sense_method: 'rules',
+  narrative: 'threat',
   language: 'en',
   domains: ['oil_geopolitics'],
   channel_key: 'oil_news_pipeline',
@@ -31,8 +35,17 @@ const deal = {
   verb: 'says',
   topic: 'diplomacy',
   stance: 1.0,
+  sentiment: 0.84,
+  sentiment_label: 'positive',
+  sense_method: 'dictabert-sentiment',
+  narrative: 'praise',
   mention_count: 1,
 };
+const narratives = [
+  { key: 'threat', label: 'Threat' },
+  { key: 'praise', label: 'Praise / support' },
+  { key: 'statement', label: 'Statement' },
+];
 
 test.describe('Mocked Statements UI E2E', () => {
   test('shows who-said-what, the stance flip, and filters by speaker/target', async ({ page }) => {
@@ -42,7 +55,7 @@ test.describe('Mocked Statements UI E2E', () => {
       route.fulfill({
         json: [
           { key: 'israel_politics', name: 'Israeli politics', description: '', actor_count: 47, topics: ['coalition', 'elections', 'general'], statement_count: 7, channel_count: 5 },
-          { key: 'oil_geopolitics', name: 'Oil & geopolitics', description: '', actor_count: 71, topics: ['shipping', 'diplomacy', 'general'], statement_count: 2, channel_count: 1 },
+          { key: 'oil_geopolitics', name: 'Oil & geopolitics', description: '', actor_count: 71, topics: ['shipping', 'diplomacy', 'general'], narratives, statement_count: 2, channel_count: 1 },
         ],
       }),
     );
@@ -74,6 +87,11 @@ test.describe('Mocked Statements UI E2E', () => {
           top_targets: [{ actor: iran, count: 2, avg_stance: 0.06 }],
           top_pairs: [{ speaker: trump, target: iran, count: 2, avg_stance: 0.06 }],
           topics: [{ topic: 'shipping', count: 1 }, { topic: 'diplomacy', count: 1 }],
+          narratives: [
+            { narrative: 'threat', label: 'Threat', count: 1, avg_sentiment: -0.91 },
+            { narrative: 'praise', label: 'Praise / support', count: 1, avg_sentiment: 0.84 },
+          ],
+          sentiments: [{ label: 'negative', count: 1 }, { label: 'positive', count: 1 }],
         },
       }),
     );
@@ -113,6 +131,25 @@ test.describe('Mocked Statements UI E2E', () => {
     await expect(anomaly).toContainText('Stance flip');
     await expect(anomaly).toContainText('Trump threatens Iran with strikes over Hormuz');
     await expect(anomaly).toContainText('Trump says Iran deal is close');
+
+    // Each statement shows what it does (narrative) and the tone of its sentence.
+    const threatRow = page.getByTestId('statement-row').filter({ hasText: 'Trump threatens Iran' });
+    await expect(threatRow.getByTestId('narrative-badge')).toHaveText('Threat');
+    await expect(threatRow.getByTestId('sense-chip')).toContainText('Negative');
+    const dealRow = page.getByTestId('statement-row').filter({ hasText: 'Iran deal is close' });
+    await expect(dealRow.getByTestId('narrative-badge')).toHaveText('Praise / support');
+    await expect(dealRow.getByTestId('sense-chip')).toHaveAttribute('title', /model dictabert-sentiment/);
+
+    // Narrative chips and the sentiment filter narrow the list.
+    const panel = page.getByTestId('narratives-panel');
+    await expect(panel).toContainText('1 negative · 1 positive');
+    await panel.getByRole('button', { name: /Threat/ }).click();
+    await expect(page.getByLabel('Narrative')).toHaveValue('threat');
+    await expect.poll(() => listRequests.some((u) => u.includes('narrative=threat'))).toBe(true);
+    await page.getByLabel('Sentiment').selectOption('negative');
+    await expect.poll(() => listRequests.some((u) => u.includes('narrative=threat') && u.includes('sentiment=negative'))).toBe(true);
+    await page.getByLabel('Narrative').selectOption('');
+    await page.getByLabel('Sentiment').selectOption('');
 
     // "Show full history" focuses the speaker → target pair.
     await anomaly.getByRole('button', { name: 'Show full history' }).click();

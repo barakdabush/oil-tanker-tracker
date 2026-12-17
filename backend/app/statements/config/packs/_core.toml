@@ -199,12 +199,71 @@ hostile = [
 ]
 
 [lexicon.he]
-friendly = ['הסכם\S*', 'שיתוף פעולה', 'אחדות', 'תמיכה', 'שלום', 'הפסקת אש', 'הידברות', 'פשרה', 'גיבוי', 'הצלחה']
+friendly = ['הסכם\S*', 'שיתוף פעולה', 'אחדות', 'תמיכה', 'שלום', 'הפסקת אש', 'הידברות', 'פשרה', 'גיבוי', 'הצלחה', 'כל הכבוד', 'תודה', 'גאה ב\S*', 'גאים ב\S*']
 hostile = [
   'מוליך שולל', 'הונא\S*', 'תרמית', 'מרמה', 'נוכל\S*', 'כניעה', 'רפיון', 'התנשאות', 'שנאה', 'הונאת', 'כזב\S*', 'בוגד\S*',
   'איום\S*', 'מלחמה', 'תקיפ\S*', 'מתקפ\S*', 'סנקצי\S*', 'הפקרה', 'בגידה', 'שקר\S*', 'כישלון',
   'מסוכן', 'שערורי\S*', 'ביזיון', 'להתפטר', 'התפטרות', 'פיטור\S*', 'הפיכה', 'חרפה',
 ]
+
+# narratives.<key>: what a statement *does*, in one word, shown next to each statement.
+# The speech verb decides first (any narrative listing it wins); otherwise the first
+# narrative, in this order, whose words appear in the text. Nothing matched: "statement".
+# Packs can add verbs/words to a narrative or define new ones.
+
+[narratives.threat]
+label = "Threat"
+verbs = ['threatens', 'threatened', 'threaten', 'איים', 'איימה', 'מאיים']
+en = ['(?:will|would) pay', 'heavy price', 'wipe\w* out', 'crush\w*', 'annihilat\w*', 'retaliat\w*', 'hit back', 'respond (?:forcefully|harshly)']
+he = ['ישלמו?', 'תשלם', 'מחיר כבד', 'ביוקר', 'נחסל', 'נשמיד', 'נמחק', 'נגיב בעוצמה', 'תגובה קשה', 'נכתוש', 'יחוסל\S*']
+
+[narratives.accusation]
+label = "Accusation"
+verbs = ['accuses', 'accused', 'accuse', 'blames', 'blamed', 'blame', 'האשים', 'האשימה', 'מאשים', 'מאשימה']
+en = ['responsible for', 'to blame', 'fault', 'guilty', 'lied', 'is lying', 'liar']
+he = ['אחראי\S* ל\S*', 'אשמ\S*', 'אשם', 'משקר\S*', 'שיקר\S*', 'שקרן\S*', 'הפקיר\S*']
+
+[narratives.denial]
+label = "Denial"
+verbs = ['denies', 'denied', 'deny', 'rejects', 'rejected', 'reject', 'dismisses', 'dismissed', 'הכחיש', 'הכחישה', 'מכחיש', 'מכחישה', 'דחה', 'דחתה']
+en = ['not true', 'untrue', 'false', 'fake news', 'baseless', 'nonsense', 'never said']
+he = ['לא נכון', 'אין אמת', 'אין שחר', 'פייק', 'הבל\S*', 'שקרי\S*', 'מופרכ\S*', 'מעולם לא']
+
+[narratives.criticism]
+label = "Criticism"
+verbs = ['criticizes', 'criticises', 'criticized', 'criticised', 'slams', 'slammed', 'slam', 'blasts', 'blasted', 'condemns', 'condemned', 'condemn', 'lashes out at', 'תקף', 'תקפה', 'תוקף', 'תוקפת', 'התקיף', 'יצא נגד', 'יצאה נגד', 'עקץ', 'עקצה', 'גינה', 'מגנה']
+en = ['disgrace\w*', 'shame\w*', 'shameful', 'failure', 'outrage\w*', 'scandal\w*', 'incompeten\w*', 'reckless', 'irresponsible', 'disaster']
+he = ['שערורי\S*', 'ביזיון', 'חרפה', 'כישלון', 'בושה', 'מביש\S*', 'הזוי\S*', 'אסון', 'חוסר אחריות', 'נבזי\S*', 'מחפיר\S*', 'מגנים', 'מגנה', 'מוח\S* בחריפות', 'מחאה', 'טועה', 'טועים', 'רופס\S*']
+
+[narratives.warning]
+label = "Warning"
+verbs = ['warns', 'warned', 'warn', 'הזהיר', 'הזהירה', 'מזהיר', 'מזהירה']
+en = ['danger\w*', 'risk\w*', 'could lead', 'beware', 'alarm\w*']
+he = ['סכנה', 'מסוכנ?\S*', 'עלול\S*', 'אזהרה', 'סכנת']
+
+[narratives.demand]
+label = "Demand"
+verbs = ['demands', 'demanded', 'demand', 'calls for', 'called for', 'calls on', 'called on', 'urges', 'urged', 'urge', 'insists', 'insisted', 'insist', 'דרש', 'דרשה', 'דורש', 'דורשת']
+en = ['must', 'should', 'need(?:s)? to', 'have to', 'has to', 'immediately', 'resign\w*']
+he = ['חייב\S*', 'צריך', 'צריכה', 'צריכים', 'יש ל\S+', 'דורש\S*', 'קורא\S* ל\S+', 'קרא ל\S+', 'מיד', 'להתפטר', 'ללכת הביתה']
+
+[narratives.promise]
+label = "Promise"
+verbs = ['vows', 'vowed', 'vow', 'pledges', 'pledged', 'pledge', 'התחייב', 'התחייבה', 'מתחייב', 'הבטיח', 'הבטיחה', 'מבטיח']
+en = ['we will', "we'll", 'will not allow', 'i will', 'promise\w*']
+he = ['נדאג', 'נעשה', 'נביא', 'נחזיר', 'אבטיח', 'מבטיח\S*', 'לא נאפשר', 'לא ניתן ל\S+', 'לא נוותר', 'אני מתחייב\S*']
+
+[narratives.praise]
+label = "Praise / support"
+verbs = ['praises', 'praised', 'praise', 'welcomes', 'welcomed', 'welcome', 'hails', 'hailed', 'hail', 'thanked', 'backs', 'backed', 'endorses', 'endorsed', 'שיבח', 'שיבחה', 'משבח', 'בירך', 'בירכה', 'מברך', 'תמך', 'תמכה', 'תומך', 'תומכת']
+en = ['thank\w*', 'proud', 'congratulat\w*', 'well done', 'great job', 'support\w*', 'hero\w*']
+he = ['כל הכבוד', 'תודה', 'מודה ל\S+', 'גאה', 'גאים', 'ברכות', 'מברך\S*', 'תומך\S*', 'גיבור\S*', 'הצדיע\S*']
+
+[narratives.conciliation]
+label = "Reaching out"
+verbs = ['agrees', 'agreed', 'reassures', 'extends olive branch to']
+en = ['olive branch', 'unity', 'compromise', 'ready to (?:talk|meet|negotiate)', 'common ground', 'reconcil\w*']
+he = ['יד מושטת', 'הושיט\S* יד', 'אחדות', 'פשרה', 'מוכן להיפגש', 'מוכנים ל\S+', 'נשב יחד', 'לאחד', 'הידברות']
 
 [connectors]
 en = ['as', 'after', 'amid', 'while', 'but', 'even as', 'despite', 'before', 'following']

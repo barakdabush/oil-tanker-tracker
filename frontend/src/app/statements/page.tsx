@@ -60,6 +60,53 @@ function stanceLabel(s: number): string {
   return "Neutral";
 }
 
+const NARRATIVE_COLOR: Record<string, string> = {
+  threat: "#ef4444",
+  accusation: "#f97316",
+  criticism: "#f87171",
+  denial: "#a78bfa",
+  warning: "#f59e0b",
+  demand: "#38bdf8",
+  promise: "#22d3ee",
+  praise: "#34d399",
+  conciliation: "#10b981",
+};
+
+function NarrativeBadge({ narrative, label }: { narrative: string; label?: string }) {
+  const c = NARRATIVE_COLOR[narrative] ?? NEUTRAL;
+  return (
+    <span
+      data-testid="narrative-badge"
+      title="What the statement does (from its speech verb and words)"
+      style={{ fontSize: 11, padding: "2px 8px", borderRadius: 10, border: `1px solid ${c}`, color: c, whiteSpace: "nowrap" }}
+    >
+      {label ?? narrative}
+    </span>
+  );
+}
+
+const SENSE_STYLE: Record<string, { label: string; color: string }> = {
+  negative: { label: "Negative", color: HOSTILE },
+  neutral: { label: "Neutral", color: NEUTRAL },
+  positive: { label: "Positive", color: FRIENDLY },
+};
+
+function SenseChip({ st }: { st: StatementItem }) {
+  if (!st.sentiment_label) return null;
+  const s = SENSE_STYLE[st.sentiment_label] ?? SENSE_STYLE.neutral;
+  const score = st.sentiment ?? 0;
+  const how = st.sense_method && st.sense_method !== "rules" ? `model ${st.sense_method}` : "word lists";
+  return (
+    <span
+      data-testid="sense-chip"
+      title={`Sentiment of the sentence ${score >= 0 ? "+" : ""}${score.toFixed(2)} (${how})`}
+      style={{ fontSize: 11, color: s.color, whiteSpace: "nowrap" }}
+    >
+      ● {s.label}
+    </span>
+  );
+}
+
 function fmtWhen(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
@@ -448,6 +495,8 @@ export default function StatementsPage() {
   const [speaker, setSpeaker] = useState("");
   const [target, setTarget] = useState("");
   const [topic, setTopic] = useState("");
+  const [narrative, setNarrative] = useState("");
+  const [sense, setSense] = useState("");
   const [days, setDays] = useState(30);
   const [refreshKey, setRefreshKey] = useState(0); // bumped after approving a person
   // A custom From/To range (YYYY-MM-DD) replaces the day buttons, e.g. to look at May 2021.
@@ -488,6 +537,7 @@ export default function StatementsPage() {
     setSpeaker("");
     setTarget("");
     setTopic("");
+    setNarrative("");
   };
   const domainQs = domain ? `&domain=${encodeURIComponent(domain)}` : "";
 
@@ -519,6 +569,13 @@ export default function StatementsPage() {
     return [...Array.from(set).sort(), "general"];
   }, [domains, domain]);
 
+  const narrativeLabels = useMemo(() => {
+    const pool = domain ? domains.filter((d) => d.key === domain) : domains;
+    const m = new Map<string, string>();
+    pool.forEach((d) => (d.narratives ?? []).forEach((n) => m.set(n.key, n.label)));
+    return m;
+  }, [domains, domain]);
+
   useEffect(() => {
     const API = getApiUrl();
     const params = new URLSearchParams(`${rangeQs}&limit=200`);
@@ -526,6 +583,8 @@ export default function StatementsPage() {
     if (speaker) params.set("speaker", speaker);
     if (target) params.set("target", target);
     if (topic) params.set("topic", topic);
+    if (narrative) params.set("narrative", narrative);
+    if (sense) params.set("sentiment", sense);
     if (q) params.set("q", q);
     const anomalyParams = new URLSearchParams(anomalyRangeQs);
     if (domain) anomalyParams.set("domain", domain);
@@ -551,7 +610,7 @@ export default function StatementsPage() {
         setAnomalies([]);
       })
       .finally(() => setLoading(false));
-  }, [domain, speaker, target, topic, q, rangeQs, anomalyRangeQs, refreshKey]);
+  }, [domain, speaker, target, topic, narrative, sense, q, rangeQs, anomalyRangeQs, refreshKey]);
 
   const focus = (s: string | null, t: string | null) => {
     setSpeaker(s ?? "");
@@ -669,6 +728,20 @@ export default function StatementsPage() {
                   {t}
                 </option>
               ))}
+            </select>
+            <select aria-label="Narrative" value={narrative} onChange={(e) => setNarrative(e.target.value)} style={controlStyle}>
+              <option value="">All narratives</option>
+              {Array.from(narrativeLabels.entries()).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select aria-label="Sentiment" value={sense} onChange={(e) => setSense(e.target.value)} style={controlStyle}>
+              <option value="">Any sentiment</option>
+              <option value="negative">Negative</option>
+              <option value="neutral">Neutral</option>
+              <option value="positive">Positive</option>
             </select>
             <input
               type="text"
@@ -795,6 +868,45 @@ export default function StatementsPage() {
           </div>
         </div>
 
+        {/* Narratives */}
+        {(summary?.narratives ?? []).length > 0 && (
+          <div className="panel" style={{ marginBottom: 20 }} data-testid="narratives-panel">
+            <div className="panel-header">
+              <h3>What they are doing</h3>
+              <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                {(summary?.sentiments ?? [])
+                  .map((x) => `${x.count.toLocaleString()} ${x.label}`)
+                  .join(" · ")}
+              </span>
+            </div>
+            <div className="panel-body" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {(summary?.narratives ?? []).map((n) => {
+                const on = narrative === n.narrative;
+                return (
+                  <button
+                    key={n.narrative}
+                    type="button"
+                    aria-pressed={on}
+                    title={`Average sentiment ${n.avg_sentiment >= 0 ? "+" : ""}${n.avg_sentiment.toFixed(2)} · click to filter`}
+                    onClick={() => setNarrative(on ? "" : n.narrative)}
+                    style={{
+                      ...controlStyle,
+                      cursor: "pointer",
+                      display: "flex",
+                      gap: 6,
+                      alignItems: "center",
+                      borderColor: on ? "var(--accent-cyan)" : "var(--border)",
+                    }}
+                  >
+                    <NarrativeBadge narrative={n.narrative} label={n.label} />
+                    <span style={{ color: "var(--text-secondary)" }}>{n.count.toLocaleString()}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Statement table */}
         <div className="panel">
           <div className="panel-header">
@@ -810,8 +922,8 @@ export default function StatementsPage() {
                   <th>When</th>
                   <th>Who → about</th>
                   <th>Statement</th>
-                  <th>Topic</th>
-                  <th>Tone</th>
+                  <th>Narrative</th>
+                  <th>Sense · stance</th>
                   <th>Source</th>
                 </tr>
               </thead>
@@ -825,9 +937,17 @@ export default function StatementsPage() {
                     <td style={{ fontSize: 13, minWidth: 280, lineHeight: 1.4 }}>
                       <Quote st={st} />
                     </td>
-                    <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>#{st.topic}</td>
+                    <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      <div style={{ display: "grid", gap: 4, justifyItems: "start" }}>
+                        <NarrativeBadge narrative={st.narrative} label={narrativeLabels.get(st.narrative)} />
+                        <span>#{st.topic}</span>
+                      </div>
+                    </td>
                     <td>
-                      <StanceChip stance={st.stance} />
+                      <div style={{ display: "grid", gap: 4, justifyItems: "start" }}>
+                        <SenseChip st={st} />
+                        <StanceChip stance={st.stance} />
+                      </div>
                     </td>
                     <td style={{ fontSize: 11, color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
                       {st.source_url ? (

@@ -106,6 +106,36 @@ already used by another actor is refused (409). Adding someone who waits in "Peo
 review" resolves that candidate. Avoid a bare surname that is an ordinary word (סופר,
 גולן): use the full name or the titled form ("ח"כ סופר").
 
+## Narrative and sentiment of each statement
+
+Every statement gets two more labels, shown in the Statements tab and filterable
+(`GET /api/statements?narrative=threat&sentiment=negative`):
+
+- **Narrative**: what the statement does: threat, accusation, denial, criticism, warning,
+  demand, promise, praise / support, reaching out, or plain statement. The speech verb
+  decides first ("איים" → threat), otherwise words in the text ("חייבת להתפטר" → demand),
+  skipping words right after a negation ("לא מתכוון להתפטר"). The rules are the
+  `[narratives.*]` tables in `packs/_core.toml`; packs can add words or new narratives.
+- **Sentiment**: the tone of the sentence itself, -1 negative … +1 positive. (Stance stays
+  the speaker's attitude to the target.) Hebrew uses a small free local model,
+  [DictaBERT sentiment](https://huggingface.co/dicta-il/dictabert-sentiment) (CC BY 4.0),
+  run on CPU with onnxruntime: 185 MB, about 300 sentences a second, no GPU or PyTorch on
+  the server. English, or no model installed: the tone word lists.
+
+Install the model once:
+
+```bash
+# on any machine with Python (needs PyTorch only for this step)
+pip install torch transformers onnx onnxscript onnxruntime==1.20.1
+python ml/export_sentiment.py --out models/sentiment-he
+# copy models/sentiment-he next to docker-compose.prod.yml on the server; backend and
+# scheduler mount ./models and read STATEMENTS_SENTIMENT_MODEL_DIR=/models/sentiment-he
+docker compose -f docker-compose.prod.yml exec scheduler python -m app.statements.sense --rescore
+```
+
+`--rescore` recomputes stored statements; `python -m app.statements.sense --text "..."`
+scores a sentence to try it.
+
 ## Add a subject area (domain)
 
 Copy `config/packs/israel_politics.toml` to `config/packs/<new_key>.toml`, set `key`, `name`,

@@ -1164,6 +1164,10 @@ export interface StatementItem {
   stance: number;
   confidence: number;
   extraction_method: string;
+  sentiment: number | null;
+  sentiment_label: "negative" | "neutral" | "positive" | null;
+  sense_method: string | null;
+  narrative: string;
   domains: string[];
   channel_key: string | null;
   source_name: string | null;
@@ -1200,6 +1204,8 @@ export interface StatementSummaryResponse {
   top_targets: StatementCountRow[];
   top_pairs: StatementPairRow[];
   topics: { topic: string; count: number }[];
+  narratives?: { narrative: string; label: string; count: number; avg_sentiment: number }[];
+  sentiments?: { label: string; count: number }[];
 }
 
 export interface StatementAnomaly {
@@ -1222,6 +1228,7 @@ export interface StatementDomain {
   description: string;
   actor_count: number;
   topics: string[];
+  narratives?: { key: string; label: string }[];
   statement_count: number;
   channel_count: number;
 }

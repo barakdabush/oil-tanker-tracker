@@ -167,6 +167,11 @@ class Statement(Base):
     verb = Column(String(32))
     topic = Column(String(32), nullable=False, default="general")
     stance = Column(Float, nullable=False, default=0.0)  # -1 hostile .. +1 conciliatory
+    # Tone of the sentence itself and what it does (app/statements/sense.py, packs' narratives)
+    sentiment = Column(Float)  # -1 negative .. +1 positive
+    sentiment_label = Column(String(8))  # negative | neutral | positive
+    sense_method = Column(String(32))  # rules | <model name>
+    narrative = Column(String(24), nullable=False, server_default="statement", index=True)
     confidence = Column(Float, nullable=False, default=0.5)
     extraction_method = Column(String(16), nullable=False, default="rule")  # rule | llm
     domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))

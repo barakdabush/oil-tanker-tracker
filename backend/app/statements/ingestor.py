@@ -30,6 +30,7 @@ from app.services.llm_client import complete_json
 from app.statements.candidates import Sighting, approved_extra, candidate_domain, record_sightings
 from app.statements.catalog import all_actors, get_catalog, domain_packs
 from app.statements.discovery import find_titled_names, hebrew_verbs
+from app.statements.sense import score_senses_async
 from app.statements.channels import KINDS, ChannelConfig, RawItem, load_channels, url_hash
 from app.statements.extractor import (
     ExtractedStatement,
@@ -302,6 +303,7 @@ class StatementIngestor:
                         "said_at": art.published_at, "quote": st.quote[:2000], "context": (st.context or "")[:4000],
                         "language": art.language, "is_direct_quote": st.is_direct_quote, "verb": st.verb[:32],
                         "topic": st.topic[:32], "stance": st.stance, "confidence": st.confidence,
+                        "narrative": st.narrative[:24],
                         "extraction_method": st.extra.get("method", "rule"),
                         "domains": statement_domains(domains, sp.domains, tg.domains if tg else ()),
                         "channel_key": art.channel_key, "source_name": (art.source_name or "")[:160],
@@ -309,6 +311,9 @@ class StatementIngestor:
                     }
 
             values = list(rows.values())
+            senses = await score_senses_async([(v["quote"], v["language"], v["stance"]) for v in values])
+            for v, s in zip(values, senses):
+                v.update(sentiment=s.sentiment, sentiment_label=s.label, sense_method=s.method)
             for i in range(0, len(values), 500):
                 stmt = pg_insert(Statement).values(values[i : i + 500])
                 stmt = stmt.on_conflict_do_update(

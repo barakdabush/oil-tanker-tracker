@@ -49,6 +49,21 @@ class Pack:
     verbs: dict[str, dict[str, float]] = field(default_factory=dict)  # lang -> verb -> stance
     lexicon: dict[str, dict[str, list[str]]] = field(default_factory=dict)  # lang -> friendly/hostile
     connectors: dict[str, list[str]] = field(default_factory=dict)  # lang -> words
+    narratives: dict[str, dict] = field(default_factory=dict)  # key -> {label, verbs, en, he}
+
+
+@dataclass(frozen=True)
+class NarrativeRule:
+    """What a statement *does* (threat, accusation, demand...), recognised by its speech
+    verb first and otherwise by words in the text."""
+
+    key: str
+    label: str
+    verbs: frozenset[str]
+    words: tuple[tuple[str, Optional[re.Pattern]], ...]  # (lang, pattern)
+
+    def words_re(self, language: str) -> Optional[re.Pattern]:
+        return dict(self.words).get(language)
 
 
 class PackError(ValueError):
@@ -84,6 +99,7 @@ def _parse_pack(path: Path) -> Pack:
         verbs={lang: {v.lower(): float(s) for v, s in vs.items()} for lang, vs in raw.get("verbs", {}).items()},
         lexicon={lang: {k: list(v) for k, v in lx.items()} for lang, lx in raw.get("lexicon", {}).items()},
         connectors={lang: list(ws) for lang, ws in raw.get("connectors", {}).items()},
+        narratives={k: dict(v) for k, v in raw.get("narratives", {}).items()},
     )
 
 
@@ -169,6 +185,7 @@ class Catalog:
     friendly: dict[str, Optional[re.Pattern]]
     hostile: dict[str, Optional[re.Pattern]]
     connector_res: dict[str, Optional[re.Pattern]]
+    narratives: tuple[NarrativeRule, ...] = ()
 
     @property
     def topic_list(self) -> list[str]:
@@ -235,7 +252,14 @@ def get_catalog(domains: tuple[str, ...] | None = None, extra: tuple[ExtraActor,
     verbs: dict[str, dict[str, float]] = {}
     lex: dict[str, dict[str, list[str]]] = {}
     connectors: dict[str, list[str]] = {}
+    narr: dict[str, dict] = {}  # core's order first; packs add verbs/words or new narratives
     for p in use:
+        for k, n in p.narratives.items():
+            cur = narr.setdefault(k, {"label": n.get("label", k), "verbs": [], "words": {}})
+            cur["verbs"].extend(v.lower() for v in n.get("verbs", []))
+            for lang, ws in n.items():
+                if lang not in ("label", "verbs"):
+                    cur["words"].setdefault(lang, []).extend(ws)
         for t, ws in p.topics.items():
             topics.setdefault(t, []).extend(ws)
         for lang, vs in p.verbs.items():
@@ -260,4 +284,11 @@ def get_catalog(domains: tuple[str, ...] | None = None, extra: tuple[ExtraActor,
             lang: re.compile(r",?\s+(?:" + "|".join(re.escape(w) for w in ws) + r")\s+", re.IGNORECASE) if ws else None
             for lang, ws in ((lg, connectors.get(lg, [])) for lg in langs)
         },
+        narratives=tuple(
+            NarrativeRule(
+                key=k, label=n["label"], verbs=frozenset(n["verbs"]),
+                words=tuple((lang, _words_re(ws, hebrew_prefix=True)) for lang, ws in n["words"].items()),
+            )
+            for k, n in narr.items()
+        ),
     )
