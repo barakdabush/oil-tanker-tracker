@@ -132,7 +132,7 @@ def _alias_pattern(alias: str) -> re.Pattern:
     if HEBREW_RE.search(alias):
         # Hebrew writes acronyms and transliterations with " or ״ and ' or ׳ (צה"ל / צה״ל).
         body = escaped.replace('"', '["״]').replace("'", "['׳’]")
-        return re.compile(rf"(?<![\w]){HEBREW_PREFIX}{body}(?![\w])")
+        return re.compile(rf"(?<![\w])(?P<prefix>[והבכלמש]{{1,2}})?{body}(?![\w])")
     # Single-word aliases are proper nouns and match case exactly, so "us", "shell company"
     # or "fed up" never count as actors. Multi-word aliases ignore case.
     body = escaped.replace("'", "['’]")

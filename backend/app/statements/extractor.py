@@ -28,6 +28,11 @@ from typing import Optional
 from app.statements.catalog import HEBREW_RE, Catalog
 
 MAX_SPEAKER_GAP_CHARS = 40
+# Text between a name and the verb that means the name is not who is speaking:
+# quote marks or sentence ends, a comma ("Trump on Dec 22, his office says"), or a
+# possessive ("Netanyahu's lawyer says", "his office says", "הדובר שלו").
+_GAP_BREAK_RE = re.compile(r"[.!?;,\"“”]|['’]s\b|\b(?:his|her|their|its)\b|(?<![\w])של(?:ו|ה|הם)?(?![\w])", re.IGNORECASE)
+MIN_QUOTE_WORDS = 4  # shorter quoted bits are scare quotes ('racist events'), not the statement
 
 # Quote marks. Hebrew acronyms put " (or ״) between two letters (צה"ל, ארה"ב); those are
 # masked before quote detection so they never open or close a quote.
@@ -46,6 +51,13 @@ class ActorMention:
     start: int
     end: int
     text: str
+    prefix: str = ""  # Hebrew one-letter prefixes glued to the name ("ל" in "לנתניהו")
+    compound: bool = False  # part of "Pro-Netanyahu", "US-Israel": a modifier, not an actor
+
+    @property
+    def can_speak(self) -> bool:
+        """"לנתניהו" (to), "בנתניהו" (in/at), "מנתניהו" (from) name the addressee, never the speaker."""
+        return not self.compound and not any(ch in self.prefix for ch in "לבמ")
 
 
 @dataclass
@@ -80,7 +92,9 @@ def find_actor_mentions(text: str, catalog: Catalog) -> list[ActorMention]:
             if any(s < te and ts < e for ts, te in taken):
                 continue
             taken.append((s, e))
-            mentions.append(ActorMention(slug, s, e, m.group(0)))
+            prefix = (m.groupdict().get("prefix") or "") if m.re.groupindex else ""
+            compound = text[s - 1 : s] == "-" or text[e : e + 1] == "-"
+            mentions.append(ActorMention(slug, s, e, m.group(0), prefix, compound))
     mentions.sort(key=lambda m: m.start)
     return mentions
 
@@ -131,17 +145,48 @@ def _quoted(segment: str) -> Optional[str]:
     if not m:
         return None
     grp = 1 if m.group(1) is not None else 2
-    return segment[m.start(grp) : m.end(grp)].strip(" ,;:")
+    text = segment[m.start(grp) : m.end(grp)].strip(" ,;:")
+    return text if len(text.split()) >= MIN_QUOTE_WORDS else None
 
 
-def _targets_after(mentions: list[ActorMention], after: int, speaker: str, catalog: Catalog) -> list[str]:
+# Between two targets of one statement: "Gantz and Lapid", "Gantz, Lapid", "גנץ ולפיד".
+_LIST_GAP_RE = re.compile(r"^\s*(?:,|and|&|ו)?\s*$", re.IGNORECASE)
+APPOSITIVE_MAX_GAP = 15  # "IDF chief Eyal Zamir" → Zamir
+
+
+def _targets_after(mentions: list[ActorMention], after: int, speaker: str, catalog: Catalog, text: str) -> list[str]:
+    """Who the statement is about: the first actor named after the verb, plus any actors
+    listed together with it ("Gantz and Lapid"). Later names ("... strike on Iran") are context."""
     spec = catalog.actors.get(speaker)
     skip = {speaker, *(spec.affiliations if spec else ())}
-    seen: list[str] = []
+    cands = []
     for m in mentions:
-        if m.start >= after and m.slug not in skip and m.slug not in seen:
-            seen.append(m.slug)
-    return seen
+        if m.start < after or m.compound or m.slug in skip:
+            continue
+        # A state's own leader is not a target of the state ("White House: Eisenkot to meet Trump").
+        tspec = catalog.actors.get(m.slug)
+        if tspec and speaker in tspec.affiliations:
+            continue
+        cands.append(m)
+    # "IDF chief Eyal Zamir": the person, not their institution.
+    cands = [
+        m for i, m in enumerate(cands)
+        if not (
+            i + 1 < len(cands)
+            and cands[i + 1].start - m.end <= APPOSITIVE_MAX_GAP
+            and m.slug in catalog.actors[cands[i + 1].slug].affiliations
+        )
+    ]
+    if not cands:
+        return []
+    chosen = [cands[0]]
+    for m in cands[1:]:
+        gap = text[chosen[-1].end : m.start]
+        joined = _LIST_GAP_RE.match(gap) or (m.prefix.startswith("ו") and not gap.strip())
+        if not joined:
+            break
+        chosen.append(m)
+    return list(dict.fromkeys(m.slug for m in chosen))
 
 
 def _build(catalog: Catalog, language: str, speaker: str, targets: list[str], quote: str, clause: str,
@@ -173,18 +218,22 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
             m for m in mentions
             if m.end <= v_start
             and v_start - m.end <= MAX_SPEAKER_GAP_CHARS
-            and not re.search(r"[.!?;\"“”]", clause[m.end:v_start])
+            and m.can_speak
+            and not _is_agent(clause, m)
+            and not _GAP_BREAK_RE.search(clause[m.end:v_start])
         ]
         speaker = before[-1].slug if before else None
         if speaker is not None:
-            targets = _targets_after(mentions, v_end, speaker, catalog)
+            targets = _targets_after(mentions, v_end, speaker, catalog, clause)
         else:
             # Inverted attribution: '"...," said Trump' / 'אמר נתניהו' — targets are named before the verb.
-            after = [m for m in mentions if m.start >= v_end and m.start - v_end <= 25]
+            # In Hebrew only a name right after the verb counts: "מגנה ... על ישראל" is the object.
+            max_gap = 2 if language == "he" else 25
+            after = [m for m in mentions if m.start >= v_end and m.start - v_end <= max_gap and m.can_speak]
             if not after or (language == "en" and vm.group(1).lower() not in ("said", "says", "told")):
                 continue
             speaker = after[0].slug
-            targets = _targets_after([m for m in mentions if m.end <= v_start or m.start > after[0].end], 0, speaker, catalog)
+            targets = _targets_after([m for m in mentions if m.end <= v_start], 0, speaker, catalog, clause)
         quoted = _quoted(segment)
         if quoted is None:
             # "Lapid responds to Gantz: ready for elections" — the words after the colon.
@@ -196,6 +245,67 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
         quote = quoted or clause
         return _build(catalog, language, speaker, targets, quote, clause, vm.group(1), context, quoted is not None)
     return []
+
+
+# Words allowed around the name in a "Name: quote" headline: titles and posts only.
+# Anything else ("ממשלת איזנקוט:", "Drama at Netanyahu trial:") makes it a label, not a quote.
+TITLE_WORDS = {
+    "president", "pm", "prime", "minister", "defense", "defence", "foreign", "finance", "justice",
+    "energy", "secretary", "state", "treasury", "leader", "opposition", "former", "ex", "israeli",
+    "iranian", "us", "u.s.", "american", "russian", "saudi", "chief", "chairman", "chair", "mk",
+    "spokesman", "spokeswoman", "spokesperson", "envoy", "senior", "official", "gen", "general",
+    "deputy", "head", "speaker", "ceo", "the",
+    "שר", "השר", "שרת", "השרה", "ראש", "הממשלה", 'רה"מ', 'רוה"מ', 'יו"ר', "נשיא", "הנשיא", 'ח"כ',
+    'חה"כ', "הביטחון", "האוצר", "החוץ", "המשפטים", "האופוזיציה", "לשעבר", "מנהיג", "דובר", "דוברת",
+    'הרמטכ"ל', 'רמטכ"ל', "סגן", "סגנית", "בכיר",
+}
+_TOKEN_RE = re.compile(r"\S+")
+_AGENT_BEFORE_RE = re.compile(r"(?:\bby|על ידי|ע\"י)\s*$", re.IGNORECASE)
+
+
+def _norm_token(tok: str) -> str:
+    tok = tok.replace("״", '"').replace("''", '"').strip(",.;:()[]–—-")
+    tok = re.sub(r"['’]s$", "", tok)
+    return tok.lower()
+
+
+def _only_titles(text: str, start: int, end: int, mentions: list[ActorMention]) -> bool:
+    for t in _TOKEN_RE.finditer(text[start:end]):
+        a, b = start + t.start(), start + t.end()
+        inside_other = any(m.start <= a and b <= m.end + 2 for m in mentions)  # "Iran's"
+        tok = _norm_token(t.group(0))
+        if tok and not inside_other and tok not in TITLE_WORDS:
+            return False
+    return True
+
+
+def _is_agent(text: str, m: ActorMention) -> bool:
+    """'shot by the IDF' / 'שנורה על ידי צה"ל': the name is the doer of a passive verb, not a speaker."""
+    return bool(_AGENT_BEFORE_RE.search(text[max(0, m.start - 12) : m.start]))
+
+
+def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[ActorMention]]]:
+    """For a 'Name: quote' headline, the speaker slug and any addressed actors, or None when the
+    part before the colon is a label rather than a name ('ממשלת איזנקוט:', 'Drama in X trial:')."""
+    mentions = find_actor_mentions(who_text, catalog)
+    for m in mentions:
+        if not m.can_speak or _is_agent(who_text, m) or not _only_titles(who_text, 0, m.start, mentions):
+            continue
+        rest = who_text[m.end :]
+        first = _TOKEN_RE.search(rest)
+        if not rest.strip():
+            return m.slug, []
+        if rest.lstrip().startswith(",") and _only_titles(who_text, m.end, len(who_text), mentions):
+            return m.slug, []  # "Netanyahu, former PM:"
+        # Addressee: "Gantz to Netanyahu:", "גנץ לנתניהו:", "איזנקוט לשגריר ארה"ב:"
+        if first and (first.group(0).lower() == "to" or (first.group(0).startswith("ל") and len(first.group(0)) > 2)):
+            addressed = [x for x in mentions if x.start >= m.end and not x.compound]
+            if addressed and all(_only_titles(who_text, a.end, (addressed[i + 1].start if i + 1 < len(addressed) else len(who_text)), mentions) for i, a in enumerate(addressed)):
+                return m.slug, addressed
+            if not addressed and len(rest.split()) <= 3:
+                return m.slug, []  # "ליברמן לסרוגים:" (to a news site)
+        # Not this name; a later one may still be the speaker ("Iran's Araghchi:").
+    return None
 
 
 def extract_statements(
@@ -223,12 +333,16 @@ def extract_statements(
     headline = split_segments(title)[0] if title and split_segments(title) else ""
     cm = _COLON_HEADLINE_RE.match(headline)
     verb_re = catalog.verb_res.get(lang)
-    if cm:
-        who = find_actor_mentions(cm.group("who"), catalog)
-        if who and not (verb_re and verb_re.search(cm.group("who"))):
-            speaker = who[-1].slug
-            what = cm.group("what").strip()
-            targets = _targets_after(find_actor_mentions(what, catalog), 0, speaker, catalog)
+    if cm and not (verb_re and verb_re.search(cm.group("who"))):
+        found = colon_speaker(cm.group("who"), catalog)
+        if found:
+            speaker, addressed = found
+            who_text, what = cm.group("who"), cm.group("what").strip()
+            targets = (
+                _targets_after(addressed, 0, speaker, catalog, who_text)
+                if addressed
+                else _targets_after(find_actor_mentions(what, catalog), 0, speaker, catalog, what)
+            )
             quoted = _quoted(what)
             add(_build(catalog, lang, speaker, targets, quoted or what, what, "says", title, quoted is not None))
 

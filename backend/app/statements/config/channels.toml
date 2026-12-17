@@ -33,6 +33,7 @@ language = "en"
 key = "gnews_israel_politics_en"
 name = "Google News: Israeli politics (English)"
 kind = "google_news"
+interval_minutes = 30  # Google News rate-limits frequent searches
 query = '(Netanyahu OR Lapid OR Gantz OR Bennett OR Eisenkot OR Liberman OR "Ben-Gvir" OR Smotrich OR Deri OR Knesset OR coalition) Israel when:2d'
 region = "IL"
 domains = ["israel_politics"]
@@ -42,24 +43,31 @@ language = "en"
 key = "gnews_israel_politics_he"
 name = "Google News: פוליטיקה ישראלית (עברית)"
 kind = "google_news"
+interval_minutes = 30  # Google News rate-limits frequent searches
 query = '(נתניהו OR לפיד OR גנץ OR בנט OR איזנקוט OR ליברמן OR "בן גביר" OR סמוטריץ OR דרעי OR הכנסת OR הקואליציה) when:2d'
 region = "IL"
 domains = ["israel_politics"]
 language = "he"
 
+# Times of Israel blocks automated feed readers and the old JPost RSS feed stopped updating
+# (June 2025), so both are read through Google News restricted to their site.
 [[channel]]
 key = "times_of_israel"
-name = "The Times of Israel"
-kind = "rss"
-url = "https://www.timesofisrael.com/feed/"
+name = "The Times of Israel (via Google News)"
+kind = "google_news"
+interval_minutes = 30  # Google News rate-limits frequent searches
+query = "site:timesofisrael.com when:2d"
+region = "IL"
 domains = ["israel_politics"]
 language = "en"
 
 [[channel]]
 key = "jpost"
-name = "The Jerusalem Post"
-kind = "rss"
-url = "https://www.jpost.com/rss/rssfeedsheadlines.aspx"
+name = "The Jerusalem Post (via Google News)"
+kind = "google_news"
+interval_minutes = 30  # Google News rate-limits frequent searches
+query = "site:jpost.com when:2d"
+region = "IL"
 domains = ["israel_politics"]
 language = "en"
 

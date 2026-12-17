@@ -78,3 +78,35 @@ def test_statement_domain_tagging():
     assert statement_domains(both, ("israel_politics",), ()) == ["israel_politics"]
     assert statement_domains(both, ("israel_politics", "oil_geopolitics"), ()) == both
     assert statement_domains(["israel_politics"], ("oil_geopolitics",), ()) == ["israel_politics"]
+
+
+# ── Offline feed fixture (invented headlines, see the XML comment) ────────
+
+FIXTURE = __import__("pathlib").Path(__file__).parent / "fixtures" / "statements" / "local_test_il.xml"
+
+
+def test_fixture_feed_end_to_end_without_network():
+    from app.statements.channels import _items_from_feed
+    from app.statements.extractor import extract_statements, detect_language
+
+    items = _items_from_feed(FIXTURE.read_text(encoding="utf-8"), "Google News")
+    assert len(items) == 7
+    gn = items[-1]
+    # Google News style: outlet moved to source, double-encoded &nbsp; and repeated headline dropped
+    assert (gn.title, gn.source_name, gn.summary) == ("Liberman vows to expand enlistment", "The Jerusalem Post", "")
+
+    cat = get_catalog(("israel_politics",))
+    found = {
+        (s.speaker, s.target)
+        for it in items
+        for s in extract_statements(it.title, it.summary, cat, detect_language(it.title))
+    }
+    assert found == {
+        ("benjamin-netanyahu", "yair-lapid"),
+        ("avigdor-liberman", "bezalel-smotrich"),
+        ("yair-lapid", "benjamin-netanyahu"),
+        ("idf", "itamar-ben-gvir"),
+        ("isaac-herzog", "benny-gantz"),
+        ("isaac-herzog", "yair-lapid"),
+        ("avigdor-liberman", None),
+    }

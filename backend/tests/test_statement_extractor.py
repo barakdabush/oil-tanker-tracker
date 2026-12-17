@@ -53,13 +53,14 @@ def test_inverted_attribution_credits_speaker_not_actor_inside_quote():
     assert st.is_direct_quote and st.quote == "We will not allow Iran to have a nuclear weapon"
 
 
-def test_direct_quote_in_summary_and_multiple_targets():
+def test_direct_quote_in_summary_targets_the_first_actor_named():
     out = extract_statements(
         "Brent falls 2%",
         "Rubio said on Tuesday that “sanctions on Iranian oil will remain until Tehran changes course,” adding China must stop buying.",
         OIL,
     )
-    assert {(s.speaker, s.target) for s in out} == {("marco-rubio", "iran"), ("marco-rubio", "china")}
+    # China is named later in a separate phrase, not listed with Iran: context, not a target.
+    assert {(s.speaker, s.target) for s in out} == {("marco-rubio", "iran")}
     assert all(s.is_direct_quote and s.topic == "sanctions" for s in out)
 
 
@@ -192,3 +193,60 @@ def test_llm_output_with_invented_quote_or_unknown_actor_is_dropped():
 @pytest.mark.parametrize("raw", ["not json", '{"foo": 1}'])
 def test_llm_garbage_returns_none(raw):
     assert parse_llm_statements(raw, "t", None, OIL) is None
+
+
+# ── Regressions from live headlines (Dec 2026) ────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "catalog, headline, expected",
+    [
+        # "his office says" is not Trump speaking
+        (IL, "Israeli PM Eisenkot to meet Trump on December 22, his office says", []),
+        # ל- prefix: Netanyahu is addressed, Lapid speaks
+        (IL, 'לפיד לנתניהו: "אתה כבר לא ראש הממשלה, תתחיל להתנהג בהתאם"', [("yair-lapid", "benjamin-netanyahu")]),
+        # a name later in the sentence is the object, not the speaker
+        (IL, "סוריה מגנה את התקיפה ומטילה על ישראל את האחריות המלאה עליה", []),
+        # "X's first week:" / "השבוע הראשון של X:" is a label, not a quote
+        (IL, "השבוע הראשון של איזנקוט: כך נראה השבוע הראשון", []),
+        (OIL, "Iran's Araghchi: talks with Washington are constructive and serious", [("abbas-araghchi", "united-states")]),
+        # one target, not every country in the sentence
+        (IL, "Israel Katz claims Gadi Eisenkot prevented planned US-Israel strike on Iran", [("israel-katz", "gadi-eisenkot")]),
+        # "Pro-Netanyahu mob attacks" is not Netanyahu attacking
+        (IL, "Shin Bet Declines to Investigate Pro-Netanyahu Mob Attacks on Arabs", []),
+        # the person, not their institution
+        (IL, "Benjamin Netanyahu slammed IDF chief Eyal Zamir over Iran strike hesitation", [("benjamin-netanyahu", "eyal-zamir")]),
+    ],
+)
+def test_live_headline_regressions(catalog, headline, expected):
+    assert [(s.speaker, s.target) for s in extract_statements(headline, None, catalog)] == expected
+
+
+def test_scare_quotes_are_not_the_statement():
+    st = _one("Eisenkot condemns 'racist events' after riots in Jaffa", catalog=IL)
+    assert st.quote == "Eisenkot condemns 'racist events'" and not st.is_direct_quote
+
+
+@pytest.mark.parametrize(
+    "headline, expected",
+    [
+        # Hebrew "X: ..." headlines that are labels, not quotes
+        ('דרמה במשפט נתניהו: זו ההחלטה המסתמנת של היועמ"שית', []),
+        ("ממשלת איזנקוט: כך נראה השבוע הראשון", []),
+        ("לצאת לדייט עם נתניהו: המשחק שמבטיח רומנטיקה, ערפדים והזדמנות להציל את ישראל", []),
+        ('בעל ניסיון, ואגרסיבי כלפי מבקרי ישראל: השגריר החדש בארה"ב', []),
+        ("איזנקוט, הבהר לנתניהו: אתה כבר לא ראש הממשלה. זה נגמר", []),
+        ("The new Israeli government: Good news or bad?", []),
+        ("Morocco’s First Ambassador to Israel: A Shared History, a Shared Future", []),
+        # passive agent is not the speaker
+        ('אביו של החטוף שנורה על ידי צה"ל מאשים: "נתניהו לקח צוות של 12 אנשים לטייח ולזייף"', []),
+        # real quotes: name, title + name, name + addressee
+        ("איזנקוט: ניתן אישור לנקוט יד קשה נגד המפגינים הישראלים", [("gadi-eisenkot", None)]),
+        ('שר הביטחון ליברמן: איילת שקד תמונה למנכ"לית משרד הביטחון', [("avigdor-liberman", None)]),
+        ('רה"מ לשעבר נתניהו: "יישא באחריות למותנו אם יקרה משהו"', [("benjamin-netanyahu", None)]),
+        ('איזנקוט לשגריר ארה"ב: הממשלה תילחם בטרור היהודי', [("gadi-eisenkot", "united-states")]),
+        ('ישראל כ"ץ תוקף את אביגדור ליברמן: "סטירת לחי לקציני צה"ל"', [("israel-katz", "avigdor-liberman")]),
+    ],
+)
+def test_colon_headlines_from_live_hebrew_feeds(headline, expected):
+    assert [(s.speaker, s.target) for s in extract_statements(headline, None, IL)] == expected

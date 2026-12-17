@@ -19,6 +19,7 @@ then use ``kind = "my_kind"`` in channels.toml.
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -146,18 +147,33 @@ async def _get_feed(client: httpx.AsyncClient, url: str) -> str:
     return resp.text
 
 
+def _clean_text(text: str) -> str:
+    for _ in range(2):
+        text = html.unescape(text or "")
+    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+
+
+def _clean_for_compare(text: str) -> str:
+    return re.sub(r"[^\w]+", " ", text.lower()).strip()[:120]
+
+
 def _items_from_feed(xml_text: str, default_source: str) -> list[RawItem]:
     from app.services.news_fetcher import parse_rss_xml
 
     out = []
     for it in parse_rss_xml(xml_text, default_source, 2):
-        title, source = it.title, default_source
+        # Feeds double-encode entities ("&amp;nbsp;"), which would make copies of one headline differ.
+        title, summary = _clean_text(it.title), _clean_text(it.summary)
+        source = default_source
         # Google News titles end with " - <Outlet>"
         if " - " in title and default_source.startswith("Google News"):
             head, _, outlet = title.rpartition(" - ")
             if head and 0 < len(outlet) <= 60:
-                source = outlet.strip()
-        out.append(RawItem(url=it.url, title=title, summary=it.summary, published_at=it.published_at, source_name=source))
+                # The outlet name is not part of the headline ("- The Times of Israel" is no actor).
+                title, source = head.strip(), outlet.strip()
+        if summary and _clean_for_compare(summary).startswith(_clean_for_compare(title)):
+            summary = ""  # Google News repeats the headline as the summary
+        out.append(RawItem(url=it.url, title=title, summary=summary, published_at=it.published_at, source_name=source))
     return out
 
 

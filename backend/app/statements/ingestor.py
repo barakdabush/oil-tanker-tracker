@@ -17,6 +17,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import func, select, update
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 400
 MAX_BATCHES_PER_RUN = 10
 TICK_SECONDS = 120
+SAME_HOST_SPACING_SECONDS = 5.0   # between two channels on one site (several Google News searches)
+RATE_LIMIT_COOLDOWN_MINUTES = 30  # after a 429, unless the site's Retry-After says longer
 
 
 def is_statements_llm_configured() -> bool:
@@ -89,6 +92,14 @@ async def sync_channels(session, channels: list[ChannelConfig]) -> None:
     )
 
 
+def channel_host(channel: ChannelConfig) -> str:
+    """Site a channel calls, so channels on one site share spacing and rate-limit cooldowns."""
+    if channel.kind == "google_news":
+        return "news.google.com"
+    url = channel.settings.get("url")
+    return urlparse(url).netloc.lower() if url else channel.kind
+
+
 def statement_domains(channel_domains: list[str], speaker_domains: tuple, target_domains: tuple) -> list[str]:
     """The channel's domains that the speaker or target belongs to (all of them if none do)."""
     hit = [d for d in channel_domains if d in speaker_domains or d in target_domains]
@@ -99,6 +110,7 @@ class StatementIngestor:
     def __init__(self):
         self._llm_articles_today = 0
         self._llm_day = None
+        self._host_cooldown: dict[str, datetime] = {}  # host -> do not call before
 
     async def run_periodic(self):
         await asyncio.sleep(70)
@@ -119,6 +131,7 @@ class StatementIngestor:
     async def fetch_channel(self, client: httpx.AsyncClient, channel: ChannelConfig) -> dict:
         now = datetime.now(timezone.utc)
         status, error, count = "ok", None, 0
+        retry_after: Optional[float] = None
         async with async_session() as session:
             try:
                 items = await KINDS[channel.kind].fetch(channel, client, session)
@@ -144,6 +157,13 @@ class StatementIngestor:
             except Exception as e:
                 await session.rollback()
                 status, error = "error", f"{type(e).__name__}: {e}"[:500]
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429:
+                    status = "rate_limited"
+                    try:
+                        retry_after = float(e.response.headers.get("Retry-After", ""))
+                    except ValueError:
+                        retry_after = None
+                    retry_after = max(retry_after or 0.0, RATE_LIMIT_COOLDOWN_MINUTES * 60.0)
                 logger.warning(f"Statements channel {channel.key} fetch failed: {error}")
             await session.execute(
                 update(StatementChannel)
@@ -154,7 +174,7 @@ class StatementIngestor:
                 )
             )
             await session.commit()
-        return {"channel": channel.key, "status": status, "new_items": count, "error": error}
+        return {"channel": channel.key, "status": status, "new_items": count, "error": error, "retry_after": retry_after}
 
     async def fetch_due_channels(self, client: httpx.AsyncClient, channels: list[ChannelConfig], force: bool = False) -> list[dict]:
         now = datetime.now(timezone.utc)
@@ -164,7 +184,24 @@ class StatementIngestor:
             c for c in channels
             if c.enabled and (force or last.get(c.key) is None or now - last[c.key] >= timedelta(minutes=c.interval_minutes))
         ]
-        return [await self.fetch_channel(client, c) for c in due]
+        results = []
+        last_call: dict[str, float] = {}
+        for c in due:
+            host = channel_host(c)
+            until = self._host_cooldown.get(host)
+            if until and datetime.now(timezone.utc) < until:
+                continue  # rate-limited: leave it due, try after the cooldown
+            if host in last_call:
+                wait = SAME_HOST_SPACING_SECONDS - (asyncio.get_running_loop().time() - last_call[host])
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            res = await self.fetch_channel(client, c)
+            last_call[host] = asyncio.get_running_loop().time()
+            if res["retry_after"]:
+                self._host_cooldown[host] = datetime.now(timezone.utc) + timedelta(seconds=res["retry_after"])
+                logger.warning(f"Statements: {host} rate-limited us; pausing it for {res['retry_after'] / 60:.0f} min.")
+            results.append(res)
+        return results
 
     # ── Extract ──────────────────────────────────────────────────────────────
 
