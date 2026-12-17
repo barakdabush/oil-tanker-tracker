@@ -154,11 +154,32 @@ def score_senses(items: list[tuple[str, str, float]], model: Optional[SentimentM
 
 
 # ── Running the model without keeping it in memory ─────────────────────────
-# The model needs ~400 MB while it runs. It runs in a short-lived child process that
+# The model needs ~400 MB while it runs (STATEMENTS_SENTIMENT_MIN_FREE_MB keeps ~200 MB
+# spare). It runs in a short-lived child process that
 # exits when done, so the worker never holds that memory, and only when the server has
 # room: otherwise statements keep their word-list sentiment until a later cycle.
 
 CHILD_TIMEOUT_S = 900
+CHILD_MAX_VIRTUAL_MB = 1536  # the child needs ~830 MB address space, ~400 MB resident
+
+
+def _limit_child() -> None:
+    """Runs in the child before the model loads: if memory still runs out, the kernel kills
+    this process first (not the worker, API or database), and it can never grow past
+    ``CHILD_MAX_VIRTUAL_MB``. Either way the worker keeps word-list sentiment and retries."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("1000")
+    except OSError:
+        pass
+    try:
+        import resource
+
+        cap = CHILD_MAX_VIRTUAL_MB * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    except (ImportError, ValueError, OSError):
+        pass
+
 _refused: Optional[str] = None  # set when the model failed its check: not retried until restart
 
 
@@ -193,6 +214,7 @@ async def _score_in_child(texts: list[str], folder: str) -> Optional[list[Sense]
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "app.statements.sense", "--score-stdin", "--model-dir", folder,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        preexec_fn=_limit_child,
         cwd=str(Path(__file__).resolve().parents[2]),  # the folder holding the app package
     )
     try:

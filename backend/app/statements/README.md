@@ -138,7 +138,10 @@ Every statement gets two more labels, shown in the Statements tab and filterable
 
 Installing the model is automatic: the deploy workflow builds it with
 `ml/export_sentiment.py` (cached until that script changes) into the backend image, and
-the worker scores new statements with it in a short-lived process when memory allows. If
+the worker scores new statements with it in a short-lived process when at least
+`STATEMENTS_SENTIMENT_MIN_FREE_MB` (600) is free; it peaks at ~400 MB. That process is
+the first the kernel kills if memory still runs out, and is capped at 1.5 GB of address
+space, so it cannot take down the worker or the database. If
 the model build fails, the deploy still goes ahead and sentiment uses the word lists.
 
 The model is shrunk to 8-bit numbers with `reduce_range`. A plain 8-bit build overflows on
