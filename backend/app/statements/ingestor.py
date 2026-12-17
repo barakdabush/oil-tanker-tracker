@@ -7,7 +7,8 @@ Each tick (every ``STATEMENTS_TICK_SECONDS``):
    the channel (``last_status``/``last_error``) and never stop the other channels.
 3. Extract pending ``statement_articles`` with the rules of the channel's packs and
    language; optionally replace them with a validated LLM pass.
-4. Upsert statements by ``dedup_key``: the same quote from many outlets on the same day is
+4. Upsert statements by ``dedup_key``: the same quote from many outlets on the same day (or
+   again within ``REPEAT_WINDOW``, by ``quote_key``) is
    one row whose ``mention_count`` grows.
 """
 
@@ -40,6 +41,7 @@ from app.statements.extractor import (
     llm_user_message,
     parse_llm_statements,
     statement_dedup_key,
+    statement_quote_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,9 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 400
 MAX_BATCHES_PER_RUN = 10
 TICK_SECONDS = 120
+# The same words by the same speaker within this window are one statement, mentioned again
+# (outlets re-run a headline for days). Further apart they are a new statement: a repeat.
+REPEAT_WINDOW = timedelta(days=3)
 SAME_HOST_SPACING_SECONDS = 5.0   # between two channels on one site (several Google News searches)
 RATE_LIMIT_COOLDOWN_MINUTES = 30  # after a 429, unless the site's Retry-After says longer
 
@@ -137,6 +142,59 @@ def statement_domains(channel_domains: list[str], speaker_domains: tuple, target
     """The channel's domains that the speaker or target belongs to (all of them if none do)."""
     hit = [d for d in channel_domains if d in speaker_domains or d in target_domains]
     return hit or list(channel_domains)
+
+
+async def merge_repeats(session, values: list[dict]) -> list[dict]:
+    """Fold rows that repeat a statement made within ``REPEAT_WINDOW`` into the earlier row
+    (in this batch or stored): its ``mention_count`` grows and ``said_at`` becomes the
+    earliest. Returns the rows still to insert."""
+    if not values:
+        return values
+    keep: list[dict] = []
+    by_key: dict[str, list[dict]] = {}
+    for v in sorted(values, key=lambda v: v["said_at"]):
+        same = by_key.setdefault(v["quote_key"], [])
+        near = next((k for k in same if abs(v["said_at"] - k["said_at"]) <= REPEAT_WINDOW), None)
+        if near is not None:
+            near["mention_count"] += v["mention_count"]
+            continue
+        same.append(v)
+        keep.append(v)
+
+    lo = min(v["said_at"] for v in keep) - REPEAT_WINDOW
+    hi = max(v["said_at"] for v in keep) + REPEAT_WINDOW
+    stored = (
+        await session.execute(
+            select(Statement.id, Statement.quote_key, Statement.said_at, Statement.dedup_key).where(
+                Statement.quote_key.in_({v["quote_key"] for v in keep}),
+                Statement.said_at >= lo,
+                Statement.said_at <= hi,
+            )
+        )
+    ).all()
+    if not stored:
+        return keep
+    by_stored: dict[str, list] = {}
+    for row in stored:
+        by_stored.setdefault(row.quote_key, []).append(row)
+    out = []
+    for v in keep:
+        row = next(
+            (r for r in by_stored.get(v["quote_key"], ()) if abs(v["said_at"] - r.said_at) <= REPEAT_WINDOW),
+            None,
+        )
+        if row is None or row.dedup_key == v["dedup_key"]:
+            out.append(v)  # new, or the same day's row: the upsert adds the mentions
+            continue
+        await session.execute(
+            update(Statement)
+            .where(Statement.id == row.id)
+            .values(
+                mention_count=Statement.mention_count + v["mention_count"],
+                said_at=func.least(Statement.said_at, v["said_at"]),
+            )
+        )
+    return out
 
 
 class StatementIngestor:
@@ -311,7 +369,9 @@ class StatementIngestor:
                         "source_url": art.url, "article_id": art.id, "mention_count": 1,
                     }
 
-            values = list(rows.values())
+            for v in rows.values():
+                v["quote_key"] = statement_quote_key(v["speaker_id"], v["target_id"], v["quote"])
+            values = await merge_repeats(session, list(rows.values()))
             # Word-list sentiment now; the model upgrades it at the end of the cycle.
             senses = score_senses([(v["quote"], v["language"], v["stance"]) for v in values])
             for v, s in zip(values, senses):

@@ -19,6 +19,7 @@ Pipeline for one text:
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from dataclasses import dataclass, field
@@ -47,6 +48,12 @@ _NOT_SAID_BEFORE_RE = re.compile(
     re.IGNORECASE,
 )
 _PASSIVE_VERBS = {"urged", "told", "asked", "called", "pressed", "warned", "accused", "criticized", "criticised", "slammed", "blamed", "condemned", "praised", "attacked"}
+# Words between "says" and the name that make the name an object, not the speaker.
+_INVERTED_GAP_BREAK_RE = re.compile(
+    r"\b(?:with|to|for|by|on|about|over|against|at|into|from|is|are|was|were|will|would|has|have|had|"
+    r"be|been|rests?|lies|lie|depends?|up)\b",
+    re.IGNORECASE,
+)
 MIN_QUOTE_WORDS = 4  # shorter quoted bits are scare quotes ('racist events'), not the statement
 
 # Quote marks. Hebrew acronyms put " (or ״) between two letters (צה"ל, ארה"ב); those are
@@ -122,7 +129,7 @@ _NEGATION_BEFORE_RE = re.compile(
     r"violat\w*|without|until|refuses?|refused|opposes?|opposed|against|ends?|ended|abandon\w*|scrap\w*|"
     r"quits?|collapse\w*|sabotag\w*)"
     r"|(?<![\w])(?:לא|אין|ללא|בלי|נגד|דוחה|דחה|דחתה|מסרב\S*|הפר\S*|מפר\S*|פירוק|קריסת))"
-    r"(?:\s+\S+){0,2}\s+$",
+    r"(?:\s+\S+){0,3}\s+$",  # "no longer pursue any deal", "not looking for a deal"
     re.IGNORECASE,
 )
 
@@ -273,6 +280,8 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
         return []
     for vm in verb_re.finditer(clause):
         v_start, v_end = vm.span()
+        if any(m.start < v_end and v_start < m.end for m in mentions):
+            continue  # inside a name: "United States" is no "states"
         if language == "en":
             verb = vm.group(1).lower()
             if verb in _PASSIVE_VERBS and _PASSIVE_AFTER_RE.match(clause[v_end:]):
@@ -315,6 +324,10 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
             # "Netanyahu defends strikes, says Israel will do whatever it takes".
             if language == "en" and len(clause[after[0].end :].split()) > 2:
                 continue
+            # ...right after the verb ("says US envoy"), not as an object: "Vance rules out
+            # wider war, says final call rests with Trump" is Vance speaking about Trump.
+            if language == "en" and _INVERTED_GAP_BREAK_RE.search(clause[v_end : after[0].start]):
+                continue
             speaker = after[0].slug
             targets = _targets_after([m for m in mentions if m.end <= v_start], 0, speaker, catalog, clause)
         quoted = _quoted(segment)
@@ -337,7 +350,7 @@ TITLE_WORDS = {
     "energy", "secretary", "state", "treasury", "leader", "opposition", "former", "ex", "israeli",
     "iranian", "us", "u.s.", "american", "russian", "saudi", "chief", "chairman", "chair", "mk",
     "spokesman", "spokeswoman", "spokesperson", "envoy", "senior", "official", "gen", "general",
-    "deputy", "head", "speaker", "ceo", "the",
+    "deputy", "head", "speaker", "ceo", "the", "fm",
     "שר", "השר", "שרת", "השרה", "ראש", "הממשלה", 'רה"מ', 'רוה"מ', 'יו"ר', "נשיא", "הנשיא", 'ח"כ',
     'חה"כ', "הביטחון", "האוצר", "החוץ", "המשפטים", "האופוזיציה", "לשעבר", "מנהיג", "דובר", "דוברת",
     'הרמטכ"ל', 'רמטכ"ל', "סגן", "סגנית", "בכיר",
@@ -411,16 +424,59 @@ def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[A
     return None
 
 
+# ── Input cleanup ───────────────────────────────────────────────────────────
+
+
+def clean_text(text: Optional[str]) -> str:
+    """Decode HTML entities (feeds double-encode them: "&amp;nbsp;") and collapse whitespace."""
+    text = text or ""
+    for _ in range(2):
+        text = html.unescape(text)
+    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
+
+
+def _compare_form(text: str) -> str:
+    return re.sub(r"[^\w]+", " ", text.lower()).strip()
+
+
+def tidy_article(title: Optional[str], summary: Optional[str]) -> tuple[str, str]:
+    """Clean headline and summary; drop a summary that only repeats the headline
+    (Google News: "<headline>&nbsp;&nbsp;<outlet>"), so one headline is not read twice."""
+    title, summary = clean_text(title), clean_text(summary)
+    head = _compare_form(title)[:120]
+    if summary and head and _compare_form(summary).startswith(head):
+        summary = ""
+    return title, summary
+
+
+# Quotes that are no statement: "report", "5 outlets compared", "Iran FM Araghchi".
+MIN_STATEMENT_WORDS = 2  # Hebrew packs a lot in two words: "מוכנים לבחירות"
+_JUNK_QUOTE_RE = re.compile(r"^\W*(?:reports?|\d+ (?:outlets|sources) compared|watch|live|video|photos?)\W*$", re.IGNORECASE)
+
+
+def is_junk_quote(quote: str, catalog: Catalog) -> bool:
+    words = re.findall(r"\w+", quote)
+    if len(words) < MIN_STATEMENT_WORDS or _JUNK_QUOTE_RE.match(quote):
+        return True
+    # Only names and titles ("Iran FM Araghchi"): nothing was said.
+    rest = quote
+    for m in sorted(find_actor_mentions(quote, catalog), key=lambda m: m.start, reverse=True):
+        rest = rest[: m.start] + " " + rest[m.end :]
+    left = [w for w in re.findall(r"\w+", rest) if _norm_token(w) not in TITLE_WORDS]
+    return not left
+
+
 def extract_statements(
     title: str, summary: Optional[str], catalog: Catalog, language: Optional[str] = None
 ) -> list[ExtractedStatement]:
     """Extract speaker→target statements from an article's headline and summary.
 
-    Every returned ``quote`` is a verbatim substring of ``title`` or ``summary``.
+    Every returned ``quote`` is a verbatim substring of ``title`` or ``summary`` once
+    cleaned by :func:`tidy_article` (HTML entities decoded, whitespace collapsed).
     ``language`` defaults to a guess from the text (en | he).
     """
-    title = (title or "").strip()
-    summary = (summary or "").strip()[:1500]
+    title, summary = tidy_article(title, summary)
+    summary = summary[:1500]
     lang = language or detect_language(f"{title} {summary}")
     results: list[ExtractedStatement] = []
     seen: set[tuple] = set()
@@ -428,7 +484,7 @@ def extract_statements(
     def add(items: list[ExtractedStatement]) -> None:
         for st in items:
             key = (st.speaker, st.target, normalize_quote(st.quote))
-            if key not in seen:
+            if key not in seen and not is_junk_quote(st.quote, catalog):
                 seen.add(key)
                 results.append(st)
 
@@ -476,6 +532,12 @@ def statement_dedup_key(speaker: str, target: Optional[str], quote: str, said_at
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def statement_quote_key(speaker_id: int, target_id: Optional[int], quote: str) -> str:
+    """Same speaker, target and words, any day (see ``REPEAT_WINDOW`` in the ingestor)."""
+    raw = f"{speaker_id}|{target_id or '-'}|{normalize_quote(quote)[:300]}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 # ── Optional LLM pass ───────────────────────────────────────────────────────
 
 
@@ -497,6 +559,7 @@ def llm_system_prompt(catalog: Catalog) -> str:
 
 def llm_user_message(title: str, summary: Optional[str], catalog: Catalog) -> str:
     allowed = ", ".join(f"{a.slug} ({a.name})" for a in catalog.actors.values())
+    title, summary = tidy_article(title, summary)
     return f"Allowed actors: {allowed}\n\nHeadline: {title}\nSummary: {summary or ''}"
 
 
@@ -520,6 +583,7 @@ def parse_llm_statements(
     if not isinstance(items, list):
         return None
 
+    title, summary = tidy_article(title, summary)
     source = f"{title}\n{summary or ''}"
     quoted_spans = [q for q in (_quoted(title), _quoted(summary or "")) if q]
     out: list[ExtractedStatement] = []

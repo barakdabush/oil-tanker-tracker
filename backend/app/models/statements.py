@@ -155,6 +155,8 @@ class Statement(Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     dedup_key = Column(String(64), nullable=False, unique=True)
+    # Speaker, target and quote without the day: repeats within a few days merge into one row.
+    quote_key = Column(String(64), nullable=True)
 
     speaker_id = Column(Integer, ForeignKey("actors.id", ondelete="CASCADE"), nullable=False)
     target_id = Column(Integer, ForeignKey("actors.id", ondelete="CASCADE"), nullable=True)
@@ -194,4 +196,5 @@ class Statement(Base):
         Index("idx_statements_target_time", "target_id", "said_at"),
         Index("idx_statements_said_at", "said_at"),
         Index("idx_statements_domains", "domains", postgresql_using="gin"),
+        Index("ix_statements_quote_key_said_at", "quote_key", "said_at"),
     )
