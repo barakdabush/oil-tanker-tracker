@@ -27,6 +27,7 @@ from app.models.schedule import UnlocodePort, VesselSchedule, VesselScheduleHist
 from app.models.ml_artifact import MLModelArtifact  # noqa: F401
 from app.models.market_bars import MarketBarDaily  # noqa: F401
 from app.models.deep_forecast_snapshot import DeepForecastSnapshot  # noqa: F401
+from app.models.statements import Actor, Statement  # noqa: F401
 
 __all__ = [
     "Vessel",
@@ -63,5 +64,7 @@ __all__ = [
     "VesselSchedule",
     "VesselScheduleHistory",
     "MLModelArtifact",
+    "Actor",
+    "Statement",
 ]
 

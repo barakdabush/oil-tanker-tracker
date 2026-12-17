@@ -24,6 +24,7 @@ Oil accounts for roughly 60% of global maritime trade. Disruptions at key chokep
 | 📦 **Cargo Status Detection** | Infers whether a tanker is laden or ballast based on draft and speed data |
 | 💹 **Oil Price Tracking** | Fetches live Brent & WTI oil prices from the EIA API and correlates with vessel activity |
 | 🧠 **Analytics Engine** | Builds global oil feature snapshots for trend analysis and historical correlation |
+| 🗣️ **Statements (who said what)** | Extracts "X said Y about Z" from the free news feeds (rule-based, optional LLM pass), stores speaker / target / time / verbatim quote / topic / tone, and flags anomalies: stance flips ("threatened, then praised"), new targets and bursts. Separate **Statements** tab; API under `/api/statements`. Edit the actor list in `backend/app/services/statement_extractor.py` |
 
 ---
 

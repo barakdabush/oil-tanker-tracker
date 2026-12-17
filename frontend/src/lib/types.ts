@@ -1132,3 +1132,81 @@ export interface SatelliteSummary {
   imagery_available?: boolean;
   imagery_unavailable_reason?: string | null;
 }
+
+// ─── Statements (who said what about whom) ─────────────────────────────────
+
+export interface ActorRef {
+  slug: string;
+  name: string;
+  actor_type: "person" | "state" | "org" | string;
+}
+
+export interface ActorItem extends ActorRef {
+  country: string | null;
+  role: string | null;
+  statements_made: number;
+  statements_about: number;
+  last_statement_at: string | null;
+}
+
+export interface StatementItem {
+  id: number;
+  speaker: ActorRef;
+  target: ActorRef | null;
+  said_at: string;
+  quote: string;
+  context: string | null;
+  is_direct_quote: boolean;
+  verb: string | null;
+  topic: string;
+  stance: number;
+  confidence: number;
+  extraction_method: string;
+  source_name: string | null;
+  source_url: string | null;
+  mention_count: number;
+}
+
+export interface StatementListResponse {
+  total: number;
+  items: StatementItem[];
+}
+
+export interface StatementCountRow {
+  actor: ActorRef;
+  count: number;
+  avg_stance: number;
+}
+
+export interface StatementPairRow {
+  speaker: ActorRef;
+  target: ActorRef;
+  count: number;
+  avg_stance: number;
+}
+
+export interface StatementSummaryResponse {
+  days: number;
+  total: number;
+  last_24h: number;
+  pending_articles: number;
+  anomalies: number;
+  top_speakers: StatementCountRow[];
+  top_targets: StatementCountRow[];
+  top_pairs: StatementPairRow[];
+  topics: { topic: string; count: number }[];
+}
+
+export interface StatementAnomaly {
+  kind: "stance_flip" | "new_target" | "burst" | string;
+  speaker: ActorRef | null;
+  target: ActorRef | null;
+  detected_at: string;
+  severity: number;
+  description: string;
+  topic: string | null;
+  stance_delta: number | null;
+  before: StatementItem | null;
+  after: StatementItem | null;
+  statement_count: number;
+}
