@@ -1,5 +1,6 @@
 """Narrative labels and sentence sentiment of statements."""
 
+from app.config import settings
 from app.statements.catalog import get_catalog
 from app.statements.extractor import classify_narrative, extract_statements
 from app.statements.sense import RULES, Sense, label_for, score_senses
@@ -38,7 +39,8 @@ def test_plain_statement_has_default_narrative():
     assert classify_narrative("הישיבה תתקיים מחר", CAT, "אמר", "he") == "statement"
 
 
-def test_rule_sentiment_without_model():
+def test_rule_sentiment_without_model(monkeypatch):
+    monkeypatch.setattr(settings, "STATEMENTS_SENTIMENT_MODEL_DIR", "")
     out = score_senses([("x", "he", -0.6), ("y", "en", 0.1), ("z", "he", 0.9)], model=None)
     assert [s.label for s in out] == ["negative", "neutral", "positive"]
     assert all(s.method == RULES for s in out)

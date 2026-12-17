@@ -30,7 +30,7 @@ from app.services.llm_client import complete_json
 from app.statements.candidates import Sighting, approved_extra, candidate_domain, record_sightings
 from app.statements.catalog import all_actors, get_catalog, domain_packs
 from app.statements.discovery import find_titled_names, hebrew_verbs
-from app.statements.sense import score_senses_async
+from app.statements.sense import rescore as rescore_senses, score_senses_async
 from app.statements.channels import KINDS, ChannelConfig, RawItem, load_channels, url_hash
 from app.statements.extractor import (
     ExtractedStatement,
@@ -150,6 +150,10 @@ class StatementIngestor:
         if not settings.STATEMENTS_ENABLED:
             logger.info("StatementIngestor disabled (STATEMENTS_ENABLED=false).")
             return
+        try:  # statements stored before the sentiment model was installed/updated
+            await rescore_senses(stale_only=True)
+        except Exception as e:
+            logger.warning(f"Sentiment rescore failed (non-fatal): {type(e).__name__}: {e}")
         while True:
             try:
                 await self.run_once()

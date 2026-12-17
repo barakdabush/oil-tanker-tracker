@@ -61,10 +61,6 @@ services:
       NEWS_EMBEDDING_MODEL: ${NEWS_EMBEDDING_MODEL:-}
       NEWS_EMBEDDING_BASE_URL: ${NEWS_EMBEDDING_BASE_URL:-}
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
-      # Hebrew sentiment model folder (ml/export_sentiment.py); missing -> word lists
-      STATEMENTS_SENTIMENT_MODEL_DIR: ${STATEMENTS_SENTIMENT_MODEL_DIR:-/models/sentiment-he}
-    volumes:
-      - ./models:/models:ro
     ports:
       - "8000:8000"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -104,10 +100,6 @@ services:
       NEWS_EMBEDDING_MODEL: ${NEWS_EMBEDDING_MODEL:-}
       NEWS_EMBEDDING_BASE_URL: ${NEWS_EMBEDDING_BASE_URL:-}
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
-      # Hebrew sentiment model folder (ml/export_sentiment.py); missing -> word lists
-      STATEMENTS_SENTIMENT_MODEL_DIR: ${STATEMENTS_SENTIMENT_MODEL_DIR:-/models/sentiment-he}
-    volumes:
-      - ./models:/models:ro
     command: python worker.py
 
   incident-monitor:

@@ -121,5 +121,6 @@ __pycache__/
 .pytest_cache/
 ml/runs/
 
-# Local ML model folders (ml/export_sentiment.py)
+# ML model folders built by ml/export_sentiment.py (deploy builds it into the image)
 /models/
+/backend/models/

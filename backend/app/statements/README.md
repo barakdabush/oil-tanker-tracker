@@ -122,19 +122,14 @@ Every statement gets two more labels, shown in the Statements tab and filterable
   run on CPU with onnxruntime: 185 MB, about 300 sentences a second, no GPU or PyTorch on
   the server. English, or no model installed: the tone word lists.
 
-Install the model once:
+Installing the model is automatic: the deploy workflow builds it with
+`ml/export_sentiment.py` (cached until that script changes) into the backend image, and
+the worker re-scores statements the model has not scored yet each time it starts. If
+the model build fails, the deploy still goes ahead and sentiment uses the word lists.
 
-```bash
-# on any machine with Python (needs PyTorch only for this step)
-pip install torch transformers onnx onnxscript onnxruntime==1.20.1
-python ml/export_sentiment.py --out models/sentiment-he
-# copy models/sentiment-he next to docker-compose.prod.yml on the server; backend and
-# scheduler mount ./models and read STATEMENTS_SENTIMENT_MODEL_DIR=/models/sentiment-he
-docker compose -f docker-compose.prod.yml exec scheduler python -m app.statements.sense --rescore
-```
-
-`--rescore` recomputes stored statements; `python -m app.statements.sense --text "..."`
-scores a sentence to try it.
+By hand (local runs): `python ml/export_sentiment.py --out backend/models/sentiment-he`,
+set `STATEMENTS_SENTIMENT_MODEL_DIR` to that folder. `python -m app.statements.sense
+--rescore` recomputes all stored statements; `--text "..."` scores a sentence to try it.
 
 ## Add a subject area (domain)
 

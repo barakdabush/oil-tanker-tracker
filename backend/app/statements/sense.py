@@ -157,9 +157,12 @@ async def score_senses_async(items: list[tuple[str, str, float]]) -> list[Sense]
     return await asyncio.to_thread(score_senses, items, model)
 
 
-async def rescore(only_language: Optional[str] = None, chunk: int = 2000) -> dict:
-    """Recompute sentiment of stored statements the current model covers (or with rules)."""
-    from sqlalchemy import select, update
+async def rescore(only_language: Optional[str] = None, chunk: int = 2000, stale_only: bool = False) -> dict:
+    """Recompute sentiment of stored statements the current model covers (or with rules).
+
+    ``stale_only``: just the ones not yet scored by the current model (or never scored).
+    The worker runs this at start, so installing or updating the model needs no command."""
+    from sqlalchemy import or_, select, update
 
     from app.database import async_session
     from app.models.statements import Statement
@@ -173,6 +176,13 @@ async def rescore(only_language: Optional[str] = None, chunk: int = 2000) -> dic
             q = select(Statement.id, Statement.quote, Statement.language, Statement.stance).where(Statement.id > last_id)
             if only_language:
                 q = q.where(Statement.language == only_language)
+            if stale_only and model is not None:
+                q = q.where(
+                    Statement.language.in_(sorted(model.languages)),
+                    or_(Statement.sense_method.is_(None), Statement.sense_method != model.name),
+                )
+            elif stale_only:
+                q = q.where(Statement.sentiment.is_(None))
             rows = (await session.execute(q.order_by(Statement.id).limit(chunk))).all()
             if not rows:
                 break
@@ -187,7 +197,10 @@ async def rescore(only_language: Optional[str] = None, chunk: int = 2000) -> dic
             await session.commit()
             done += len(rows)
             last_id = rows[-1].id
-            logger.info("rescored %d statements (%s)", done, method)
+            if not stale_only or done % 20000 < chunk:
+                logger.info("rescored %d statements (%s)", done, method)
+    if stale_only and done:
+        logger.info("rescored %d statements with %s", done, method)
     return {"statements": done, "method": method}
 
 
