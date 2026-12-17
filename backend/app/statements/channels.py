@@ -20,7 +20,6 @@ then use ``kind = "my_kind"`` in channels.toml.
 from __future__ import annotations
 
 import hashlib
-import html
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -32,6 +31,7 @@ from urllib.parse import quote_plus
 import httpx
 
 from app.statements.catalog import domain_packs
+from app.statements.extractor import tidy_article
 
 CHANNELS_FILE = Path(__file__).parent / "config" / "channels.toml"
 _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_]{1,63}$")
@@ -148,23 +148,12 @@ async def _get_feed(client: httpx.AsyncClient, url: str) -> str:
     return resp.text
 
 
-def _clean_text(text: str) -> str:
-    for _ in range(2):
-        text = html.unescape(text or "")
-    return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
-
-
-def _clean_for_compare(text: str) -> str:
-    return re.sub(r"[^\w]+", " ", text.lower()).strip()[:120]
-
-
 def _items_from_feed(xml_text: str, default_source: str) -> list[RawItem]:
     from app.services.news_fetcher import parse_rss_xml
 
     out = []
     for it in parse_rss_xml(xml_text, default_source, 2):
-        # Feeds double-encode entities ("&amp;nbsp;"), which would make copies of one headline differ.
-        title, summary = _clean_text(it.title), _clean_text(it.summary)
+        title, summary = tidy_article(it.title, it.summary)
         source = default_source
         # Google News titles end with " - <Outlet>"
         if " - " in title and default_source.startswith("Google News"):
@@ -172,8 +161,7 @@ def _items_from_feed(xml_text: str, default_source: str) -> list[RawItem]:
             if head and 0 < len(outlet) <= 60:
                 # The outlet name is not part of the headline ("- The Times of Israel" is no actor).
                 title, source = head.strip(), outlet.strip()
-        if summary and _clean_for_compare(summary).startswith(_clean_for_compare(title)):
-            summary = ""  # Google News repeats the headline as the summary
+            title, summary = tidy_article(title, summary)  # re-check the repeat without the outlet
         out.append(RawItem(url=it.url, title=title, summary=summary, published_at=it.published_at, source_name=source))
     return out
 
@@ -216,9 +204,10 @@ async def fetch_news_pipeline(channel: ChannelConfig, client: httpx.AsyncClient,
         )
     ).scalars().all()
     return [
-        RawItem(url=a.url, title=a.title, summary=a.summary or "", published_at=a.published_at,
+        RawItem(url=a.url, title=t, summary=sm, published_at=a.published_at,
                 source_name=a.source, news_article_id=a.id)
         for a in rows
+        for t, sm in [tidy_article(a.title, a.summary)]
     ]
 
 

@@ -106,6 +106,20 @@ already used by another actor is refused (409). Adding someone who waits in "Peo
 review" resolves that candidate. Avoid a bare surname that is an ordinary word (סופר,
 גולן): use the full name or the titled form ("ח"כ סופר").
 
+## Clean data
+
+- Headlines and summaries are decoded (`&nbsp;`, double-encoded `&amp;nbsp;`) before
+  extraction, and a summary that only repeats the headline (Google News adds
+  "headline + outlet") is dropped, so one headline is never stored twice.
+- One row per statement: the same words by the same speaker about the same target merge
+  into one row (`mention_count` grows) when they appear on the same day or again within
+  3 days (`REPEAT_WINDOW` in `ingestor.py`, matched by `quote_key`). Said again later,
+  they are a new row: a repeat over time, which flip detection needs.
+- Scraps are not statements: one-word quotes, "report", "5 outlets compared", or only
+  names and titles ("Iran FM Araghchi").
+- Fixing the rules? Re-extract: `UPDATE statement_articles SET extracted_at = NULL` (and
+  delete the statements) and the worker rebuilds them from the stored articles.
+
 ## Narrative and sentiment of each statement
 
 Every statement gets two more labels, shown in the Statements tab and filterable
@@ -124,8 +138,15 @@ Every statement gets two more labels, shown in the Statements tab and filterable
 
 Installing the model is automatic: the deploy workflow builds it with
 `ml/export_sentiment.py` (cached until that script changes) into the backend image, and
-the worker re-scores statements the model has not scored yet each time it starts. If
+the worker scores new statements with it in a short-lived process when memory allows. If
 the model build fails, the deploy still goes ahead and sentiment uses the word lists.
+
+The model is shrunk to 8-bit numbers with `reduce_range`. A plain 8-bit build overflows on
+CPUs without VNNI instructions (many servers) and quietly gives wrong scores. To catch
+that or any broken build, `sense.json` stores check sentences with their PyTorch scores.
+The worker re-scores them before using the model and refuses a model that disagrees (log:
+"Sentiment model refused"), keeping the word lists until the next restart.
+`python -m app.statements.sense --check` runs the same check by hand.
 
 By hand (local runs): `python ml/export_sentiment.py --out backend/models/sentiment-he`,
 set `STATEMENTS_SENTIMENT_MODEL_DIR` to that folder. `python -m app.statements.sense

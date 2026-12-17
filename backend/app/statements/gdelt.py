@@ -29,7 +29,8 @@ import httpx
 
 from app.statements.catalog import HEBREW_RE, Catalog, get_catalog
 from app.statements.discovery import find_titled_names, hebrew_verbs
-from app.statements.channels import ChannelConfig, RawItem, _clean_text, register_kind
+from app.statements.channels import ChannelConfig, RawItem, register_kind
+from app.statements.extractor import clean_text
 from app.statements.extractor import find_actor_mentions
 
 # Same files as http://data.gdeltproject.org, served from GDELT's public Cloud Storage bucket.
@@ -129,7 +130,7 @@ def parse_gkg_rows(rows: Iterable[list[str]], stream: str, flt: GdeltFilter) -> 
         if not url.startswith("http") or url in seen or not flt.place_ok(row):
             continue
         m = _TITLE_RE.search(row[_C_EXTRAS])
-        title = _clean_text(m.group(1)) if m else ""
+        title = clean_text(m.group(1)) if m else ""
         if len(title) < 12 or not may_hold_statement(title, flt.catalog):
             continue
         try:

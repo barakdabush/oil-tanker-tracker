@@ -41,6 +41,8 @@ RULES = "rules"
 NEUTRAL_BAND = 0.25  # |score| below this is neutral
 BATCH = 8  # small batches keep peak memory low
 MAX_TOKENS = 64  # headlines and quotes are short
+CHECK_TOLERANCE = 0.35  # max sentiment difference from the scores stored at build time
+CHECK_FAILED_EXIT = 3  # child exit code: the model failed its check sentences
 
 
 @dataclass
@@ -79,6 +81,7 @@ class SentimentModel:
             raise ValueError(f"{folder}/sense.json labels lack {sorted(missing)}")
         self.neg, self.pos = labels.index("negative"), labels.index("positive")
         self.labels = labels
+        self.checks: list[dict] = list(meta.get("checks") or [])
         max_len = min(int(meta.get("max_length", 128)), MAX_TOKENS)
 
         self.tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
@@ -94,6 +97,20 @@ class SentimentModel:
         opts.add_session_config_entry("session.disable_prepacking", "1")  # no second copy of the weights
         self.session = ort.InferenceSession(str(folder / "model.onnx"), opts, providers=["CPUExecutionProvider"])
         self.inputs = {i.name for i in self.session.get_inputs()}
+
+    def self_check(self) -> list[str]:
+        """Problems found re-scoring the check sentences stored at build time (empty: fine).
+
+        A model whose int8 maths goes wrong on this CPU, or a broken build, fails here
+        instead of quietly storing wrong sentiment."""
+        if not self.checks:
+            return ["sense.json has no check sentences (built by an old ml/export_sentiment.py)"]
+        problems = []
+        for c in self.checks:
+            got = self.score([c["text"]])[0]  # one at a time, as they were built
+            if got.label != c["label"] or abs(got.sentiment - float(c["sentiment"])) > CHECK_TOLERANCE:
+                problems.append(f"{c['text']!r}: {got.label} {got.sentiment:+.2f}, built as {c['label']} {float(c['sentiment']):+.2f}")
+        return problems
 
     def covers(self, language: str) -> bool:
         return language in self.languages
@@ -142,6 +159,7 @@ def score_senses(items: list[tuple[str, str, float]], model: Optional[SentimentM
 # room: otherwise statements keep their word-list sentiment until a later cycle.
 
 CHILD_TIMEOUT_S = 900
+_refused: Optional[str] = None  # set when the model failed its check: not retried until restart
 
 
 def model_info(folder: Optional[str] = None) -> Optional[dict]:
@@ -184,6 +202,11 @@ async def _score_in_child(texts: list[str], folder: str) -> Optional[list[Sense]
         await proc.wait()
         logger.warning("Sentiment model took over %ss; keeping word-list sentiment for now", CHILD_TIMEOUT_S)
         return None
+    if proc.returncode == CHECK_FAILED_EXIT:
+        global _refused
+        _refused = err.decode(errors="replace").strip()[-500:] or "failed its check sentences"
+        logger.error("Sentiment model refused, keeping word-list sentiment: %s", _refused)
+        return None
     if proc.returncode != 0:
         tail = err.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
         logger.warning("Sentiment model process failed (exit %s): %s", proc.returncode, tail[0][:300])
@@ -208,6 +231,8 @@ async def upgrade_with_model(chunk: int = 2000, full: bool = False) -> dict:
     info = model_info()
     if info is None:
         return {"statements": 0, "pending": False, "reason": "no model"}
+    if _refused:
+        return {"statements": 0, "pending": False, "reason": "model refused"}
     done, last_id = 0, 0
     while True:
         async with async_session() as session:
@@ -224,6 +249,8 @@ async def upgrade_with_model(chunk: int = 2000, full: bool = False) -> dict:
                 logger.info("Sentiment model postponed: %d MB free (needs %d)", free, settings.STATEMENTS_SENTIMENT_MIN_FREE_MB)
                 return {"statements": done, "pending": True, "reason": "low memory"}
             senses = await _score_in_child([r.quote for r in rows], info["dir"])
+            if senses is None and _refused:
+                return {"statements": done, "pending": False, "reason": "model refused"}
             if senses is None:
                 return {"statements": done, "pending": True, "reason": "model failed"}
             await session.execute(
@@ -245,6 +272,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rescore", action="store_true", help="re-score all stored statements the model covers")
     ap.add_argument("--text", nargs="*", help="score these sentences and print the result")
+    ap.add_argument("--check", action="store_true", help="check the installed model on this machine")
     ap.add_argument("--score-stdin", action="store_true", help=argparse.SUPPRESS)  # child process mode
     ap.add_argument("--model-dir", help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -252,8 +280,19 @@ def main() -> None:
     if args.score_stdin:
         texts = json.loads(sys.stdin.read())
         model = SentimentModel(Path(args.model_dir))
+        problems = model.self_check()
+        if problems:
+            sys.stderr.write("model failed its check sentences: " + "; ".join(problems) + "\n")
+            sys.exit(CHECK_FAILED_EXIT)
         sys.stdout.write(json.dumps([[s.sentiment, s.label, s.method] for s in model.score(texts)]))
         return
+    if args.check:
+        info = model_info()
+        if info is None:
+            sys.exit("no model installed (STATEMENTS_SENTIMENT_MODEL_DIR)")
+        problems = SentimentModel(Path(info["dir"])).self_check()
+        print("\n".join(problems) if problems else f"{info['name']}: all check sentences agree")
+        sys.exit(CHECK_FAILED_EXIT if problems else 0)
     if args.text:
         from app.statements.extractor import detect_language
 

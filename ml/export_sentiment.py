@@ -7,8 +7,7 @@ to int8 and writes the folder the backend reads (``STATEMENTS_SENTIMENT_MODEL_DI
     tokenizer.json   fast tokenizer
     sense.json       name, languages and label order
 
-Run once on any machine with PyTorch (a laptop or Colab), then copy the folder to the
-server (docker-compose mounts ./models into the backend):
+The deploy workflow runs this and bakes the folder into the backend image. By hand:
 
     pip install torch transformers onnx onnxscript onnxruntime==1.20.1
     python ml/export_sentiment.py --out models/sentiment-he
@@ -25,6 +24,22 @@ import json
 import shutil
 import tempfile
 from pathlib import Path
+
+# Sentences whose PyTorch scores are stored in sense.json: clear-cut ones, plus real headlines
+# that a plain int8 build got badly wrong on CPUs without VNNI (they catch that again).
+CHECK_TEXTS = [
+    "נתניהו: זה יום נפלא לישראל",
+    "תודה רבה לכל המתנדבים, אתם גיבורים אמיתיים",
+    "לפיד: הממשלה הזאת היא אסון",
+    "זו בושה וחרפה, הם שקרנים ופחדנים",
+    "הישיבה תתקיים מחר בבוקר",
+    "יאיר גולן מכחיש את ההקלות למחבלים בכלא",
+    "פועל בכל הכוח להקים ממשלת אחדות עם ידידי לפיד",
+    "״בנט נמצא בדרך אישית ופוליטית משמעותית״",
+    "עשינו ויתורים לבנט ושקד, הם מסרבים לחתום",
+    "\"צועד לממשלת שינוי\"",
+]
+CHECK_TOLERANCE = 0.35  # max difference in sentiment (p_pos - p_neg) from PyTorch
 
 
 def main() -> None:
@@ -67,9 +82,21 @@ def main() -> None:
         if args.no_quantize:
             shutil.copy(fp32, out / "model.onnx")
         else:
-            quantize_dynamic(str(fp32), str(out / "model.onnx"), weight_type=QuantType.QInt8)
+            # reduce_range (7-bit weights): on CPUs without VNNI (many servers) onnxruntime's
+            # 8-bit matmul overflows and garbles the scores. per_channel keeps the accuracy.
+            quantize_dynamic(
+                str(fp32), str(out / "model.onnx"), weight_type=QuantType.QInt8,
+                per_channel=True, reduce_range=True,
+            )
 
     tok.backend_tokenizer.save(str(out / "tokenizer.json"))
+    import numpy as np
+
+    pos, neg = labels.index("positive"), labels.index("negative")
+    with torch.no_grad():  # one sentence at a time: no padding effects
+        probs = np.concatenate(
+            [torch.softmax(model(**tok([t], return_tensors="pt")).logits, -1).numpy() for t in CHECK_TEXTS]
+        )
     meta = {
         "name": args.name or args.model.split("/")[-1],
         "source": args.model,
@@ -77,21 +104,31 @@ def main() -> None:
         "labels": labels,
         "max_length": args.max_length,
         "pad_id": tok.pad_token_id or 0,
+        # The backend re-scores these when it loads the model and refuses a model that disagrees
+        # with PyTorch (a broken build or a CPU that miscomputes it).
+        "checks": [
+            {"text": t, "label": labels[int(p.argmax())], "sentiment": round(float(p[pos] - p[neg]), 3)}
+            for t, p in zip(CHECK_TEXTS, probs)
+        ],
     }
     (out / "sense.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # Check: the ONNX model must agree with PyTorch on a few sentences.
-    import numpy as np
+    # Check: the ONNX model must agree with PyTorch on the check sentences.
     import onnxruntime as ort
 
-    texts = ["נתניהו: זה יום נפלא לישראל", "לפיד: הממשלה הזאת היא אסון", "הישיבה תתקיים מחר בבוקר"]
-    enc = tok(texts, return_tensors="np", padding=True)
     sess = ort.InferenceSession(str(out / "model.onnx"), providers=["CPUExecutionProvider"])
-    onnx_labels = sess.run(None, {n: enc[n].astype(np.int64) for n in names})[0].argmax(1)
-    with torch.no_grad():
-        torch_labels = model(**tok(texts, return_tensors="pt", padding=True)).logits.argmax(1).numpy()
-    for t, a, b in zip(texts, onnx_labels, torch_labels):
-        print(f"{labels[a]:8} (torch: {labels[b]:8}) {t}")
+    logits = np.concatenate(
+        [sess.run(None, {n: e[n].astype(np.int64) for n in names})[0] for e in (tok([t], return_tensors="np") for t in CHECK_TEXTS)]
+    )
+    onnx_probs = np.exp(logits - logits.max(1, keepdims=True))
+    onnx_probs /= onnx_probs.sum(1, keepdims=True)
+    bad = 0
+    for t, p, q in zip(CHECK_TEXTS, onnx_probs, probs):
+        a, b = float(p[pos] - p[neg]), float(q[pos] - q[neg])
+        bad += labels[int(p.argmax())] != labels[int(q.argmax())] or abs(a - b) > CHECK_TOLERANCE
+        print(f"{labels[int(p.argmax())]:8} {a:+.2f} (torch: {labels[int(q.argmax())]:8} {b:+.2f}) {t}")
+    if bad:
+        raise SystemExit(f"ONNX model disagrees with PyTorch on {bad} check sentence(s)")
     size = (out / "model.onnx").stat().st_size / 1e6
     print(f"wrote {out} ({size:.0f} MB model, labels {labels})")
 
