@@ -7,6 +7,8 @@ import type {
   ActorItem,
   ActorRef,
   StatementAnomaly,
+  StatementChannel,
+  StatementDomain,
   StatementItem,
   StatementListResponse,
   StatementSummaryResponse,
@@ -21,7 +23,6 @@ const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip),
 const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
-const TOPICS = ["shipping", "sanctions", "military", "nuclear", "production", "prices", "trade", "diplomacy", "general"];
 const RANGES = [7, 30, 90, 365];
 
 const HOSTILE = "#f87171";
@@ -86,10 +87,16 @@ function Who({ speaker, target }: { speaker: ActorRef | null; target: ActorRef |
   );
 }
 
+// Curly quotes mirror badly in right-to-left text; Hebrew uses straight ones.
+function quoted(st: StatementItem): string {
+  if (!st.is_direct_quote) return st.quote;
+  return st.language === "he" ? `"${st.quote}"` : `“${st.quote}”`;
+}
+
 function Quote({ st }: { st: StatementItem }) {
-  const text = st.is_direct_quote ? `“${st.quote}”` : st.quote;
+  const text = quoted(st);
   return (
-    <span style={{ fontStyle: st.is_direct_quote ? "italic" : "normal", color: "var(--text-primary)" }}>
+    <span dir="auto" lang={st.language} style={{ fontStyle: st.is_direct_quote && st.language !== "he" ? "italic" : "normal", color: "var(--text-primary)", unicodeBidi: "plaintext" }}>
       {st.source_url ? (
         <a href={st.source_url} target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "none" }}>
           {text}
@@ -149,6 +156,76 @@ function AnomalyCard({ a, onFocus }: { a: StatementAnomaly; onFocus: (speaker: s
   );
 }
 
+function ago(iso: string | null): string {
+  if (!iso) return "never";
+  const mins = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 48 * 60) return `${Math.round(mins / 60)}h ago`;
+  return `${Math.round(mins / 1440)}d ago`;
+}
+
+function ChannelsPanel({ channels, domains }: { channels: StatementChannel[]; domains: StatementDomain[] }) {
+  const domainName = (k: string) => domains.find((d) => d.key === k)?.name ?? k;
+  return (
+    <div className="panel" style={{ marginTop: 20 }}>
+      <div className="panel-header">
+        <h3>📡 News channels</h3>
+        <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+          Add channels in <code>backend/app/statements/config/channels.toml</code>
+        </span>
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Channel</th>
+              <th>Type</th>
+              <th>Domains</th>
+              <th>Last fetch</th>
+              <th>Items</th>
+              <th>Statements</th>
+            </tr>
+          </thead>
+          <tbody>
+            {channels.map((c) => {
+              const color = !c.enabled ? NEUTRAL : c.last_status === "error" ? HOSTILE : c.last_status === "ok" ? FRIENDLY : NEUTRAL;
+              const label = !c.enabled ? (c.in_config ? "paused" : "removed") : c.last_status ?? "pending";
+              return (
+                <tr key={c.key} data-testid="statement-channel">
+                  <td style={{ fontSize: 12 }}>
+                    <div dir="auto" style={{ fontWeight: 600, color: "var(--text-primary)" }}>{c.name}</div>
+                    <div style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                      {c.key} · {c.language}
+                    </div>
+                  </td>
+                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>{c.kind}</td>
+                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>{c.domains.map(domainName).join(", ")}</td>
+                  <td style={{ fontSize: 12 }}>
+                    <span style={{ color, fontWeight: 600 }}>● {label}</span>{" "}
+                    <span style={{ color: "var(--text-secondary)" }}>{ago(c.last_fetched_at)}</span>
+                    {c.last_status === "error" && c.last_error && (
+                      <div style={{ color: HOSTILE, fontSize: 11, maxWidth: 360, whiteSpace: "normal" }}>{c.last_error}</div>
+                    )}
+                  </td>
+                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>{c.items_total.toLocaleString()}</td>
+                  <td style={{ fontSize: 12, color: "var(--text-secondary)" }}>{c.statement_count.toLocaleString()}</td>
+                </tr>
+              );
+            })}
+            {channels.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ textAlign: "center", color: "var(--text-secondary)", padding: 20 }}>
+                  No channels yet. The worker registers channels.toml on its first run.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 interface ChartPoint {
   t: number;
   stance: number;
@@ -166,7 +243,7 @@ function TimelineTooltip({ active, payload }: { active?: boolean; payload?: { pa
       <div style={{ color: "var(--text-secondary)", marginBottom: 6 }}>
         {fmtWhen(st.said_at)} · #{st.topic}
       </div>
-      <div style={{ marginBottom: 6 }}>{st.is_direct_quote ? `“${st.quote}”` : st.quote}</div>
+      <div dir="auto" style={{ marginBottom: 6, unicodeBidi: "plaintext" }}>{quoted(st)}</div>
       <StanceChip stance={st.stance} />
     </div>
   );
@@ -207,6 +284,9 @@ function StanceTimeline({ items }: { items: StatementItem[] }) {
 }
 
 export default function StatementsPage() {
+  const [domains, setDomains] = useState<StatementDomain[]>([]);
+  const [domain, setDomain] = useState("");
+  const [channels, setChannels] = useState<StatementChannel[]>([]);
   const [actors, setActors] = useState<ActorItem[]>([]);
   const [summary, setSummary] = useState<StatementSummaryResponse | null>(null);
   const [list, setList] = useState<StatementListResponse | null>(null);
@@ -229,28 +309,59 @@ export default function StatementsPage() {
 
   useEffect(() => {
     const API = getApiUrl();
-    fetch(`${API}/api/statements/actors?active_only=true`)
+    fetch(`${API}/api/statements/domains`)
       .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setActors(Array.isArray(d) ? d : []))
-      .catch(() => setActors([]));
+      .then((d) => setDomains(Array.isArray(d) ? d : []))
+      .catch(() => setDomains([]));
   }, []);
+
+  // A new domain starts a new question: clear the who/about/topic filters.
+  const chooseDomain = (key: string) => {
+    setDomain(key);
+    setSpeaker("");
+    setTarget("");
+    setTopic("");
+  };
+  const domainQs = domain ? `&domain=${encodeURIComponent(domain)}` : "";
 
   useEffect(() => {
     const API = getApiUrl();
-    fetch(`${API}/api/statements/summary?days=${days}`)
+    fetch(`${API}/api/statements/actors?active_only=true${domainQs}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setActors(Array.isArray(d) ? d : []))
+      .catch(() => setActors([]));
+    fetch(`${API}/api/statements/channels?${domainQs.slice(1)}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setChannels(Array.isArray(d) ? d : []))
+      .catch(() => setChannels([]));
+  }, [domainQs]);
+
+  useEffect(() => {
+    const API = getApiUrl();
+    fetch(`${API}/api/statements/summary?days=${days}${domainQs}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setSummary(d))
       .catch(() => setSummary(null));
-  }, [days]);
+  }, [days, domainQs]);
+
+  const topics = useMemo(() => {
+    const pool = domain ? domains.filter((d) => d.key === domain) : domains;
+    const set = new Set<string>();
+    pool.forEach((d) => d.topics.forEach((t) => set.add(t)));
+    set.delete("general");
+    return [...Array.from(set).sort(), "general"];
+  }, [domains, domain]);
 
   useEffect(() => {
     const API = getApiUrl();
     const params = new URLSearchParams({ days: String(days), limit: "200" });
+    if (domain) params.set("domain", domain);
     if (speaker) params.set("speaker", speaker);
     if (target) params.set("target", target);
     if (topic) params.set("topic", topic);
     if (q) params.set("q", q);
     const anomalyParams = new URLSearchParams({ days: String(Math.min(days, 365)) });
+    if (domain) anomalyParams.set("domain", domain);
     if (speaker) anomalyParams.set("speaker", speaker);
     if (target) anomalyParams.set("target", target);
 
@@ -273,7 +384,7 @@ export default function StatementsPage() {
         setAnomalies([]);
       })
       .finally(() => setLoading(false));
-  }, [speaker, target, topic, q, days]);
+  }, [domain, speaker, target, topic, q, days]);
 
   const focus = (s: string | null, t: string | null) => {
     setSpeaker(s ?? "");
@@ -298,10 +409,38 @@ export default function StatementsPage() {
     <>
       <div className="page-header">
         <h2>🗣️ Statements</h2>
-        <p>Who said what about whom: public statements by leaders, governments and oil institutions, extracted from free news sources, with sudden changes of tone flagged</p>
+        <p>Who said what about whom: public statements extracted from free news channels, grouped by domain, with sudden changes of tone flagged</p>
       </div>
 
       <div className="page-body">
+        <div role="tablist" aria-label="Domain" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
+          {[{ key: "", name: "All domains", statement_count: domains.reduce((n, d) => n + d.statement_count, 0), description: "Everything from every channel" }, ...domains].map((d) => {
+            const active = d.key === domain;
+            return (
+              <button
+                key={d.key || "all"}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={d.description}
+                onClick={() => chooseDomain(d.key)}
+                style={{
+                  ...controlStyle,
+                  cursor: "pointer",
+                  padding: "6px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  borderColor: active ? "var(--accent-cyan)" : "var(--border)",
+                  color: active ? "var(--accent-cyan)" : "var(--text-secondary)",
+                  background: active ? "rgba(6, 182, 212, 0.12)" : "var(--bg-secondary)",
+                }}
+              >
+                {d.name} <span style={{ opacity: 0.7, fontWeight: 400 }}>· {d.statement_count.toLocaleString()}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="stats-grid animate-in" style={{ marginBottom: 20 }}>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-cyan)" } as React.CSSProperties}>
             <div className="stat-card-label">Statements ({days}d)</div>
@@ -358,7 +497,7 @@ export default function StatementsPage() {
             </select>
             <select aria-label="Topic" value={topic} onChange={(e) => setTopic(e.target.value)} style={controlStyle}>
               <option value="">All topics</option>
-              {TOPICS.map((t) => (
+              {topics.map((t) => (
                 <option key={t} value={t}>
                   {t}
                 </option>
@@ -509,7 +648,7 @@ export default function StatementsPage() {
                 {!loading && items.length === 0 && (
                   <tr>
                     <td colSpan={6} style={{ textAlign: "center", color: "var(--text-secondary)", padding: 24 }}>
-                      No statements match. Statements are pulled from news headlines every 15 minutes.
+                      No statements match. Channels are read every 15 minutes (see News channels below).
                     </td>
                   </tr>
                 )}
@@ -517,6 +656,8 @@ export default function StatementsPage() {
             </table>
           </div>
         </div>
+
+        <ChannelsPanel channels={channels} domains={domains} />
       </div>
     </>
   );

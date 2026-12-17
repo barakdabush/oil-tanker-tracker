@@ -1,10 +1,15 @@
 """Who-said-what Statements REST API.
 
+Every read endpoint takes an optional ``domain`` (a topic pack key such as
+``oil_geopolitics`` or ``israel_politics``) to scope results to one subject area.
+
 - ``GET /api/statements``: Statements filtered by speaker, target, topic, text and time.
-- ``GET /api/statements/actors``: Actor catalog with statement counts.
+- ``GET /api/statements/domains``: Topic packs with actor/statement/channel counts.
+- ``GET /api/statements/channels``: Configured news channels and their fetch health.
+- ``GET /api/statements/actors``: Actors with statement counts.
 - ``GET /api/statements/summary``: KPI strip: volume, top speakers/targets/pairs, topics.
 - ``GET /api/statements/anomalies``: Stance flips ("X said Z, then T"), new targets, bursts.
-- ``POST /api/statements/refresh``: Run one extraction batch now (admin token).
+- ``POST /api/statements/refresh``: Fetch all channels and extract now (admin token).
 """
 
 from __future__ import annotations
@@ -18,11 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.debug import require_debug_token
 from app.database import get_db
-from app.models.statements import Actor, Statement
+from app.models.statements import Actor, Statement, StatementChannel
 from app.schemas.statements import (
     ActorItem,
     ActorRef,
     AnomalyItem,
+    ChannelItem,
+    DomainItem,
     PairCount,
     SpeakerCount,
     StatementItem,
@@ -30,14 +37,26 @@ from app.schemas.statements import (
     StatementSummaryResponse,
     TopicCount,
 )
-from app.services.statement_anomalies import StatementPoint, detect_all
-from app.services.statement_extractor import TOPIC_LIST
-from app.services.statement_ingestor import StatementIngestor, statement_counts
+from app.statements.anomalies import StatementPoint, detect_all
+from app.statements.catalog import domain_packs, get_catalog
+from app.statements.ingestor import StatementIngestor, statement_counts
 
 router = APIRouter()
 
 # History loaded for anomaly detection, so "new target" means new over this span.
 ANOMALY_HISTORY_DAYS = 180
+
+DomainQuery = Query(None, description="Topic pack key, e.g. oil_geopolitics or israel_politics")
+
+
+def _check_domain(domain: Optional[str]) -> Optional[str]:
+    if domain and domain not in domain_packs():
+        raise HTTPException(status_code=404, detail=f"Unknown domain '{domain}'; known: {sorted(domain_packs())}")
+    return domain
+
+
+def _in_domain(domain: Optional[str]):
+    return Statement.domains.contains([domain]) if domain else True
 
 
 def _ref(a: Optional[Actor]) -> Optional[ActorRef]:
@@ -65,12 +84,15 @@ def _item(st: Statement, actors: dict[int, Actor]) -> StatementItem:
         said_at=st.said_at,
         quote=st.quote,
         context=st.context,
+        language=st.language,
         is_direct_quote=st.is_direct_quote,
         verb=st.verb,
         topic=st.topic,
         stance=st.stance,
         confidence=st.confidence,
         extraction_method=st.extraction_method,
+        domains=list(st.domains or []),
+        channel_key=st.channel_key,
         source_name=st.source_name,
         source_url=st.source_url,
         mention_count=st.mention_count,
@@ -79,10 +101,12 @@ def _item(st: Statement, actors: dict[int, Actor]) -> StatementItem:
 
 @router.get("", response_model=StatementListResponse)
 async def list_statements(
+    domain: Optional[str] = DomainQuery,
     speaker: Optional[str] = Query(None, description="Speaker actor slug"),
     target: Optional[str] = Query(None, description="Target actor slug"),
     about: Optional[str] = Query(None, description="Actor slug as speaker OR target"),
     topic: Optional[str] = Query(None),
+    channel: Optional[str] = Query(None, description="Channel key"),
     q: Optional[str] = Query(None, max_length=200, description="Text search in the quote"),
     days: int = Query(90, ge=1, le=3650),
     min_confidence: float = Query(0.0, ge=0.0, le=1.0),
@@ -92,8 +116,9 @@ async def list_statements(
     db: AsyncSession = Depends(get_db),
 ):
     """What did ``speaker`` say about ``target``? Newest first."""
+    _check_domain(domain)
     since = datetime.now(timezone.utc) - timedelta(days=days)
-    conds = [Statement.said_at >= since, Statement.confidence >= min_confidence]
+    conds = [Statement.said_at >= since, Statement.confidence >= min_confidence, _in_domain(domain)]
     speaker_id = await _actor_id(db, speaker)
     target_id = await _actor_id(db, target)
     about_id = await _actor_id(db, about)
@@ -104,9 +129,9 @@ async def list_statements(
     if about_id is not None:
         conds.append(or_(Statement.speaker_id == about_id, Statement.target_id == about_id))
     if topic:
-        if topic not in TOPIC_LIST:
-            raise HTTPException(status_code=400, detail=f"topic must be one of {TOPIC_LIST}")
         conds.append(Statement.topic == topic)
+    if channel:
+        conds.append(Statement.channel_key == channel)
     if q:
         conds.append(Statement.quote.ilike(f"%{q.replace('%', '').replace('_', '')}%"))
     if direct_only:
@@ -122,40 +147,95 @@ async def list_statements(
     return StatementListResponse(total=total, items=[_item(s, actors) for s in rows])
 
 
+@router.get("/domains", response_model=list[DomainItem])
+async def list_domains(db: AsyncSession = Depends(get_db)):
+    """Topic packs (config/packs/*.toml) that statements can be scoped to."""
+    out = []
+    channels = (await db.execute(select(StatementChannel.domains).where(StatementChannel.in_config.is_(True)))).scalars().all()
+    for key, pack in domain_packs().items():
+        count = (
+            await db.execute(select(func.count()).select_from(Statement).where(Statement.domains.contains([key])))
+        ).scalar() or 0
+        out.append(
+            DomainItem(
+                key=key,
+                name=pack.name,
+                description=pack.description,
+                actor_count=len(pack.actors),
+                topics=get_catalog((key,)).topic_list,
+                statement_count=count,
+                channel_count=sum(1 for doms in channels if key in (doms or [])),
+            )
+        )
+    return out
+
+
+@router.get("/channels", response_model=list[ChannelItem])
+async def list_channels(domain: Optional[str] = DomainQuery, db: AsyncSession = Depends(get_db)):
+    """News channels from channels.toml with the health of their last fetch."""
+    _check_domain(domain)
+    counts = dict(
+        (await db.execute(select(Statement.channel_key, func.count()).group_by(Statement.channel_key))).all()
+    )
+    rows = (await db.execute(select(StatementChannel).order_by(StatementChannel.name))).scalars().all()
+    return [
+        ChannelItem(
+            key=c.key, name=c.name, kind=c.kind, language=c.language, domains=list(c.domains or []),
+            enabled=c.enabled, in_config=c.in_config, last_fetched_at=c.last_fetched_at,
+            last_status=c.last_status, last_error=c.last_error, last_item_count=c.last_item_count,
+            items_total=c.items_total, statement_count=counts.get(c.key, 0),
+        )
+        for c in rows
+        if not domain or domain in (c.domains or [])
+    ]
+
+
 @router.get("/actors", response_model=list[ActorItem])
 async def list_actors(
+    domain: Optional[str] = DomainQuery,
     active_only: bool = Query(False, description="Only actors with at least one statement"),
     db: AsyncSession = Depends(get_db),
 ):
+    _check_domain(domain)
+    in_dom = _in_domain(domain)
     made = dict(
-        (await db.execute(select(Statement.speaker_id, func.count()).group_by(Statement.speaker_id))).all()
+        (await db.execute(select(Statement.speaker_id, func.count()).where(in_dom).group_by(Statement.speaker_id))).all()
     )
     about = dict(
         (
             await db.execute(
-                select(Statement.target_id, func.count()).where(Statement.target_id.isnot(None)).group_by(Statement.target_id)
+                select(Statement.target_id, func.count())
+                .where(Statement.target_id.isnot(None), in_dom)
+                .group_by(Statement.target_id)
             )
         ).all()
     )
     last = dict(
-        (await db.execute(select(Statement.speaker_id, func.max(Statement.said_at)).group_by(Statement.speaker_id))).all()
+        (
+            await db.execute(
+                select(Statement.speaker_id, func.max(Statement.said_at)).where(in_dom).group_by(Statement.speaker_id)
+            )
+        ).all()
     )
     out = []
     for a in (await db.execute(select(Actor).order_by(Actor.name))).scalars().all():
+        if domain and domain not in (a.domains or []):
+            continue
         m, ab = made.get(a.id, 0), about.get(a.id, 0)
         if active_only and not (m or ab):
             continue
         out.append(
             ActorItem(
                 slug=a.slug, name=a.name, actor_type=a.actor_type, country=a.country, role=a.role,
-                statements_made=m, statements_about=ab, last_statement_at=last.get(a.id),
+                domains=list(a.domains or []), statements_made=m, statements_about=ab,
+                last_statement_at=last.get(a.id),
             )
         )
     out.sort(key=lambda x: -(x.statements_made + x.statements_about))
     return out
 
 
-async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor]) -> list[AnomalyItem]:
+async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor], domain: Optional[str]) -> list[AnomalyItem]:
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)
     history_start = now - timedelta(days=max(ANOMALY_HISTORY_DAYS, days + 30))
@@ -164,7 +244,7 @@ async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor]) -> l
             select(
                 Statement.id, Statement.speaker_id, Statement.target_id, Statement.topic,
                 Statement.said_at, Statement.stance,
-            ).where(Statement.said_at >= history_start, Statement.confidence >= 0.4)
+            ).where(Statement.said_at >= history_start, Statement.confidence >= 0.4, _in_domain(domain))
         )
     ).all()
     slug = {aid: a.slug for aid, a in actors.items()}
@@ -200,6 +280,7 @@ async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor]) -> l
 
 @router.get("/anomalies", response_model=list[AnomalyItem])
 async def list_anomalies(
+    domain: Optional[str] = DomainQuery,
     days: int = Query(30, ge=1, le=365),
     kind: Optional[str] = Query(None, pattern="^(stance_flip|new_target|burst)$"),
     speaker: Optional[str] = Query(None),
@@ -208,8 +289,9 @@ async def list_anomalies(
     db: AsyncSession = Depends(get_db),
 ):
     """Moments where what someone said is out of line with what they said before."""
+    _check_domain(domain)
     actors = await _actor_map(db)
-    items = await _anomalies(db, days, actors)
+    items = await _anomalies(db, days, actors, domain)
     if kind:
         items = [a for a in items if a.kind == kind]
     if speaker:
@@ -221,47 +303,56 @@ async def list_anomalies(
 
 @router.get("/summary", response_model=StatementSummaryResponse)
 async def statements_summary(
+    domain: Optional[str] = DomainQuery,
     days: int = Query(30, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
 ):
-    since = datetime.now(timezone.utc) - timedelta(days=days)
+    _check_domain(domain)
+    now = datetime.now(timezone.utc)
     actors = await _actor_map(db)
-    in_window = Statement.said_at >= since
+    in_window = [Statement.said_at >= now - timedelta(days=days), _in_domain(domain)]
 
-    total = (await db.execute(select(func.count()).select_from(Statement).where(in_window))).scalar() or 0
+    total = (await db.execute(select(func.count()).select_from(Statement).where(*in_window))).scalar() or 0
+    last_24h = (
+        await db.execute(
+            select(func.count()).select_from(Statement)
+            .where(Statement.said_at >= now - timedelta(hours=24), _in_domain(domain))
+        )
+    ).scalar() or 0
     counts = await statement_counts(db)
 
     speakers = (
         await db.execute(
             select(Statement.speaker_id, func.count(), func.avg(Statement.stance))
-            .where(in_window).group_by(Statement.speaker_id).order_by(func.count().desc()).limit(10)
+            .where(*in_window).group_by(Statement.speaker_id).order_by(func.count().desc()).limit(10)
         )
     ).all()
     targets = (
         await db.execute(
             select(Statement.target_id, func.count(), func.avg(Statement.stance))
-            .where(in_window, Statement.target_id.isnot(None))
+            .where(*in_window, Statement.target_id.isnot(None))
             .group_by(Statement.target_id).order_by(func.count().desc()).limit(10)
         )
     ).all()
     pairs = (
         await db.execute(
             select(Statement.speaker_id, Statement.target_id, func.count(), func.avg(Statement.stance))
-            .where(in_window, Statement.target_id.isnot(None))
+            .where(*in_window, Statement.target_id.isnot(None))
             .group_by(Statement.speaker_id, Statement.target_id).order_by(func.count().desc()).limit(10)
         )
     ).all()
     topics = (
         await db.execute(
-            select(Statement.topic, func.count()).where(in_window).group_by(Statement.topic).order_by(func.count().desc())
+            select(Statement.topic, func.count()).where(*in_window).group_by(Statement.topic).order_by(func.count().desc())
         )
     ).all()
-    anomalies = await _anomalies(db, min(days, 30), actors)
+    anomalies = await _anomalies(db, min(days, 30), actors, domain)
 
     return StatementSummaryResponse(
+        domain=domain,
         days=days,
         total=total,
-        last_24h=counts["last_24h"],
+        last_24h=last_24h,
         pending_articles=counts["pending_articles"],
         anomalies=len(anomalies),
         top_speakers=[SpeakerCount(actor=_ref(actors[s]), count=c, avg_stance=round(float(a or 0), 3)) for s, c, a in speakers],
@@ -276,5 +367,5 @@ async def statements_summary(
 
 @router.post("/refresh", dependencies=[Depends(require_debug_token)])
 async def refresh_statements(batches: int = Query(1, ge=1, le=20)):
-    """Run the extractor over pending articles now (also runs every 15 min in the worker)."""
-    return await StatementIngestor().run_once(max_batches=batches)
+    """Fetch every enabled channel now and extract (the worker also does this on schedule)."""
+    return await StatementIngestor().run_once(max_batches=batches, force_fetch=True)

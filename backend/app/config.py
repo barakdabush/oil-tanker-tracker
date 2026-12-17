@@ -108,9 +108,8 @@ class Settings(BaseSettings):
     NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or gemini-embedding-001 (gemini)
     NEWS_EMBEDDING_BASE_URL: str = ""     # defaults to NEWS_LLM_BASE_URL or https://api.openai.com/v1
     NEWS_EMBEDDING_DIM: int = 512         # compact L2-normalized vector size for fast Postgres JSONB storage
-    # Who-said-what statements (rule-based on the news articles above; LLM pass optional)
+    # Who-said-what statements: channels in app/statements/config/channels.toml (LLM pass optional)
     STATEMENTS_ENABLED: bool = True
-    STATEMENTS_INTERVAL_MINUTES: int = 15
     STATEMENTS_LLM_ENABLED: bool = False  # also needs NEWS_LLM_API_KEY; uses NEWS_LLM_PROVIDER/MODEL
     STATEMENTS_LLM_MAX_ARTICLES_PER_DAY: int = 60
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from app.services.statement_anomalies import (
+from app.statements.anomalies import (
     StatementPoint,
     detect_all,
     detect_bursts,

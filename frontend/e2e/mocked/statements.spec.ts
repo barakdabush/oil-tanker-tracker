@@ -16,6 +16,9 @@ const threat = {
   stance: -0.88,
   confidence: 0.65,
   extraction_method: 'rule',
+  language: 'en',
+  domains: ['oil_geopolitics'],
+  channel_key: 'oil_news_pipeline',
   source_name: 'Reuters',
   source_url: 'https://example.com/1',
   mention_count: 3,
@@ -35,6 +38,22 @@ test.describe('Mocked Statements UI E2E', () => {
   test('shows who-said-what, the stance flip, and filters by speaker/target', async ({ page }) => {
     const listRequests: string[] = [];
 
+    await page.route('**/api/statements/domains*', (route) =>
+      route.fulfill({
+        json: [
+          { key: 'israel_politics', name: 'Israeli politics', description: '', actor_count: 47, topics: ['coalition', 'elections', 'general'], statement_count: 7, channel_count: 5 },
+          { key: 'oil_geopolitics', name: 'Oil & geopolitics', description: '', actor_count: 71, topics: ['shipping', 'diplomacy', 'general'], statement_count: 2, channel_count: 1 },
+        ],
+      }),
+    );
+    await page.route('**/api/statements/channels*', (route) =>
+      route.fulfill({
+        json: [
+          { key: 'oil_news_pipeline', name: 'Oil & maritime news', kind: 'news_pipeline', language: 'en', domains: ['oil_geopolitics'], enabled: true, in_config: true, last_fetched_at: '2026-12-17T10:00:00Z', last_status: 'ok', last_error: null, last_item_count: 2, items_total: 2, statement_count: 2 },
+          { key: 'ynet_he', name: 'ynet (עברית)', kind: 'rss', language: 'he', domains: ['israel_politics'], enabled: true, in_config: true, last_fetched_at: '2026-12-17T10:00:00Z', last_status: 'error', last_error: 'HTTPStatusError: 404 Not Found', last_item_count: 0, items_total: 0, statement_count: 0 },
+        ],
+      }),
+    );
     await page.route('**/api/statements/actors*', (route) =>
       route.fulfill({
         json: [
@@ -107,5 +126,16 @@ test.describe('Mocked Statements UI E2E', () => {
     await page.getByRole('button', { name: 'Swap speaker and target' }).click();
     await expect(page.getByLabel('Speaker', { exact: true })).toHaveValue('iran');
     await expect(page.getByLabel('Target', { exact: true })).toHaveValue('donald-trump');
+
+    // Channel health: a broken feed shows its error.
+    await expect(page.getByTestId('statement-channel')).toHaveCount(2);
+    await expect(page.getByTestId('statement-channel').filter({ hasText: 'ynet' })).toContainText('404 Not Found');
+
+    // Switching domain scopes the queries and resets the who/about filters.
+    await page.getByRole('tab', { name: /Israeli politics/ }).click();
+    await expect(page.getByRole('tab', { name: /Israeli politics/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByLabel('Speaker', { exact: true })).toHaveValue('');
+    await expect.poll(() => listRequests.some((u) => u.includes('domain=israel_politics'))).toBe(true);
+    await expect(page.getByLabel('Topic')).toContainText('coalition');
   });
 });

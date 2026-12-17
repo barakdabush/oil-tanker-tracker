@@ -106,7 +106,6 @@ class NewsArticle(Base):
     published_at = Column(TIMESTAMP(timezone=True), nullable=False, index=True)
     fetched_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
     gdelt_tone = Column(Float)
-    statements_extracted_at = Column(TIMESTAMP(timezone=True))  # set once the statement extractor has read it
     event_id = Column(
         BigInteger,
         ForeignKey("news_events.id", ondelete="SET NULL"),

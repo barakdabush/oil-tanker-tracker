@@ -1144,6 +1144,7 @@ export interface ActorRef {
 export interface ActorItem extends ActorRef {
   country: string | null;
   role: string | null;
+  domains: string[];
   statements_made: number;
   statements_about: number;
   last_statement_at: string | null;
@@ -1156,12 +1157,15 @@ export interface StatementItem {
   said_at: string;
   quote: string;
   context: string | null;
+  language: string;
   is_direct_quote: boolean;
   verb: string | null;
   topic: string;
   stance: number;
   confidence: number;
   extraction_method: string;
+  domains: string[];
+  channel_key: string | null;
   source_name: string | null;
   source_url: string | null;
   mention_count: number;
@@ -1186,6 +1190,7 @@ export interface StatementPairRow {
 }
 
 export interface StatementSummaryResponse {
+  domain: string | null;
   days: number;
   total: number;
   last_24h: number;
@@ -1208,5 +1213,31 @@ export interface StatementAnomaly {
   stance_delta: number | null;
   before: StatementItem | null;
   after: StatementItem | null;
+  statement_count: number;
+}
+
+export interface StatementDomain {
+  key: string;
+  name: string;
+  description: string;
+  actor_count: number;
+  topics: string[];
+  statement_count: number;
+  channel_count: number;
+}
+
+export interface StatementChannel {
+  key: string;
+  name: string;
+  kind: string;
+  language: string;
+  domains: string[];
+  enabled: boolean;
+  in_config: boolean;
+  last_fetched_at: string | null;
+  last_status: "ok" | "error" | null;
+  last_error: string | null;
+  last_item_count: number | null;
+  items_total: number;
   statement_count: number;
 }

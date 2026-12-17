@@ -1,0 +1,72 @@
+# News channels the Statements pipeline reads. Add a channel by adding a [[channel]] block;
+# the worker picks it up on its next run (restart it after editing). No code needed.
+#
+# Fields:
+#   key        unique id (lowercase_with_underscores). Never reuse a key for a different source.
+#   name       label shown in the Statements tab.
+#   kind       how to fetch it:
+#                rss           an RSS or Atom feed               needs: url
+#                google_news   a Google News search, as RSS      needs: query; optional: region
+#                news_pipeline the oil/maritime articles the News Intel tab already collects
+#              (new kinds are added in app/statements/channels.py with @register_kind)
+#   domains    which topic packs to read it with (file names in config/packs/, without .toml).
+#              Only actors in those packs are recognised in this channel's text.
+#   language   en | he   (selects the speech-verb and tone word lists)
+#   enabled    false to pause a channel but keep its history.
+#   interval_minutes  how often to fetch it (default 15).
+#
+# A channel whose fetch fails is shown in red in the Statements tab (Channels panel)
+# with the error, so a broken or moved feed is easy to spot.
+
+# ── Oil & geopolitics ─────────────────────────────────────────────────────
+
+[[channel]]
+key = "oil_news_pipeline"
+name = "Oil & maritime news (News Intel feeds)"
+kind = "news_pipeline"
+domains = ["oil_geopolitics"]
+language = "en"
+
+# ── Israeli politics ──────────────────────────────────────────────────────
+
+[[channel]]
+key = "gnews_israel_politics_en"
+name = "Google News: Israeli politics (English)"
+kind = "google_news"
+query = '(Netanyahu OR Lapid OR Gantz OR Bennett OR Eisenkot OR Liberman OR "Ben-Gvir" OR Smotrich OR Deri OR Knesset OR coalition) Israel when:2d'
+region = "IL"
+domains = ["israel_politics"]
+language = "en"
+
+[[channel]]
+key = "gnews_israel_politics_he"
+name = "Google News: פוליטיקה ישראלית (עברית)"
+kind = "google_news"
+query = '(נתניהו OR לפיד OR גנץ OR בנט OR איזנקוט OR ליברמן OR "בן גביר" OR סמוטריץ OR דרעי OR הכנסת OR הקואליציה) when:2d'
+region = "IL"
+domains = ["israel_politics"]
+language = "he"
+
+[[channel]]
+key = "times_of_israel"
+name = "The Times of Israel"
+kind = "rss"
+url = "https://www.timesofisrael.com/feed/"
+domains = ["israel_politics"]
+language = "en"
+
+[[channel]]
+key = "jpost"
+name = "The Jerusalem Post"
+kind = "rss"
+url = "https://www.jpost.com/rss/rssfeedsheadlines.aspx"
+domains = ["israel_politics"]
+language = "en"
+
+[[channel]]
+key = "ynet_he"
+name = "ynet (עברית)"
+kind = "rss"
+url = "https://www.ynet.co.il/Integration/StoryRss2.xml"
+domains = ["israel_politics"]
+language = "he"

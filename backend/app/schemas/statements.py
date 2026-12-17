@@ -15,6 +15,7 @@ class ActorRef(BaseModel):
 class ActorItem(ActorRef):
     country: Optional[str] = None
     role: Optional[str] = None
+    domains: list[str] = []
     statements_made: int = 0
     statements_about: int = 0
     last_statement_at: Optional[datetime] = None
@@ -27,12 +28,15 @@ class StatementItem(BaseModel):
     said_at: datetime
     quote: str
     context: Optional[str] = None
+    language: str = "en"
     is_direct_quote: bool
     verb: Optional[str] = None
     topic: str
     stance: float
     confidence: float
     extraction_method: str
+    domains: list[str] = []
+    channel_key: Optional[str] = None
     source_name: Optional[str] = None
     source_url: Optional[str] = None
     mention_count: int
@@ -62,6 +66,7 @@ class TopicCount(BaseModel):
 
 
 class StatementSummaryResponse(BaseModel):
+    domain: Optional[str] = None
     days: int
     total: int
     last_24h: int
@@ -84,4 +89,30 @@ class AnomalyItem(BaseModel):
     stance_delta: Optional[float] = None
     before: Optional[StatementItem] = None
     after: Optional[StatementItem] = None
+    statement_count: int = 0
+
+
+class DomainItem(BaseModel):
+    key: str
+    name: str
+    description: str
+    actor_count: int
+    topics: list[str]
+    statement_count: int = 0
+    channel_count: int = 0
+
+
+class ChannelItem(BaseModel):
+    key: str
+    name: str
+    kind: str
+    language: str
+    domains: list[str]
+    enabled: bool
+    in_config: bool
+    last_fetched_at: Optional[datetime] = None
+    last_status: Optional[str] = None
+    last_error: Optional[str] = None
+    last_item_count: Optional[int] = None
+    items_total: int = 0
     statement_count: int = 0

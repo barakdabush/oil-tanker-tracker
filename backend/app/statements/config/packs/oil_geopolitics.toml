@@ -1,0 +1,575 @@
+# Oil & geopolitics: leaders, governments and institutions whose words move oil.
+# Read by the channels whose `domains` include "oil_geopolitics".
+#
+# [[actors]] fields:
+#   slug         unique id (lowercase-with-dashes). The same slug in another pack is the same
+#                actor: aliases and affiliations are merged, the first pack's name/role win.
+#   type         person | state | org
+#   aliases      every way the actor is written. Single words match case-exactly
+#                (so "US" never matches "us"); multi-word aliases ignore case.
+#   affiliations slugs this actor speaks for: a statement never targets its own side.
+#   role         the post they are usually quoted in. People change jobs: keep it current.
+#
+# [topics] name = [regex fragments]; the topic with most keyword hits wins.
+
+key = "oil_geopolitics"
+name = "Oil & geopolitics"
+description = "Heads of state, energy ministers, OPEC, central banks and oil majors"
+
+[topics]
+shipping = ['hormuz', 'strait', 'red sea', 'shipping', 'tankers?', 'vessels?', 'suez', 'bab el-?mandeb', 'navigation', 'ports?']
+sanctions = ['sanction\w*', 'embargo\w*', 'ofac', 'price cap', 'shadow fleet', 'dark fleet', 'blacklist\w*']
+military = ['strikes?', 'attack\w*', 'missiles?', 'drones?', 'war', 'military', 'troops', 'bomb\w*', 'retaliat\w*', 'navy', 'warships?']
+nuclear = ['nuclear', 'enrichment', 'uranium', 'iaea']
+production = ['opec\+?', 'output', 'production', 'barrels', 'b/?pd', 'quotas?', 'supply', 'surplus', 'demand', 'oil fields?', 'refiner\w*', 'exports?']
+prices = ['oil prices?', 'crude prices?', 'brent', 'wti', 'gasoline', 'prices?', 'inflation']
+trade = ['tariffs?', 'trade', 'buy\w*', 'imports?', 'purchases?']
+diplomacy = ['talks', 'deal', 'negotiat\w*', 'ceasefire', 'peace', 'summit', 'meeting', 'diplomac\w*', 'envoy']
+
+[[actors]]
+slug = "united-states"
+name = "United States"
+type = "state"
+country = "United States"
+aliases = ["United States", "U.S.", "US", "USA", "Washington", "White House", "Pentagon", "State Department", "Trump administration"]
+
+[[actors]]
+slug = "iran"
+name = "Iran"
+type = "state"
+country = "Iran"
+aliases = ["Iran", "Tehran", "Islamic Republic"]
+
+[[actors]]
+slug = "russia"
+name = "Russia"
+type = "state"
+country = "Russia"
+aliases = ["Russia", "Moscow", "Kremlin"]
+
+[[actors]]
+slug = "saudi-arabia"
+name = "Saudi Arabia"
+type = "state"
+country = "Saudi Arabia"
+aliases = ["Saudi Arabia", "Riyadh", "Saudi government"]
+
+[[actors]]
+slug = "china"
+name = "China"
+type = "state"
+country = "China"
+aliases = ["China", "Beijing"]
+
+[[actors]]
+slug = "israel"
+name = "Israel"
+type = "state"
+country = "Israel"
+aliases = ["Israel", "Israeli government"]
+
+[[actors]]
+slug = "ukraine"
+name = "Ukraine"
+type = "state"
+country = "Ukraine"
+aliases = ["Ukraine", "Kyiv", "Kiev"]
+
+[[actors]]
+slug = "iraq"
+name = "Iraq"
+type = "state"
+country = "Iraq"
+aliases = ["Iraq", "Baghdad"]
+
+[[actors]]
+slug = "uae"
+name = "United Arab Emirates"
+type = "state"
+country = "United Arab Emirates"
+aliases = ["United Arab Emirates", "UAE", "U.A.E.", "Abu Dhabi"]
+
+[[actors]]
+slug = "qatar"
+name = "Qatar"
+type = "state"
+country = "Qatar"
+aliases = ["Qatar", "Doha"]
+
+[[actors]]
+slug = "kuwait"
+name = "Kuwait"
+type = "state"
+country = "Kuwait"
+aliases = ["Kuwait"]
+
+[[actors]]
+slug = "oman"
+name = "Oman"
+type = "state"
+country = "Oman"
+aliases = ["Oman", "Muscat"]
+
+[[actors]]
+slug = "venezuela"
+name = "Venezuela"
+type = "state"
+country = "Venezuela"
+aliases = ["Venezuela", "Caracas"]
+
+[[actors]]
+slug = "india"
+name = "India"
+type = "state"
+country = "India"
+aliases = ["India", "New Delhi"]
+
+[[actors]]
+slug = "turkey"
+name = "Turkey"
+type = "state"
+country = "Turkey"
+aliases = ["Turkey", "Türkiye", "Turkiye", "Ankara"]
+
+[[actors]]
+slug = "united-kingdom"
+name = "United Kingdom"
+type = "state"
+country = "United Kingdom"
+aliases = ["United Kingdom", "Britain", "UK", "U.K.", "London", "Downing Street"]
+
+[[actors]]
+slug = "european-union"
+name = "European Union"
+type = "state"
+country = "EU"
+aliases = ["European Union", "EU", "E.U.", "Brussels", "European Commission"]
+
+[[actors]]
+slug = "japan"
+name = "Japan"
+type = "state"
+country = "Japan"
+aliases = ["Japan", "Tokyo"]
+
+[[actors]]
+slug = "norway"
+name = "Norway"
+type = "state"
+country = "Norway"
+aliases = ["Norway", "Oslo"]
+
+[[actors]]
+slug = "libya"
+name = "Libya"
+type = "state"
+country = "Libya"
+aliases = ["Libya", "Tripoli"]
+
+[[actors]]
+slug = "nigeria"
+name = "Nigeria"
+type = "state"
+country = "Nigeria"
+aliases = ["Nigeria", "Abuja"]
+
+[[actors]]
+slug = "kazakhstan"
+name = "Kazakhstan"
+type = "state"
+country = "Kazakhstan"
+aliases = ["Kazakhstan", "Astana"]
+
+[[actors]]
+slug = "canada"
+name = "Canada"
+type = "state"
+country = "Canada"
+aliases = ["Canada", "Ottawa"]
+
+[[actors]]
+slug = "mexico"
+name = "Mexico"
+type = "state"
+country = "Mexico"
+aliases = ["Mexico"]
+
+[[actors]]
+slug = "egypt"
+name = "Egypt"
+type = "state"
+country = "Egypt"
+aliases = ["Egypt", "Cairo"]
+
+[[actors]]
+slug = "yemen"
+name = "Yemen"
+type = "state"
+country = "Yemen"
+aliases = ["Yemen"]
+
+[[actors]]
+slug = "donald-trump"
+name = "Donald Trump"
+type = "person"
+country = "United States"
+role = "President"
+affiliations = ["united-states"]
+aliases = ["Donald Trump", "President Trump", "Trump"]
+
+[[actors]]
+slug = "jd-vance"
+name = "JD Vance"
+type = "person"
+country = "United States"
+role = "Vice President"
+affiliations = ["united-states"]
+aliases = ["JD Vance", "J.D. Vance", "Vance"]
+
+[[actors]]
+slug = "marco-rubio"
+name = "Marco Rubio"
+type = "person"
+country = "United States"
+role = "Secretary of State"
+affiliations = ["united-states"]
+aliases = ["Marco Rubio", "Rubio"]
+
+[[actors]]
+slug = "scott-bessent"
+name = "Scott Bessent"
+type = "person"
+country = "United States"
+role = "Treasury Secretary"
+affiliations = ["united-states"]
+aliases = ["Scott Bessent", "Bessent"]
+
+[[actors]]
+slug = "chris-wright"
+name = "Chris Wright"
+type = "person"
+country = "United States"
+role = "Energy Secretary"
+affiliations = ["united-states"]
+aliases = ["Chris Wright", "Energy Secretary Wright", "U.S. Energy Secretary", "US Energy Secretary"]
+
+[[actors]]
+slug = "pete-hegseth"
+name = "Pete Hegseth"
+type = "person"
+country = "United States"
+role = "Defense Secretary"
+affiliations = ["united-states"]
+aliases = ["Pete Hegseth", "Hegseth"]
+
+[[actors]]
+slug = "steve-witkoff"
+name = "Steve Witkoff"
+type = "person"
+country = "United States"
+role = "Special Envoy"
+affiliations = ["united-states"]
+aliases = ["Steve Witkoff", "Witkoff"]
+
+[[actors]]
+slug = "ali-khamenei"
+name = "Ali Khamenei"
+type = "person"
+country = "Iran"
+role = "Supreme Leader"
+affiliations = ["iran"]
+aliases = ["Ali Khamenei", "Khamenei", "Supreme Leader"]
+
+[[actors]]
+slug = "masoud-pezeshkian"
+name = "Masoud Pezeshkian"
+type = "person"
+country = "Iran"
+role = "President"
+affiliations = ["iran"]
+aliases = ["Masoud Pezeshkian", "Pezeshkian"]
+
+[[actors]]
+slug = "abbas-araghchi"
+name = "Abbas Araghchi"
+type = "person"
+country = "Iran"
+role = "Foreign Minister"
+affiliations = ["iran"]
+aliases = ["Abbas Araghchi", "Araghchi", "Iran's foreign minister", "Iranian foreign minister", "Iran's top diplomat"]
+
+[[actors]]
+slug = "vladimir-putin"
+name = "Vladimir Putin"
+type = "person"
+country = "Russia"
+role = "President"
+affiliations = ["russia"]
+aliases = ["Vladimir Putin", "Putin"]
+
+[[actors]]
+slug = "dmitry-peskov"
+name = "Dmitry Peskov"
+type = "person"
+country = "Russia"
+role = "Kremlin spokesman"
+affiliations = ["russia"]
+aliases = ["Dmitry Peskov", "Peskov", "Kremlin spokesman"]
+
+[[actors]]
+slug = "sergei-lavrov"
+name = "Sergei Lavrov"
+type = "person"
+country = "Russia"
+role = "Foreign Minister"
+affiliations = ["russia"]
+aliases = ["Sergei Lavrov", "Lavrov"]
+
+[[actors]]
+slug = "alexander-novak"
+name = "Alexander Novak"
+type = "person"
+country = "Russia"
+role = "Deputy Prime Minister (energy)"
+affiliations = ["russia"]
+aliases = ["Alexander Novak", "Novak"]
+
+[[actors]]
+slug = "mohammed-bin-salman"
+name = "Mohammed bin Salman"
+type = "person"
+country = "Saudi Arabia"
+role = "Crown Prince"
+affiliations = ["saudi-arabia"]
+aliases = ["Mohammed bin Salman", "MBS", "Saudi Crown Prince", "Saudi crown prince"]
+
+[[actors]]
+slug = "abdulaziz-bin-salman"
+name = "Abdulaziz bin Salman"
+type = "person"
+country = "Saudi Arabia"
+role = "Energy Minister"
+affiliations = ["saudi-arabia"]
+aliases = ["Abdulaziz bin Salman", "Prince Abdulaziz", "Saudi energy minister", "Saudi Energy Minister"]
+
+[[actors]]
+slug = "xi-jinping"
+name = "Xi Jinping"
+type = "person"
+country = "China"
+role = "President"
+affiliations = ["china"]
+aliases = ["Xi Jinping", "Xi"]
+
+[[actors]]
+slug = "benjamin-netanyahu"
+name = "Benjamin Netanyahu"
+type = "person"
+country = "Israel"
+role = "Prime Minister"
+affiliations = ["israel"]
+aliases = ["Benjamin Netanyahu", "Netanyahu"]
+
+[[actors]]
+slug = "volodymyr-zelensky"
+name = "Volodymyr Zelensky"
+type = "person"
+country = "Ukraine"
+role = "President"
+affiliations = ["ukraine"]
+aliases = ["Volodymyr Zelensky", "Zelensky", "Zelenskiy", "Zelenskyy"]
+
+[[actors]]
+slug = "narendra-modi"
+name = "Narendra Modi"
+type = "person"
+country = "India"
+role = "Prime Minister"
+affiliations = ["india"]
+aliases = ["Narendra Modi", "Modi"]
+
+[[actors]]
+slug = "recep-erdogan"
+name = "Recep Tayyip Erdogan"
+type = "person"
+country = "Turkey"
+role = "President"
+affiliations = ["turkey"]
+aliases = ["Recep Tayyip Erdogan", "Erdogan", "Erdoğan"]
+
+[[actors]]
+slug = "ursula-von-der-leyen"
+name = "Ursula von der Leyen"
+type = "person"
+country = "EU"
+role = "European Commission President"
+affiliations = ["european-union"]
+aliases = ["Ursula von der Leyen", "von der Leyen"]
+
+[[actors]]
+slug = "kaja-kallas"
+name = "Kaja Kallas"
+type = "person"
+country = "EU"
+role = "EU foreign policy chief"
+affiliations = ["european-union"]
+aliases = ["Kaja Kallas", "Kallas"]
+
+[[actors]]
+slug = "haitham-al-ghais"
+name = "Haitham Al Ghais"
+type = "person"
+role = "OPEC Secretary General"
+affiliations = ["opec"]
+aliases = ["Haitham Al Ghais", "Al Ghais", "OPEC Secretary General", "OPEC secretary general"]
+
+[[actors]]
+slug = "fatih-birol"
+name = "Fatih Birol"
+type = "person"
+role = "IEA Executive Director"
+affiliations = ["iea"]
+aliases = ["Fatih Birol", "Birol"]
+
+[[actors]]
+slug = "amin-nasser"
+name = "Amin Nasser"
+type = "person"
+country = "Saudi Arabia"
+role = "Saudi Aramco CEO"
+affiliations = ["saudi-aramco"]
+aliases = ["Amin Nasser", "Aramco CEO"]
+
+[[actors]]
+slug = "opec"
+name = "OPEC / OPEC+"
+type = "org"
+aliases = ["OPEC+", "OPEC Plus", "OPEC"]
+
+[[actors]]
+slug = "iea"
+name = "International Energy Agency"
+type = "org"
+aliases = ["International Energy Agency", "IEA"]
+
+[[actors]]
+slug = "eia"
+name = "U.S. Energy Information Administration"
+type = "org"
+country = "United States"
+affiliations = ["united-states"]
+aliases = ["Energy Information Administration", "EIA"]
+
+[[actors]]
+slug = "federal-reserve"
+name = "Federal Reserve"
+type = "org"
+country = "United States"
+aliases = ["Federal Reserve", "the Fed", "Fed"]
+
+[[actors]]
+slug = "nato"
+name = "NATO"
+type = "org"
+aliases = ["NATO"]
+
+[[actors]]
+slug = "united-nations"
+name = "United Nations"
+type = "org"
+aliases = ["United Nations", "UN Security Council", "U.N.", "UN"]
+
+[[actors]]
+slug = "iaea"
+name = "IAEA"
+type = "org"
+aliases = ["International Atomic Energy Agency", "IAEA"]
+
+[[actors]]
+slug = "irgc"
+name = "IRGC"
+type = "org"
+country = "Iran"
+affiliations = ["iran"]
+aliases = ["Islamic Revolutionary Guard Corps", "Revolutionary Guards", "Revolutionary Guard", "IRGC"]
+
+[[actors]]
+slug = "houthis"
+name = "Houthis"
+type = "org"
+country = "Yemen"
+aliases = ["Houthis", "Houthi", "Ansar Allah"]
+
+[[actors]]
+slug = "hezbollah"
+name = "Hezbollah"
+type = "org"
+country = "Lebanon"
+aliases = ["Hezbollah"]
+
+[[actors]]
+slug = "saudi-aramco"
+name = "Saudi Aramco"
+type = "org"
+country = "Saudi Arabia"
+affiliations = ["saudi-arabia"]
+aliases = ["Saudi Aramco", "Aramco"]
+
+[[actors]]
+slug = "exxonmobil"
+name = "ExxonMobil"
+type = "org"
+country = "United States"
+aliases = ["ExxonMobil", "Exxon Mobil", "Exxon"]
+
+[[actors]]
+slug = "chevron"
+name = "Chevron"
+type = "org"
+country = "United States"
+aliases = ["Chevron"]
+
+[[actors]]
+slug = "shell"
+name = "Shell"
+type = "org"
+country = "United Kingdom"
+aliases = ["Shell plc", "Royal Dutch Shell", "Shell"]
+
+[[actors]]
+slug = "bp"
+name = "BP"
+type = "org"
+country = "United Kingdom"
+aliases = ["BP"]
+
+[[actors]]
+slug = "totalenergies"
+name = "TotalEnergies"
+type = "org"
+country = "France"
+aliases = ["TotalEnergies"]
+
+[[actors]]
+slug = "rosneft"
+name = "Rosneft"
+type = "org"
+country = "Russia"
+affiliations = ["russia"]
+aliases = ["Rosneft"]
+
+[[actors]]
+slug = "adnoc"
+name = "ADNOC"
+type = "org"
+country = "United Arab Emirates"
+affiliations = ["uae"]
+aliases = ["ADNOC"]
+
+[[actors]]
+slug = "nioc"
+name = "National Iranian Oil Company"
+type = "org"
+country = "Iran"
+affiliations = ["iran"]
+aliases = ["National Iranian Oil Company", "NIOC"]

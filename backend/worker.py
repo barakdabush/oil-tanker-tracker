@@ -32,7 +32,7 @@ from app.services.news_fetcher import NewsFetcher
 from app.services.news_embedder import NewsEmbedder
 from app.services.news_llm_enricher import NewsLLMEnricher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer
-from app.services.statement_ingestor import StatementIngestor
+from app.statements.ingestor import StatementIngestor
 from app.services.sentinel1_sar_detector import Sentinel1SARDetector
 from app.services.gfw_sar_fetcher import GfwSarFetcher
 from app.services.schedule_evaluator import ScheduleEvaluator

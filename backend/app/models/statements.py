@@ -1,12 +1,12 @@
 """Who-said-what statement intelligence models.
 
-Stores:
-- ``actors``: Public figures, governments and institutions whose statements move oil
-  (heads of state, ministers, OPEC, central banks, oil majors). Each has name aliases
-  used to match free-text mentions to one canonical actor.
-- ``statements``: One public statement by a speaker actor, optionally about a target
-  actor, extracted from a free news source. The quote is always a verbatim span of the
-  source text so it can be checked against ``source_url``.
+- ``actors``: public figures, governments, parties and institutions, merged from all topic
+  packs (``app/statements/config/packs``). ``domains`` lists the packs an actor belongs to.
+- ``statement_channels``: the news channels from ``channels.toml`` with their fetch health.
+- ``statement_articles``: raw items each channel fetched (headline + summary), waiting for
+  or already read by the extractor.
+- ``statements``: one statement by a speaker, optionally about a target. The quote is
+  always a verbatim span of the source text so it can be checked against ``source_url``.
 """
 
 from sqlalchemy import (
@@ -37,9 +37,56 @@ class Actor(Base):
     actor_type = Column(String(16), nullable=False)  # person | state | org
     country = Column(String(64))
     role = Column(String(128))
-    affiliation = Column(String(64))  # slug of the state/org a person speaks for
+    affiliations = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     aliases = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
+class StatementChannel(Base):
+    """A configured news channel and the health of its last fetch."""
+
+    __tablename__ = "statement_channels"
+
+    key = Column(String(64), primary_key=True)
+    name = Column(String(160), nullable=False)
+    kind = Column(String(32), nullable=False)
+    language = Column(String(8), nullable=False, default="en")
+    domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    enabled = Column(Boolean, nullable=False, default=True)
+    settings = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    in_config = Column(Boolean, nullable=False, default=True)  # false once removed from channels.toml
+    last_fetched_at = Column(TIMESTAMP(timezone=True))
+    last_status = Column(String(16))  # ok | error
+    last_error = Column(Text)
+    last_item_count = Column(Integer)
+    items_total = Column(Integer, nullable=False, default=0)
+    updated_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
+class StatementArticle(Base):
+    """A headline/summary fetched by a channel, input to the extractor."""
+
+    __tablename__ = "statement_articles"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    channel_key = Column(String(64), ForeignKey("statement_channels.key", ondelete="CASCADE"), nullable=False)
+    url_hash = Column(String(64), nullable=False)
+    url = Column(Text, nullable=False)
+    source_name = Column(String(160))
+    title = Column(Text, nullable=False)
+    summary = Column(Text)
+    language = Column(String(8), nullable=False, default="en")
+    published_at = Column(TIMESTAMP(timezone=True), nullable=False)
+    fetched_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+    extracted_at = Column(TIMESTAMP(timezone=True))
+    news_article_id = Column(BigInteger, ForeignKey("news_articles.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        Index("uq_statement_articles_channel_url", "channel_key", "url_hash", unique=True),
+        Index("idx_statement_articles_pending", "published_at", postgresql_where=text("extracted_at IS NULL")),
+        Index("idx_statement_articles_news_article", "channel_key", "news_article_id"),
+    )
 
 
 class Statement(Base):
@@ -56,18 +103,21 @@ class Statement(Base):
 
     quote = Column(Text, nullable=False)          # verbatim span of the source text
     context = Column(Text)                        # full headline/summary the quote came from
+    language = Column(String(8), nullable=False, default="en")
     is_direct_quote = Column(Boolean, nullable=False, default=False)
-    verb = Column(String(32))                     # says | warns | threatens | ...
+    verb = Column(String(32))
     topic = Column(String(32), nullable=False, default="general")
     stance = Column(Float, nullable=False, default=0.0)  # -1 hostile .. +1 conciliatory
     confidence = Column(Float, nullable=False, default=0.5)
     extraction_method = Column(String(16), nullable=False, default="rule")  # rule | llm
+    domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
-    source_name = Column(String(128))
+    channel_key = Column(String(64), ForeignKey("statement_channels.key", ondelete="SET NULL"), nullable=True)
+    source_name = Column(String(160))
     source_url = Column(Text)
     article_id = Column(
         BigInteger,
-        ForeignKey("news_articles.id", ondelete="SET NULL"),
+        ForeignKey("statement_articles.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -79,4 +129,5 @@ class Statement(Base):
         Index("idx_statements_speaker_time", "speaker_id", "said_at"),
         Index("idx_statements_target_time", "target_id", "said_at"),
         Index("idx_statements_said_at", "said_at"),
+        Index("idx_statements_domains", "domains", postgresql_using="gin"),
     )
