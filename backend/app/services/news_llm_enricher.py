@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.database import async_session
 from app.models.news import NewsEvent
+from app.services.llm_client import complete_json
 from app.services.news_clusterer import EVENT_CATEGORIES, compute_prior_rank
 
 logger = logging.getLogger(__name__)
@@ -130,47 +131,7 @@ class NewsLLMEnricher:
             f"Chokepoints: {', '.join(event.chokepoints or []) or 'None'}\n"
             f"Rule Category: {event.event_type} | Sources: {event.distinct_sources}"
         )
-        provider = (settings.NEWS_LLM_PROVIDER or "openai").lower().strip()
-        api_key = settings.NEWS_LLM_API_KEY.strip()
-
-        if provider == "gemini":
-            model = (settings.NEWS_LLM_MODEL or "gemini-2.0-flash").strip()
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json={
-                    "contents": [{"parts": [{"text": f"{_SYSTEM_PROMPT}\n\n{user_msg}"}]}],
-                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-            raw_text = parts[0].get("text", "") if parts else ""
-            return parse_llm_json(raw_text)
-
-        # Default: OpenAI-compatible Chat Completions API
-        model = (settings.NEWS_LLM_MODEL or "gpt-4o-mini").strip()
-        base_url = (settings.NEWS_LLM_BASE_URL or "https://api.openai.com/v1").rstrip("/")
-        resp = await client.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": user_msg},
-                ],
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        choices = data.get("choices") or []
-        raw_text = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        raw_text = await complete_json(client, _SYSTEM_PROMPT, user_msg)
         return parse_llm_json(raw_text)
 
     async def enrich_pending_events(self, limit: int = 10) -> int:

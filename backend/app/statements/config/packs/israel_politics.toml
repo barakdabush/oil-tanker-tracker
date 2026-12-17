@@ -1,0 +1,641 @@
+# Israeli politics: party leaders, ministers, parties and state institutions.
+# Read by the channels whose `domains` include "israel_politics".
+# Field reference: see oil_geopolitics.toml. Hebrew aliases also match with the
+# prefixes ו ה ב כ ל מ ש attached ("ונתניהו", "שלפיד", "הליכוד").
+#
+# Roles change after elections and reshuffles: they are labels only, but keep them current.
+# People and parties from 2021-2025 are listed too, for the GDELT history import.
+# Last reviewed Dec 2026 against live headlines: Eisenkot is PM; other ministers' posts are
+# from before the 2026 election and still need checking.
+# Avoid aliases that are ordinary words or shared by two people (e.g. "Golan", "Abbas", "כץ").
+
+key = "israel_politics"
+name = "Israeli politics"
+description = "Coalition and opposition leaders, parties, the Knesset, courts and security chiefs"
+
+[verbs.en]
+attacks = -0.6
+attacked = -0.6
+mocks = -0.6
+mocked = -0.6
+"hits back at" = -0.6
+"hit back at" = -0.6
+"lashes out" = -0.6
+"rails against" = -0.6
+"takes aim at" = -0.5
+"took aim at" = -0.5
+"fires back at" = -0.6
+recommends = 0.3
+recommended = 0.3
+
+[verbs.he]
+"המליץ" = 0.3
+"המליצה" = 0.3
+"ממליץ" = 0.3
+"ממליצה" = 0.3
+"המליצו" = 0.3
+
+[lexicon.en]
+friendly = ['coalition partner\w*', 'join(?:s|ed|ing)? (?:the )?government', 'endorse\w*', 'compromise']
+hostile = ['topple', 'no-confidence', 'early elections', 'quit(?:s|ting)? the (?:coalition|government)', 'dismiss\w*', 'fire[sd]? ', 'incite\w*', 'coup']
+
+[lexicon.he]
+friendly = ['הצטרפות לממשלה', 'שותפות', 'שותפים לדרך']
+hostile = ['להפיל', 'הפלת', 'הסתה', 'הדחה', 'הדחת', 'אי[- ]אמון', 'פירוק הממשלה', 'בחירות מוקדמות', 'לפטר']
+
+[topics]
+coalition = ['coalition', 'government collapse', 'topple', 'להפיל את הממשלה', 'הפלת הממשלה', 'no-confidence', 'dissolv\w*', 'קואליציה', 'קואליצי\S*', 'פירוק הכנסת', 'אי[- ]אמון']
+elections = ['elections?', 'polls?', 'vote', 'ballot', 'בחירות', 'סקר\S*', 'קלפי']
+judiciary = ['judicial', 'supreme court', 'high court', 'attorney general', 'judges?', 'reform', 'overhaul', 'trial', 'indictment', 'בג"ץ', 'בית המשפט', 'היועמ"ש\S*', 'היועצת המשפטית', 'שופט\S*', 'המהפכה המשפטית', 'הרפורמה', 'משפט נתניהו']
+draft = ['draft', 'conscription', 'enlist\w*', 'haredi', 'ultra-orthodox', 'yeshiva', 'גיוס', 'חוק הגיוס', 'חרדי\S*', 'ישיבות']
+hostages = ['hostages?', 'captives?', 'חטופ\S*', 'עסקת חטופים', 'שבויים']
+security = ['gaza', 'hamas', 'hezbollah', 'iran', 'idf', 'military', 'war', 'strike', 'terror\w*', 'october 7', 'עזה', 'חמאס', 'חיזבאללה', 'איראן', 'צה"ל', 'מלחמה', 'טרור', 'פיגוע', 'השבעה באוקטובר', 'ועדת חקירה']
+economy = ['budget', 'economy', 'cost of living', 'taxes?', 'inflation', 'תקציב', 'כלכלה', 'יוקר המחיה', 'מס\S*', 'אינפלציה']
+settlements = ['settlements?', 'settlers?', 'west bank', 'annex\w*', 'sovereignty', 'judea and samaria', 'התנחלו\S*', 'מתנחל\S*', 'יהודה ושומרון', 'סיפוח', 'ריבונות']
+diplomacy = ['normalization', 'saudi', 'abraham accords', 'united nations', 'נורמליזציה', 'הסכמי אברהם', 'סעודיה', 'האו"ם']
+
+# ── People ────────────────────────────────────────────────────────────────
+
+[[actors]]
+slug = "benjamin-netanyahu"
+name = "Benjamin Netanyahu"
+type = "person"
+country = "Israel"
+role = "Likud leader, former prime minister"
+affiliations = ["likud"]
+aliases = ["Benjamin Netanyahu", "Netanyahu", "Bibi", "נתניהו", "ביבי", "בנימין נתניהו"]
+
+[[actors]]
+slug = "yair-lapid"
+name = "Yair Lapid"
+type = "person"
+country = "Israel"
+role = "Yesh Atid leader"
+affiliations = ["yesh-atid"]
+aliases = ["Yair Lapid", "Lapid", "יאיר לפיד", "לפיד"]
+
+[[actors]]
+slug = "benny-gantz"
+name = "Benny Gantz"
+type = "person"
+country = "Israel"
+role = "Blue and White / National Unity leader"
+affiliations = ["national-unity"]
+aliases = ["Benny Gantz", "Gantz", "בני גנץ", "גנץ"]
+
+[[actors]]
+slug = "naftali-bennett"
+name = "Naftali Bennett"
+type = "person"
+country = "Israel"
+role = "Former prime minister, party leader"
+affiliations = ["bennett-party"]
+aliases = ["Naftali Bennett", "Bennett", "נפתלי בנט", "בנט"]
+
+[[actors]]
+slug = "gadi-eisenkot"
+name = "Gadi Eisenkot"
+type = "person"
+country = "Israel"
+role = "Prime Minister (per news, Dec 2026)"
+affiliations = ["israel"]
+aliases = ["Gadi Eisenkot", "Eisenkot", "Prime Minister Eisenkot", "PM Eisenkot", "גדי איזנקוט", "איזנקוט", "ראש הממשלה איזנקוט"]
+
+[[actors]]
+slug = "avigdor-liberman"
+name = "Avigdor Liberman"
+type = "person"
+country = "Israel"
+role = "Yisrael Beytenu leader"
+affiliations = ["yisrael-beytenu"]
+aliases = ["Avigdor Liberman", "Avigdor Lieberman", "Liberman", "Lieberman", "אביגדור ליברמן", "ליברמן"]
+
+[[actors]]
+slug = "itamar-ben-gvir"
+name = "Itamar Ben-Gvir"
+type = "person"
+country = "Israel"
+role = "Otzma Yehudit leader"
+affiliations = ["otzma-yehudit"]
+aliases = ["Itamar Ben-Gvir", "Itamar Ben Gvir", "Ben-Gvir", "Ben Gvir", "איתמר בן גביר", "בן גביר", "בן-גביר"]
+
+[[actors]]
+slug = "bezalel-smotrich"
+name = "Bezalel Smotrich"
+type = "person"
+country = "Israel"
+role = "Religious Zionism leader"
+affiliations = ["religious-zionism"]
+aliases = ["Bezalel Smotrich", "Smotrich", "בצלאל סמוטריץ'", "סמוטריץ'", "סמוטריץ"]
+
+[[actors]]
+slug = "yariv-levin"
+name = "Yariv Levin"
+type = "person"
+country = "Israel"
+role = "Likud minister (justice)"
+affiliations = ["likud"]
+aliases = ["Yariv Levin", "Justice Minister Levin", "יריב לוין", "השר לוין"]
+
+[[actors]]
+slug = "israel-katz"
+name = "Israel Katz"
+type = "person"
+country = "Israel"
+role = "Likud minister (defense)"
+affiliations = ["likud"]
+aliases = ["Israel Katz", "Defense Minister Katz", 'ישראל כ"ץ', 'שר הביטחון כ"ץ']
+
+[[actors]]
+slug = "gideon-saar"
+name = "Gideon Sa'ar"
+type = "person"
+country = "Israel"
+role = "Minister (foreign affairs)"
+affiliations = ["likud"]
+aliases = ["Gideon Sa'ar", "Gideon Saar", "Sa'ar", "גדעון סער"]
+
+[[actors]]
+slug = "aryeh-deri"
+name = "Aryeh Deri"
+type = "person"
+country = "Israel"
+role = "Shas leader"
+affiliations = ["shas"]
+aliases = ["Aryeh Deri", "Arye Deri", "Deri", "אריה דרעי", "דרעי"]
+
+[[actors]]
+slug = "moshe-gafni"
+name = "Moshe Gafni"
+type = "person"
+country = "Israel"
+role = "United Torah Judaism (Degel HaTorah)"
+affiliations = ["utj"]
+aliases = ["Moshe Gafni", "Gafni", "משה גפני", "גפני"]
+
+[[actors]]
+slug = "yitzhak-goldknopf"
+name = "Yitzhak Goldknopf"
+type = "person"
+country = "Israel"
+role = "United Torah Judaism (Agudat Yisrael)"
+affiliations = ["utj"]
+aliases = ["Yitzhak Goldknopf", "Goldknopf", "יצחק גולדקנופף", "גולדקנופף"]
+
+[[actors]]
+slug = "yair-golan"
+name = "Yair Golan"
+type = "person"
+country = "Israel"
+role = "The Democrats leader"
+affiliations = ["the-democrats"]
+aliases = ["Yair Golan", "יאיר גולן"]
+
+[[actors]]
+slug = "isaac-herzog"
+name = "Isaac Herzog"
+type = "person"
+country = "Israel"
+role = "President of Israel"
+affiliations = ["israel"]
+aliases = ["Isaac Herzog", "President Herzog", "Herzog", "יצחק הרצוג", "הנשיא הרצוג", "הרצוג"]
+
+[[actors]]
+slug = "mansour-abbas"
+name = "Mansour Abbas"
+type = "person"
+country = "Israel"
+role = "Ra'am leader"
+affiliations = ["raam"]
+aliases = ["Mansour Abbas", "מנסור עבאס"]
+
+[[actors]]
+slug = "ayman-odeh"
+name = "Ayman Odeh"
+type = "person"
+country = "Israel"
+role = "Hadash leader"
+aliases = ["Ayman Odeh", "Odeh", "איימן עודה", "עודה"]
+
+[[actors]]
+slug = "yoav-gallant"
+name = "Yoav Gallant"
+type = "person"
+country = "Israel"
+role = "Former defense minister"
+aliases = ["Yoav Gallant", "Gallant", "יואב גלנט", "גלנט"]
+
+[[actors]]
+slug = "eyal-zamir"
+name = "Eyal Zamir"
+type = "person"
+country = "Israel"
+role = "IDF Chief of Staff"
+affiliations = ["idf"]
+aliases = ["Eyal Zamir", "IDF chief Zamir", "אייל זמיר", 'הרמטכ"ל זמיר']
+
+[[actors]]
+slug = "gali-baharav-miara"
+name = "Gali Baharav-Miara"
+type = "person"
+country = "Israel"
+role = "Attorney General"
+aliases = ["Gali Baharav-Miara", "Baharav-Miara", "Attorney General Baharav-Miara", "גלי בהרב-מיארה", "בהרב-מיארה", "בהרב מיארה"]
+
+[[actors]]
+slug = "amir-ohana"
+name = "Amir Ohana"
+type = "person"
+country = "Israel"
+role = "Knesset Speaker"
+affiliations = ["likud", "knesset"]
+aliases = ["Amir Ohana", "Ohana", "אמיר אוחנה", "אוחנה"]
+
+[[actors]]
+slug = "miri-regev"
+name = "Miri Regev"
+type = "person"
+country = "Israel"
+role = "Likud minister"
+affiliations = ["likud"]
+aliases = ["Miri Regev", "Regev", "מירי רגב", "רגב"]
+
+[[actors]]
+slug = "yuli-edelstein"
+name = "Yuli Edelstein"
+type = "person"
+country = "Israel"
+role = "Likud MK"
+affiliations = ["likud"]
+aliases = ["Yuli Edelstein", "Edelstein", "יולי אדלשטיין", "אדלשטיין"]
+
+[[actors]]
+slug = "mahmoud-abbas"
+name = "Mahmoud Abbas"
+type = "person"
+country = "Palestinian Authority"
+role = "Palestinian Authority President"
+affiliations = ["palestinian-authority"]
+aliases = ["Mahmoud Abbas", "Abu Mazen", "מחמוד עבאס", "אבו מאזן"]
+
+[[actors]]
+slug = "donald-trump"
+name = "Donald Trump"
+type = "person"
+country = "United States"
+role = "President"
+affiliations = ["united-states"]
+aliases = ["Donald Trump", "President Trump", "Trump", "דונלד טראמפ", "טראמפ"]
+
+# People prominent in 2021-2025 (for the GDELT history import). Roles are as of then.
+
+[[actors]]
+slug = "reuven-rivlin"
+name = "Reuven Rivlin"
+type = "person"
+country = "Israel"
+role = "President of Israel 2014-2021"
+affiliations = ["israel"]
+aliases = ["Reuven Rivlin", "President Rivlin", "Rivlin", "ראובן ריבלין", "הנשיא ריבלין", "ריבלין"]
+
+[[actors]]
+slug = "ayelet-shaked"
+name = "Ayelet Shaked"
+type = "person"
+country = "Israel"
+role = "Defense Ministry director-general (per news, Dec 2026); former interior minister"
+affiliations = ["yamina"]
+aliases = ["Ayelet Shaked", "Shaked", "איילת שקד"]
+
+[[actors]]
+slug = "merav-michaeli"
+name = "Merav Michaeli"
+type = "person"
+country = "Israel"
+role = "Labor leader 2021-2024"
+affiliations = ["labor"]
+aliases = ["Merav Michaeli", "Michaeli", "מרב מיכאלי", "מיכאלי"]
+
+[[actors]]
+slug = "nitzan-horowitz"
+name = "Nitzan Horowitz"
+type = "person"
+country = "Israel"
+role = "Meretz leader 2019-2022"
+affiliations = ["meretz"]
+aliases = ["Nitzan Horowitz", "ניצן הורוביץ"]
+
+[[actors]]
+slug = "gabi-ashkenazi"
+name = "Gabi Ashkenazi"
+type = "person"
+country = "Israel"
+role = "Foreign minister 2020-2021"
+aliases = ["Gabi Ashkenazi", "גבי אשכנזי"]
+
+[[actors]]
+slug = "avichai-mandelblit"
+name = "Avichai Mandelblit"
+type = "person"
+country = "Israel"
+role = "Attorney General 2016-2022"
+aliases = ["Avichai Mandelblit", "Mandelblit", "אביחי מנדלבליט", "מנדלבליט"]
+
+[[actors]]
+slug = "aviv-kochavi"
+name = "Aviv Kochavi"
+type = "person"
+country = "Israel"
+role = "IDF Chief of Staff 2019-2023"
+affiliations = ["idf"]
+aliases = ["Aviv Kochavi", "Kochavi", "אביב כוכבי", 'הרמטכ"ל כוכבי']
+
+[[actors]]
+slug = "herzi-halevi"
+name = "Herzi Halevi"
+type = "person"
+country = "Israel"
+role = "IDF Chief of Staff 2023-2025"
+affiliations = ["idf"]
+aliases = ["Herzi Halevi", "הרצי הלוי", 'הרמטכ"ל הלוי']
+
+[[actors]]
+slug = "ronen-bar"
+name = "Ronen Bar"
+type = "person"
+country = "Israel"
+role = "Shin Bet head 2021-2025"
+affiliations = ["shin-bet"]
+aliases = ["Ronen Bar", "רונן בר", 'ראש השב"כ בר']
+
+[[actors]]
+slug = "esther-hayut"
+name = "Esther Hayut"
+type = "person"
+country = "Israel"
+role = "Supreme Court President 2017-2023"
+affiliations = ["supreme-court"]
+aliases = ["Esther Hayut", "Hayut", "אסתר חיות"]
+
+[[actors]]
+slug = "simcha-rothman"
+name = "Simcha Rothman"
+type = "person"
+country = "Israel"
+role = "Religious Zionism MK, Constitution Committee chair"
+affiliations = ["religious-zionism"]
+aliases = ["Simcha Rothman", "Rothman", "שמחה רוטמן", "רוטמן"]
+
+[[actors]]
+slug = "ron-dermer"
+name = "Ron Dermer"
+type = "person"
+country = "Israel"
+role = "Netanyahu adviser and minister"
+aliases = ["Ron Dermer", "Dermer", "רון דרמר", "דרמר"]
+
+[[actors]]
+slug = "yifat-shasha-biton"
+name = "Yifat Shasha-Biton"
+type = "person"
+country = "Israel"
+role = "Education minister 2021-2022"
+aliases = ["Yifat Shasha-Biton", "Shasha-Biton", "יפעת שאשא-ביטון", "שאשא-ביטון", "שאשא ביטון"]
+
+[[actors]]
+slug = "idit-silman"
+name = "Idit Silman"
+type = "person"
+country = "Israel"
+role = "Yamina MK who quit the coalition in 2022"
+aliases = ["Idit Silman", "Silman", "עידית סילמן", "סילמן"]
+
+[[actors]]
+slug = "matan-kahana"
+name = "Matan Kahana"
+type = "person"
+country = "Israel"
+role = "Religious affairs minister 2021-2022"
+aliases = ["Matan Kahana", "מתן כהנא"]
+
+[[actors]]
+slug = "joe-biden"
+name = "Joe Biden"
+type = "person"
+country = "United States"
+role = "US President 2021-2025"
+affiliations = ["united-states"]
+aliases = ["Joe Biden", "President Biden", "Biden", "ג'ו ביידן", "הנשיא ביידן", "ביידן"]
+
+[[actors]]
+slug = "yahya-sinwar"
+name = "Yahya Sinwar"
+type = "person"
+country = "Palestinian territories"
+role = "Hamas leader in Gaza (killed 2024)"
+affiliations = ["hamas"]
+aliases = ["Yahya Sinwar", "Sinwar", "יחיא סינוואר", "סינוואר"]
+
+[[actors]]
+slug = "ismail-haniyeh"
+name = "Ismail Haniyeh"
+type = "person"
+country = "Palestinian territories"
+role = "Hamas political leader (killed 2024)"
+affiliations = ["hamas"]
+aliases = ["Ismail Haniyeh", "Haniyeh", "איסמאעיל הנייה", "הנייה"]
+
+[[actors]]
+slug = "hassan-nasrallah"
+name = "Hassan Nasrallah"
+type = "person"
+country = "Lebanon"
+role = "Hezbollah leader (killed 2024)"
+affiliations = ["hezbollah"]
+aliases = ["Hassan Nasrallah", "Nasrallah", "חסן נסראללה", "נסראללה"]
+
+# ── Parties ───────────────────────────────────────────────────────────────
+
+[[actors]]
+slug = "likud"
+name = "Likud"
+type = "org"
+country = "Israel"
+aliases = ["Likud", "ליכוד"]
+
+[[actors]]
+slug = "yesh-atid"
+name = "Yesh Atid"
+type = "org"
+country = "Israel"
+aliases = ["Yesh Atid", "יש עתיד"]
+
+[[actors]]
+slug = "national-unity"
+name = "Blue and White / National Unity"
+type = "org"
+country = "Israel"
+aliases = ["National Unity", "Blue and White", "המחנה הממלכתי", "כחול לבן"]
+
+[[actors]]
+slug = "yisrael-beytenu"
+name = "Yisrael Beytenu"
+type = "org"
+country = "Israel"
+aliases = ["Yisrael Beytenu", "Yisrael Beiteinu", "ישראל ביתנו"]
+
+[[actors]]
+slug = "otzma-yehudit"
+name = "Otzma Yehudit"
+type = "org"
+country = "Israel"
+aliases = ["Otzma Yehudit", "Jewish Power", "עוצמה יהודית"]
+
+[[actors]]
+slug = "religious-zionism"
+name = "Religious Zionism"
+type = "org"
+country = "Israel"
+aliases = ["Religious Zionism", "Religious Zionist Party", "הציונות הדתית"]
+
+[[actors]]
+slug = "shas"
+name = "Shas"
+type = "org"
+country = "Israel"
+aliases = ["Shas", 'ש"ס']
+
+[[actors]]
+slug = "utj"
+name = "United Torah Judaism"
+type = "org"
+country = "Israel"
+aliases = ["United Torah Judaism", "UTJ", "יהדות התורה"]
+
+[[actors]]
+slug = "the-democrats"
+name = "The Democrats"
+type = "org"
+country = "Israel"
+aliases = ["The Democrats party", "הדמוקרטים"]
+
+[[actors]]
+slug = "raam"
+name = "Ra'am"
+type = "org"
+country = "Israel"
+aliases = ["Ra'am", 'רע"ם']
+
+[[actors]]
+slug = "bennett-party"
+name = "Bennett's party"
+type = "org"
+country = "Israel"
+aliases = ["Bennett 2026", "בנט 2026"]
+
+# Parties prominent in 2021-2025
+
+[[actors]]
+slug = "yamina"
+name = "Yamina"
+type = "org"
+country = "Israel"
+aliases = ["Yamina party", "Yamina", "מפלגת ימינה"]
+
+[[actors]]
+slug = "labor"
+name = "Labor"
+type = "org"
+country = "Israel"
+aliases = ["Labor Party", "Labor party", "מפלגת העבודה"]
+
+[[actors]]
+slug = "meretz"
+name = "Meretz"
+type = "org"
+country = "Israel"
+aliases = ["Meretz", "מרצ"]
+
+[[actors]]
+slug = "new-hope"
+name = "New Hope"
+type = "org"
+country = "Israel"
+aliases = ["New Hope party", "תקווה חדשה"]
+
+[[actors]]
+slug = "joint-list"
+name = "Joint List / Hadash-Ta'al"
+type = "org"
+country = "Israel"
+aliases = ["Joint List", "Hadash", "הרשימה המשותפת", 'חד"ש']
+
+# ── Institutions and other sides ──────────────────────────────────────────
+
+[[actors]]
+slug = "israel"
+name = "Israel"
+type = "state"
+country = "Israel"
+aliases = ["Israel", "Israeli government", "ישראל", "ממשלת ישראל"]
+
+[[actors]]
+slug = "knesset"
+name = "Knesset"
+type = "org"
+country = "Israel"
+aliases = ["Knesset", "כנסת"]
+
+[[actors]]
+slug = "supreme-court"
+name = "Supreme Court"
+type = "org"
+country = "Israel"
+aliases = ["Supreme Court", "High Court of Justice", "High Court", 'בג"ץ', "בית המשפט העליון"]
+
+[[actors]]
+slug = "idf"
+name = "IDF"
+type = "org"
+country = "Israel"
+aliases = ["IDF", "Israel Defense Forces", "Israeli military", 'צה"ל']
+
+[[actors]]
+slug = "shin-bet"
+name = "Shin Bet"
+type = "org"
+country = "Israel"
+aliases = ["Shin Bet", "Israel Security Agency", 'שב"כ', 'השב"כ']
+
+[[actors]]
+slug = "hamas"
+name = "Hamas"
+type = "org"
+aliases = ["Hamas", "חמאס"]
+
+[[actors]]
+slug = "hezbollah"
+name = "Hezbollah"
+type = "org"
+country = "Lebanon"
+aliases = ["Hezbollah", "חיזבאללה"]
+
+[[actors]]
+slug = "palestinian-authority"
+name = "Palestinian Authority"
+type = "org"
+aliases = ["Palestinian Authority", "PA", "הרשות הפלסטינית"]
+
+[[actors]]
+slug = "iran"
+name = "Iran"
+type = "state"
+country = "Iran"
+aliases = ["Iran", "Tehran", "איראן", "טהרן"]
+
+[[actors]]
+slug = "united-states"
+name = "United States"
+type = "state"
+country = "United States"
+aliases = ["United States", "U.S.", "US", "Washington", "White House", 'ארה"ב', "וושינגטון", "הבית הלבן", "הממשל האמריקני"]

@@ -1132,3 +1132,135 @@ export interface SatelliteSummary {
   imagery_available?: boolean;
   imagery_unavailable_reason?: string | null;
 }
+
+// ─── Statements (who said what about whom) ─────────────────────────────────
+
+export interface ActorRef {
+  slug: string;
+  name: string;
+  actor_type: "person" | "state" | "org" | string;
+}
+
+export interface ActorItem extends ActorRef {
+  country: string | null;
+  role: string | null;
+  domains: string[];
+  statements_made: number;
+  statements_about: number;
+  last_statement_at: string | null;
+}
+
+export interface StatementItem {
+  id: number;
+  speaker: ActorRef;
+  target: ActorRef | null;
+  said_at: string;
+  quote: string;
+  context: string | null;
+  language: string;
+  is_direct_quote: boolean;
+  verb: string | null;
+  topic: string;
+  stance: number;
+  confidence: number;
+  extraction_method: string;
+  sentiment: number | null;
+  sentiment_label: "negative" | "neutral" | "positive" | null;
+  sense_method: string | null;
+  narrative: string;
+  domains: string[];
+  channel_key: string | null;
+  source_name: string | null;
+  source_url: string | null;
+  mention_count: number;
+}
+
+export interface StatementListResponse {
+  total: number;
+  items: StatementItem[];
+}
+
+export interface StatementCountRow {
+  actor: ActorRef;
+  count: number;
+  avg_stance: number;
+}
+
+export interface StatementPairRow {
+  speaker: ActorRef;
+  target: ActorRef;
+  count: number;
+  avg_stance: number;
+}
+
+export interface StatementSummaryResponse {
+  domain: string | null;
+  days: number;
+  total: number;
+  last_24h: number;
+  pending_articles: number;
+  anomalies: number;
+  top_speakers: StatementCountRow[];
+  top_targets: StatementCountRow[];
+  top_pairs: StatementPairRow[];
+  topics: { topic: string; count: number }[];
+  narratives?: { narrative: string; label: string; count: number; avg_sentiment: number }[];
+  sentiments?: { label: string; count: number }[];
+}
+
+export interface StatementAnomaly {
+  kind: "stance_flip" | "new_target" | "burst" | string;
+  speaker: ActorRef | null;
+  target: ActorRef | null;
+  detected_at: string;
+  severity: number;
+  description: string;
+  topic: string | null;
+  stance_delta: number | null;
+  before: StatementItem | null;
+  after: StatementItem | null;
+  statement_count: number;
+}
+
+export interface StatementDomain {
+  key: string;
+  name: string;
+  description: string;
+  actor_count: number;
+  topics: string[];
+  narratives?: { key: string; label: string }[];
+  statement_count: number;
+  channel_count: number;
+}
+
+export interface StatementChannel {
+  key: string;
+  name: string;
+  kind: string;
+  language: string;
+  domains: string[];
+  enabled: boolean;
+  in_config: boolean;
+  last_fetched_at: string | null;
+  last_status: "ok" | "error" | null;
+  last_error: string | null;
+  last_item_count: number | null;
+  items_total: number;
+  statement_count: number;
+}
+
+export interface StatementCandidate {
+  id: number;
+  domain: string;
+  name: string;
+  surname: string;
+  name_variants: Record<string, number>;
+  titles: Record<string, number>;
+  sightings: number;
+  status: "pending" | "approved" | "declined";
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  decided_at: string | null;
+  actor: ActorRef | null;
+  examples: { title: string; url: string; source_name: string | null; published_at: string }[];
+}
