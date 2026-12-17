@@ -35,7 +35,16 @@ interface MapUIProps {
   showSpoofing: boolean;
   setShowSpoofing: (s: boolean) => void;
   spoofingCount?: number;
+  showPaths?: boolean;
+  setShowPaths?: (s: boolean) => void;
+  pathsStatus?: "idle" | "loading" | "ready" | "error";
+  pathsDays?: number;
+  setPathsDays?: (d: number) => void;
+  pathsMaxVessels?: number;
 }
+
+/** Track windows offered by the Paths layer picker. */
+export const PATHS_DAY_OPTIONS = [7, 14, 30] as const;
 
 export function SearchBar({
   searchQuery,
@@ -123,6 +132,11 @@ export function MapLegend({
   trailLatLngsCount,
   mobileOpen = false,
   onCloseMobile,
+  showPaths = false,
+  pathsStatus = "idle",
+  pathsDays,
+  setPathsDays,
+  pathsMaxVessels,
 }: Pick<
   MapUIProps,
   | "showChokepoints"
@@ -133,6 +147,11 @@ export function MapLegend({
   | "satelliteMatchedCount"
   | "selectedVessel"
   | "trailLatLngsCount"
+  | "showPaths"
+  | "pathsStatus"
+  | "pathsDays"
+  | "setPathsDays"
+  | "pathsMaxVessels"
 > & {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -292,6 +311,54 @@ export function MapLegend({
           Chokepoint Gate Line
         </div>
       )}
+      {showPaths && (
+        <div
+          className="legend-item"
+          data-testid="paths-legend"
+          style={{ marginTop: 8, borderTop: "1px solid var(--border)", paddingTop: 8, flexDirection: "column", alignItems: "stretch", gap: 4 }}
+        >
+          <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span>Common paths</span>
+            {setPathsDays && (
+              <span className="paths-days-picker" role="group" aria-label="Paths time window">
+                {PATHS_DAY_OPTIONS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    data-testid={`paths-days-${d}`}
+                    aria-pressed={pathsDays === d}
+                    className={pathsDays === d ? "active" : ""}
+                    onClick={() => setPathsDays(d)}
+                    title={`Stack tanker tracks of the last ${d} days`}
+                  >
+                    {d}d
+                  </button>
+                ))}
+              </span>
+            )}
+          </span>
+          <div
+            style={{
+              height: 6,
+              borderRadius: 3,
+              opacity: pathsStatus === "ready" ? 1 : 0.35,
+              background: "linear-gradient(to right, rgb(37,99,235), rgb(6,182,212), rgb(250,204,21), rgb(249,115,22), rgb(254,243,199))",
+            }}
+          />
+          <span style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)" }}>
+            {pathsStatus === "ready" ? (
+              <>
+                <span>few ships</span>
+                <span>busiest ({pathsMaxVessels ?? 0})</span>
+              </>
+            ) : (
+              <span data-testid="paths-legend-status">
+                {pathsStatus === "error" ? "Paths unavailable right now" : "Loading paths…"}
+              </span>
+            )}
+          </span>
+        </div>
+      )}
       {selectedVessel && trailLatLngsCount > 0 && (
         <div className="legend-item" style={{ marginTop: 8, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
           <div
@@ -332,6 +399,10 @@ export function MapLayerControls({
   showSpoofing,
   setShowSpoofing,
   spoofingCount = 0,
+  showPaths = false,
+  setShowPaths,
+  pathsStatus = "idle",
+  pathsDays,
 }: Pick<
   MapUIProps,
   | "showPorts"
@@ -355,6 +426,10 @@ export function MapLayerControls({
   | "showSpoofing"
   | "setShowSpoofing"
   | "spoofingCount"
+  | "showPaths"
+  | "setShowPaths"
+  | "pathsStatus"
+  | "pathsDays"
 >) {
   return (
     <div className="map-left-controls">
@@ -416,6 +491,25 @@ export function MapLayerControls({
             {showCoverage && coverageBlindShare !== undefined
               ? ` (${Math.round(coverageBlindShare * 100)}% silent)`
               : ""}
+          </span>
+        </button>
+      )}
+      {setShowPaths && (
+        <button
+          type="button"
+          data-testid="paths-toggle-btn"
+          aria-pressed={showPaths}
+          onClick={() => setShowPaths(!showPaths)}
+          className={`map-layer-btn${showPaths ? " active-paths" : ""}`}
+          title="Most common vessel paths: all tanker tracks of the last days stacked; brighter = more ships"
+          aria-label="Toggle most common vessel paths layer"
+        >
+          <span aria-hidden="true">〰️</span>
+          <span className="label-desktop">
+            Paths
+            {showPaths && pathsStatus === "loading" ? " (loading…)" : ""}
+            {showPaths && pathsStatus === "error" ? " (unavailable)" : ""}
+            {showPaths && pathsStatus === "ready" && pathsDays ? ` (${pathsDays}d)` : ""}
           </span>
         </button>
       )}

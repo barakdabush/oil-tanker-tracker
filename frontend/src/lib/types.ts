@@ -353,6 +353,24 @@ export interface CoverageResponse {
   cells: CoverageCell[];
 }
 
+/** One grid cell of the "most common vessel paths" layer. */
+export interface TrafficLaneCell {
+  lat: number; // south-west corner
+  lon: number;
+  vessels: number; // distinct vessels whose moving track crossed this cell
+}
+
+export interface TrafficLanesResponse {
+  generated_at: string;
+  days: number;
+  cell_deg: number;
+  min_vessels: number;
+  max_vessels: number;
+  p90_vessels: number;
+  truncated: boolean;
+  cells: TrafficLaneCell[];
+}
+
 export interface Chokepoint {
   id: number;
   name: string;
