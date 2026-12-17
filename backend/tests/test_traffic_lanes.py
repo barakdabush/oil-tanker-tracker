@@ -11,7 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.traffic_lanes import LANES_SQL, LaneParams, build_response
+from app.services.traffic_lanes import (
+    DETAIL_MARGIN_DEG,
+    DETAIL_TILE_DEG,
+    LANES_SQL,
+    LANES_TILE_SQL,
+    LaneParams,
+    build_response,
+)
 
 
 def test_build_response_scales_and_flags():
@@ -102,6 +109,28 @@ async def test_shared_lane_counts_distinct_vessels_and_fills_gaps(conn):
     assert max(g.values()) == 3
 
 
+async def test_tile_grid_keeps_only_its_own_cells_and_edge_crossings(conn):
+    # Three ships cross the west edge of tile (25, 55) at lat 25.51: they start
+    # 0.4° outside it (inside the read margin) and sail east into it.
+    for m in (31, 32, 33):
+        await _insert(conn, m, [(4 - i, 25.51, 54.6 + i * 0.2, 12.0) for i in range(4)])
+    # Far outside the tile and its margin: must not be read at all.
+    for m in (34, 35, 36):
+        await _insert(conn, m, [(2, 10.05, 10.05, 12.0), (1, 10.05, 10.25, 12.0)])
+    p = LaneParams(cell_deg=0.025, min_vessels=1, tile_lat=25, tile_lon=55)
+    params = _params(p) | {
+        "s": 25.0, "n": 25.0 + DETAIL_TILE_DEG, "w": 55.0, "e": 55.0 + DETAIL_TILE_DEG,
+        "margin": DETAIL_MARGIN_DEG,
+    }
+    rows = (await conn.execute(LANES_TILE_SQL, params)).all()
+    g = {(int(r.gy), int(r.gx)): int(r.vessels) for r in rows}
+    assert g, "lane inside the tile is missing"
+    assert {gy for gy, _ in g} == {1020}  # 25.51 / 0.025
+    gxs = sorted(gx for _, gx in g)
+    assert gxs[0] == 2200 and gxs[-1] == 2208  # 55.0 .. 55.2, nothing west of the edge
+    assert gxs == list(range(2200, 2209)) and set(g.values()) == {3}
+
+
 async def test_stationary_teleport_and_long_gap_are_dropped(conn):
     # anchored: below min speed
     await _insert(conn, 10, [(3, 0.05, 0.05, 0.1), (2, 0.05, 0.06, 0.2), (1, 0.05, 0.07, 0.0)])
@@ -154,3 +183,31 @@ async def test_same_window_shares_one_scan_and_windows_do_not_block_each_other(m
     release_30d.set()
     assert [r["days"] for r in await asyncio.gather(*slow)] == [30, 30, 30]
     assert sorted(calls) == [7, 30]  # three 30-day requests, one scan
+
+
+async def test_endpoint_validates_tiles(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import vessels as api
+    from app.services import traffic_lanes as tl
+
+    seen = []
+
+    async def fake(db, p):
+        seen.append(p)
+        return {}
+
+    monkeypatch.setattr(tl, "get_traffic_lanes", fake)
+    await api.get_traffic_lanes_grid(days=7, cell_deg=None, min_vessels=3, tile_lat=None, tile_lon=None, db=None)
+    await api.get_traffic_lanes_grid(days=7, cell_deg=None, min_vessels=3, tile_lat=25, tile_lon=-60, db=None)
+    assert seen[0] == LaneParams(days=7)
+    assert seen[1] == LaneParams(days=7, cell_deg=0.025, tile_lat=25, tile_lon=-60)
+    for kw in (
+        {"tile_lat": 25, "tile_lon": None},  # half a tile
+        {"tile_lat": 26, "tile_lon": 55},  # not on the tile grid
+        {"cell_deg": 0.01, "tile_lat": None, "tile_lon": None},  # fine grid for the whole world
+    ):
+        args = {"days": 7, "cell_deg": None, "min_vessels": 3, "db": None} | kw
+        with pytest.raises(HTTPException) as e:
+            await api.get_traffic_lanes_grid(**args)
+        assert e.value.status_code == 400

@@ -368,6 +368,8 @@ export interface TrafficLanesResponse {
   max_vessels: number;
   p90_vessels: number;
   truncated: boolean;
+  /** Set when this is one fine-grid tile of a zoomed-in map rather than the world. */
+  tile?: { lat: number; lon: number; size: number } | null;
   cells: TrafficLaneCell[];
 }
 

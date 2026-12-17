@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMap } from "react-leaflet";
 import L from "leaflet";
 import type { TrafficLanesResponse } from "@/lib/types";
@@ -39,18 +39,146 @@ export function laneColor(t: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
+/** From this zoom the map loads fine-grid tiles of the area on screen: the world
+ *  grid's 0.2° cells (~20 km) read as blocks rather than lanes when zoomed in. */
+export const DETAIL_MIN_ZOOM = 7;
+const TILE_DEG = 5;
+/** More tiles than this on screen (a big desktop window at the threshold zoom):
+ *  stay on the world grid rather than fire a burst of scans. */
+const MAX_DETAIL_TILES = 8;
+const TILE_TTL_MS = 60 * 60 * 1000; // the backend caches each tile for an hour
+const TILE_RETRY_MS = 60 * 1000;
+
+type TileEntry = { at: number; data: TrafficLanesResponse | null }; // null: failed
+const tileCache = new Map<string, TileEntry>();
+const inflight = new Set<string>();
+
+/** South-west corners ("lat:lon") of the fine-grid tiles covering the view, or null
+ *  when the world grid should be shown (zoomed out, or too many tiles). */
+export function visibleTiles(
+  zoom: number,
+  south: number,
+  west: number,
+  north: number,
+  east: number,
+): string[] | null {
+  if (zoom < DETAIL_MIN_ZOOM || east - west >= 360) return null;
+  const s = Math.max(-85, south);
+  const n = Math.min(85, north);
+  const out: string[] = [];
+  for (let lat = Math.floor(s / TILE_DEG) * TILE_DEG; lat < n; lat += TILE_DEG) {
+    for (let x = Math.floor(west / TILE_DEG) * TILE_DEG; x < east; x += TILE_DEG) {
+      const lon = ((((x + 180) % 360) + 360) % 360) - 180; // wrapped world copies
+      const k = `${lat}:${lon}`;
+      if (!out.includes(k)) out.push(k);
+      if (out.length > MAX_DETAIL_TILES) return null;
+    }
+  }
+  return out;
+}
+
+export interface PathsView {
+  /** Showing fine-grid tiles rather than the world grid. */
+  detail: boolean;
+  /** Fine tiles for this view are still loading (the world grid shows meanwhile). */
+  loading: boolean;
+  /** Busiest cell on screen's grid, for the legend. */
+  maxVessels: number;
+}
+
 /**
  * Most common vessel paths: every tanker track of the last N days stacked on a grid,
  * coloured by how many distinct vessels crossed each cell.
  *
+ * Zoomed out it draws the world grid (`data`). Zoomed in it loads the 5° tiles on
+ * screen on a fine grid and draws those instead, keeping the world grid up until
+ * they arrive (or if any fails).
+ *
  * Drawn imperatively on one canvas (thousands of cells), below vessels and trails,
  * with a single hover tooltip looked up from the grid instead of one per cell.
  */
-export function PathsLayer({ data }: { data: TrafficLanesResponse | null }) {
+export function PathsLayer({
+  data,
+  apiBase,
+  days,
+  onView,
+}: {
+  data: TrafficLanesResponse | null;
+  apiBase: string;
+  days: number;
+  onView?: (v: PathsView) => void;
+}) {
   const map = useMap();
+  const [tiles, setTiles] = useState<string[] | null>(null);
+  const [tick, setTick] = useState(0); // bumped when a tile answers
+  const mounted = useRef(true);
 
   useEffect(() => {
-    if (!data || !Array.isArray(data.cells) || data.cells.length === 0) return;
+    mounted.current = true;
+    const update = () => {
+      const b = map.getBounds();
+      const next = visibleTiles(map.getZoom(), b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+      setTiles((prev) =>
+        prev && next && prev.length === next.length && prev.every((k, i) => k === next[i]) ? prev : next,
+      );
+    };
+    update();
+    map.on("moveend", update);
+    return () => {
+      mounted.current = false;
+      map.off("moveend", update);
+    };
+  }, [map]);
+
+  useEffect(() => {
+    if (!tiles) return;
+    for (const k of tiles) {
+      const key = `${days}|${k}`;
+      const hit = tileCache.get(key);
+      if (hit && Date.now() - hit.at < (hit.data ? TILE_TTL_MS : TILE_RETRY_MS)) continue;
+      if (inflight.has(key)) continue;
+      inflight.add(key);
+      const [lat, lon] = k.split(":");
+      fetch(`${apiBase}/api/vessels/lanes?days=${days}&tile_lat=${lat}&tile_lon=${lon}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          const ok = json && Array.isArray(json.cells);
+          // A failed refresh keeps the tile already loaded.
+          if (ok || !hit?.data) tileCache.set(key, { at: Date.now(), data: ok ? json : null });
+          else tileCache.set(key, { at: Date.now() - TILE_TTL_MS + TILE_RETRY_MS, data: hit.data });
+        })
+        .catch(() => {
+          if (!hit?.data) tileCache.set(key, { at: Date.now(), data: null });
+        })
+        .finally(() => {
+          inflight.delete(key);
+          if (mounted.current) setTick((t) => t + 1);
+        });
+    }
+  }, [tiles, days, apiBase]);
+
+  const view = useMemo(() => {
+    if (tiles) {
+      const got = tiles.map((k) => tileCache.get(`${days}|${k}`));
+      if (got.some((g) => !g)) return { grids: data ? [data] : [], detail: false, loading: true };
+      if (got.every((g) => g!.data)) {
+        return { grids: got.map((g) => g!.data!), detail: true, loading: false };
+      }
+    }
+    return { grids: data ? [data] : [], detail: false, loading: false };
+    // tick: re-read the tile cache when a tile answers
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tiles, days, data, tick]);
+
+  const maxVessels = view.grids.reduce((m, g) => Math.max(m, g.max_vessels), 0);
+  useEffect(() => {
+    onView?.({ detail: view.detail, loading: view.loading, maxVessels });
+  }, [onView, view.detail, view.loading, maxVessels]);
+
+  const grids = view.grids;
+  useEffect(() => {
+    const first = grids[0];
+    if (!first || grids.every((g) => !Array.isArray(g.cells) || g.cells.length === 0)) return;
 
     if (!map.getPane(PANE)) {
       const pane = map.createPane(PANE);
@@ -59,14 +187,17 @@ export function PathsLayer({ data }: { data: TrafficLanesResponse | null }) {
     }
     const renderer = L.canvas({ pane: PANE, padding: 0.5 });
     const group = L.layerGroup();
-    const size = data.cell_deg;
-    const top = Math.min(data.max_vessels, Math.max(data.p90_vessels * 1.5, data.min_vessels + 1));
+    const size = first.cell_deg;
+    const minVessels = first.min_vessels;
+    const max = Math.max(...grids.map((g) => g.max_vessels));
+    const p90 = Math.max(...grids.map((g) => g.p90_vessels));
+    const top = Math.min(max, Math.max(p90 * 1.5, minVessels + 1));
     const byKey = new Map<string, number>();
 
     // Draw quiet cells first so busy lanes sit on top where they touch.
-    const cells = [...data.cells].sort((a, b) => a.vessels - b.vessels);
+    const cells = grids.flatMap((g) => g.cells).sort((a, b) => a.vessels - b.vessels);
     for (const c of cells) {
-      const t = laneIntensity(c.vessels, data.min_vessels, top);
+      const t = laneIntensity(c.vessels, minVessels, top);
       const color = laneColor(t);
       byKey.set(`${Math.round(c.lat / size)}:${Math.round(c.lon / size)}`, c.vessels);
       L.rectangle(
@@ -108,7 +239,7 @@ export function PathsLayer({ data }: { data: TrafficLanesResponse | null }) {
         return;
       }
       tip.setLatLng(e.latlng).setContent(
-        `<div style="font-size:11px"><strong>${v} vessel${v === 1 ? "" : "s"}</strong> passed here<br/>last ${data.days} days</div>`,
+        `<div style="font-size:11px"><strong>${v} vessel${v === 1 ? "" : "s"}</strong> passed here<br/>last ${first.days} days</div>`,
       );
       if (!map.hasLayer(tip)) tip.openOn(map);
     };
@@ -126,7 +257,7 @@ export function PathsLayer({ data }: { data: TrafficLanesResponse | null }) {
       group.remove();
       renderer.remove();
     };
-  }, [map, data]);
+  }, [map, grids]);
 
   return null;
 }

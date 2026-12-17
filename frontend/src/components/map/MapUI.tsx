@@ -41,6 +41,8 @@ interface MapUIProps {
   pathsDays?: number;
   setPathsDays?: (d: number) => void;
   pathsMaxVessels?: number;
+  /** Zoomed in: the map shows a fine grid of the area on screen, not the world grid. */
+  pathsDetail?: boolean;
 }
 
 /** Track windows offered by the Paths layer picker. */
@@ -137,6 +139,7 @@ export function MapLegend({
   pathsDays,
   setPathsDays,
   pathsMaxVessels,
+  pathsDetail,
 }: Pick<
   MapUIProps,
   | "showChokepoints"
@@ -152,6 +155,7 @@ export function MapLegend({
   | "pathsDays"
   | "setPathsDays"
   | "pathsMaxVessels"
+  | "pathsDetail"
 > & {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
@@ -349,7 +353,12 @@ export function MapLegend({
             {pathsStatus === "ready" ? (
               <>
                 <span>few ships</span>
-                <span>busiest ({pathsMaxVessels ?? 0})</span>
+                <span
+                  data-testid="paths-legend-max"
+                  title={pathsDetail ? "Detailed grid (~3 km cells) for the area on screen" : "World grid (~20 km cells)"}
+                >
+                  {pathsDetail ? "busiest here" : "busiest"} ({pathsMaxVessels ?? 0})
+                </span>
               </>
             ) : (
               <span data-testid="paths-legend-status">

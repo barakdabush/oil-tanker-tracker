@@ -24,6 +24,24 @@ async function mockMapApis(page: import('@playwright/test').Page, lanesRequests:
     lanesRequests.push(url);
     // Echo the requested window; longer windows see more ships
     const days = Number(new URL(url).searchParams.get('days') ?? 14);
+    const tileLat = new URL(url).searchParams.get('tile_lat');
+    if (tileLat !== null) {
+      // Fine-grid tile: a thin lane along lat 25.0125 across the tile
+      const lat0 = Number(tileLat);
+      const lon0 = Number(new URL(url).searchParams.get('tile_lon'));
+      const cells =
+        lat0 === 25
+          ? Array.from({ length: 200 }, (_, i) => ({ lat: 25.0, lon: +(lon0 + i * 0.025).toFixed(4), vessels: 9 }))
+          : [];
+      await route.fulfill({
+        json: {
+          generated_at: new Date().toISOString(), days, cell_deg: 0.025, min_vessels: 3,
+          max_vessels: cells.length ? 9 : 0, p90_vessels: cells.length ? 9 : 0, truncated: false,
+          tile: { lat: lat0, lon: lon0, size: 5 }, cells,
+        },
+      });
+      return;
+    }
     await route.fulfill({
       json: {
         generated_at: new Date().toISOString(),
@@ -114,6 +132,46 @@ test.describe('Map common vessel paths layer', () => {
     const box = (await page.locator('.leaflet-container').boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await expect(page.locator('.paths-tooltip')).toContainText('last 30 days');
+  });
+
+  test('zoomed in, the fine grid of the area on screen replaces the world grid', async ({ page }) => {
+    const lanesRequests: string[] = [];
+    await mockMapApis(page, lanesRequests);
+    await page.goto('/map');
+    const mapEl = page.locator('.leaflet-container');
+    await expect(mapEl).toBeVisible({ timeout: 15000 });
+
+    await page.getByTestId('paths-toggle-btn').click();
+    const legend = page.getByTestId('paths-legend');
+    await expect(legend).toContainText('busiest (60)');
+    // World view: no tile requests
+    expect(lanesRequests.filter((u) => u.includes('tile_lat'))).toHaveLength(0);
+
+    for (let i = 0; i < 5; i++) {
+      await mapEl.press('+'); // zoom 3 -> 8
+      await page.waitForTimeout(350);
+    }
+    await expect(page.getByTestId('paths-legend-max')).toHaveText('busiest here (9)');
+    const tileReqs = lanesRequests.filter((u) => u.includes('tile_lat'));
+    expect(tileReqs.length).toBeGreaterThan(0);
+    expect(tileReqs.length).toBeLessThanOrEqual(8);
+    expect(tileReqs.some((u) => u.includes('tile_lat=25') && u.includes('tile_lon=45'))).toBe(true);
+    expect(tileReqs.every((u) => u.includes('days=14'))).toBe(true);
+
+    // The fine lane is drawn: hovering it reports its count
+    const box = (await mapEl.boundingBox())!;
+    // The map is centred on 25N; the lane is the cell just above it (~4.5 px tall at z8)
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 2);
+    await expect(page.locator('.paths-tooltip')).toContainText('9 vessels');
+
+    // Zooming back out returns to the world grid without re-fetching it
+    const worldReqs = lanesRequests.filter((u) => !u.includes('tile_lat')).length;
+    for (let i = 0; i < 5; i++) {
+      await mapEl.press('-');
+      await page.waitForTimeout(350);
+    }
+    await expect(page.getByTestId('paths-legend-max')).toHaveText('busiest (60)');
+    expect(lanesRequests.filter((u) => !u.includes('tile_lat'))).toHaveLength(worldReqs);
   });
 
   test('legend says so when the lanes endpoint fails', async ({ page }) => {

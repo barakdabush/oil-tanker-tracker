@@ -16,7 +16,7 @@ import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
 import { CoverageLayer } from "./map/CoverageLayer";
-import { PathsLayer } from "./map/PathsLayer";
+import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
@@ -103,6 +103,7 @@ export default function MapView() {
   const [pathsByDays, setPathsByDays] = useState<Record<number, TrafficLanesResponse>>({});
   const [pathsFailedDays, setPathsFailedDays] = useState<number | null>(null);
   const paths = pathsByDays[pathsDays] ?? null;
+  const [pathsView, setPathsView] = useState<PathsView | null>(null);
   const pathsStatus: "idle" | "loading" | "ready" | "error" = !showPaths
     ? "idle"
     : paths
@@ -1102,7 +1103,9 @@ export default function MapView() {
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
-            {showPaths && <PathsLayer data={paths} />}
+            {showPaths && (
+              <PathsLayer data={paths} apiBase={API} days={pathsDays} onView={setPathsView} />
+            )}
             <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
@@ -1203,7 +1206,8 @@ export default function MapView() {
             pathsStatus={pathsStatus}
             pathsDays={pathsDays}
             setPathsDays={setPathsDays}
-            pathsMaxVessels={paths?.max_vessels}
+            pathsMaxVessels={pathsView?.maxVessels || paths?.max_vessels}
+            pathsDetail={!!pathsView?.detail}
           />
 
           {replayMode ? (

@@ -382,18 +382,46 @@ async def get_area_vessel_replay(
 @router.get("/lanes")
 async def get_traffic_lanes_grid(
     days: int = Query(14, ge=1, le=60, description="How many days of tracks to stack"),
-    cell_deg: float = Query(0.2, ge=0.05, le=1.0, description="Grid cell size in degrees"),
+    cell_deg: float | None = Query(
+        None, ge=0.01, le=1.0, description="Grid cell size in degrees (default 0.2, or 0.025 for a tile)"
+    ),
     min_vessels: int = Query(3, ge=1, le=1000, description="Hide cells fewer distinct vessels crossed"),
+    tile_lat: int | None = Query(None, ge=-90, le=85, description="South edge of a fine-grid tile"),
+    tile_lon: int | None = Query(None, ge=-180, le=175, description="West edge of a fine-grid tile"),
     db: AsyncSession = Depends(get_db),
 ):
     """Most common vessel paths: all vessel tracks summed on a grid.
 
     Each cell carries the number of distinct vessels whose (moving) track crossed it
-    in the window. Cached for an hour per parameter set.
+    in the window. Without a tile the whole world comes back on a 0.2-degree grid;
+    with ``tile_lat``/``tile_lon`` (a multiple of 5) only that 5-degree tile, on a
+    fine grid, for a zoomed-in map. Cached for an hour per parameter set.
     """
-    from app.services.traffic_lanes import LaneParams, get_traffic_lanes
+    from app.services.traffic_lanes import (
+        DETAIL_CELL_DEG,
+        DETAIL_TILE_DEG,
+        LaneParams,
+        get_traffic_lanes,
+    )
 
-    return await get_traffic_lanes(db, LaneParams(days=days, cell_deg=cell_deg, min_vessels=min_vessels))
+    if (tile_lat is None) != (tile_lon is None):
+        raise HTTPException(status_code=400, detail="tile_lat and tile_lon go together")
+    if tile_lat is None:
+        cell = 0.2 if cell_deg is None else cell_deg
+        if cell < 0.05:
+            raise HTTPException(status_code=400, detail="cell_deg below 0.05 needs a tile")
+        p = LaneParams(days=days, cell_deg=cell, min_vessels=min_vessels)
+    else:
+        if tile_lat % DETAIL_TILE_DEG or tile_lon % DETAIL_TILE_DEG:
+            raise HTTPException(status_code=400, detail=f"tile corners are multiples of {DETAIL_TILE_DEG}")
+        p = LaneParams(
+            days=days,
+            cell_deg=DETAIL_CELL_DEG if cell_deg is None else cell_deg,
+            min_vessels=min_vessels,
+            tile_lat=tile_lat,
+            tile_lon=tile_lon,
+        )
+    return await get_traffic_lanes(db, p)
 
 
 @router.get("/{mmsi}", response_model=VesselResponse)

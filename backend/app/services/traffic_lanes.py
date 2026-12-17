@@ -39,10 +39,25 @@ logger = logging.getLogger(__name__)
 CACHE_TTL_SECONDS = 3600.0
 
 
+# Zoomed in, the 0.2-degree overview grid shows up as ~20 km blocks instead of
+# lanes. The map then asks for fine-grid tiles of the area on screen instead.
+DETAIL_TILE_DEG = 5
+DETAIL_CELL_DEG = 0.025
+# Positions this far outside a tile are still read, so segments that cross its edge
+# paint the cells inside it.
+DETAIL_MARGIN_DEG = 1.0
+# Fine tiles are computed on demand as people pan; cap how many scans run at once.
+DETAIL_MAX_CONCURRENT = 2
+MAX_CACHE_ENTRIES = 400
+
+
 @dataclass(frozen=True)
 class LaneParams:
     days: int = 14
     cell_deg: float = 0.2
+    # South-west corner of a DETAIL_TILE_DEG tile; None for the whole world.
+    tile_lat: int | None = None
+    tile_lon: int | None = None
     min_vessels: int = 3
     max_cells: int = 15000
     min_speed_kn: float = 2.0
@@ -51,7 +66,7 @@ class LaneParams:
     max_segment_deg: float = 6.0
 
 
-LANES_SQL = text("""
+_LANES_SQL = """
 WITH pts AS (
     SELECT mmsi, time, latitude AS lat, longitude AS lon,
            lag(latitude)  OVER w AS plat,
@@ -62,6 +77,7 @@ WITH pts AS (
       AND latitude BETWEEN -85 AND 85
       AND longitude BETWEEN -180 AND 180
       AND (speed IS NULL OR speed >= :min_speed)
+      {pts_bbox}
     WINDOW w AS (PARTITION BY mmsi ORDER BY time)
 ),
 seg AS (
@@ -86,11 +102,28 @@ samples AS (
 )
 SELECT gy, gx, count(DISTINCT mmsi) AS vessels
 FROM samples
+{cell_bbox}
 GROUP BY gy, gx
 HAVING count(DISTINCT mmsi) >= :min_vessels
 ORDER BY vessels DESC
 LIMIT :max_cells
-""")
+"""
+
+LANES_SQL = text(_LANES_SQL.format(pts_bbox="", cell_bbox=""))
+LANES_TILE_SQL = text(
+    _LANES_SQL.format(
+        pts_bbox="AND latitude BETWEEN CAST(:s AS float8) - CAST(:margin AS float8)"
+        " AND CAST(:n AS float8) + CAST(:margin AS float8)\n"
+        "      AND longitude BETWEEN CAST(:w AS float8) - CAST(:margin AS float8)"
+        " AND CAST(:e AS float8) + CAST(:margin AS float8)",
+        # Cell indices inside the tile; the tiny epsilon keeps float rounding of
+        # e.g. 25 / 0.025 from pulling the neighbouring row in.
+        cell_bbox="WHERE gy >= floor(CAST(:s AS float8) / :cell + 1e-9)"
+        " AND gy < floor(CAST(:n AS float8) / :cell + 1e-9)\n"
+        "  AND gx >= floor(CAST(:w AS float8) / :cell + 1e-9)"
+        " AND gx < floor(CAST(:e AS float8) / :cell + 1e-9)",
+    )
+)
 
 
 def build_response(rows: list[Any], p: LaneParams, generated_at: datetime) -> dict:
@@ -114,6 +147,7 @@ def build_response(rows: list[Any], p: LaneParams, generated_at: datetime) -> di
         # does not wash every other lane out to the faintest shade.
         "p90_vessels": counts[len(counts) // 10] if counts else 0,
         "truncated": len(cells) >= p.max_cells,
+        "tile": None if p.tile_lat is None else {"lat": p.tile_lat, "lon": p.tile_lon, "size": DETAIL_TILE_DEG},
         "cells": cells,
     }
 
@@ -127,27 +161,44 @@ _locks: dict[LaneParams, asyncio.Lock] = {}
 def _lock_for(p: LaneParams) -> asyncio.Lock:
     return _locks.setdefault(p, asyncio.Lock())
 _refreshing: set[LaneParams] = set()
+_detail_slots = asyncio.Semaphore(DETAIL_MAX_CONCURRENT)
+
+
+def _store(p: LaneParams, result: dict) -> None:
+    _cache[p] = (time.monotonic(), result)
+    if len(_cache) > MAX_CACHE_ENTRIES:  # fine tiles pile up as people pan; drop the oldest
+        for old in sorted(_cache, key=lambda k: _cache[k][0])[: len(_cache) - MAX_CACHE_ENTRIES]:
+            if old != p:
+                _cache.pop(old, None)
+                _locks.pop(old, None)
 
 
 async def compute_traffic_lanes(db: AsyncSession, p: LaneParams) -> dict:
     now = datetime.now(timezone.utc)
-    rows = (
-        await db.execute(
-            LANES_SQL,
-            {
-                "since": now - timedelta(days=p.days),
-                "cell": p.cell_deg,
-                "min_speed": p.min_speed_kn,
-                "max_speed": p.max_speed_kn,
-                "max_gap_s": p.max_gap_hours * 3600.0,
-                "max_seg": p.max_segment_deg,
-                "min_vessels": p.min_vessels,
-                "max_cells": p.max_cells,
-            },
+    params: dict[str, Any] = {
+        "since": now - timedelta(days=p.days),
+        "cell": p.cell_deg,
+        "min_speed": p.min_speed_kn,
+        "max_speed": p.max_speed_kn,
+        "max_gap_s": p.max_gap_hours * 3600.0,
+        "max_seg": p.max_segment_deg,
+        "min_vessels": p.min_vessels,
+        "max_cells": p.max_cells,
+    }
+    if p.tile_lat is None:
+        rows = (await db.execute(LANES_SQL, params)).all()
+    else:
+        params.update(
+            s=float(p.tile_lat),
+            n=float(p.tile_lat + DETAIL_TILE_DEG),
+            w=float(p.tile_lon),
+            e=float(p.tile_lon + DETAIL_TILE_DEG),
+            margin=DETAIL_MARGIN_DEG,
         )
-    ).all()
+        async with _detail_slots:
+            rows = (await db.execute(LANES_TILE_SQL, params)).all()
     result = build_response(rows, p, now)
-    _cache[p] = (time.monotonic(), result)
+    _store(p, result)
     return result
 
 
