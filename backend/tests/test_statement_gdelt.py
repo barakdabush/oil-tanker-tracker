@@ -166,3 +166,8 @@ def test_negated_friendly_words_count_as_hostile(text, sign):
 
     stance = score_stance(text, CAT, 0.0, detect_language(text))
     assert (stance > 0) - (stance < 0) == sign
+
+
+def test_hebrew_headline_with_unknown_titled_politician_is_kept():
+    assert may_hold_statement('ח"כ רזבוזוב: "הופכים כל אבן כדי להקים ממשלה"', CAT)
+    assert not may_hold_statement("שר הביטחון העביר מידע מסווג", CAT)  # a post, no name

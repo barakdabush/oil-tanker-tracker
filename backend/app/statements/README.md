@@ -55,6 +55,28 @@ Hebrew outlets from GDELT's translated stream (headlines stay in Hebrew).
   their role at the time) before importing those years.
 - `enabled = true` also reads new files as they appear (~1.7 GB a day of downloads).
 
+## People not in the list yet (Hebrew)
+
+Hebrew headlines name politicians with a title: "ח"כ שיקלי מודיע…", "השר גינזבורג מכחול לבן:".
+While extracting, every Hebrew headline is scanned for a title (ח"כ, חבר/ת הכנסת, השר/ה,
+שר/ת + ministry, סגן/ית השר) and the name after it (`discovery.py`). Hebrew has no capital
+letters, so the name is a known first name + surname, or a single word (the surname); it
+stops at verbs, common words, "from/to + a known party or person" and punctuation.
+
+Names that are not known actors become **pending candidates** (`actor_candidates`), grouped
+by surname, with the articles they appeared in. They are not used in statements. In the
+Statements tab, "People to review" lists those seen at least twice:
+
+- **Approve** (fix the Hebrew name, optionally add the English one): the person becomes an
+  actor (origin `approved`) and the articles that named them are read again at once.
+  They are matched by full name or with a title ("ח"כ סופר", "השר סופר"), never the bare
+  surname, since many surnames are ordinary words. If another known person has the same
+  surname, only the full name matches.
+- **Decline**: hidden and never proposed again (API: `POST /candidates/{id}/reopen` undoes it).
+
+Approved people live in the database. To make one permanent, add them to the pack with the
+same slug (shown in the tab), with party and role.
+
 ## Add a subject area (domain)
 
 Copy `config/packs/israel_politics.toml` to `config/packs/<new_key>.toml`, set `key`, `name`,

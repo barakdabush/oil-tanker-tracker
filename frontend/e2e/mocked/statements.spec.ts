@@ -148,4 +148,53 @@ test.describe('Mocked Statements UI E2E', () => {
     await page.getByRole('button', { name: '5y' }).click();
     await expect.poll(() => listRequests[listRequests.length - 1]).toContain('days=1825');
   });
+
+  test('people found by title wait for approval, then appear', async ({ page }) => {
+    const candidate = {
+      id: 38, domain: 'israel_politics', name: 'עמיחי שיקלי', surname: 'שיקלי',
+      name_variants: { 'שיקלי': 5, 'עמיחי שיקלי': 4 }, titles: { 'ח"כ': 9 }, sightings: 9, status: 'pending',
+      first_seen_at: '2021-05-05T10:00:00Z', last_seen_at: '2021-05-26T19:15:00Z', decided_at: null, actor: null,
+      examples: [{ title: 'ח"כ שיקלי: אצביע נגד ממשלה עם לפיד והשמאל', url: 'https://example.com/c1', source_name: 'maariv.co.il', published_at: '2021-05-05T10:00:00Z' }],
+    };
+    let approved: any = null;
+    let declinedId: number | null = null;
+    const empty = (route: any, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/statements/domains*', (r) => empty(r, []));
+    await page.route('**/api/statements/channels*', (r) => empty(r, []));
+    await page.route('**/api/statements/actors*', (r) => empty(r, []));
+    await page.route('**/api/statements/summary*', (r) => empty(r, { domain: null, days: 30, total: 0, last_24h: 0, pending_articles: 0, anomalies: 0, top_speakers: [], top_targets: [], top_pairs: [], topics: [] }));
+    await page.route('**/api/statements/anomalies*', (r) => empty(r, []));
+    await page.route(/\/api\/statements(\?|$)/, (r) => empty(r, { total: 0, items: [] }));
+    await page.route(/\/api\/statements\/candidates/, async (route) => {
+      const url = route.request().url();
+      if (url.includes('/approve')) {
+        approved = route.request().postDataJSON();
+        return empty(route, { candidate: { ...candidate, status: 'approved' }, articles_reread: 9, statements: 6 });
+      }
+      if (url.includes('/decline')) {
+        declinedId = Number(url.split('/candidates/')[1].split('/')[0]);
+        return empty(route, { ...candidate, id: 41, status: 'declined', examples: [] });
+      }
+      const junk = { ...candidate, id: 41, name: 'השר הגרוע', surname: 'הגרוע', sightings: 2, name_variants: { 'השר הגרוע': 2 } };
+      return empty(route, [...(approved ? [] : [candidate]), ...(declinedId ? [] : [junk])]);
+    });
+
+    await page.goto('/statements');
+    const panel = page.getByTestId('candidates-panel');
+    await expect(panel).toBeVisible();
+    await expect(page.getByTestId('statement-candidate')).toHaveCount(2);
+    await expect(panel).toContainText('שיקלי (5)');
+
+    // Decline the junk one: it leaves the list.
+    await page.getByTestId('statement-candidate').filter({ has: page.getByLabel('Hebrew name for השר הגרוע') }).getByRole('button', { name: /Decline/ }).click();
+    await expect.poll(() => declinedId).toBe(41);
+    await expect(page.getByTestId('statement-candidate')).toHaveCount(1);
+
+    // Approve with an English name: the request carries both names, the result is reported.
+    await page.getByLabel('English name for עמיחי שיקלי (optional)').fill('Amichai Chikli');
+    await page.getByRole('button', { name: /Approve/ }).click();
+    await expect.poll(() => approved).toEqual({ name: 'עמיחי שיקלי', name_en: 'Amichai Chikli' });
+    await expect(panel.getByRole('status')).toContainText('Added Amichai Chikli: 6 statements from 9 articles');
+    await expect(page.getByTestId('statement-candidate')).toHaveCount(0);
+  });
 });

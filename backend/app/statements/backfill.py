@@ -25,6 +25,7 @@ from sqlalchemy import update
 
 from app.database import async_session
 from app.models.statements import StatementChannel
+from app.statements.candidates import approved_extra
 from app.statements.channels import load_channels
 from app.statements.gdelt import (
     GDELT_BASE_URL,
@@ -62,7 +63,8 @@ async def backfill(channel_key: str, start: datetime, end: datetime, workers: in
         await sync_channels(session, channels)
         await session.commit()
 
-    flt = channel_filter(channel)
+    async with async_session() as session:
+        flt = channel_filter(channel, await approved_extra(session))
     base = channel.settings.get("base_url") or GDELT_BASE_URL
     todo: list[tuple] = []
     async with async_session() as session:

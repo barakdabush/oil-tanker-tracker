@@ -1241,3 +1241,19 @@ export interface StatementChannel {
   items_total: number;
   statement_count: number;
 }
+
+export interface StatementCandidate {
+  id: number;
+  domain: string;
+  name: string;
+  surname: string;
+  name_variants: Record<string, number>;
+  titles: Record<string, number>;
+  sightings: number;
+  status: "pending" | "approved" | "declined";
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  decided_at: string | null;
+  actor: ActorRef | null;
+  examples: { title: string; url: string; source_name: string | null; published_at: string }[];
+}

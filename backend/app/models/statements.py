@@ -5,6 +5,7 @@
 - ``statement_channels``: the news channels from ``channels.toml`` with their fetch health.
 - ``statement_articles``: raw items each channel fetched (headline + summary), waiting for
   or already read by the extractor.
+- ``actor_candidates``: Hebrew politicians found by title ("ח"כ X") waiting for approval.
 - ``statement_gdelt_files``: GDELT archive files already read, per channel.
 - ``statements``: one statement by a speaker, optionally about a target. The quote is
   always a verbatim span of the source text so it can be checked against ``source_url``.
@@ -41,7 +42,46 @@ class Actor(Base):
     affiliations = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     aliases = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    origin = Column(String(16), nullable=False, server_default="pack")  # pack | approved (from a candidate)
     created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
+class ActorCandidate(Base):
+    """A person found by title in Hebrew headlines ("ח"כ שיקלי") who is not a known actor yet.
+
+    Waits for a person to approve (becomes an ``actors`` row, origin ``approved``) or decline
+    (never proposed again). Grouped by surname: "שיקלי" and "עמיחי שיקלי" are one candidate.
+    """
+
+    __tablename__ = "actor_candidates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    domain = Column(String(64), nullable=False)
+    surname = Column(String(64), nullable=False)
+    name = Column(String(128), nullable=False)  # fullest form seen, e.g. "עמיחי שיקלי"
+    name_variants = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # form -> count
+    titles = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # ח"כ / השר -> count
+    sightings = Column(Integer, nullable=False, default=0)
+    status = Column(String(16), nullable=False, server_default="pending")  # pending | approved | declined
+    actor_id = Column(Integer, ForeignKey("actors.id", ondelete="SET NULL"), nullable=True)
+    first_seen_at = Column(TIMESTAMP(timezone=True))
+    last_seen_at = Column(TIMESTAMP(timezone=True))
+    decided_at = Column(TIMESTAMP(timezone=True))
+    created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+    __table_args__ = (
+        Index("uq_actor_candidates_domain_surname", "domain", "surname", unique=True),
+        Index("idx_actor_candidates_status", "status", "sightings"),
+    )
+
+
+class ActorCandidateMention(Base):
+    """Which article named a candidate, to show examples and re-read them once approved."""
+
+    __tablename__ = "actor_candidate_mentions"
+
+    candidate_id = Column(Integer, ForeignKey("actor_candidates.id", ondelete="CASCADE"), primary_key=True)
+    article_id = Column(BigInteger, ForeignKey("statement_articles.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class StatementChannel(Base):

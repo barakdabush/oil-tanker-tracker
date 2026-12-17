@@ -40,7 +40,7 @@ friendly = ['coalition partner\w*', 'join(?:s|ed|ing)? (?:the )?government', 'en
 hostile = ['topple', 'no-confidence', 'early elections', 'quit(?:s|ting)? the (?:coalition|government)', 'dismiss\w*', 'fire[sd]? ', 'incite\w*', 'coup']
 
 [lexicon.he]
-friendly = ['הצטרפות לממשלה', 'שותפ\S*']
+friendly = ['הצטרפות לממשלה', 'שותפות', 'שותפים לדרך']
 hostile = ['להפיל', 'הפלת', 'הסתה', 'הדחה', 'הדחת', 'אי[- ]אמון', 'פירוק הממשלה', 'בחירות מוקדמות', 'לפטר']
 
 [topics]

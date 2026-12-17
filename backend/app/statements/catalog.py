@@ -190,9 +190,16 @@ def _verb_re(verbs: Iterable[str], lang: str) -> re.Pattern:
     return re.compile(rf"(?<![\w-])({alts})(?![\w-])", re.IGNORECASE)
 
 
+# An actor added outside the packs (an approved candidate), hashable so catalogs stay cached:
+# (slug, name, aliases, role, domains)
+ExtraActor = tuple[str, str, tuple[str, ...], Optional[str], tuple[str, ...]]
+
+
 @lru_cache(maxsize=32)
-def get_catalog(domains: tuple[str, ...] | None = None) -> Catalog:
-    """Catalog for ``domains`` (pack keys); None means every pack."""
+def get_catalog(domains: tuple[str, ...] | None = None, extra: tuple[ExtraActor, ...] = ()) -> Catalog:
+    """Catalog for ``domains`` (pack keys); None means every pack.
+
+    ``extra``: approved people from the database, added to the packs of their domains."""
     packs = load_packs()
     chosen = list(domain_packs()) if domains is None else [d for d in domains if d in packs and d != CORE_KEY]
     unknown = [d for d in (domains or ()) if d not in packs]
@@ -201,6 +208,10 @@ def get_catalog(domains: tuple[str, ...] | None = None) -> Catalog:
     use = [packs[CORE_KEY]] + [packs[d] for d in chosen]
 
     actors = merge_actors(use)
+    for slug, name, aliases, role, doms in extra:
+        if slug not in actors and (domains is None or set(doms) & set(chosen)):
+            actors[slug] = ActorSpec(slug=slug, name=name, actor_type="person", aliases=tuple(aliases),
+                                     role=role, domains=tuple(doms))
     alias_index = sorted(
         ((_alias_pattern(alias), a.slug) for a in actors.values() for alias in a.aliases),
         key=lambda pair: -len(pair[0].pattern),

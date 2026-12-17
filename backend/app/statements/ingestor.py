@@ -27,7 +27,9 @@ from app.config import settings
 from app.database import async_session
 from app.models.statements import Actor, Statement, StatementArticle, StatementChannel
 from app.services.llm_client import complete_json
+from app.statements.candidates import Sighting, approved_extra, candidate_domain, record_sightings
 from app.statements.catalog import all_actors, get_catalog, domain_packs
+from app.statements.discovery import find_titled_names, hebrew_verbs
 from app.statements.channels import KINDS, ChannelConfig, RawItem, load_channels, url_hash
 from app.statements.extractor import (
     ExtractedStatement,
@@ -58,13 +60,14 @@ async def sync_actors(session) -> dict[str, int]:
         {
             "slug": a.slug, "name": a.name, "actor_type": a.actor_type, "country": a.country, "role": a.role,
             "affiliations": list(a.affiliations), "aliases": list(a.aliases), "domains": list(a.domains),
+            "origin": "pack",
         }
         for a in all_actors().values()
     ]
     stmt = pg_insert(Actor).values(rows)
     stmt = stmt.on_conflict_do_update(
         index_elements=[Actor.slug],
-        set_={c: stmt.excluded[c] for c in ("name", "actor_type", "country", "role", "affiliations", "aliases", "domains")},
+        set_={c: stmt.excluded[c] for c in ("name", "actor_type", "country", "role", "affiliations", "aliases", "domains", "origin")},
     )
     await session.execute(stmt)
     return {slug: aid for slug, aid in (await session.execute(select(Actor.slug, Actor.id))).all()}
@@ -228,7 +231,8 @@ class StatementIngestor:
             st.extra["method"] = "llm"
         return parsed
 
-    async def _extract_batch(self, llm_client: Optional[httpx.AsyncClient]) -> dict:
+    async def _extract_batch(self, llm_client: Optional[httpx.AsyncClient], article_ids: Optional[list[int]] = None) -> dict:
+        """Extract pending articles (or exactly ``article_ids``, e.g. after a person is approved)."""
         now = datetime.now(timezone.utc)
         stats = {"articles": 0, "statements": 0, "llm_articles": 0}
         packs = domain_packs()
@@ -238,16 +242,22 @@ class StatementIngestor:
                 k: [d for d in (doms or []) if d in packs]
                 for k, doms in (await session.execute(select(StatementChannel.key, StatementChannel.domains))).all()
             }
+            which = (
+                StatementArticle.id.in_(article_ids) if article_ids is not None
+                else StatementArticle.extracted_at.is_(None)
+            )
             articles = list(
                 (
                     await session.execute(
                         select(StatementArticle)
-                        .where(StatementArticle.extracted_at.is_(None))
+                        .where(which)
                         .order_by(StatementArticle.published_at.desc())
                         .limit(BATCH_SIZE)
                     )
                 ).scalars().all()
             )
+            extra = await approved_extra(session)
+            sightings: list[Sighting] = []
             if not articles:
                 await session.commit()
                 return stats
@@ -257,8 +267,14 @@ class StatementIngestor:
                 domains = channel_domains.get(art.channel_key) or []
                 if not domains:
                     continue  # its packs were removed: nothing to match against
-                catalog = get_catalog(tuple(domains))
+                catalog = get_catalog(tuple(domains), extra)
                 found = extract_statements(art.title, art.summary, catalog, language=art.language)
+                if art.language == "he":
+                    # Unknown politicians named by title become pending candidates (never statements).
+                    verbs = hebrew_verbs(catalog)
+                    for text in (art.title, art.summary):
+                        for name in find_titled_names(text or "", catalog, verbs):
+                            sightings.append(Sighting(candidate_domain(domains), name, art.id, art.published_at))
                 if found and llm_client is not None and self._llm_budget_left() > 0:
                     try:
                         llm_found = await self._llm_extract(llm_client, art, catalog)
@@ -299,6 +315,7 @@ class StatementIngestor:
                 )
                 await session.execute(stmt)
 
+            await record_sightings(session, sightings)
             await session.execute(
                 update(StatementArticle)
                 .where(StatementArticle.id.in_([a.id for a in articles]))

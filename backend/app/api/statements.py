@@ -23,8 +23,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.debug import require_debug_token
 from app.database import get_db
-from app.models.statements import Actor, Statement, StatementChannel
+from app.models.statements import (
+    Actor,
+    ActorCandidate,
+    ActorCandidateMention,
+    Statement,
+    StatementArticle,
+    StatementChannel,
+)
 from app.schemas.statements import (
+    CandidateApprove,
+    CandidateApproveResult,
+    CandidateExample,
+    CandidateItem,
     ActorItem,
     ActorRef,
     AnomalyItem,
@@ -39,7 +50,8 @@ from app.schemas.statements import (
 )
 from app.statements.anomalies import StatementPoint, detect_all
 from app.statements.catalog import domain_packs, get_catalog
-from app.statements.ingestor import StatementIngestor, statement_counts
+from app.statements import candidates as cand_service
+from app.statements.ingestor import BATCH_SIZE, StatementIngestor, statement_counts
 
 router = APIRouter()
 
@@ -387,6 +399,91 @@ async def statements_summary(
         ],
         topics=[TopicCount(topic=t, count=c) for t, c in topics],
     )
+
+
+# ── People to approve ──────────────────────────────────────────────────────
+
+
+async def _candidate_item(db: AsyncSession, c: ActorCandidate, examples: int = 3) -> CandidateItem:
+    rows = (
+        await db.execute(
+            select(StatementArticle.title, StatementArticle.url, StatementArticle.source_name, StatementArticle.published_at)
+            .join(ActorCandidateMention, ActorCandidateMention.article_id == StatementArticle.id)
+            .where(ActorCandidateMention.candidate_id == c.id)
+            .order_by(StatementArticle.published_at.desc())
+            .limit(examples)
+        )
+    ).all() if examples else []
+    actor = await db.get(Actor, c.actor_id) if c.actor_id else None
+    return CandidateItem(
+        id=c.id, domain=c.domain, name=c.name, surname=c.surname,
+        name_variants=dict(c.name_variants or {}), titles=dict(c.titles or {}), sightings=c.sightings,
+        status=c.status, first_seen_at=c.first_seen_at, last_seen_at=c.last_seen_at, decided_at=c.decided_at,
+        actor=_ref(actor) if actor else None,
+        examples=[CandidateExample(title=t, url=u, source_name=sn, published_at=p) for t, u, sn, p in rows],
+    )
+
+
+@router.get("/candidates", response_model=list[CandidateItem])
+async def list_candidates(
+    domain: Optional[str] = DomainQuery,
+    status: str = Query("pending", pattern="^(pending|approved|declined)$"),
+    min_sightings: int = Query(2, ge=1, description="Hide names seen fewer times (most one-offs are noise)"),
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+):
+    """Hebrew politicians found by title ("ח"כ X") who are not known actors: approve or decline."""
+    _check_domain(domain)
+    q = select(ActorCandidate).where(ActorCandidate.status == status, ActorCandidate.sightings >= min_sightings)
+    if domain:
+        q = q.where(ActorCandidate.domain == domain)
+    order = ActorCandidate.sightings.desc() if status == "pending" else ActorCandidate.decided_at.desc()
+    rows = (await db.execute(q.order_by(order, ActorCandidate.id).limit(limit))).scalars().all()
+    return [await _candidate_item(db, c) for c in rows]
+
+
+@router.post("/candidates/{candidate_id}/approve", response_model=CandidateApproveResult)
+async def approve_candidate(candidate_id: int, body: CandidateApprove, db: AsyncSession = Depends(get_db)):
+    """Add the person as an actor and read the articles that named them again."""
+    try:
+        actor, article_ids = await cand_service.approve(
+            db, candidate_id, name=body.name, name_en=body.name_en, match_surname=body.match_surname,
+            aliases=tuple(body.aliases), role=body.role,
+        )
+    except cand_service.CandidateError as e:
+        raise HTTPException(status_code=409 if "already" in str(e) else 404, detail=str(e))
+    await db.commit()
+    statements = 0
+    ingestor = StatementIngestor()
+    for i in range(0, len(article_ids), BATCH_SIZE):
+        statements += (await ingestor._extract_batch(None, article_ids=article_ids[i : i + BATCH_SIZE]))["statements"]
+    cand = await db.get(ActorCandidate, candidate_id)
+    await db.refresh(cand)
+    return CandidateApproveResult(
+        candidate=await _candidate_item(db, cand), articles_reread=len(article_ids), statements=statements
+    )
+
+
+@router.post("/candidates/{candidate_id}/decline", response_model=CandidateItem)
+async def decline_candidate(candidate_id: int, db: AsyncSession = Depends(get_db)):
+    """Not a person to track: hidden and never proposed again (can be reopened)."""
+    try:
+        cand = await cand_service.decline(db, candidate_id)
+    except cand_service.CandidateError as e:
+        raise HTTPException(status_code=409 if "already" in str(e) else 404, detail=str(e))
+    await db.commit()
+    return await _candidate_item(db, cand, examples=0)
+
+
+@router.post("/candidates/{candidate_id}/reopen", response_model=CandidateItem)
+async def reopen_candidate(candidate_id: int, db: AsyncSession = Depends(get_db)):
+    """Undo a decline."""
+    try:
+        cand = await cand_service.reopen(db, candidate_id)
+    except cand_service.CandidateError as e:
+        raise HTTPException(status_code=409 if "only" in str(e) else 404, detail=str(e))
+    await db.commit()
+    return await _candidate_item(db, cand)
 
 
 @router.post("/refresh", dependencies=[Depends(require_debug_token)])

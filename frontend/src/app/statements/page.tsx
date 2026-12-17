@@ -12,6 +12,7 @@ import type {
   StatementItem,
   StatementListResponse,
   StatementSummaryResponse,
+  StatementCandidate,
 } from "@/lib/types";
 
 const ScatterChart = dynamic(() => import("recharts").then((m) => m.ScatterChart), { ssr: false });
@@ -165,6 +166,155 @@ function ago(iso: string | null): string {
   return `${Math.round(mins / 1440)}d ago`;
 }
 
+// People found by title in Hebrew headlines ("ח"כ X") who are not in the lists yet.
+// Nothing about them is stored as a statement until someone approves them here.
+function CandidateRow({ c, onDone }: { c: StatementCandidate; onDone: (msg: string) => void }) {
+  const [name, setName] = useState(c.name);
+  const [nameEn, setNameEn] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const variants = Object.entries(c.name_variants).sort((a, b) => b[1] - a[1]);
+  const titles = Object.keys(c.titles).join(" · ");
+
+  const act = async (action: "approve" | "decline") => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`${getApiUrl()}/api/statements/candidates/${c.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: action === "approve" ? JSON.stringify({ name, name_en: nameEn || null }) : undefined,
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || `API error ${r.status}`);
+      onDone(
+        action === "approve"
+          ? `Added ${nameEn || name}: ${d.statements} statement${d.statements === 1 ? "" : "s"} from ${d.articles_reread} article${d.articles_reread === 1 ? "" : "s"}`
+          : `Declined ${name}`,
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <tr data-testid="statement-candidate">
+      <td style={{ fontSize: 12, minWidth: 220 }}>
+        <input
+          aria-label={`Hebrew name for ${c.name}`}
+          dir="rtl"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          style={{ ...controlStyle, width: "100%", fontWeight: 600 }}
+        />
+        <input
+          aria-label={`English name for ${c.name} (optional)`}
+          placeholder="English name (optional)"
+          value={nameEn}
+          onChange={(e) => setNameEn(e.target.value)}
+          style={{ ...controlStyle, width: "100%", marginTop: 4 }}
+        />
+        <div style={{ color: "var(--text-muted)", fontSize: 11, marginTop: 4 }} dir="auto">
+          {titles}
+          {variants.length > 1 && <> · seen as {variants.map(([v, n]) => `${v} (${n})`).join(", ")}</>}
+        </div>
+      </td>
+      <td style={{ fontSize: 13, fontWeight: 600, textAlign: "center" }}>{c.sightings}</td>
+      <td style={{ fontSize: 12, maxWidth: 520 }}>
+        {c.examples.map((ex) => (
+          <div key={ex.url} dir="auto" style={{ marginBottom: 4, whiteSpace: "normal" }}>
+            <a href={ex.url} target="_blank" rel="noreferrer" style={{ color: "var(--text-primary)" }}>
+              {ex.title}
+            </a>{" "}
+            <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+              {ex.source_name} · {new Date(ex.published_at).toLocaleDateString()}
+            </span>
+          </div>
+        ))}
+      </td>
+      <td style={{ whiteSpace: "nowrap" }}>
+        <button
+          type="button"
+          disabled={busy || !name.trim()}
+          onClick={() => act("approve")}
+          style={{ ...controlStyle, cursor: "pointer", color: FRIENDLY, borderColor: FRIENDLY, marginRight: 6 }}
+        >
+          ✓ Approve
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act("decline")}
+          style={{ ...controlStyle, cursor: "pointer", color: HOSTILE, borderColor: HOSTILE }}
+        >
+          ✕ Decline
+        </button>
+        {err && <div style={{ color: HOSTILE, fontSize: 11, maxWidth: 220, whiteSpace: "normal", marginTop: 4 }}>{err}</div>}
+      </td>
+    </tr>
+  );
+}
+
+function CandidatesPanel({ domain, onChanged }: { domain: string; onChanged: () => void }) {
+  const [items, setItems] = useState<StatementCandidate[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    const qs = domain ? `?domain=${encodeURIComponent(domain)}` : "";
+    fetch(`${getApiUrl()}/api/statements/candidates${qs}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setItems(Array.isArray(d) ? d : []))
+      .catch(() => setItems([]));
+  }, [domain, reload]);
+
+  if (items.length === 0 && !note) return null;
+  return (
+    <div className="panel" style={{ marginBottom: 20 }} data-testid="candidates-panel">
+      <div className="panel-header">
+        <h3>🧑‍⚖️ People to review — found by title, not in the list yet</h3>
+        <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+          {items.length} waiting · nothing is stored about them until approved
+        </span>
+      </div>
+      {note && (
+        <div className="panel-body" style={{ fontSize: 12, color: FRIENDLY, paddingBottom: 0 }} role="status">
+          {note}
+        </div>
+      )}
+      {items.length > 0 && (
+        <div style={{ overflowX: "auto" }}>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Name (fix if needed)</th>
+                <th>Seen</th>
+                <th>Where</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((c) => (
+                <CandidateRow
+                  key={c.id}
+                  c={c}
+                  onDone={(msg) => {
+                    setNote(msg);
+                    setItems((prev) => prev.filter((x) => x.id !== c.id));
+                    setReload((n) => n + 1);
+                    onChanged();
+                  }}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ChannelsPanel({ channels, domains }: { channels: StatementChannel[]; domains: StatementDomain[] }) {
   const domainName = (k: string) => domains.find((d) => d.key === k)?.name ?? k;
   return (
@@ -299,6 +449,7 @@ export default function StatementsPage() {
   const [target, setTarget] = useState("");
   const [topic, setTopic] = useState("");
   const [days, setDays] = useState(30);
+  const [refreshKey, setRefreshKey] = useState(0); // bumped after approving a person
   // A custom From/To range (YYYY-MM-DD) replaces the day buttons, e.g. to look at May 2021.
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -350,7 +501,7 @@ export default function StatementsPage() {
       .then((r) => (r.ok ? r.json() : []))
       .then((d) => setChannels(Array.isArray(d) ? d : []))
       .catch(() => setChannels([]));
-  }, [domainQs]);
+  }, [domainQs, refreshKey]);
 
   useEffect(() => {
     const API = getApiUrl();
@@ -358,7 +509,7 @@ export default function StatementsPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setSummary(d))
       .catch(() => setSummary(null));
-  }, [rangeQs, domainQs]);
+  }, [rangeQs, domainQs, refreshKey]);
 
   const topics = useMemo(() => {
     const pool = domain ? domains.filter((d) => d.key === domain) : domains;
@@ -400,7 +551,7 @@ export default function StatementsPage() {
         setAnomalies([]);
       })
       .finally(() => setLoading(false));
-  }, [domain, speaker, target, topic, q, rangeQs, anomalyRangeQs]);
+  }, [domain, speaker, target, topic, q, rangeQs, anomalyRangeQs, refreshKey]);
 
   const focus = (s: string | null, t: string | null) => {
     setSpeaker(s ?? "");
@@ -581,6 +732,8 @@ export default function StatementsPage() {
             <div className="panel-body" style={{ color: HOSTILE, fontSize: 13 }}>Could not load statements: {error}</div>
           </div>
         )}
+
+        <CandidatesPanel domain={domain} onChanged={() => setRefreshKey((n) => n + 1)} />
 
         {/* Anomalies */}
         <div className="panel" style={{ marginBottom: 20 }}>

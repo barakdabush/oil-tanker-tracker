@@ -27,7 +27,8 @@ from typing import Iterable, Optional
 
 import httpx
 
-from app.statements.catalog import Catalog, get_catalog
+from app.statements.catalog import HEBREW_RE, Catalog, get_catalog
+from app.statements.discovery import find_titled_names, hebrew_verbs
 from app.statements.channels import ChannelConfig, RawItem, _clean_text, register_kind
 from app.statements.extractor import find_actor_mentions
 
@@ -92,13 +93,17 @@ _GERSHAYIM = re.compile(r"(?<=[\u05d0-\u05ea])[\"״](?=[\u05d0-\u05ea])")  # ח"
 
 
 def may_hold_statement(title: str, catalog: Catalog) -> bool:
-    """Names a known actor and has a speech verb, a colon or a quote mark.
+    """Names a known actor (or, in Hebrew, someone by title: "ח"כ X") and has a speech verb,
+    a colon or a quote mark.
 
     Wider than the extractor on purpose: stored headlines can be re-read when the
     extractor or the packs improve, without downloading the archive again.
     """
     if not find_actor_mentions(title, catalog):
-        return False
+        # Hebrew: a politician not in the packs yet, named by title ("ח"כ שיקלי:"), is kept
+        # so they can be proposed for approval.
+        if not (HEBREW_RE.search(title) and find_titled_names(title, catalog, hebrew_verbs(catalog))):
+            return False
     return bool(_ATTRIBUTION_MARKS.search(_GERSHAYIM.sub("", title))) or any(r.search(title) for r in catalog.verb_res.values())
 
 
@@ -136,9 +141,10 @@ def parse_gkg_rows(rows: Iterable[list[str]], stream: str, flt: GdeltFilter) -> 
     return n, out
 
 
-def channel_filter(channel: ChannelConfig) -> GdeltFilter:
+def channel_filter(channel: ChannelConfig, extra: tuple = ()) -> GdeltFilter:
+    """``extra``: approved people (candidates.approved_extra), so their headlines are kept too."""
     return GdeltFilter(
-        catalog=get_catalog(tuple(channel.domains)),
+        catalog=get_catalog(tuple(channel.domains), extra),
         countries=frozenset(channel.settings.get("countries") or ()),
         source_suffixes=tuple(s.lower() for s in channel.settings.get("source_suffixes") or ()),
     )
@@ -201,7 +207,9 @@ async def fetch_gdelt(channel: ChannelConfig, client: httpx.AsyncClient, session
     """Live mode: the newest files not read yet (at most LIVE_MAX_FILES per stream per run)."""
     end = floor_slot(datetime.now(timezone.utc) - PUBLISH_LAG) + FILE_STEP
     start = end - max(LIVE_START_LAG, FILE_STEP * LIVE_MAX_FILES)
-    flt = channel_filter(channel)
+    from app.statements.candidates import approved_extra
+
+    flt = channel_filter(channel, await approved_extra(session))
     items: list[RawItem] = []
     for stream in channel_streams(channel):
         done = await done_slots(session, channel.key, stream, start, end)

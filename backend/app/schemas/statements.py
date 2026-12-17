@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ActorRef(BaseModel):
@@ -116,3 +116,42 @@ class ChannelItem(BaseModel):
     last_item_count: Optional[int] = None
     items_total: int = 0
     statement_count: int = 0
+
+
+class CandidateExample(BaseModel):
+    title: str
+    url: str
+    source_name: Optional[str] = None
+    published_at: datetime
+
+
+class CandidateItem(BaseModel):
+    """A Hebrew politician found by title, waiting for approval."""
+
+    id: int
+    domain: str
+    name: str
+    surname: str
+    name_variants: dict[str, int]
+    titles: dict[str, int]
+    sightings: int
+    status: str  # pending | approved | declined
+    first_seen_at: Optional[datetime] = None
+    last_seen_at: Optional[datetime] = None
+    decided_at: Optional[datetime] = None
+    actor: Optional[ActorRef] = None
+    examples: list[CandidateExample] = []
+
+
+class CandidateApprove(BaseModel):
+    name: Optional[str] = Field(None, max_length=128, description="Hebrew name as it should be matched; default: as found")
+    name_en: Optional[str] = Field(None, max_length=128, description="English name (shown in the tab, also matched)")
+    match_surname: bool = Field(False, description="Also match the bare surname (off: many surnames are ordinary words)")
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    role: Optional[str] = Field(None, max_length=128)
+
+
+class CandidateApproveResult(BaseModel):
+    candidate: CandidateItem
+    articles_reread: int
+    statements: int
