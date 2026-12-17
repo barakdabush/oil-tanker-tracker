@@ -20,14 +20,17 @@ function laneCells() {
 async function mockMapApis(page: import('@playwright/test').Page, lanesRequests: string[]) {
   await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
   await page.route('**/api/vessels/lanes*', async (route) => {
-    lanesRequests.push(route.request().url());
+    const url = route.request().url();
+    lanesRequests.push(url);
+    // Echo the requested window; longer windows see more ships
+    const days = Number(new URL(url).searchParams.get('days') ?? 14);
     await route.fulfill({
       json: {
         generated_at: new Date().toISOString(),
-        days: 14,
+        days,
         cell_deg: CELL,
         min_vessels: 3,
-        max_vessels: 46,
+        max_vessels: 46 + days,
         p90_vessels: 45,
         truncated: false,
         cells: laneCells(),
@@ -62,7 +65,7 @@ test.describe('Map common vessel paths layer', () => {
 
     const canvas = page.locator('.leaflet-traffic-lanes-pane-pane canvas');
     await expect(canvas).toHaveCount(1);
-    await expect(page.getByTestId('paths-legend')).toContainText('busiest (46)');
+    await expect(page.getByTestId('paths-legend')).toContainText('busiest (60)');
 
     // The default view is centred on 25N 45E, inside the busy corridor
     const box = (await mapEl.boundingBox())!;
@@ -75,5 +78,51 @@ test.describe('Map common vessel paths layer', () => {
     await expect(btn).toHaveAttribute('aria-pressed', 'false');
     await expect(canvas).toHaveCount(0);
     await expect(page.getByTestId('paths-legend')).toHaveCount(0);
+  });
+
+  test('window picker switches between 7, 14 and 30 days and reuses grids already loaded', async ({ page }) => {
+    const lanesRequests: string[] = [];
+    await mockMapApis(page, lanesRequests);
+    await page.goto('/map');
+    await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+
+    const btn = page.getByTestId('paths-toggle-btn');
+    const legend = page.getByTestId('paths-legend');
+    await btn.click();
+    await expect(legend).toContainText('busiest (60)');
+    await expect(page.getByTestId('paths-days-14')).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByTestId('paths-days-30').click();
+    await expect(page.getByTestId('paths-days-30')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('paths-days-14')).toHaveAttribute('aria-pressed', 'false');
+    await expect(btn).toContainText('Paths (30d)');
+    await expect(legend).toContainText('busiest (76)');
+    expect(lanesRequests.at(-1)).toContain('days=30');
+
+    await page.getByTestId('paths-days-7').click();
+    await expect(btn).toContainText('Paths (7d)');
+    await expect(legend).toContainText('busiest (53)');
+    expect(lanesRequests.at(-1)).toContain('days=7');
+    expect(lanesRequests).toHaveLength(3);
+
+    // Back to a window already loaded: shown at once from the client cache
+    await page.getByTestId('paths-days-30').click();
+    await expect(legend).toContainText('busiest (76)');
+    await expect(page.locator('.leaflet-traffic-lanes-pane-pane canvas')).toHaveCount(1);
+
+    // The hover tooltip names the chosen window
+    const box = (await page.locator('.leaflet-container').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator('.paths-tooltip')).toContainText('last 30 days');
+  });
+
+  test('legend says so when the lanes endpoint fails', async ({ page }) => {
+    await mockMapApis(page, []);
+    await page.route('**/api/vessels/lanes*', (route) => route.fulfill({ status: 500, body: 'boom' }));
+    await page.goto('/map');
+    await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+    await page.getByTestId('paths-toggle-btn').click();
+    await expect(page.getByTestId('paths-toggle-btn')).toContainText('unavailable');
+    await expect(page.getByTestId('paths-legend-status')).toHaveText('Paths unavailable right now');
   });
 });

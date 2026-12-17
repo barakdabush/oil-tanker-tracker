@@ -122,3 +122,35 @@ async def test_min_vessels_hides_sparse_cells(conn):
     g = await _grid(conn, LaneParams(cell_deg=0.1, min_vessels=3))
     assert set(g) == {(70, 70), (71, 70)}
     assert all(v == 3 for v in g.values())
+
+
+# --- cache / locking -------------------------------------------------------------
+
+
+async def test_same_window_shares_one_scan_and_windows_do_not_block_each_other(monkeypatch):
+    import asyncio
+
+    from app.services import traffic_lanes as tl
+
+    monkeypatch.setattr(tl, "_cache", {})
+    monkeypatch.setattr(tl, "_locks", {})
+    release_30d = asyncio.Event()
+    calls: list[int] = []
+
+    async def fake_compute(db, p):
+        calls.append(p.days)
+        if p.days == 30:
+            await release_30d.wait()  # a slow 30-day scan
+        result = {"days": p.days}
+        tl._cache[p] = (tl.time.monotonic(), result)
+        return result
+
+    monkeypatch.setattr(tl, "compute_traffic_lanes", fake_compute)
+
+    slow = [asyncio.create_task(tl.get_traffic_lanes(None, LaneParams(days=30))) for _ in range(3)]
+    await asyncio.sleep(0)
+    # 7 days answers while the 30-day scan is still running
+    assert await asyncio.wait_for(tl.get_traffic_lanes(None, LaneParams(days=7)), 1) == {"days": 7}
+    release_30d.set()
+    assert [r["days"] for r in await asyncio.gather(*slow)] == [30, 30, 30]
+    assert sorted(calls) == [7, 30]  # three 30-day requests, one scan

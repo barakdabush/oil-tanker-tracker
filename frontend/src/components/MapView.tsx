@@ -98,8 +98,18 @@ export default function MapView() {
   const [showCoverage, setShowCoverage] = useState(false);
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [showPaths, setShowPaths] = useState(false);
-  const [paths, setPaths] = useState<TrafficLanesResponse | null>(null);
-  const [pathsStatus, setPathsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [pathsDays, setPathsDays] = useState(14);
+  // One grid per window, kept so flipping back to a window already seen is instant.
+  const [pathsByDays, setPathsByDays] = useState<Record<number, TrafficLanesResponse>>({});
+  const [pathsFailedDays, setPathsFailedDays] = useState<number | null>(null);
+  const paths = pathsByDays[pathsDays] ?? null;
+  const pathsStatus: "idle" | "loading" | "ready" | "error" = !showPaths
+    ? "idle"
+    : paths
+      ? "ready"
+      : pathsFailedDays === pathsDays
+        ? "error"
+        : "loading";
   const [showTrails, setShowTrails] = useState(true);
   const [showSatellite, setShowSatellite] = useState(true);
   const [satelliteScenes, setSatelliteScenes] = useState<SatelliteScene[]>([]);
@@ -343,26 +353,27 @@ export default function MapView() {
     return () => clearInterval(id);
   }, [API, showCoverage]);
 
-  // Most common vessel paths: fetched on first toggle, refreshed hourly while shown
-  // (the backend caches the grid for an hour, so polling faster gains nothing).
+  // Most common vessel paths: fetched on first toggle or window change, refreshed
+  // hourly while shown (the backend caches each grid for an hour, so polling faster
+  // gains nothing). A failed refresh keeps the grid already on screen.
   useEffect(() => {
     if (!showPaths) return;
     let cancelled = false;
+    const days = pathsDays;
     const load = () => {
-      setPathsStatus((s) => (s === "ready" ? s : "loading"));
-      fetch(`${API}/api/vessels/lanes?days=14`)
+      setPathsFailedDays((f) => (f === days ? null : f));
+      fetch(`${API}/api/vessels/lanes?days=${days}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (cancelled) return;
           if (data && Array.isArray(data.cells)) {
-            setPaths(data);
-            setPathsStatus("ready");
+            setPathsByDays((m) => ({ ...m, [days]: data }));
           } else {
-            setPathsStatus((s) => (s === "ready" ? s : "error"));
+            setPathsFailedDays(days);
           }
         })
         .catch(() => {
-          if (!cancelled) setPathsStatus((s) => (s === "ready" ? s : "error"));
+          if (!cancelled) setPathsFailedDays(days);
         });
     };
     load();
@@ -371,7 +382,7 @@ export default function MapView() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [API, showPaths]);
+  }, [API, showPaths, pathsDays]);
 
   useEffect(() => {
     fetch(`${API}/api/chokepoints/zones`)
@@ -1063,7 +1074,7 @@ export default function MapView() {
             showPaths={showPaths}
             setShowPaths={setShowPaths}
             pathsStatus={pathsStatus}
-            pathsDays={paths?.days}
+            pathsDays={pathsDays}
           />
         </div>
 
@@ -1188,8 +1199,10 @@ export default function MapView() {
             trailLatLngsCount={trailLatLngs.length}
             mobileOpen={mobileLegendOpen}
             onCloseMobile={() => setMobileLegendOpen(false)}
-            showPaths={showPaths && pathsStatus === "ready"}
-            pathsDays={paths?.days}
+            showPaths={showPaths}
+            pathsStatus={pathsStatus}
+            pathsDays={pathsDays}
+            setPathsDays={setPathsDays}
             pathsMaxVessels={paths?.max_vessels}
           />
 

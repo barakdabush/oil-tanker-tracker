@@ -39,8 +39,12 @@ interface MapUIProps {
   setShowPaths?: (s: boolean) => void;
   pathsStatus?: "idle" | "loading" | "ready" | "error";
   pathsDays?: number;
+  setPathsDays?: (d: number) => void;
   pathsMaxVessels?: number;
 }
+
+/** Track windows offered by the Paths layer picker. */
+export const PATHS_DAY_OPTIONS = [7, 14, 30] as const;
 
 export function SearchBar({
   searchQuery,
@@ -129,7 +133,9 @@ export function MapLegend({
   mobileOpen = false,
   onCloseMobile,
   showPaths = false,
+  pathsStatus = "idle",
   pathsDays,
+  setPathsDays,
   pathsMaxVessels,
 }: Pick<
   MapUIProps,
@@ -142,7 +148,9 @@ export function MapLegend({
   | "selectedVessel"
   | "trailLatLngsCount"
   | "showPaths"
+  | "pathsStatus"
   | "pathsDays"
+  | "setPathsDays"
   | "pathsMaxVessels"
 > & {
   mobileOpen?: boolean;
@@ -303,23 +311,51 @@ export function MapLegend({
           Chokepoint Gate Line
         </div>
       )}
-      {showPaths && pathsMaxVessels !== undefined && pathsMaxVessels > 0 && (
+      {showPaths && (
         <div
           className="legend-item"
           data-testid="paths-legend"
-          style={{ marginTop: 8, borderTop: "1px solid var(--border)", paddingTop: 8, flexDirection: "column", alignItems: "stretch", gap: 3 }}
+          style={{ marginTop: 8, borderTop: "1px solid var(--border)", paddingTop: 8, flexDirection: "column", alignItems: "stretch", gap: 4 }}
         >
-          <span>Common paths{pathsDays ? ` (${pathsDays}d)` : ""}</span>
+          <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span>Common paths</span>
+            {setPathsDays && (
+              <span className="paths-days-picker" role="group" aria-label="Paths time window">
+                {PATHS_DAY_OPTIONS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    data-testid={`paths-days-${d}`}
+                    aria-pressed={pathsDays === d}
+                    className={pathsDays === d ? "active" : ""}
+                    onClick={() => setPathsDays(d)}
+                    title={`Stack tanker tracks of the last ${d} days`}
+                  >
+                    {d}d
+                  </button>
+                ))}
+              </span>
+            )}
+          </span>
           <div
             style={{
               height: 6,
               borderRadius: 3,
+              opacity: pathsStatus === "ready" ? 1 : 0.35,
               background: "linear-gradient(to right, rgb(37,99,235), rgb(6,182,212), rgb(250,204,21), rgb(249,115,22), rgb(254,243,199))",
             }}
           />
           <span style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)" }}>
-            <span>few ships</span>
-            <span>busiest ({pathsMaxVessels})</span>
+            {pathsStatus === "ready" ? (
+              <>
+                <span>few ships</span>
+                <span>busiest ({pathsMaxVessels ?? 0})</span>
+              </>
+            ) : (
+              <span data-testid="paths-legend-status">
+                {pathsStatus === "error" ? "Paths unavailable right now" : "Loading paths…"}
+              </span>
+            )}
           </span>
         </div>
       )}

@@ -119,7 +119,13 @@ def build_response(rows: list[Any], p: LaneParams, generated_at: datetime) -> di
 
 
 _cache: dict[LaneParams, tuple[float, dict]] = {}
-_lock = asyncio.Lock()
+# One lock per parameter set: concurrent requests for the same window share one scan,
+# while a quick 7-day request never queues behind a slow 30-day one.
+_locks: dict[LaneParams, asyncio.Lock] = {}
+
+
+def _lock_for(p: LaneParams) -> asyncio.Lock:
+    return _locks.setdefault(p, asyncio.Lock())
 _refreshing: set[LaneParams] = set()
 
 
@@ -149,7 +155,7 @@ async def _refresh_in_background(p: LaneParams) -> None:
     from app.database import async_session
 
     try:
-        async with _lock:
+        async with _lock_for(p):
             async with async_session() as db:
                 await compute_traffic_lanes(db, p)
     except Exception:
@@ -171,7 +177,7 @@ async def get_traffic_lanes(db: AsyncSession, p: LaneParams) -> dict:
             _refreshing.add(p)
             asyncio.create_task(_refresh_in_background(p))
         return hit[1]
-    async with _lock:
+    async with _lock_for(p):
         hit = _cache.get(p)  # another request may have filled it while we waited
         if hit:
             return hit[1]
