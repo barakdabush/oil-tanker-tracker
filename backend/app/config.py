@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     # Optional local sentiment model (ONNX + tokenizer.json + sense.json), see app/statements/sense.py.
     # Empty or missing folder: sentiment comes from the word lists.
     STATEMENTS_SENTIMENT_MODEL_DIR: str = ""
+    STATEMENTS_SENTIMENT_MIN_FREE_MB: int = 900  # run the model only with this much RAM free
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings
     ADMIN_DEBUG_TOKEN: str = ""     # required bearer token to enable /api/debug/* diagnostic endpoints
 
