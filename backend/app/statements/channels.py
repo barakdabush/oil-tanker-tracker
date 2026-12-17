@@ -6,6 +6,7 @@ topic packs, ``language``). Built-in kinds:
 - ``rss``           any RSS/Atom feed (``url``)
 - ``google_news``   a Google News search returned as RSS (``query``, optional ``region``)
 - ``news_pipeline`` the articles the existing News Intel fetcher already stored
+- ``gdelt``         the GDELT news archive, 15-minute files since 2015 (see ``gdelt.py``)
 
 Adding a new kind in code (e.g. a Telegram channel or an API)::
 
@@ -219,3 +220,7 @@ async def fetch_news_pipeline(channel: ChannelConfig, client: httpx.AsyncClient,
                 source_name=a.source, news_article_id=a.id)
         for a in rows
     ]
+
+
+# Kinds defined in their own modules register themselves on import.
+from app.statements import gdelt as _gdelt  # noqa: E402,F401

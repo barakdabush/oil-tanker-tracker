@@ -5,6 +5,7 @@
 - ``statement_channels``: the news channels from ``channels.toml`` with their fetch health.
 - ``statement_articles``: raw items each channel fetched (headline + summary), waiting for
   or already read by the extractor.
+- ``statement_gdelt_files``: GDELT archive files already read, per channel.
 - ``statements``: one statement by a speaker, optionally about a target. The quote is
   always a verbatim span of the source text so it can be checked against ``source_url``.
 """
@@ -62,6 +63,20 @@ class StatementChannel(Base):
     last_item_count = Column(Integer)
     items_total = Column(Integer, nullable=False, default=0)
     updated_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
+class StatementGdeltFile(Base):
+    """A GDELT 15-minute file a ``gdelt`` channel has read (so it is never read twice)."""
+
+    __tablename__ = "statement_gdelt_files"
+
+    channel_key = Column(String(64), ForeignKey("statement_channels.key", ondelete="CASCADE"), primary_key=True)
+    stream = Column(String(8), primary_key=True)  # en | he
+    file_ts = Column(TIMESTAMP(timezone=True), primary_key=True)
+    status = Column(String(16), nullable=False)  # ok | missing (GDELT has no file for that slot)
+    rows_read = Column(Integer, nullable=False, default=0)
+    items_kept = Column(Integer, nullable=False, default=0)
+    done_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
 
 
 class StatementArticle(Base):

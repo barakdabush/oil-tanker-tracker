@@ -32,6 +32,29 @@ interval_minutes = 15
 A Google News search needs no feed URL: `kind = "google_news"`, `query = '...'`,
 `region = "IL"`. A broken channel shows its error in the Statements tab → News channels.
 
+## Import past years (GDELT archive)
+
+[GDELT](https://www.gdeltproject.org) publishes every news article it sees worldwide in
+15-minute files, back to 2015. A `kind = "gdelt"` channel reads those files directly (no
+search) and keeps the headlines that name an actor of its packs and look like speech (a
+speech verb, a colon or a quote). `gdelt_israel_politics` in `channels.toml` is set up for
+Israeli politics: English outlets placed in Israel/West Bank/Gaza or on `.il` sites, plus
+Hebrew outlets from GDELT's translated stream (headlines stay in Hebrew).
+
+    # in Docker: docker compose exec backend python -m app.statements.backfill ...
+    python -m app.statements.backfill --channel gdelt_israel_politics --start 2021-05-01 --end 2021-06-01
+
+- Every file read is recorded in `statement_gdelt_files`; stop it any time and run the
+  same command again to resume. Files that failed to download are retried next run.
+- About 1.7 GB is downloaded per day of archive (nothing is saved to disk); one month took
+  about 25 minutes. Run several months back to back, newest first, rather than all 5 years
+  at once.
+- GDELT has headlines only (no article text) and the date is when GDELT saw the article,
+  normally within 15 minutes of publication.
+- People who mattered in past years must be in the pack to be recognised: add them (with
+  their role at the time) before importing those years.
+- `enabled = true` also reads new files as they appear (~1.7 GB a day of downloads).
+
 ## Add a subject area (domain)
 
 Copy `config/packs/israel_politics.toml` to `config/packs/<new_key>.toml`, set `key`, `name`,

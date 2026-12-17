@@ -23,7 +23,8 @@ const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip),
 const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
-const RANGES = [7, 30, 90, 365];
+const RANGES = [7, 30, 90, 365, 1825];
+const rangeLabel = (d: number) => (d >= 365 ? `${Math.round(d / 365)}y` : `${d}d`);
 
 const HOSTILE = "#f87171";
 const FRIENDLY = "#34d399";
@@ -298,6 +299,21 @@ export default function StatementsPage() {
   const [target, setTarget] = useState("");
   const [topic, setTopic] = useState("");
   const [days, setDays] = useState(30);
+  // A custom From/To range (YYYY-MM-DD) replaces the day buttons, e.g. to look at May 2021.
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const custom = Boolean(startDate);
+  const rangeQs = custom
+    ? `start=${startDate}${endDate ? `&end=${endDate}` : ""}`
+    : `days=${days}`;
+  // Anomalies compare against the 180 days before, so the day buttons cap them at a year.
+  const anomalyRangeQs = custom ? rangeQs : `days=${Math.min(days, 365)}`;
+  const rangeText = custom ? `${startDate} – ${endDate || "today"}` : rangeLabel(days);
+  const chooseDays = (d: number) => {
+    setDays(d);
+    setStartDate("");
+    setEndDate("");
+  };
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
 
@@ -338,11 +354,11 @@ export default function StatementsPage() {
 
   useEffect(() => {
     const API = getApiUrl();
-    fetch(`${API}/api/statements/summary?days=${days}${domainQs}`)
+    fetch(`${API}/api/statements/summary?${rangeQs}${domainQs}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setSummary(d))
       .catch(() => setSummary(null));
-  }, [days, domainQs]);
+  }, [rangeQs, domainQs]);
 
   const topics = useMemo(() => {
     const pool = domain ? domains.filter((d) => d.key === domain) : domains;
@@ -354,13 +370,13 @@ export default function StatementsPage() {
 
   useEffect(() => {
     const API = getApiUrl();
-    const params = new URLSearchParams({ days: String(days), limit: "200" });
+    const params = new URLSearchParams(`${rangeQs}&limit=200`);
     if (domain) params.set("domain", domain);
     if (speaker) params.set("speaker", speaker);
     if (target) params.set("target", target);
     if (topic) params.set("topic", topic);
     if (q) params.set("q", q);
-    const anomalyParams = new URLSearchParams({ days: String(Math.min(days, 365)) });
+    const anomalyParams = new URLSearchParams(anomalyRangeQs);
     if (domain) anomalyParams.set("domain", domain);
     if (speaker) anomalyParams.set("speaker", speaker);
     if (target) anomalyParams.set("target", target);
@@ -384,7 +400,7 @@ export default function StatementsPage() {
         setAnomalies([]);
       })
       .finally(() => setLoading(false));
-  }, [domain, speaker, target, topic, q, days]);
+  }, [domain, speaker, target, topic, q, rangeQs, anomalyRangeQs]);
 
   const focus = (s: string | null, t: string | null) => {
     setSpeaker(s ?? "");
@@ -443,13 +459,13 @@ export default function StatementsPage() {
 
         <div className="stats-grid animate-in" style={{ marginBottom: 20 }}>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-cyan)" } as React.CSSProperties}>
-            <div className="stat-card-label">Statements ({days}d)</div>
+            <div className="stat-card-label">Statements ({rangeText})</div>
             <div className="stat-card-value" data-testid="kpi-statements">{summary ? summary.total.toLocaleString() : "—"}</div>
-            <div className="stat-card-sub">{summary ? `${summary.last_24h} in the last 24h` : "Loading…"}</div>
+            <div className="stat-card-sub">{summary ? (custom ? `${summary.days} days selected` : `${summary.last_24h} in the last 24h`) : "Loading…"}</div>
             <div className="stat-card-icon">🗣️</div>
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}>
-            <div className="stat-card-label">Anomalies (30d)</div>
+            <div className="stat-card-label">{custom ? "Anomalies (last 30d of range)" : "Anomalies (30d)"}</div>
             <div className="stat-card-value">{summary ? summary.anomalies : "—"}</div>
             <div className="stat-card-sub">Stance flips, new targets, bursts</div>
             <div className="stat-card-icon">⚠️</div>
@@ -516,18 +532,46 @@ export default function StatementsPage() {
                 <button
                   key={d}
                   type="button"
-                  onClick={() => setDays(d)}
+                  onClick={() => chooseDays(d)}
                   style={{
                     ...controlStyle,
                     cursor: "pointer",
                     padding: "4px 10px",
-                    borderColor: d === days ? "var(--accent-cyan)" : "var(--border)",
-                    color: d === days ? "var(--accent-cyan)" : "var(--text-secondary)",
+                    borderColor: !custom && d === days ? "var(--accent-cyan)" : "var(--border)",
+                    color: !custom && d === days ? "var(--accent-cyan)" : "var(--text-secondary)",
                   }}
                 >
-                  {d === 365 ? "1y" : `${d}d`}
+                  {rangeLabel(d)}
                 </button>
               ))}
+            </div>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <input
+                type="date"
+                aria-label="From date"
+                value={startDate}
+                min="2015-02-18"
+                max={endDate || undefined}
+                onChange={(e) => setStartDate(e.target.value)}
+                style={{
+                  ...controlStyle,
+                  borderColor: custom ? "var(--accent-cyan)" : "var(--border)",
+                  colorScheme: "dark",
+                }}
+              />
+              <span style={{ color: "var(--text-secondary)", fontSize: 12 }}>to</span>
+              <input
+                type="date"
+                aria-label="To date"
+                value={endDate}
+                min={startDate || "2015-02-18"}
+                onChange={(e) => setEndDate(e.target.value)}
+                style={{
+                  ...controlStyle,
+                  borderColor: custom ? "var(--accent-cyan)" : "var(--border)",
+                  colorScheme: "dark",
+                }}
+              />
             </div>
           </div>
         </div>

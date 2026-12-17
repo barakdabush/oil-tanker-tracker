@@ -51,8 +51,14 @@ def detect_stance_flips(
     window_days: float = 14.0,
     min_abs_stance: float = 0.3,
     min_delta: float = 0.8,
+    min_gap_hours: float = 6.0,
+    cooldown_days: float = 3.0,
 ) -> list[Anomaly]:
-    """A clear stance on (speaker, target) followed by a clear opposite stance within the window."""
+    """A clear stance on (speaker, target) followed by a clear opposite stance within the window.
+
+    Reversals within ``min_gap_hours`` are ignored: those are usually two outlets wording the
+    same remark differently, not a change of mind. A pair reports at most one flip per
+    ``cooldown_days``, so a busy week shows the turn once instead of at every headline."""
     groups: dict[tuple[str, str], list[StatementPoint]] = defaultdict(list)
     for p in points:
         if p.target:
@@ -63,6 +69,7 @@ def detect_stance_flips(
     for (speaker, target), pts in groups.items():
         pts.sort(key=lambda p: p.said_at)
         last_strong: Optional[StatementPoint] = None
+        last_flip: Optional[datetime] = None
         for p in pts:
             if abs(p.stance) < min_abs_stance:
                 continue
@@ -72,8 +79,11 @@ def detect_stance_flips(
                 continue
             dt = p.said_at - prev.said_at
             delta = p.stance - prev.stance
-            if dt > window or abs(delta) < min_delta:
+            if dt > window or abs(delta) < min_delta or dt < timedelta(hours=min_gap_hours):
                 continue
+            if last_flip is not None and p.said_at - last_flip < timedelta(days=cooldown_days):
+                continue
+            last_flip = p.said_at
             speed = 1.0 - 0.5 * (dt / window)  # faster reversals are more striking
             same_topic = 1.0 if p.topic == prev.topic else 0.85
             severity = round(min(1.0, abs(delta) / 2.0) * speed * same_topic, 3)
@@ -100,8 +110,9 @@ def detect_stance_flips(
     return out
 
 
-def detect_new_targets(points: list[StatementPoint], min_history: int = 5) -> list[Anomaly]:
-    """First statement by X about Y after X already made ``min_history`` statements about others."""
+def detect_new_targets(points: list[StatementPoint], min_history: int = 5, min_history_days: float = 30.0) -> list[Anomaly]:
+    """First statement by X about Y after X already made ``min_history`` statements about others
+    over at least ``min_history_days`` (otherwise everyone is "new" at the start of the data)."""
     by_speaker: dict[str, list[StatementPoint]] = defaultdict(list)
     for p in points:
         by_speaker[p.speaker].append(p)
@@ -112,7 +123,7 @@ def detect_new_targets(points: list[StatementPoint], min_history: int = 5) -> li
         seen: set[str] = set()
         for i, p in enumerate(pts):
             if p.target and p.target not in seen:
-                if i >= min_history:
+                if i >= min_history and p.said_at - pts[0].said_at >= timedelta(days=min_history_days):
                     out.append(
                         Anomaly(
                             kind="new_target",

@@ -195,11 +195,13 @@ hostile = [
   'embargo\w*', 'escalat\w*', 'hostil\w*', 'aggress\w*', 'invad\w*', 'invasion',
   'missiles?', 'pay a heavy price', 'consequences', 'ultimatum', 'crush\w*', 'annihilat\w*',
   'resign\w*', 'liar', 'lies', 'disgrace\w*', 'failure', 'betray\w*', 'dangerous',
+  'fraud\w*', 'scam\w*', 'mislead\w*', 'deceiv\w*', 'decepti\w*', 'cheat\w*', 'surrender',
 ]
 
 [lexicon.he]
 friendly = ['הסכם\S*', 'שיתוף פעולה', 'אחדות', 'תמיכה', 'שלום', 'הפסקת אש', 'הידברות', 'פשרה', 'גיבוי', 'הצלחה']
 hostile = [
+  'מוליך שולל', 'הונא\S*', 'תרמית', 'מרמה', 'נוכל\S*', 'כניעה', 'רפיון', 'התנשאות', 'שנאה', 'הונאת', 'כזב\S*', 'בוגד\S*',
   'איום\S*', 'מלחמה', 'תקיפ\S*', 'מתקפ\S*', 'סנקצי\S*', 'הפקרה', 'בגידה', 'שקר\S*', 'כישלון',
   'מסוכן', 'שערורי\S*', 'ביזיון', 'להתפטר', 'התפטרות', 'פיטור\S*', 'הפיכה', 'חרפה',
 ]

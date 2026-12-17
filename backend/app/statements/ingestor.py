@@ -28,7 +28,7 @@ from app.database import async_session
 from app.models.statements import Actor, Statement, StatementArticle, StatementChannel
 from app.services.llm_client import complete_json
 from app.statements.catalog import all_actors, get_catalog, domain_packs
-from app.statements.channels import KINDS, ChannelConfig, load_channels, url_hash
+from app.statements.channels import KINDS, ChannelConfig, RawItem, load_channels, url_hash
 from app.statements.extractor import (
     ExtractedStatement,
     detect_language,
@@ -92,10 +92,37 @@ async def sync_channels(session, channels: list[ChannelConfig]) -> None:
     )
 
 
+async def store_items(session, channel: ChannelConfig, items: list[RawItem]) -> int:
+    """Insert fetched items as pending statement_articles; returns how many were new."""
+    rows = [
+        {
+            "channel_key": channel.key, "url_hash": url_hash(it.url), "url": it.url,
+            "source_name": (it.source_name or channel.name)[:160], "title": it.title,
+            "summary": it.summary, "published_at": it.published_at,
+            "language": detect_language(f"{it.title} {it.summary}", default=channel.language),
+            "news_article_id": it.news_article_id,
+        }
+        for it in items
+        if it.title and it.url
+    ]
+    count = 0
+    for i in range(0, len(rows), 500):
+        res = await session.execute(
+            pg_insert(StatementArticle)
+            .values(rows[i : i + 500])
+            .on_conflict_do_nothing(index_elements=["channel_key", "url_hash"])
+            .returning(StatementArticle.id)
+        )
+        count += len(res.all())
+    return count
+
+
 def channel_host(channel: ChannelConfig) -> str:
     """Site a channel calls, so channels on one site share spacing and rate-limit cooldowns."""
     if channel.kind == "google_news":
         return "news.google.com"
+    if channel.kind == "gdelt":
+        return "storage.googleapis.com"
     url = channel.settings.get("url")
     return urlparse(url).netloc.lower() if url else channel.kind
 
@@ -135,25 +162,7 @@ class StatementIngestor:
         async with async_session() as session:
             try:
                 items = await KINDS[channel.kind].fetch(channel, client, session)
-                rows = [
-                    {
-                        "channel_key": channel.key, "url_hash": url_hash(it.url), "url": it.url,
-                        "source_name": (it.source_name or channel.name)[:160], "title": it.title,
-                        "summary": it.summary, "published_at": it.published_at,
-                        "language": detect_language(f"{it.title} {it.summary}", default=channel.language),
-                        "news_article_id": it.news_article_id,
-                    }
-                    for it in items
-                    if it.title and it.url
-                ]
-                for i in range(0, len(rows), 500):
-                    res = await session.execute(
-                        pg_insert(StatementArticle)
-                        .values(rows[i : i + 500])
-                        .on_conflict_do_nothing(index_elements=["channel_key", "url_hash"])
-                        .returning(StatementArticle.id)
-                    )
-                    count += len(res.all())
+                count = await store_items(session, channel, items)
             except Exception as e:
                 await session.rollback()
                 status, error = "error", f"{type(e).__name__}: {e}"[:500]

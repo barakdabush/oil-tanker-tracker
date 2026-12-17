@@ -31,7 +31,22 @@ MAX_SPEAKER_GAP_CHARS = 40
 # Text between a name and the verb that means the name is not who is speaking:
 # quote marks or sentence ends, a comma ("Trump on Dec 22, his office says"), or a
 # possessive ("Netanyahu's lawyer says", "his office says", "הדובר שלו").
-_GAP_BREAK_RE = re.compile(r"[.!?;,\"“”]|['’]s\b|\b(?:his|her|their|its)\b|(?<![\w])של(?:ו|ה|הם)?(?![\w])", re.IGNORECASE)
+_GAP_BREAK_RE = re.compile(r"[.!?;:,\"“”]|['’]s\b|\b(?:his|her|their|its)\b|(?<![\w])של(?:ו|ה|הם)?(?![\w])", re.IGNORECASE)
+# A name right after one of these is a place, not a speaker ("a rapper living in Israel says")
+# or a target ("rockets fired from Gaza towards Israel"). Hebrew marks this with ב/מ/ל prefixes.
+_PLACE_BEFORE_RE = re.compile(r"\b(?:in|into|inside|within|from|toward|towards|near|across|throughout)\s+(?:the\s+)?$", re.IGNORECASE)
+# Verbs that also mean a physical attack: "IDF strikes Hamas", "צה"ל תקף ברצועה". From a state,
+# army or armed group they are an act, not a statement, unless the headline quotes them.
+COMBAT_VERBS = {"attacks", "attacked", "attack", "strikes", "struck", "hits", "תקף", "תקפה", "תוקף", "תוקפת", "התקיף", "תקפו"}
+# Not a statement by the subject: passive "Biden urged to review", "Netanyahu told to quit";
+# modal/negated "Biden needs to tell", "fails to condemn", "should say".
+_PASSIVE_AFTER_RE = re.compile(r"^\s+(?:to|of|for|over)\s", re.IGNORECASE)
+_NOT_SAID_BEFORE_RE = re.compile(
+    r"\b(?:needs?|needed|fails?|failed|refuses?|refused|declines?|declined|wants?|asked|pressed|has|have|had|"
+    r"should|must|would|could|will|won't|didn't|doesn't|did not|does not|not|never|to)\s+$",
+    re.IGNORECASE,
+)
+_PASSIVE_VERBS = {"urged", "told", "asked", "called", "pressed", "warned", "accused", "criticized", "criticised", "slammed", "blamed", "condemned", "praised", "attacked"}
 MIN_QUOTE_WORDS = 4  # shorter quoted bits are scare quotes ('racist events'), not the statement
 
 # Quote marks. Hebrew acronyms put " (or ״) between two letters (צה"ל, ארה"ב); those are
@@ -99,12 +114,29 @@ def find_actor_mentions(text: str, catalog: Catalog) -> list[ActorMention]:
     return mentions
 
 
+# A friendly word right after these is the opposite: "No Iran nuke deal", "if Hamas breaks
+# the ceasefire", "rejects talks", "לא יהיה הסכם", "דוחה את הפסקת האש".
+_NEGATION_BEFORE_RE = re.compile(
+    r"(?:\b(?:no|not|never|won't|wouldn't|cannot|can't|rejects?|rejected|rejecting|breaks?|broke|breaking|"
+    r"violat\w*|without|until|refuses?|refused|opposes?|opposed|against|ends?|ended|abandon\w*|scrap\w*|"
+    r"quits?|collapse\w*|sabotag\w*)"
+    r"|(?<![\w])(?:לא|אין|ללא|בלי|נגד|דוחה|דחה|דחתה|מסרב\S*|הפר\S*|מפר\S*|פירוק|קריסת))"
+    r"(?:\s+\S+){0,2}\s+$",
+    re.IGNORECASE,
+)
+
+
 def score_stance(text: str, catalog: Catalog, verb_stance: float = 0.0, language: str = "en") -> float:
     """-1 (hostile) .. +1 (conciliatory), blending the speech verb with lexicon hits."""
     friendly_re, hostile_re = catalog.friendly.get(language), catalog.hostile.get(language)
-    friendly = len(friendly_re.findall(text)) if friendly_re else 0
+    friendly = negated = 0
+    for m in friendly_re.finditer(text) if friendly_re else ():
+        if _NEGATION_BEFORE_RE.search(text[max(0, m.start() - 40) : m.start()]):
+            negated += 1
+        else:
+            friendly += 1
     remainder = friendly_re.sub(" ", text) if friendly_re else text
-    hostile = len(hostile_re.findall(remainder)) if hostile_re else 0
+    hostile = (len(hostile_re.findall(remainder)) if hostile_re else 0) + negated
     hits = friendly + hostile
     if hits == 0:
         return round(verb_stance, 3)
@@ -154,6 +186,10 @@ _LIST_GAP_RE = re.compile(r"^\s*(?:,|and|&|ו)?\s*$", re.IGNORECASE)
 APPOSITIVE_MAX_GAP = 15  # "IDF chief Eyal Zamir" → Zamir
 
 
+def _is_place(text: str, m: ActorMention) -> bool:
+    return bool(_PLACE_BEFORE_RE.search(text[max(0, m.start - 20) : m.start]))
+
+
 def _targets_after(mentions: list[ActorMention], after: int, speaker: str, catalog: Catalog, text: str) -> list[str]:
     """Who the statement is about: the first actor named after the verb, plus any actors
     listed together with it ("Gantz and Lapid"). Later names ("... strike on Iran") are context."""
@@ -161,7 +197,11 @@ def _targets_after(mentions: list[ActorMention], after: int, speaker: str, catal
     skip = {speaker, *(spec.affiliations if spec else ())}
     cands = []
     for m in mentions:
-        if m.start < after or m.compound or m.slug in skip:
+        if m.start < after or m.compound or m.slug in skip or _is_place(text, m):
+            continue
+        # Speaking about one's own country says nothing about whom ("IDF says rockets hit Israel").
+        tspec_own = catalog.actors.get(m.slug)
+        if spec and tspec_own and tspec_own.actor_type == "state" and tspec_own.name == spec.country:
             continue
         # A state's own leader is not a target of the state ("White House: Eisenkot to meet Trump").
         tspec = catalog.actors.get(m.slug)
@@ -191,7 +231,7 @@ def _targets_after(mentions: list[ActorMention], after: int, speaker: str, catal
 
 def _build(catalog: Catalog, language: str, speaker: str, targets: list[str], quote: str, clause: str,
            verb: str, context: str, is_direct: bool) -> list[ExtractedStatement]:
-    verb_stance = catalog.verb_stance(verb)
+    verb_stance = catalog.verb_stance(verb) or COLON_SUBJECT_WORDS.get(verb.lower(), 0.0)
     stance = score_stance(quote if is_direct else clause, catalog, verb_stance, language)
     topic = classify_topic(clause if not is_direct else f"{clause} {quote}", catalog)
     conf = 0.45 + (0.15 if is_direct else 0.0) + (0.1 if catalog.actors[speaker].actor_type == "person" else 0.0)
@@ -212,6 +252,12 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
         return []
     for vm in verb_re.finditer(clause):
         v_start, v_end = vm.span()
+        if language == "en":
+            verb = vm.group(1).lower()
+            if verb in _PASSIVE_VERBS and _PASSIVE_AFTER_RE.match(clause[v_end:]):
+                return []  # "Biden urged to review aid": someone else urged him
+            if _NOT_SAID_BEFORE_RE.search(clause[max(0, v_start - 20) : v_start]):
+                return []  # "Biden needs to tell", "fails to condemn ... Attacks": not his words
         # The speaker ends shortly before the verb, with no quote mark or clause boundary
         # in between ('"... Iran ...," said Netanyahu' must not credit Iran).
         before = [
@@ -220,9 +266,17 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
             and v_start - m.end <= MAX_SPEAKER_GAP_CHARS
             and m.can_speak
             and not _is_agent(clause, m)
+            and not _is_place(clause, m)
             and not _GAP_BREAK_RE.search(clause[m.end:v_start])
         ]
         speaker = before[-1].slug if before else None
+        if (
+            speaker is not None
+            and vm.group(1).lower() in COMBAT_VERBS
+            and catalog.actors[speaker].actor_type != "person"
+            and _quoted(segment) is None
+        ):
+            continue  # a military act, not a statement
         if speaker is not None:
             targets = _targets_after(mentions, v_end, speaker, catalog, clause)
         else:
@@ -231,6 +285,14 @@ def _extract_clause(catalog: Catalog, language: str, clause: str, segment: str, 
             max_gap = 2 if language == "he" else 25
             after = [m for m in mentions if m.start >= v_end and m.start - v_end <= max_gap and m.can_speak]
             if not after or (language == "en" and vm.group(1).lower() not in ("said", "says", "told")):
+                continue
+            # '"...," says Trump' / '..., says US envoy': only after a quote or comma, never
+            # "U.N. chief says Israel, Gaza fighting appalling" (Israel is what was said).
+            if language == "en" and not re.search(r"[,\"'”’]\s*$", clause[:v_start]):
+                continue
+            # ...and the name ends the sentence ("..., says US envoy"), unlike
+            # "Netanyahu defends strikes, says Israel will do whatever it takes".
+            if language == "en" and len(clause[after[0].end :].split()) > 2:
                 continue
             speaker = after[0].slug
             targets = _targets_after([m for m in mentions if m.end <= v_start], 0, speaker, catalog, clause)
@@ -260,6 +322,8 @@ TITLE_WORDS = {
     'הרמטכ"ל', 'רמטכ"ל', "סגן", "סגנית", "בכיר",
 }
 _TOKEN_RE = re.compile(r"\S+")
+# "X on Y:" / "X against Y:" headlines; the value is the stance the word itself carries.
+COLON_SUBJECT_WORDS = {"on": 0.0, "about": 0.0, "against": -0.5, "vs": -0.4, "על": 0.0, "נגד": -0.5}
 _AGENT_BEFORE_RE = re.compile(r"(?:\bby|על ידי|ע\"י)\s*$", re.IGNORECASE)
 
 
@@ -284,9 +348,10 @@ def _is_agent(text: str, m: ActorMention) -> bool:
     return bool(_AGENT_BEFORE_RE.search(text[max(0, m.start - 12) : m.start]))
 
 
-def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[ActorMention]]]:
-    """For a 'Name: quote' headline, the speaker slug and any addressed actors, or None when the
-    part before the colon is a label rather than a name ('ממשלת איזנקוט:', 'Drama in X trial:')."""
+def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[ActorMention], str]]:
+    """For a 'Name: quote' headline: the speaker slug, any addressed actors and the verb to record
+    ("says", or "on"/"against"/"נגד"... for "X against Y:"). None when the part before the colon
+    is a label rather than a name ('ממשלת איזנקוט:', 'Drama in X trial:')."""
     mentions = find_actor_mentions(who_text, catalog)
     for m in mentions:
         if not m.can_speak or _is_agent(who_text, m) or not _only_titles(who_text, 0, m.start, mentions):
@@ -294,16 +359,23 @@ def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[A
         rest = who_text[m.end :]
         first = _TOKEN_RE.search(rest)
         if not rest.strip():
-            return m.slug, []
+            return m.slug, [], "says"
         if rest.lstrip().startswith(",") and _only_titles(who_text, m.end, len(who_text), mentions):
-            return m.slug, []  # "Netanyahu, former PM:"
-        # Addressee: "Gantz to Netanyahu:", "גנץ לנתניהו:", "איזנקוט לשגריר ארה"ב:"
-        if first and (first.group(0).lower() == "to" or (first.group(0).startswith("ל") and len(first.group(0)) > 2)):
+            return m.slug, [], "says"  # "Netanyahu, former PM:"
+        # Addressee or subject: "Gantz to Netanyahu:", "גנץ לנתניהו:", "איזנקוט לשגריר ארה"ב:",
+        # "נתניהו על בנט:" (on), "ליברמן נגד גנץ:" (against), "Netanyahu on Bennett:"
+        word = first.group(0).lower() if first else ""
+        if word in COLON_SUBJECT_WORDS:
+            about = [x for x in mentions if x.start >= m.end and not x.compound]
+            if about and _only_titles(who_text, m.end + rest.index(first.group(0)) + len(word), about[0].start, mentions) \
+                    and all(_only_titles(who_text, a.end, (about[i + 1].start if i + 1 < len(about) else len(who_text)), mentions) for i, a in enumerate(about)):
+                return m.slug, about, word
+        if first and (word == "to" or (word.startswith("ל") and len(word) > 2)):
             addressed = [x for x in mentions if x.start >= m.end and not x.compound]
             if addressed and all(_only_titles(who_text, a.end, (addressed[i + 1].start if i + 1 < len(addressed) else len(who_text)), mentions) for i, a in enumerate(addressed)):
-                return m.slug, addressed
+                return m.slug, addressed, "says"
             if not addressed and len(rest.split()) <= 3:
-                return m.slug, []  # "ליברמן לסרוגים:" (to a news site)
+                return m.slug, [], "says"  # "ליברמן לסרוגים:" (to a news site)
         # Not this name; a later one may still be the speaker ("Iran's Araghchi:").
     return None
 
@@ -335,8 +407,12 @@ def extract_statements(
     verb_re = catalog.verb_res.get(lang)
     if cm and not (verb_re and verb_re.search(cm.group("who"))):
         found = colon_speaker(cm.group("who"), catalog)
+        # "Israel: mobs spread violence", "ארה"ב: האינפלציה עלתה": a country before a colon is a
+        # dateline unless what follows is a quote.
+        if found and catalog.actors[found[0]].actor_type == "state" and _quoted(cm.group("what")) is None:
+            found = None
         if found:
-            speaker, addressed = found
+            speaker, addressed, verb = found
             who_text, what = cm.group("who"), cm.group("what").strip()
             targets = (
                 _targets_after(addressed, 0, speaker, catalog, who_text)
@@ -344,7 +420,7 @@ def extract_statements(
                 else _targets_after(find_actor_mentions(what, catalog), 0, speaker, catalog, what)
             )
             quoted = _quoted(what)
-            add(_build(catalog, lang, speaker, targets, quoted or what, what, "says", title, quoted is not None))
+            add(_build(catalog, lang, speaker, targets, quoted or what, what, verb, title, quoted is not None))
 
     connector_re = catalog.connector_res.get(lang)
     for source in (title, summary):

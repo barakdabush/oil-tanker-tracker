@@ -40,16 +40,27 @@ def test_flips_are_per_speaker_target_pair():
 
 
 def test_faster_flip_is_more_severe():
-    fast = detect_stance_flips([P(1, "a", "b", 0, -0.8), P(2, "a", "b", 2, 0.8)])[0]
+    fast = detect_stance_flips([P(1, "a", "b", 0, -0.8), P(2, "a", "b", 8, 0.8)])[0]
     slow = detect_stance_flips([P(1, "a", "b", 0, -0.8), P(2, "a", "b", 24 * 12, 0.8)])[0]
     assert fast.severity > slow.severity
 
 
 def test_new_target_needs_track_record():
-    pts = [P(i, "a", "b", i, 0.0) for i in range(5)] + [P(9, "a", "z", 10, -0.5)]
+    pts = [P(i, "a", "b", 24 * 10 * i, 0.0) for i in range(5)] + [P(9, "a", "z", 24 * 50, -0.5)]
     [a] = detect_new_targets(pts)
     assert (a.target, a.after_id) == ("z", 9)
     assert detect_new_targets([P(1, "a", "b", 0, 0), P(2, "a", "z", 1, 0)]) == []
+    # enough statements but all in the first days of the data: no baseline yet
+    assert detect_new_targets([P(i, "a", "b", i, 0.0) for i in range(5)] + [P(9, "a", "z", 10, -0.5)]) == []
+
+
+def test_same_news_cycle_rewording_is_not_a_flip():
+    assert detect_stance_flips([P(1, "a", "b", 0, -0.8), P(2, "a", "b", 2, 0.8)]) == []
+
+
+def test_one_flip_per_pair_per_cooldown():
+    pts = [P(1, "a", "b", 0, -0.8), P(2, "a", "b", 10, 0.8), P(3, "a", "b", 20, -0.8), P(4, "a", "b", 30, 0.8)]
+    assert [a.after_id for a in detect_stance_flips(pts)] == [2]
 
 
 def test_burst_against_baseline():
@@ -62,7 +73,7 @@ def test_burst_against_baseline():
 
 
 def test_detect_all_filters_by_since_and_sorts_by_severity():
-    pts = [P(1, "a", "b", 0, -0.9), P(2, "a", "b", 1, 0.9), P(3, "c", "d", 0, -0.4), P(4, "c", "d", 200, 0.5)]
+    pts = [P(1, "a", "b", 0, -0.9), P(2, "a", "b", 7, 0.9), P(3, "c", "d", 0, -0.4), P(4, "c", "d", 200, 0.5)]
     out = detect_all(pts, now=T0 + timedelta(days=10), since=T0)
     assert [a.after_id for a in out] == [2, 4]
     assert detect_all(pts, now=T0 + timedelta(days=10), since=T0 + timedelta(days=9)) == []

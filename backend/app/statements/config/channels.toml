@@ -78,3 +78,22 @@ kind = "rss"
 url = "https://www.ynet.co.il/Integration/StoryRss2.xml"
 domains = ["israel_politics"]
 language = "he"
+
+# GDELT news archive: every news article GDELT saw worldwide, in 15-minute files since 2015
+# (no search; files are downloaded and filtered here). Used to import past years with
+#   python -m app.statements.backfill --channel gdelt_israel_politics --start 2021-05-01 --end 2021-06-01
+# Paused for live reading by default: live mode downloads ~1.7 GB a day. Set enabled = true
+# to also read new files as they appear.
+#   streams          en = English outlets, he = Hebrew outlets (GDELT's translated stream)
+#   countries        keep English articles placed in these countries (FIPS: IS Israel, WE West Bank, GZ Gaza)
+#   source_suffixes  always keep outlets whose domain ends with these
+[[channel]]
+key = "gdelt_israel_politics"
+name = "GDELT archive: Israeli politics"
+kind = "gdelt"
+enabled = false
+streams = ["en", "he"]
+countries = ["IS", "WE", "GZ"]
+source_suffixes = [".il"]
+domains = ["israel_politics"]
+language = "en"

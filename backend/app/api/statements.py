@@ -14,7 +14,7 @@ Every read endpoint takes an optional ``domain`` (a topic pack key such as
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -47,6 +47,18 @@ router = APIRouter()
 ANOMALY_HISTORY_DAYS = 180
 
 DomainQuery = Query(None, description="Topic pack key, e.g. oil_geopolitics or israel_politics")
+StartQuery = Query(None, description="First day (YYYY-MM-DD, UTC). Replaces days; for past years.")
+EndQuery = Query(None, description="Last day included (YYYY-MM-DD, UTC). Default: today.")
+
+
+def _window(days: int, start: Optional[date], end: Optional[date]) -> tuple[datetime, datetime]:
+    """[since, until): the last ``days`` days, or the dates given (e.g. 2021-05-01..2021-05-31)."""
+    now = datetime.now(timezone.utc)
+    until = min(now, datetime.combine(end, time.min, tzinfo=timezone.utc) + timedelta(days=1)) if end else now
+    since = datetime.combine(start, time.min, tzinfo=timezone.utc) if start else until - timedelta(days=days)
+    if since >= until:
+        raise HTTPException(status_code=400, detail="start must be on or before end (and not in the future)")
+    return since, until
 
 
 def _check_domain(domain: Optional[str]) -> Optional[str]:
@@ -109,6 +121,8 @@ async def list_statements(
     channel: Optional[str] = Query(None, description="Channel key"),
     q: Optional[str] = Query(None, max_length=200, description="Text search in the quote"),
     days: int = Query(90, ge=1, le=3650),
+    start: Optional[date] = StartQuery,
+    end: Optional[date] = EndQuery,
     min_confidence: float = Query(0.0, ge=0.0, le=1.0),
     direct_only: bool = Query(False),
     limit: int = Query(100, ge=1, le=500),
@@ -117,8 +131,8 @@ async def list_statements(
 ):
     """What did ``speaker`` say about ``target``? Newest first."""
     _check_domain(domain)
-    since = datetime.now(timezone.utc) - timedelta(days=days)
-    conds = [Statement.said_at >= since, Statement.confidence >= min_confidence, _in_domain(domain)]
+    since, until = _window(days, start, end)
+    conds = [Statement.said_at >= since, Statement.said_at < until, Statement.confidence >= min_confidence, _in_domain(domain)]
     speaker_id = await _actor_id(db, speaker)
     target_id = await _actor_id(db, target)
     about_id = await _actor_id(db, about)
@@ -235,16 +249,20 @@ async def list_actors(
     return out
 
 
-async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor], domain: Optional[str]) -> list[AnomalyItem]:
-    now = datetime.now(timezone.utc)
-    since = now - timedelta(days=days)
-    history_start = now - timedelta(days=max(ANOMALY_HISTORY_DAYS, days + 30))
+async def _anomalies(
+    db: AsyncSession, since: datetime, until: datetime, actors: dict[int, Actor], domain: Optional[str]
+) -> list[AnomalyItem]:
+    """Anomalies detected in [since, until), judged against what was said up to 180 days before."""
+    history_start = min(until - timedelta(days=ANOMALY_HISTORY_DAYS), since - timedelta(days=30))
     rows = (
         await db.execute(
             select(
                 Statement.id, Statement.speaker_id, Statement.target_id, Statement.topic,
                 Statement.said_at, Statement.stance,
-            ).where(Statement.said_at >= history_start, Statement.confidence >= 0.4, _in_domain(domain))
+            ).where(
+                Statement.said_at >= history_start, Statement.said_at < until,
+                Statement.confidence >= 0.4, _in_domain(domain),
+            )
         )
     ).all()
     slug = {aid: a.slug for aid, a in actors.items()}
@@ -254,7 +272,7 @@ async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor], doma
                        topic=r.topic, said_at=r.said_at, stance=r.stance)
         for r in rows
     ]
-    found = detect_all(points, now=now, since=since)
+    found = detect_all(points, now=until, since=since)
 
     ids = {i for a in found for i in (a.before_id, a.after_id) if i}
     stmts = {}
@@ -282,6 +300,8 @@ async def _anomalies(db: AsyncSession, days: int, actors: dict[int, Actor], doma
 async def list_anomalies(
     domain: Optional[str] = DomainQuery,
     days: int = Query(30, ge=1, le=365),
+    start: Optional[date] = StartQuery,
+    end: Optional[date] = EndQuery,
     kind: Optional[str] = Query(None, pattern="^(stance_flip|new_target|burst)$"),
     speaker: Optional[str] = Query(None),
     target: Optional[str] = Query(None),
@@ -291,7 +311,8 @@ async def list_anomalies(
     """Moments where what someone said is out of line with what they said before."""
     _check_domain(domain)
     actors = await _actor_map(db)
-    items = await _anomalies(db, days, actors, domain)
+    since, until = _window(days, start, end)
+    items = await _anomalies(db, since, until, actors, domain)
     if kind:
         items = [a for a in items if a.kind == kind]
     if speaker:
@@ -304,13 +325,16 @@ async def list_anomalies(
 @router.get("/summary", response_model=StatementSummaryResponse)
 async def statements_summary(
     domain: Optional[str] = DomainQuery,
-    days: int = Query(30, ge=1, le=365),
+    days: int = Query(30, ge=1, le=3650),
+    start: Optional[date] = StartQuery,
+    end: Optional[date] = EndQuery,
     db: AsyncSession = Depends(get_db),
 ):
     _check_domain(domain)
     now = datetime.now(timezone.utc)
+    since, until = _window(days, start, end)
     actors = await _actor_map(db)
-    in_window = [Statement.said_at >= now - timedelta(days=days), _in_domain(domain)]
+    in_window = [Statement.said_at >= since, Statement.said_at < until, _in_domain(domain)]
 
     total = (await db.execute(select(func.count()).select_from(Statement).where(*in_window))).scalar() or 0
     last_24h = (
@@ -346,11 +370,11 @@ async def statements_summary(
             select(Statement.topic, func.count()).where(*in_window).group_by(Statement.topic).order_by(func.count().desc())
         )
     ).all()
-    anomalies = await _anomalies(db, min(days, 30), actors, domain)
+    anomalies = await _anomalies(db, max(since, until - timedelta(days=30)), until, actors, domain)
 
     return StatementSummaryResponse(
         domain=domain,
-        days=days,
+        days=max(1, round((until - since).total_seconds() / 86400)),
         total=total,
         last_24h=last_24h,
         pending_articles=counts["pending_articles"],

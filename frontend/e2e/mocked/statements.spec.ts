@@ -137,5 +137,15 @@ test.describe('Mocked Statements UI E2E', () => {
     await expect(page.getByLabel('Speaker', { exact: true })).toHaveValue('');
     await expect.poll(() => listRequests.some((u) => u.includes('domain=israel_politics'))).toBe(true);
     await expect(page.getByLabel('Topic')).toContainText('coalition');
+
+    // Past years: a From/To range replaces the day buttons (for the GDELT history import).
+    await page.getByLabel('From date').fill('2021-05-01');
+    await page.getByLabel('To date').fill('2021-05-31');
+    await expect
+      .poll(() => listRequests.some((u) => u.includes('start=2021-05-01') && u.includes('end=2021-05-31') && !u.includes('days=')))
+      .toBe(true);
+    await expect(page.getByText('Statements (2021-05-01 – 2021-05-31)')).toBeVisible();
+    await page.getByRole('button', { name: '5y' }).click();
+    await expect.poll(() => listRequests[listRequests.length - 1]).toContain('days=1825');
   });
 });
