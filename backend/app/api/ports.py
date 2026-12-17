@@ -16,9 +16,13 @@ from app.utils.port_status import (
     build_global_ports_summary,
     classify_port_status,
 )
+from app.utils.port_capacity import (
+    CAPACITY_PERCENTILE,
+    CAPACITY_WINDOW_DAYS,
+    MIN_HISTORY_DAYS,
+    berth_utilization,
+)
 from app.utils.port_zones import (
-    DEFAULT_MAX_PARALLEL_BERTHS,
-    PORT_MAX_PARALLEL_BERTHS,
     classify_berth_usage_level,
     commercial_tanker_filter,
 )
@@ -34,7 +38,7 @@ def _serialize_port(
     live_berthed_count: int = 0,
     live_waiting_count: int = 0,
     avg_berthed_count: Optional[float] = None,
-    peak_30d_berthed: int = 0,
+    history_capacity: Optional[int] = None,
 ) -> PortResponse:
     resp = PortResponse.model_validate(port)
     if berth_geojson:
@@ -42,17 +46,15 @@ def _serialize_port(
     if anchorage_geojson:
         resp.anchorage_boundary_geojson = json.loads(anchorage_geojson)
 
-    cap = (
-        port.max_parallel_berths
-        or PORT_MAX_PARALLEL_BERTHS.get(port.name)
-        or max(DEFAULT_MAX_PARALLEL_BERTHS, int(peak_30d_berthed or 0))
-    )
-    resp.max_parallel_berths = int(cap)
+    # Capacity comes from the port's own history, never a typed constant.
+    resp.max_parallel_berths = history_capacity
     resp.live_berthed_count = int(live_berthed_count)
     resp.live_waiting_count = int(live_waiting_count)
     resp.avg_berthed_count = round(float(avg_berthed_count), 1) if avg_berthed_count is not None else None
-    if cap and cap > 0:
-        util = round((live_berthed_count / float(cap)) * 100.0, 1)
+    util, above_peak = berth_utilization(live_berthed_count, history_capacity)
+    resp.berth_capacity_basis = "p95_daily_berthed_90d" if history_capacity else "insufficient_history"
+    resp.above_typical_peak = above_peak
+    if util is not None:
         resp.berth_utilization_pct = util
         resp.usage_level = classify_berth_usage_level(util)
     return resp
@@ -96,7 +98,8 @@ async def list_ports(
     port_ids = [r[0].id for r in rows]
 
     live_counts: dict[int, tuple[int, int]] = {}
-    avg_stats: dict[int, tuple[Optional[float], int]] = {}
+    avg_stats: dict[int, Optional[float]] = {}
+    capacities: dict[int, int] = {}
 
     if port_ids:
         now = datetime.now(timezone.utc)
@@ -127,7 +130,6 @@ async def list_ports(
                 select(
                     PortDailyStat.port_id,
                     func.avg(PortDailyStat.berthed_count).label("avg_berthed"),
-                    func.max(PortDailyStat.berthed_count).label("peak_berthed"),
                 )
                 .where(
                     PortDailyStat.port_id.in_(port_ids),
@@ -138,14 +140,33 @@ async def list_ports(
         ).all()
         for sr in stat_rows:
             if sr[0] is not None:
-                avg_val = float(sr[1]) if sr[1] is not None else None
-                avg_stats[int(sr[0])] = (avg_val, int(sr[2] or 0))
+                avg_stats[int(sr[0])] = float(sr[1]) if sr[1] is not None else None
+
+        cap_rows = (
+            await db.execute(
+                select(
+                    PortDailyStat.port_id,
+                    func.count(func.distinct(PortDailyStat.stat_date)).label("days"),
+                    func.percentile_disc(CAPACITY_PERCENTILE)
+                    .within_group(PortDailyStat.berthed_count)
+                    .label("cap"),
+                )
+                .where(
+                    PortDailyStat.port_id.in_(port_ids),
+                    PortDailyStat.stat_date >= (now - timedelta(days=CAPACITY_WINDOW_DAYS)).date(),
+                )
+                .group_by(PortDailyStat.port_id)
+            )
+        ).all()
+        for cr in cap_rows:
+            if cr[0] is not None and int(cr[1] or 0) >= MIN_HISTORY_DAYS and int(cr[2] or 0) > 0:
+                capacities[int(cr[0])] = int(cr[2])
 
     serialized = []
     for r in rows:
         port_obj = r[0]
         live_b, live_w = live_counts.get(port_obj.id, (0, 0))
-        avg_b, peak_b = avg_stats.get(port_obj.id, (None, 0))
+        avg_b = avg_stats.get(port_obj.id)
         serialized.append(
             _serialize_port(
                 port_obj,
@@ -154,7 +175,7 @@ async def list_ports(
                 live_berthed_count=live_b,
                 live_waiting_count=live_w,
                 avg_berthed_count=avg_b,
-                peak_30d_berthed=peak_b,
+                history_capacity=capacities.get(port_obj.id),
             )
         )
 
@@ -175,7 +196,12 @@ async def get_port_congestion(
     from sqlalchemy import text
 
     filters = []
-    params: dict = {"limit": limit, "long_stay_hours": LONG_STAY_HOURS}
+    params: dict = {
+        "limit": limit,
+        "long_stay_hours": LONG_STAY_HOURS,
+        "cap_pct": CAPACITY_PERCENTILE,
+        "cap_days": CAPACITY_WINDOW_DAYS,
+    }
     if region:
         filters.append("p.region ILIKE :region")
         params["region"] = f"%{region}%"
@@ -195,6 +221,15 @@ async def get_port_congestion(
                         MAX(berthed_count + anchored_waiting_count) AS peak_total
                     FROM port_daily_stats
                     WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '90 days')
+                    GROUP BY port_id
+                ),
+                berth_capacity AS (
+                    SELECT
+                        port_id,
+                        COUNT(DISTINCT stat_date) AS capacity_days,
+                        PERCENTILE_DISC(:cap_pct) WITHIN GROUP (ORDER BY berthed_count) AS history_capacity
+                    FROM port_daily_stats
+                    WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - (:cap_days * INTERVAL '1 day'))
                     GROUP BY port_id
                 ),
                 past_7d AS (
@@ -219,7 +254,8 @@ async def get_port_congestion(
                     p.port_type,
                     p.latitude,
                     p.longitude,
-                    p.max_parallel_berths,
+                    bc.history_capacity,
+                    bc.capacity_days,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'at_port') AS berthed_count,
                     COUNT(v.mmsi) FILTER (WHERE v.operational_state = 'anchored_waiting') AS anchored_waiting_count,
                     COUNT(v.mmsi) FILTER (
@@ -299,9 +335,11 @@ async def get_port_congestion(
                     ON phs.port_id = p.id
                 LEFT JOIN past_7d p7
                     ON p7.port_id = p.id
+                LEFT JOIN berth_capacity bc
+                    ON bc.port_id = p.id
                 {where_clause}
                 GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude,
-                         p.max_parallel_berths, pds.utilization_pct, phs.history_days, phs.peak_total,
+                         bc.history_capacity, bc.capacity_days, pds.utilization_pct, phs.history_days, phs.peak_total,
                          p7.baseline_days, p7.prev_7d_median_waiting, p7.prev_7d_median_berthed, p7.prev_7d_median_wait_hours
                 HAVING COUNT(v.mmsi) > 0
                 ORDER BY (
@@ -346,12 +384,13 @@ async def get_port_congestion(
             else None
         )
         dwt_known_waiting = int(getattr(r, "dwt_known_waiting_count", 0) or 0)
+        capacity_days = int(getattr(r, "capacity_days", 0) or 0)
         max_berths = (
-            int(r.max_parallel_berths)
-            if getattr(r, "max_parallel_berths", None)
-            else int(PORT_MAX_PARALLEL_BERTHS.get(r.name, DEFAULT_MAX_PARALLEL_BERTHS))
+            int(r.history_capacity)
+            if getattr(r, "history_capacity", None) and capacity_days >= MIN_HISTORY_DAYS
+            else None
         )
-        berth_util_pct = round((berthed / float(max_berths)) * 100.0, 1) if max_berths > 0 else None
+        berth_util_pct, above_typical_peak = berth_utilization(berthed, max_berths)
         usage_level = classify_berth_usage_level(berth_util_pct)
 
         verdict = classify_port_status(
@@ -382,6 +421,8 @@ async def get_port_congestion(
                 "max_parallel_berths": max_berths,
                 "berth_utilization_pct": berth_util_pct,
                 "usage_level": usage_level,
+                "berth_capacity_basis": "p95_daily_berthed_90d" if max_berths else "insufficient_history",
+                "above_typical_peak": above_typical_peak,
                 "anchored_waiting_count": anchored,
                 "active_waiting_count": active_waiting,
                 "long_stay_count": long_stay,

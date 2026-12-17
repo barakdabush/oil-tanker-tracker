@@ -8,11 +8,96 @@ Create Date: 2026-12-09
 from alembic import op
 import sqlalchemy as sa
 
-from app.utils.port_zones import (
-    DEFAULT_MAX_PARALLEL_BERTHS,
-    MAJOR_PORT_ZONE_WKT,
-    PORT_MAX_PARALLEL_BERTHS,
-)
+from app.utils.port_zones import MAJOR_PORT_ZONE_WKT
+
+# Frozen snapshot of the capacity table this migration originally seeded. The running app
+# no longer reads hand-typed capacities (berth capacity is derived from port_daily_stats).
+PORT_MAX_PARALLEL_BERTHS: dict[str, int] = {
+    # Middle East / Persian Gulf / Red Sea
+    "Fujairah": 16,
+    "Jebel Ali": 14,
+    "Hamriyah": 6,
+    "Port Khalid (Sharjah)": 6,
+    "Port Rashid (Dubai)": 8,
+    "Ajman": 4,
+    "Mina Saqr (Ras Al Khaimah)": 6,
+    "Mina Zayed (Abu Dhabi)": 8,
+    "Ruwais": 10,
+    "Das Island": 6,
+    "Khor al Fakkan": 6,
+    "Shinas": 4,
+    "Sohar": 6,
+    "Ras Tanura": 14,
+    "Jubail": 12,
+    "Yanbu": 10,
+    "Jeddah": 10,
+    "Kharg Island": 10,
+    "Bandar Abbas": 10,
+    "Basrah Oil Terminal": 6,
+    "Mina Al Ahmadi": 10,
+    "Ras Laffan": 14,
+    "Mesaieed": 8,
+    "Sitra": 6,
+    "Suez": 10,
+    "Ain Sokhna": 6,
+    # Europe
+    "Rotterdam": 45,
+    "Antwerp": 26,
+    "Amsterdam": 18,
+    "Le Havre": 10,
+    "Milford Haven": 8,
+    "Immingham": 10,
+    "Hamburg": 14,
+    "Wilhelmshaven": 6,
+    "Trieste": 6,
+    "Augusta": 8,
+    "Genoa": 8,
+    "Marseille-Fos": 12,
+    "Algeciras": 12,
+    "Gibraltar": 8,
+    "Piraeus": 10,
+    "Istanbul / Marmara": 12,
+    "Mersin": 8,
+    "Ceyhan": 6,
+    "Novorossiysk": 8,
+    "Primorsk": 6,
+    "Ust-Luga": 8,
+    "Gdansk": 8,
+    "Gothenburg": 8,
+    # Asia
+    "Singapore": 42,
+    "Pengerang": 10,
+    "Port Klang": 12,
+    "Ningbo-Zhoushan": 24,
+    "Qingdao": 16,
+    "Dalian": 14,
+    "Tianjin": 14,
+    "Shanghai": 18,
+    "Hong Kong": 14,
+    "Ulsan": 18,
+    "Yeosu": 14,
+    "Chiba": 16,
+    "Yokohama": 14,
+    "Jamnagar": 12,
+    "Sikka": 10,
+    "Mumbai": 10,
+    "Vadinar": 8,
+    # Americas & Africa
+    "Houston": 36,
+    "Corpus Christi": 16,
+    "Beaumont": 14,
+    "LOOP": 6,
+    "New Orleans": 18,
+    "Galveston": 10,
+    "Cristobal": 10,
+    "Balboa": 10,
+    "Santos": 12,
+    "Bonny": 6,
+    "Lagos": 8,
+    "Durban": 8,
+}
+
+DEFAULT_MAX_PARALLEL_BERTHS = 8
 
 revision = "add_port_berth_cap_uae"
 down_revision = "add_vessel_state_reason"

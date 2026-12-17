@@ -20,6 +20,8 @@ class PortResponse(BaseModel):
     avg_berthed_count: Optional[float] = None
     berth_utilization_pct: Optional[float] = None
     usage_level: Optional[str] = None
+    berth_capacity_basis: Optional[str] = None  # p95_daily_berthed_90d | insufficient_history
+    above_typical_peak: bool = False
     berth_boundary_geojson: Optional[dict] = None
     anchorage_boundary_geojson: Optional[dict] = None
 
