@@ -30,7 +30,7 @@ from app.services.llm_client import complete_json
 from app.statements.candidates import Sighting, approved_extra, candidate_domain, record_sightings
 from app.statements.catalog import all_actors, get_catalog, domain_packs
 from app.statements.discovery import find_titled_names, hebrew_verbs
-from app.statements.sense import rescore as rescore_senses, score_senses_async
+from app.statements.sense import score_senses, upgrade_with_model
 from app.statements.channels import KINDS, ChannelConfig, RawItem, load_channels, url_hash
 from app.statements.extractor import (
     ExtractedStatement,
@@ -144,16 +144,13 @@ class StatementIngestor:
         self._llm_articles_today = 0
         self._llm_day = None
         self._host_cooldown: dict[str, datetime] = {}  # host -> do not call before
+        self._sense_pending = True  # check at start for statements the model has not scored
 
     async def run_periodic(self):
         await asyncio.sleep(70)
         if not settings.STATEMENTS_ENABLED:
             logger.info("StatementIngestor disabled (STATEMENTS_ENABLED=false).")
             return
-        try:  # statements stored before the sentiment model was installed/updated
-            await rescore_senses(stale_only=True)
-        except Exception as e:
-            logger.warning(f"Sentiment rescore failed (non-fatal): {type(e).__name__}: {e}")
         while True:
             try:
                 await self.run_once()
@@ -315,7 +312,8 @@ class StatementIngestor:
                     }
 
             values = list(rows.values())
-            senses = await score_senses_async([(v["quote"], v["language"], v["stance"]) for v in values])
+            # Word-list sentiment now; the model upgrades it at the end of the cycle.
+            senses = score_senses([(v["quote"], v["language"], v["stance"]) for v in values])
             for v, s in zip(values, senses):
                 v.update(sentiment=s.sentiment, sentiment_label=s.label, sense_method=s.method)
             for i in range(0, len(values), 500):
@@ -354,6 +352,11 @@ class StatementIngestor:
                     totals[k] += stats[k]
                 if stats["articles"] < BATCH_SIZE:
                     break
+        if self._sense_pending or totals["statements"]:
+            try:
+                self._sense_pending = (await upgrade_with_model())["pending"]
+            except Exception as e:
+                logger.warning(f"Sentiment model pass failed (non-fatal): {type(e).__name__}: {e}")
         if totals["articles"] or fetched:
             logger.info(
                 f"StatementIngestor: fetched {len(fetched)} channel(s), read {totals['articles']} item(s), "
