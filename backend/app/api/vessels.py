@@ -379,6 +379,23 @@ async def get_area_vessel_replay(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/lanes")
+async def get_traffic_lanes_grid(
+    days: int = Query(14, ge=1, le=60, description="How many days of tracks to stack"),
+    cell_deg: float = Query(0.2, ge=0.05, le=1.0, description="Grid cell size in degrees"),
+    min_vessels: int = Query(3, ge=1, le=1000, description="Hide cells fewer distinct vessels crossed"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Most common vessel paths: all vessel tracks summed on a grid.
+
+    Each cell carries the number of distinct vessels whose (moving) track crossed it
+    in the window. Cached for an hour per parameter set.
+    """
+    from app.services.traffic_lanes import LaneParams, get_traffic_lanes
+
+    return await get_traffic_lanes(db, LaneParams(days=days, cell_deg=cell_deg, min_vessels=min_vessels))
+
+
 @router.get("/{mmsi}", response_model=VesselResponse)
 async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     """Get vessel detail with latest position."""

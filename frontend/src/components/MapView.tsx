@@ -5,7 +5,7 @@ import { MapContainer, TileLayer, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import type { Vessel, Port, Chokepoint, MonitoredZone, CoverageResponse } from "@/lib/types";
+import type { Vessel, Port, Chokepoint, MonitoredZone, CoverageResponse, TrafficLanesResponse } from "@/lib/types";
 import { getApiUrl, getWsUrl } from "@/lib/config";
 
 // Sub-components
@@ -16,6 +16,7 @@ import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
 import { CoverageLayer } from "./map/CoverageLayer";
+import { PathsLayer } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
@@ -96,6 +97,9 @@ export default function MapView() {
   const [showChokepoints, setShowChokepoints] = useState(true);
   const [showCoverage, setShowCoverage] = useState(false);
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
+  const [showPaths, setShowPaths] = useState(false);
+  const [paths, setPaths] = useState<TrafficLanesResponse | null>(null);
+  const [pathsStatus, setPathsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [showTrails, setShowTrails] = useState(true);
   const [showSatellite, setShowSatellite] = useState(true);
   const [satelliteScenes, setSatelliteScenes] = useState<SatelliteScene[]>([]);
@@ -338,6 +342,36 @@ export default function MapView() {
     const id = setInterval(load, 5 * 60 * 1000);
     return () => clearInterval(id);
   }, [API, showCoverage]);
+
+  // Most common vessel paths: fetched on first toggle, refreshed hourly while shown
+  // (the backend caches the grid for an hour, so polling faster gains nothing).
+  useEffect(() => {
+    if (!showPaths) return;
+    let cancelled = false;
+    const load = () => {
+      setPathsStatus((s) => (s === "ready" ? s : "loading"));
+      fetch(`${API}/api/vessels/lanes?days=14`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (cancelled) return;
+          if (data && Array.isArray(data.cells)) {
+            setPaths(data);
+            setPathsStatus("ready");
+          } else {
+            setPathsStatus((s) => (s === "ready" ? s : "error"));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPathsStatus((s) => (s === "ready" ? s : "error"));
+        });
+    };
+    load();
+    const id = setInterval(load, 60 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [API, showPaths]);
 
   useEffect(() => {
     fetch(`${API}/api/chokepoints/zones`)
@@ -1026,6 +1060,10 @@ export default function MapView() {
             showSpoofing={showSpoofing}
             setShowSpoofing={setShowSpoofing}
             spoofingCount={spoofingEvents.length}
+            showPaths={showPaths}
+            setShowPaths={setShowPaths}
+            pathsStatus={pathsStatus}
+            pathsDays={paths?.days}
           />
         </div>
 
@@ -1053,6 +1091,7 @@ export default function MapView() {
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
+            {showPaths && <PathsLayer data={paths} />}
             <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
@@ -1149,6 +1188,9 @@ export default function MapView() {
             trailLatLngsCount={trailLatLngs.length}
             mobileOpen={mobileLegendOpen}
             onCloseMobile={() => setMobileLegendOpen(false)}
+            showPaths={showPaths && pathsStatus === "ready"}
+            pathsDays={paths?.days}
+            pathsMaxVessels={paths?.max_vessels}
           />
 
           {replayMode ? (

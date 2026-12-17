@@ -725,6 +725,13 @@ html, body {
   box-shadow: 0 0 14px rgba(139, 92, 246, 0.45);
 }
 
+.map-layer-btn.active-paths {
+  background: #d97706;
+  color: #fff;
+  border-color: #fbbf24;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.4);
+}
+
 .map-layer-btn.active-spoof {
   background: #dc2626;
   color: #fff;
