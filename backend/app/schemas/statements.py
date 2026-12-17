@@ -16,9 +16,44 @@ class ActorItem(ActorRef):
     country: Optional[str] = None
     role: Optional[str] = None
     domains: list[str] = []
+    aliases: list[str] = []
+    affiliations: list[str] = []
+    origin: str = "pack"  # pack (from the file) | approved (from a candidate) | manual (added/edited via API)
+    active: bool = True
+    updated_at: Optional[datetime] = None
     statements_made: int = 0
     statements_about: int = 0
     last_statement_at: Optional[datetime] = None
+
+
+class ActorCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128, description="Display name")
+    aliases: list[str] = Field(default_factory=list, max_length=40,
+                               description="Names matched in headlines, any language (default: the name)")
+    domains: list[str] = Field(..., min_length=1, description="Pack keys, e.g. israel_politics")
+    slug: Optional[str] = Field(None, max_length=64, description="Id (default: from the name)")
+    actor_type: str = Field("person", pattern="^(person|state|org)$")
+    country: Optional[str] = Field(None, max_length=64)
+    role: Optional[str] = Field(None, max_length=128)
+    affiliations: list[str] = Field(default_factory=list, description="Slugs of parties/institutions they belong to")
+
+
+class ActorUpdate(BaseModel):
+    """Only the fields sent are changed."""
+
+    name: Optional[str] = Field(None, min_length=1, max_length=128)
+    aliases: Optional[list[str]] = Field(None, max_length=40)
+    domains: Optional[list[str]] = None
+    actor_type: Optional[str] = Field(None, pattern="^(person|state|org)$")
+    country: Optional[str] = Field(None, max_length=64)
+    role: Optional[str] = Field(None, max_length=128)
+    affiliations: Optional[list[str]] = None
+
+
+class ActorChangeResult(BaseModel):
+    actor: ActorItem
+    articles_reread: int
+    statements: int
 
 
 class StatementItem(BaseModel):

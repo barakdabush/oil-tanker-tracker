@@ -190,16 +190,27 @@ def _verb_re(verbs: Iterable[str], lang: str) -> re.Pattern:
     return re.compile(rf"(?<![\w-])({alts})(?![\w-])", re.IGNORECASE)
 
 
-# An actor added outside the packs (an approved candidate), hashable so catalogs stay cached:
-# (slug, name, aliases, role, domains)
-ExtraActor = tuple[str, str, tuple[str, ...], Optional[str], tuple[str, ...]]
+# An actor stored in the database that differs from the packs (added, approved, edited or
+# removed through the API). Hashable so catalogs stay cached.
+@dataclass(frozen=True)
+class ExtraActor:
+    slug: str
+    name: str
+    aliases: tuple[str, ...]
+    actor_type: str = "person"
+    role: Optional[str] = None
+    domains: tuple[str, ...] = ()
+    country: Optional[str] = None
+    affiliations: tuple[str, ...] = ()
+    active: bool = True
 
 
 @lru_cache(maxsize=32)
 def get_catalog(domains: tuple[str, ...] | None = None, extra: tuple[ExtraActor, ...] = ()) -> Catalog:
     """Catalog for ``domains`` (pack keys); None means every pack.
 
-    ``extra``: approved people from the database, added to the packs of their domains."""
+    ``extra``: actors from the database. They replace the pack version of the same slug
+    (an edit), add new people, or remove one (``active=False``)."""
     packs = load_packs()
     chosen = list(domain_packs()) if domains is None else [d for d in domains if d in packs and d != CORE_KEY]
     unknown = [d for d in (domains or ()) if d not in packs]
@@ -208,10 +219,13 @@ def get_catalog(domains: tuple[str, ...] | None = None, extra: tuple[ExtraActor,
     use = [packs[CORE_KEY]] + [packs[d] for d in chosen]
 
     actors = merge_actors(use)
-    for slug, name, aliases, role, doms in extra:
-        if slug not in actors and (domains is None or set(doms) & set(chosen)):
-            actors[slug] = ActorSpec(slug=slug, name=name, actor_type="person", aliases=tuple(aliases),
-                                     role=role, domains=tuple(doms))
+    for e in extra:
+        actors.pop(e.slug, None)
+        if e.active and e.aliases and (domains is None or set(e.domains) & set(chosen)):
+            actors[e.slug] = ActorSpec(
+                slug=e.slug, name=e.name, actor_type=e.actor_type, aliases=tuple(e.aliases), role=e.role,
+                country=e.country, affiliations=tuple(e.affiliations), domains=tuple(e.domains),
+            )
     alias_index = sorted(
         ((_alias_pattern(alias), a.slug) for a in actors.values() for alias in a.aliases),
         key=lambda pair: -len(pair[0].pattern),

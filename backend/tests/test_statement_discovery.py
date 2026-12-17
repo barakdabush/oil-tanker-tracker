@@ -3,7 +3,7 @@
 import pytest
 
 from app.statements.candidates import approved_aliases, surname_of
-from app.statements.catalog import get_catalog
+from app.statements.catalog import ExtraActor, get_catalog
 from app.statements.discovery import find_titled_names, hebrew_verbs
 from app.statements.extractor import extract_statements
 
@@ -60,10 +60,41 @@ def test_approved_aliases_avoid_bare_surnames():
 
 
 def test_approved_person_is_matched_after_approval():
-    extra = (("amichai-chikli", "Amichai Chikli", tuple(approved_aliases("עמיחי שיקלי")), "Knesset member",
-              ("israel_politics",)),)
+    extra = (ExtraActor("amichai-chikli", "Amichai Chikli", tuple(approved_aliases("עמיחי שיקלי")),
+                         role="Knesset member", domains=("israel_politics",)),)
     cat = get_catalog(("israel_politics",), extra)
     found = extract_statements("ח\"כ שיקלי: אצביע נגד ממשלה עם לפיד והשמאל", "", cat)
     assert [(s.speaker, s.target) for s in found] == [("amichai-chikli", "yair-lapid")]
     assert names('ח"כ שיקלי מודיע שיצביע נגד', cat) == []  # known now: no longer a candidate
     assert get_catalog(("oil_geopolitics",), extra).actors.get("amichai-chikli") is None  # other domains unaffected
+
+
+def test_database_actors_edit_and_remove_pack_actors():
+    base = get_catalog(("israel_politics",))
+    lapid = base.actors["yair-lapid"]
+    edited = ExtraActor("yair-lapid", lapid.name, lapid.aliases + ("יו\"ר יש עתיד",), role="Opposition leader",
+                        domains=("israel_politics",), affiliations=lapid.affiliations)
+    cat = get_catalog(("israel_politics",), (edited,))
+    assert cat.actors["yair-lapid"].role == "Opposition leader"
+    assert [(s.speaker, s.target) for s in extract_statements('יו"ר יש עתיד תקף את נתניהו', "", cat)] == [
+        ("yair-lapid", "benjamin-netanyahu")
+    ]
+    removed = ExtraActor("yair-lapid", lapid.name, lapid.aliases, domains=("israel_politics",), active=False)
+    cat = get_catalog(("israel_politics",), (removed,))
+    assert "yair-lapid" not in cat.actors
+    assert all(s.speaker != "yair-lapid" for s in extract_statements("Lapid attacks Netanyahu", "", cat))
+
+
+@pytest.mark.parametrize(
+    "headline, expected",
+    [
+        ('השר גינזבורג מכחול לבן: "נתניהו מבין שעליו לרדת מהבמה"', [("eitan-ginzburg", "benjamin-netanyahu")]),
+        ('ח"כ גינזבורג מיש עתיד: "חמאס קיבל מכה ניצחת"', [("eitan-ginzburg", "hamas")]),
+        ('השר גינזבורג מחר בכנסת: "נתניהו מבין"', []),  # "מחר" (tomorrow) is not a party
+    ],
+)
+def test_colon_headline_with_speakers_party(headline, expected):
+    extra = (ExtraActor("eitan-ginzburg", "Eitan Ginzburg", ("איתן גינזבורג", "השר גינזבורג", 'ח"כ גינזבורג'),
+                        domains=("israel_politics",)),)
+    cat = get_catalog(("israel_politics",), extra)
+    assert [(s.speaker, s.target) for s in extract_statements(headline, "", cat)] == expected

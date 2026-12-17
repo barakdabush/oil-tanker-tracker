@@ -74,8 +74,37 @@ Statements tab, "People to review" lists those seen at least twice:
   surname, only the full name matches.
 - **Decline**: hidden and never proposed again (API: `POST /candidates/{id}/reopen` undoes it).
 
-Approved people live in the database. To make one permanent, add them to the pack with the
-same slug (shown in the tab), with party and role.
+Approved people live in the database like any other actor; edit them (party, role, more
+names) with `PATCH /api/statements/actors/{slug}`.
+
+## Manage people in the database (API)
+
+The `actors` table is where people live. The pack files are the starting list: their
+actors are copied in and kept in step with the file (`origin = pack`). Anything added or
+changed through the API belongs to the database from then on (`origin = manual`, or
+`approved` for a reviewed candidate) and the file no longer overwrites it.
+
+| Call | Does |
+|---|---|
+| `GET /api/statements/actors?domain=…&include_removed=…` | everyone, with names matched, origin and counts |
+| `GET /api/statements/actors/{slug}` | one actor |
+| `POST /api/statements/actors` | add: `name`, `aliases` (names to match, any language), `domains`, optional `slug`, `actor_type`, `country`, `role`, `affiliations` |
+| `PATCH /api/statements/actors/{slug}` | change only the fields sent |
+| `DELETE /api/statements/actors/{slug}` | stop recognising them and drop their statements (row kept, inactive) |
+| `POST /api/statements/actors/{slug}/reset` | back to the file version (undoes edits and removal) |
+
+```bash
+curl -X POST localhost:8000/api/statements/actors -H 'content-type: application/json' -d '{
+  "name": "Eitan Ginzburg", "domains": ["israel_politics"], "role": "Communications minister (2021)",
+  "aliases": ["איתן גינזבורג", "השר גינזבורג", "ח\"כ גינזבורג", "Eitan Ginzburg"],
+  "affiliations": ["national-unity"]}'
+```
+
+After every change the stored headlines that mention the old or new names (up to 5,000,
+newest first) are read again, so statements appear, change or disappear at once. A name
+already used by another actor is refused (409). Adding someone who waits in "People to
+review" resolves that candidate. Avoid a bare surname that is an ordinary word (סופר,
+גולן): use the full name or the titled form ("ח"כ סופר").
 
 ## Add a subject area (domain)
 

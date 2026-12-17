@@ -362,6 +362,16 @@ def colon_speaker(who_text: str, catalog: Catalog) -> Optional[tuple[str, list[A
             return m.slug, [], "says"
         if rest.lstrip().startswith(",") and _only_titles(who_text, m.end, len(who_text), mentions):
             return m.slug, [], "says"  # "Netanyahu, former PM:"
+        # "השר גינזבורג מכחול לבן:", "ח"כ סובה מישראל ביתנו:" — the speaker's party, after מ (from).
+        later = [x for x in mentions if x.start >= m.end]
+        if (
+            later
+            and "מ" in later[0].prefix
+            and catalog.actors[later[0].slug].actor_type == "org"
+            and not who_text[m.end : later[0].start].strip()
+            and _only_titles(who_text, later[0].end, len(who_text), mentions)
+        ):
+            return m.slug, [], "says"
         # Addressee or subject: "Gantz to Netanyahu:", "גנץ לנתניהו:", "איזנקוט לשגריר ארה"ב:",
         # "נתניהו על בנט:" (on), "ליברמן נגד גנץ:" (against), "Netanyahu on Bennett:"
         word = first.group(0).lower() if first else ""

@@ -42,7 +42,11 @@ class Actor(Base):
     affiliations = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     aliases = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     domains = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    origin = Column(String(16), nullable=False, server_default="pack")  # pack | approved (from a candidate)
+    # pack: from config/packs, kept in step with the file. approved: from a candidate.
+    # manual: added or edited through the API; the file no longer changes it.
+    origin = Column(String(16), nullable=False, server_default="pack")
+    active = Column(Boolean, nullable=False, server_default=text("true"))  # false: removed, not matched
+    updated_at = Column(TIMESTAMP(timezone=True))
     created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
 
 

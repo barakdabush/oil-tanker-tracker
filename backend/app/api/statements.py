@@ -32,6 +32,9 @@ from app.models.statements import (
     StatementChannel,
 )
 from app.schemas.statements import (
+    ActorChangeResult,
+    ActorCreate,
+    ActorUpdate,
     CandidateApprove,
     CandidateApproveResult,
     CandidateExample,
@@ -50,6 +53,7 @@ from app.schemas.statements import (
 )
 from app.statements.anomalies import StatementPoint, detect_all
 from app.statements.catalog import domain_packs, get_catalog
+from app.statements import actors_admin
 from app.statements import candidates as cand_service
 from app.statements.ingestor import BATCH_SIZE, StatementIngestor, statement_counts
 
@@ -220,8 +224,10 @@ async def list_channels(domain: Optional[str] = DomainQuery, db: AsyncSession = 
 async def list_actors(
     domain: Optional[str] = DomainQuery,
     active_only: bool = Query(False, description="Only actors with at least one statement"),
+    include_removed: bool = Query(False, description="Also actors removed through the API"),
     db: AsyncSession = Depends(get_db),
 ):
+    """Everyone the extractor can recognise (file list + database), with statement counts."""
     _check_domain(domain)
     in_dom = _in_domain(domain)
     made = dict(
@@ -247,18 +253,78 @@ async def list_actors(
     for a in (await db.execute(select(Actor).order_by(Actor.name))).scalars().all():
         if domain and domain not in (a.domains or []):
             continue
+        if not a.active and not include_removed:
+            continue
         m, ab = made.get(a.id, 0), about.get(a.id, 0)
         if active_only and not (m or ab):
             continue
-        out.append(
-            ActorItem(
-                slug=a.slug, name=a.name, actor_type=a.actor_type, country=a.country, role=a.role,
-                domains=list(a.domains or []), statements_made=m, statements_about=ab,
-                last_statement_at=last.get(a.id),
-            )
-        )
+        out.append(_actor_item(a, m, ab, last.get(a.id)))
     out.sort(key=lambda x: -(x.statements_made + x.statements_about))
     return out
+
+
+def _actor_item(a: Actor, made: int = 0, about: int = 0, last: Optional[datetime] = None) -> ActorItem:
+    return ActorItem(
+        slug=a.slug, name=a.name, actor_type=a.actor_type, country=a.country, role=a.role,
+        domains=list(a.domains or []), aliases=list(a.aliases or []), affiliations=list(a.affiliations or []),
+        origin=a.origin or "pack", active=bool(a.active), updated_at=a.updated_at,
+        statements_made=made, statements_about=about, last_statement_at=last,
+    )
+
+
+async def _reread(article_ids: list[int]) -> int:
+    """Extract these articles again now; returns statements stored."""
+    total, ingestor = 0, StatementIngestor()
+    for i in range(0, len(article_ids), BATCH_SIZE):
+        total += (await ingestor._extract_batch(None, article_ids=article_ids[i : i + BATCH_SIZE]))["statements"]
+    return total
+
+
+async def _actor_change(db: AsyncSession, fn, *args, **kwargs) -> ActorChangeResult:
+    try:
+        actor, ids = await fn(db, *args, **kwargs)
+    except actors_admin.ActorAdminError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    await db.commit()
+    statements = await _reread(ids)
+    await db.refresh(actor)
+    made = (await db.execute(select(func.count()).select_from(Statement).where(Statement.speaker_id == actor.id))).scalar() or 0
+    about = (await db.execute(select(func.count()).select_from(Statement).where(Statement.target_id == actor.id))).scalar() or 0
+    return ActorChangeResult(actor=_actor_item(actor, made, about), articles_reread=len(ids), statements=statements)
+
+
+@router.get("/actors/{slug}", response_model=ActorItem)
+async def get_actor(slug: str, db: AsyncSession = Depends(get_db)):
+    actor = (await db.execute(select(Actor).where(Actor.slug == slug))).scalar_one_or_none()
+    if actor is None:
+        raise HTTPException(status_code=404, detail=f"Unknown actor '{slug}'")
+    made = (await db.execute(select(func.count()).select_from(Statement).where(Statement.speaker_id == actor.id))).scalar() or 0
+    about = (await db.execute(select(func.count()).select_from(Statement).where(Statement.target_id == actor.id))).scalar() or 0
+    return _actor_item(actor, made, about)
+
+
+@router.post("/actors", response_model=ActorChangeResult, status_code=201)
+async def create_actor(body: ActorCreate, db: AsyncSession = Depends(get_db)):
+    """Add a person (or party/institution). Stored headlines that name them are read again."""
+    return await _actor_change(db, actors_admin.create_actor, **body.model_dump())
+
+
+@router.patch("/actors/{slug}", response_model=ActorChangeResult)
+async def update_actor(slug: str, body: ActorUpdate, db: AsyncSession = Depends(get_db)):
+    """Change some fields. A person from the file list belongs to the database afterwards."""
+    return await _actor_change(db, actors_admin.update_actor, slug, body.model_dump(exclude_unset=True))
+
+
+@router.delete("/actors/{slug}", response_model=ActorChangeResult)
+async def remove_actor(slug: str, db: AsyncSession = Depends(get_db)):
+    """Stop recognising this actor and drop their statements (undo with reset or an edit)."""
+    return await _actor_change(db, actors_admin.remove_actor, slug)
+
+
+@router.post("/actors/{slug}/reset", response_model=ActorChangeResult)
+async def reset_actor(slug: str, db: AsyncSession = Depends(get_db)):
+    """Back to the version in the file list (undoes edits and removal)."""
+    return await _actor_change(db, actors_admin.reset_actor, slug)
 
 
 async def _anomalies(
@@ -453,10 +519,7 @@ async def approve_candidate(candidate_id: int, body: CandidateApprove, db: Async
     except cand_service.CandidateError as e:
         raise HTTPException(status_code=409 if "already" in str(e) else 404, detail=str(e))
     await db.commit()
-    statements = 0
-    ingestor = StatementIngestor()
-    for i in range(0, len(article_ids), BATCH_SIZE):
-        statements += (await ingestor._extract_batch(None, article_ids=article_ids[i : i + BATCH_SIZE]))["statements"]
+    statements = await _reread(article_ids)
     cand = await db.get(ActorCandidate, candidate_id)
     await db.refresh(cand)
     return CandidateApproveResult(

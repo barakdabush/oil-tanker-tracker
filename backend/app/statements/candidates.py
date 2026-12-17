@@ -58,10 +58,23 @@ def candidate_domain(domains: list[str]) -> str:
 
 
 async def approved_extra(session) -> tuple[ExtraActor, ...]:
-    """Approved people, in the hashable form ``get_catalog(..., extra=...)`` takes."""
-    rows = (await session.execute(select(Actor).where(Actor.origin == "approved"))).scalars().all()
+    """Actors whose database row overrides the packs: added, approved, edited or removed
+    through the API (origin other than ``pack``, or inactive). For ``get_catalog(..., extra=)``."""
+    rows = (
+        await session.execute(select(Actor).where((Actor.origin != "pack") | Actor.active.is_(False)))
+    ).scalars().all()
     return tuple(
-        sorted((a.slug, a.name, tuple(a.aliases or ()), a.role, tuple(a.domains or ())) for a in rows)
+        sorted(
+            (
+                ExtraActor(
+                    slug=a.slug, name=a.name, aliases=tuple(a.aliases or ()), actor_type=a.actor_type,
+                    role=a.role, domains=tuple(a.domains or ()), country=a.country,
+                    affiliations=tuple(a.affiliations or ()), active=bool(a.active),
+                )
+                for a in rows
+            ),
+            key=lambda e: e.slug,
+        )
     )
 
 

@@ -55,7 +55,7 @@ def is_statements_llm_configured() -> bool:
 
 
 async def sync_actors(session) -> dict[str, int]:
-    """Upsert every pack's actors and return slug → id."""
+    """Insert new pack actors and refresh those still managed by the file; return slug → id."""
     rows = [
         {
             "slug": a.slug, "name": a.name, "actor_type": a.actor_type, "country": a.country, "role": a.role,
@@ -68,6 +68,8 @@ async def sync_actors(session) -> dict[str, int]:
     stmt = stmt.on_conflict_do_update(
         index_elements=[Actor.slug],
         set_={c: stmt.excluded[c] for c in ("name", "actor_type", "country", "role", "affiliations", "aliases", "domains", "origin")},
+        # People added, approved or edited through the API belong to the database now.
+        where=(Actor.origin == "pack"),
     )
     await session.execute(stmt)
     return {slug: aid for slug, aid in (await session.execute(select(Actor.slug, Actor.id))).all()}
