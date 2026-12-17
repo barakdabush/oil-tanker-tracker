@@ -121,6 +121,7 @@ _GO_TIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*([+-]\d{2}:?\d{2})?(?:\s+UTC)?$"
 )
 
+from app.utils.dimensions import DimensionGuard, would_correct
 from app.utils.cargo import (
     estimate_dwt_from_dimensions,
     is_draft_physically_valid,
@@ -178,6 +179,7 @@ _known_drafts = {}
 _known_dwts: dict[int, float] = {}     # MMSI -> positive DWT for small-craft guard
 _known_lengths: dict[int, float] = {}  # MMSI -> positive hull length (m)
 _known_beams: dict[int, float] = {}    # MMSI -> positive hull beam (m)
+_dimension_guard = DimensionGuard()    # stops feeds from flip-flopping a vessel's size
 _known_flags: dict[int, str] = {}      # MMSI -> canonical ISO2 flag code
 _known_tankers = set()         # MMSIs confirmed to be commercial tankers
 _known_non_tankers = set()     # MMSIs confirmed to be non-tankers
@@ -883,7 +885,13 @@ def _resolve_hormuz_mmsi(
                 if rec_flag and not real_name and not is_mmsi_flag_compatible(real_mmsi, rec_flag):
                     continue
                 known_len = _known_lengths.get(real_mmsi)
-                if not are_lengths_compatible(rec_len, known_len, min_tol_m=15.0, rel_tol=0.15):
+                if not are_lengths_compatible(rec_len, known_len, min_tol_m=15.0, rel_tol=0.15) and not would_correct(
+                    known_len,
+                    _known_beams.get(real_mmsi),
+                    rec_len,
+                    None,
+                    _known_dwts.get(real_mmsi) or rec_dwt,
+                ):
                     continue
                 if real_name and name and not are_likely_same_vessel(
                     synth_probe,
@@ -1019,6 +1027,27 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
             dwt_allowed = is_mmsi_flag_compatible(mmsi, rec.get("flag"))
             if not was_dwt_known and rec.get("dwt") is not None and rec["dwt"] > 0 and dwt_allowed:
                 _known_dwts[mmsi] = rec["dwt"]
+            known_len_before = _known_lengths.get(mmsi)
+            length_corrected = False
+            if (
+                rec.get("length") is not None
+                and rec["length"] > 0
+                and known_len_before is not None
+            ):
+                # Feed polls are frequent, so only a deadweight-backed correction may replace a known length.
+                length_corrected = would_correct(
+                    known_len_before,
+                    _known_beams.get(mmsi),
+                    rec["length"],
+                    None,
+                    _known_dwts.get(mmsi) or rec.get("dwt"),
+                )
+                if length_corrected:
+                    logger.warning(
+                        "Correcting length for MMSI %s from %.0f m to %.0f m (fits deadweight)",
+                        mmsi, known_len_before, rec["length"],
+                    )
+                    _known_lengths[mmsi] = rec["length"]
             if rec.get("length") is not None and rec["length"] > 0:
                 _known_lengths.setdefault(mmsi, rec["length"])
 
@@ -1034,7 +1063,11 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
                 elif rec_flag and not v_data.get("flag"):
                     v_data["flag"] = rec_flag
                     _known_flags.setdefault(mmsi, rec_flag)
-                if not was_length_known and rec.get("length") is not None and v_data.get("length") is None:
+                if (
+                    (not was_length_known or length_corrected)
+                    and rec.get("length") is not None
+                    and v_data.get("length") is None
+                ):
                     v_data["length"] = rec["length"]
                 if (
                     not was_dwt_known
@@ -1470,6 +1503,22 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     elif mmsi not in _known_tankers:
         # Static data has no ship_type (e.g. Msg 24 Part A only) and vessel is not a known tanker -> ignore
         return
+
+    if length is not None or beam is not None:
+        dim_decision = _dimension_guard.evaluate(
+            mmsi,
+            _known_lengths.get(mmsi),
+            _known_beams.get(mmsi),
+            length,
+            beam,
+            _known_dwts.get(mmsi),
+        )
+        if not dim_decision.accept and dim_decision.reason != "no_new_value":
+            logger.warning(
+                "Ignoring conflicting static dimensions for MMSI %s: new %sx%s m vs known %sx%s m (%s)",
+                mmsi, length, beam, _known_lengths.get(mmsi), _known_beams.get(mmsi), dim_decision.reason,
+            )
+            length, beam = None, None
 
     effective_len = length if (length is not None and length > 0) else _known_lengths.get(mmsi)
     effective_beam = beam if (beam is not None and beam > 0) else _known_beams.get(mmsi)
