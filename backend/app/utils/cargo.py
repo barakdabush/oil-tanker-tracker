@@ -143,6 +143,8 @@ SEAWATER_DENSITY_T_PER_M3 = 1.025
 CRUDE_DENSITY_T_PER_M3 = 0.86     # medium crude, ~33 API
 PRODUCT_DENSITY_T_PER_M3 = 0.80   # blended clean/dirty products
 BARRELS_PER_M3 = 6.2898
+# Barrels in one metric tonne of crude (~7.31); used to convert tonne-based statistics.
+CRUDE_BARRELS_PER_TONNE = BARRELS_PER_M3 / CRUDE_DENSITY_T_PER_M3
 # Hulls this long or longer mostly carry crude; shorter ones mostly carry products.
 CRUDE_CARRIER_MIN_LENGTH_M = 230.0
 # Crude payload factor: 90% of DWT is cargo (the rest is fuel, water, stores) × 7.31 bbl/t

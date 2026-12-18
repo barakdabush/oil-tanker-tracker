@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { getPortVolumes } from "@/lib/api";
-import type { PortVolumeDay, PortVolumesResponse } from "@/lib/types";
+import type { PortVolumeDay, PortVolumesExternal, PortVolumesResponse } from "@/lib/types";
 
-const BarChart = dynamic(() => import("recharts").then((m) => m.BarChart), { ssr: false });
+const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
 const Bar = dynamic(() => import("recharts").then((m) => m.Bar), { ssr: false });
+const Line = dynamic(() => import("recharts").then((m) => m.Line), { ssr: false });
 const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: false });
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
@@ -15,9 +16,11 @@ const ReferenceArea = dynamic(() => import("recharts").then((m) => m.ReferenceAr
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
-// Validated dark-surface categorical slots 1 and 2 (dataviz palette).
+// Validated dark-surface categorical slots 1-4 (dataviz palette), in fixed order.
 const LOADED_COLOR = "#338ced";
 const DISCHARGED_COLOR = "#e76624";
+const EXT_LOADED_COLOR = "#00a888";
+const EXT_DISCHARGED_COLOR = "#d28e05";
 const BLIND_COLOR = "#ef4444";
 
 const ROLE_LABEL: Record<PortVolumesResponse["summary"]["role"], string> = {
@@ -34,7 +37,9 @@ function formatBarrels(bbl: number): string {
   return `${Math.round(bbl)}`;
 }
 
-type ChartRow = PortVolumeDay & { discharged_neg: number };
+const formatRatio = (r: number | null) => (r === null ? "n/a" : `${Math.round(r * 100)}%`);
+
+type ChartRow = PortVolumeDay & { discharged_neg: number; ext_discharged_neg: number | null };
 
 function blindRuns(series: PortVolumeDay[]): { from: string; to: string }[] {
   const runs: { from: string; to: string }[] = [];
@@ -47,7 +52,15 @@ function blindRuns(series: PortVolumeDay[]): { from: string; to: string }[] {
   return runs;
 }
 
-function VolumeTooltip({ active, payload }: { active?: boolean; payload?: { payload: ChartRow }[] }) {
+function VolumeTooltip({
+  active,
+  payload,
+  showExternal,
+}: {
+  active?: boolean;
+  payload?: { payload: ChartRow }[];
+  showExternal: boolean;
+}) {
   if (!active || !payload?.length) return null;
   const d = payload[0].payload;
   return (
@@ -59,27 +72,38 @@ function VolumeTooltip({ active, payload }: { active?: boolean; payload?: { payl
         padding: "8px 10px",
         fontSize: 12,
         color: "var(--text-primary)",
-        minWidth: 190,
+        minWidth: 220,
       }}
     >
       <div style={{ fontWeight: 700, marginBottom: 4 }}>{d.date}</div>
-      <TooltipRow color={LOADED_COLOR} label="Loaded" bbl={d.loaded_bbl} events={d.loading_events} />
-      <TooltipRow color={DISCHARGED_COLOR} label="Discharged" bbl={d.discharged_bbl} events={d.discharge_events} />
-      <div style={{ marginTop: 4, color: "var(--text-muted)" }}>
-        Net {d.net_bbl >= 0 ? "+" : ""}
-        {formatBarrels(d.net_bbl)} bbl
-      </div>
+      <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Our estimate</div>
+      <TooltipRow color={LOADED_COLOR} label="Loaded" value={`${formatBarrels(d.loaded_bbl)} bbl`} note={`${d.loading_events} ships`} />
+      <TooltipRow color={DISCHARGED_COLOR} label="Discharged" value={`${formatBarrels(d.discharged_bbl)} bbl`} note={`${d.discharge_events} ships`} />
+      {showExternal && (
+        <>
+          <div style={{ color: "var(--text-muted)", fontSize: 11, marginTop: 6 }}>IMF PortWatch</div>
+          {d.ext_loaded_bbl === null || d.ext_loaded_bbl === undefined ? (
+            <div style={{ color: "var(--text-muted)" }}>Not published yet</div>
+          ) : (
+            <>
+              <TooltipRow color={EXT_LOADED_COLOR} label="Export" value={`${formatBarrels(d.ext_loaded_bbl)} bbl`} />
+              <TooltipRow color={EXT_DISCHARGED_COLOR} label="Import" value={`${formatBarrels(d.ext_discharged_bbl ?? 0)} bbl`} />
+              <div style={{ color: "var(--text-muted)" }}>{d.ext_tanker_calls ?? 0} tanker calls</div>
+            </>
+          )}
+        </>
+      )}
       {d.coverage === "blind" && (
-        <div style={{ marginTop: 4, color: "var(--text-muted)" }}>⚠ Tracker was blind this day: zero means not seen</div>
+        <div style={{ marginTop: 6, color: "var(--text-muted)" }}>⚠ Our tracker was blind this day: zero means not seen</div>
       )}
       {d.coverage === "partial" && (
-        <div style={{ marginTop: 4, color: "var(--text-muted)" }}>Partial coverage: may be undercounted</div>
+        <div style={{ marginTop: 6, color: "var(--text-muted)" }}>Partial coverage: ours may be undercounted</div>
       )}
     </div>
   );
 }
 
-function TooltipRow({ color, label, bbl, events }: { color: string; label: string; bbl: number; events: number }) {
+function TooltipRow({ color, label, value, note }: { color: string; label: string; value: string; note?: string }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, justifyContent: "space-between" }}>
       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -87,66 +111,88 @@ function TooltipRow({ color, label, bbl, events }: { color: string; label: strin
         {label}
       </span>
       <span>
-        {formatBarrels(bbl)} bbl <span style={{ color: "var(--text-muted)" }}>· {events} ship{events === 1 ? "" : "s"}</span>
+        {value}
+        {note && <span style={{ color: "var(--text-muted)" }}> · {note}</span>}
       </span>
     </div>
   );
 }
 
-function LegendSwatch({ color, label }: { color: string; label: string }) {
+function LegendSwatch({ color, label, line = false }: { color: string; label: string; line?: boolean }) {
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <span style={{ width: 10, height: 10, borderRadius: 2, background: color }} />
+      {line ? (
+        <span style={{ width: 14, height: 2, background: color, position: "relative" }}>
+          <span style={{ position: "absolute", left: 3, top: -3, width: 8, height: 8, borderRadius: 4, background: color }} />
+        </span>
+      ) : (
+        <span style={{ width: 10, height: 10, borderRadius: 2, background: color }} />
+      )}
       {label}
     </span>
   );
 }
 
+const toggleBtn: React.CSSProperties = {
+  padding: "3px 9px",
+  fontSize: 11,
+  borderRadius: 6,
+  cursor: "pointer",
+  border: "1px solid var(--border)",
+  background: "transparent",
+  color: "var(--text-muted)",
+};
+
 export default function PortVolumeChart({ portId, days }: { portId: number; days: number }) {
   const [data, setData] = useState<PortVolumesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [showTable, setShowTable] = useState(false);
+  const [showExternal, setShowExternal] = useState(true);
+  const windowDays = Math.max(days, 7);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    getPortVolumes(portId, Math.max(days, 7))
+    getPortVolumes(portId, windowDays)
       .then((resp) => !cancelled && setData(resp))
       .catch(() => !cancelled && setData(null))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [portId, days]);
+  }, [portId, windowDays]);
 
   const rows: ChartRow[] = useMemo(
-    () => (data?.series ?? []).map((d) => ({ ...d, discharged_neg: -d.discharged_bbl })),
+    () =>
+      (data?.series ?? []).map((d) => ({
+        ...d,
+        discharged_neg: -d.discharged_bbl,
+        ext_discharged_neg: d.ext_discharged_bbl === null || d.ext_discharged_bbl === undefined ? null : -d.ext_discharged_bbl,
+      })),
     [data],
   );
   const blind = useMemo(() => blindRuns(data?.series ?? []), [data]);
   const s = data?.summary;
+  const ext = data?.external ?? null;
   const hasEvents = !!s && s.loading_events + s.discharge_events > 0;
+  const hasExternal = rows.some((r) => (r.ext_loaded_bbl ?? 0) > 0 || (r.ext_discharged_bbl ?? 0) > 0);
+  const drawExternal = hasExternal && showExternal;
 
   return (
     <div data-testid="port-volume-chart">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-        <div style={{ fontSize: 13, fontWeight: 600 }}>🛢️ Barrels Loaded &amp; Discharged per Day ({Math.max(days, 7)}d)</div>
-        {hasEvents && (
-          <button
-            type="button"
-            onClick={() => setShowTable((v) => !v)}
-            style={{
-              padding: "3px 9px",
-              fontSize: 11,
-              borderRadius: 6,
-              cursor: "pointer",
-              border: "1px solid var(--border)",
-              background: "transparent",
-              color: "var(--text-muted)",
-            }}
-          >
-            {showTable ? "Show chart" : "Show table"}
-          </button>
+        <div style={{ fontSize: 13, fontWeight: 600 }}>🛢️ Barrels Loaded &amp; Discharged per Day ({windowDays}d)</div>
+        {(hasEvents || hasExternal) && (
+          <div style={{ display: "flex", gap: 6 }}>
+            {hasExternal && (
+              <button type="button" style={toggleBtn} onClick={() => setShowExternal((v) => !v)}>
+                {showExternal ? "Hide PortWatch" : "Show PortWatch"}
+              </button>
+            )}
+            <button type="button" style={toggleBtn} onClick={() => setShowTable((v) => !v)}>
+              {showTable ? "Show chart" : "Show table"}
+            </button>
+          </div>
         )}
       </div>
 
@@ -156,30 +202,32 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
         </div>
       ) : !data || !s ? (
         <EmptyNote text="Could not load cargo volumes for this port." />
-      ) : !hasEvents ? (
+      ) : !hasEvents && !hasExternal ? (
         <EmptyNote
-          text={`No loading or discharge seen at ${data.port_name} in the last ${data.days} days. Either no tanker changed draft here, or our AIS feeds do not reach this port.`}
+          text={`No loading or discharge seen at ${data.port_name} in the last ${data.days} days, by us${ext ? " or by IMF PortWatch" : ""}. Either no tanker changed draft here, or AIS feeds do not reach this port.`}
         />
       ) : (
         <>
           <div data-testid="port-volume-summary" style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12, marginBottom: 8 }}>
-            <Kpi label="Loaded" value={`${formatBarrels(s.loaded_bbl)} bbl`} sub={`${s.loading_events} ships`} />
-            <Kpi label="Discharged" value={`${formatBarrels(s.discharged_bbl)} bbl`} sub={`${s.discharge_events} ships`} />
-            <Kpi label="Port role" value={ROLE_LABEL[s.role]} />
-            {s.blind_days > 0 && <Kpi label="Blind days" value={`${s.blind_days}`} sub="zeros there mean not seen" />}
+            <Kpi label="Loaded (ours)" value={`${formatBarrels(s.loaded_bbl)} bbl`} sub={`${s.loading_events} ships`} />
+            <Kpi label="Discharged (ours)" value={`${formatBarrels(s.discharged_bbl)} bbl`} sub={`${s.discharge_events} ships`} />
+            <Kpi label="Port role (ours)" value={ROLE_LABEL[s.role]} />
+            {s.blind_days > 0 && <Kpi label="Blind days" value={`${s.blind_days}`} sub="our zeros there mean not seen" />}
           </div>
 
           {showTable ? (
-            <VolumeTable rows={rows} />
+            <VolumeTable rows={rows} withExternal={hasExternal} />
           ) : (
             <>
-              <div style={{ display: "flex", gap: 14, fontSize: 11, color: "var(--text-muted)", marginBottom: 4 }}>
-                <LegendSwatch color={LOADED_COLOR} label="Loaded (above zero)" />
-                <LegendSwatch color={DISCHARGED_COLOR} label="Discharged (below zero)" />
-                {blind.length > 0 && <LegendSwatch color="rgba(239,68,68,0.35)" label="Tracker blind" />}
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11, color: "var(--text-muted)", marginBottom: 4 }}>
+                <LegendSwatch color={LOADED_COLOR} label="Loaded, ours (above zero)" />
+                <LegendSwatch color={DISCHARGED_COLOR} label="Discharged, ours (below zero)" />
+                {drawExternal && <LegendSwatch line color={EXT_LOADED_COLOR} label="Export, PortWatch" />}
+                {drawExternal && <LegendSwatch line color={EXT_DISCHARGED_COLOR} label="Import, PortWatch" />}
+                {blind.length > 0 && <LegendSwatch color="rgba(239,68,68,0.35)" label="Our tracker blind" />}
               </div>
-              <ResponsiveContainer width="100%" height={220}>
-                <BarChart data={rows} stackOffset="sign" margin={{ top: 8, right: 12, left: 0, bottom: 4 }} barCategoryGap="20%">
+              <ResponsiveContainer width="100%" height={240}>
+                <ComposedChart data={rows} stackOffset="sign" margin={{ top: 8, right: 12, left: 0, bottom: 4 }} barCategoryGap="20%">
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" vertical={false} />
                   {blind.map((r) => (
                     <ReferenceArea key={r.from} x1={r.from} x2={r.to} fill={BLIND_COLOR} fillOpacity={0.15} stroke="none" ifOverflow="hidden" />
@@ -187,19 +235,89 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
                   <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} tickFormatter={(d: string) => d.slice(5)} minTickGap={16} />
                   <YAxis tick={{ fill: "#94a3b8", fontSize: 11 }} tickFormatter={(v: number) => formatBarrels(v)} width={48} />
                   <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.5)" />
-                  <RechartsTooltip content={<VolumeTooltip />} cursor={{ fill: "rgba(148, 163, 184, 0.08)" }} />
+                  <RechartsTooltip content={<VolumeTooltip showExternal={drawExternal} />} cursor={{ fill: "rgba(148, 163, 184, 0.08)" }} />
                   <Bar dataKey="loaded_bbl" name="Loaded" stackId="v" fill={LOADED_COLOR} radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   <Bar dataKey="discharged_neg" name="Discharged" stackId="v" fill={DISCHARGED_COLOR} radius={[0, 0, 4, 4]} isAnimationActive={false} />
-                </BarChart>
+                  {drawExternal && (
+                    <Line
+                      dataKey="ext_loaded_bbl"
+                      name="PortWatch export"
+                      stroke={EXT_LOADED_COLOR}
+                      strokeWidth={2}
+                      dot={{ r: 4, strokeWidth: 2, stroke: "var(--bg-card)", fill: EXT_LOADED_COLOR }}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                  {drawExternal && (
+                    <Line
+                      dataKey="ext_discharged_neg"
+                      name="PortWatch import"
+                      stroke={EXT_DISCHARGED_COLOR}
+                      strokeWidth={2}
+                      dot={{ r: 4, strokeWidth: 2, stroke: "var(--bg-card)", fill: EXT_DISCHARGED_COLOR }}
+                      connectNulls={false}
+                      isAnimationActive={false}
+                    />
+                  )}
+                </ComposedChart>
               </ResponsiveContainer>
             </>
           )}
+
+          <ExternalComparison external={ext} />
+
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
-            Estimated from how much deeper or shallower each tanker sat in the water when it left the port, corrected for oil being lighter than seawater.
-            Counted on the day the tanker departed.
+            Ours: estimated from how much deeper or shallower each tanker sat in the water when it left the port, corrected for oil being
+            lighter than seawater, counted on the departure day.
+            {ext && ` PortWatch is the IMF's own estimate from satellite AIS (tonnes, converted at ${ext.barrels_per_tonne} bbl/t): a second opinion, not official statistics.`}
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function ExternalComparison({ external }: { external: PortVolumesExternal | null }) {
+  if (!external) {
+    return <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 8 }}>No IMF PortWatch match for this port.</div>;
+  }
+  const c = external.comparison;
+  return (
+    <div
+      data-testid="port-volume-comparison"
+      style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: "rgba(15,23,42,0.4)", fontSize: 12 }}
+    >
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>
+        Ours vs IMF PortWatch{external.portname ? ` (${external.portname})` : ""}
+      </div>
+      {c ? (
+        <>
+          <div style={{ color: "var(--text-muted)", marginBottom: 4 }}>
+            {c.from} to {c.to}: {c.days} day{c.days === 1 ? "" : "s"} both sources cover (our blind days left out)
+          </div>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            <Kpi
+              label="Loaded vs export"
+              value={`${formatBarrels(c.ours_loaded_bbl)} vs ${formatBarrels(c.ext_loaded_bbl)} bbl`}
+              sub={`ours = ${formatRatio(c.loaded_ratio)} of PortWatch`}
+            />
+            <Kpi
+              label="Discharged vs import"
+              value={`${formatBarrels(c.ours_discharged_bbl)} vs ${formatBarrels(c.ext_discharged_bbl)} bbl`}
+              sub={`ours = ${formatRatio(c.discharged_ratio)} of PortWatch`}
+            />
+            <Kpi label="Ship moves vs tanker calls" value={`${c.ours_ship_moves} vs ${c.ext_tanker_calls}`} />
+          </div>
+        </>
+      ) : (
+        <div style={{ color: "var(--text-muted)" }}>No overlapping days yet.</div>
+      )}
+      <div style={{ color: "var(--text-muted)", marginTop: 4, fontSize: 11 }}>
+        {external.latest_date
+          ? `PortWatch data runs to ${external.latest_date}; it is published about a week late, so recent days show only our estimate.`
+          : "PortWatch data has not been fetched yet."}
+      </div>
     </div>
   );
 }
@@ -222,27 +340,38 @@ function EmptyNote({ text }: { text: string }) {
   );
 }
 
-function VolumeTable({ rows }: { rows: ChartRow[] }) {
-  const withActivity = rows.filter((r) => r.loading_events + r.discharge_events > 0 || r.coverage === "blind");
+const bblCell = (v: number | null | undefined) => (v === null || v === undefined ? "—" : Math.round(v).toLocaleString());
+
+function VolumeTable({ rows, withExternal }: { rows: ChartRow[]; withExternal: boolean }) {
+  const shown = rows.filter(
+    (r) =>
+      r.loading_events + r.discharge_events > 0 ||
+      r.coverage === "blind" ||
+      (withExternal && ((r.ext_loaded_bbl ?? 0) > 0 || (r.ext_discharged_bbl ?? 0) > 0)),
+  );
   return (
-    <div style={{ maxHeight: 220, overflowY: "auto" }}>
+    <div style={{ maxHeight: 240, overflowY: "auto" }}>
       <table className="data-table" style={{ width: "100%", fontSize: 12 }}>
         <thead>
           <tr>
             <th>Date</th>
-            <th style={{ textAlign: "right" }}>Loaded (bbl)</th>
-            <th style={{ textAlign: "right" }}>Discharged (bbl)</th>
+            <th style={{ textAlign: "right" }}>Loaded, ours (bbl)</th>
+            <th style={{ textAlign: "right" }}>Discharged, ours (bbl)</th>
             <th style={{ textAlign: "right" }}>Ships</th>
-            <th>Coverage</th>
+            {withExternal && <th style={{ textAlign: "right" }}>Export, PortWatch (bbl)</th>}
+            {withExternal && <th style={{ textAlign: "right" }}>Import, PortWatch (bbl)</th>}
+            <th>Our coverage</th>
           </tr>
         </thead>
         <tbody>
-          {withActivity.map((r) => (
+          {shown.map((r) => (
             <tr key={r.date}>
               <td>{r.date}</td>
-              <td style={{ textAlign: "right" }}>{Math.round(r.loaded_bbl).toLocaleString()}</td>
-              <td style={{ textAlign: "right" }}>{Math.round(r.discharged_bbl).toLocaleString()}</td>
+              <td style={{ textAlign: "right" }}>{bblCell(r.loaded_bbl)}</td>
+              <td style={{ textAlign: "right" }}>{bblCell(r.discharged_bbl)}</td>
               <td style={{ textAlign: "right" }}>{r.loading_events + r.discharge_events}</td>
+              {withExternal && <td style={{ textAlign: "right" }}>{bblCell(r.ext_loaded_bbl)}</td>}
+              {withExternal && <td style={{ textAlign: "right" }}>{bblCell(r.ext_discharged_bbl)}</td>}
               <td>{r.coverage}</td>
             </tr>
           ))}

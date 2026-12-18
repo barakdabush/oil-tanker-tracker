@@ -1295,6 +1295,33 @@ export interface PortVolumeDay {
   loading_events: number;
   discharge_events: number;
   coverage: CoverageStatus | "unknown";
+  // IMF PortWatch benchmark (tanker export / import converted to barrels); null where it has no row yet.
+  ext_loaded_bbl?: number | null;
+  ext_discharged_bbl?: number | null;
+  ext_tanker_calls?: number | null;
+}
+
+export interface PortVolumesComparison {
+  days: number;
+  from: string;
+  to: string;
+  ours_loaded_bbl: number;
+  ext_loaded_bbl: number;
+  loaded_ratio: number | null;
+  ours_discharged_bbl: number;
+  ext_discharged_bbl: number;
+  discharged_ratio: number | null;
+  ours_ship_moves: number;
+  ext_tanker_calls: number;
+}
+
+export interface PortVolumesExternal {
+  source: string;
+  portid: string;
+  portname: string | null;
+  latest_date: string | null;
+  barrels_per_tonne: number;
+  comparison: PortVolumesComparison | null;
 }
 
 export interface PortVolumesResponse {
@@ -1311,5 +1338,6 @@ export interface PortVolumesResponse {
     role: "export" | "import" | "mixed" | "idle";
     blind_days: number;
   };
+  external: PortVolumesExternal | null;
   series: PortVolumeDay[];
 }

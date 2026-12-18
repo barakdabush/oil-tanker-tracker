@@ -9,7 +9,7 @@ from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily
+from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
@@ -26,9 +26,13 @@ from app.utils.port_zones import (
     classify_berth_usage_level,
     commercial_tanker_filter,
 )
+from app.utils.cargo import CRUDE_BARRELS_PER_TONNE
 from app.utils.port_volumes import (
+    ExternalPortDay,
     PortCargoEventRow,
+    attach_external_volumes,
     build_daily_port_volumes,
+    compare_with_external,
     summarize_port_volumes,
 )
 
@@ -854,12 +858,43 @@ async def get_port_volumes(
         end,
         {d: status for d, status in coverage_rows},
     )
+    summary = summarize_port_volumes(series)
+
+    external = None
+    if port.portwatch_portid:
+        ext_rows = (
+            await db.execute(
+                select(PortWatchPortDaily).where(
+                    and_(PortWatchPortDaily.portid == port.portwatch_portid, PortWatchPortDaily.date >= start)
+                )
+            )
+        ).scalars().all()
+        latest_ext = (
+            await db.execute(
+                select(func.max(PortWatchPortDaily.date)).where(PortWatchPortDaily.portid == port.portwatch_portid)
+            )
+        ).scalar()
+        series = attach_external_volumes(
+            series,
+            {r.date: ExternalPortDay(r.portcalls_tanker, r.import_tanker_t, r.export_tanker_t) for r in ext_rows},
+            CRUDE_BARRELS_PER_TONNE,
+        )
+        external = {
+            "source": "IMF PortWatch",
+            "portid": port.portwatch_portid,
+            "portname": ext_rows[0].portname if ext_rows else None,
+            "latest_date": latest_ext.isoformat() if latest_ext else None,
+            "barrels_per_tonne": round(CRUDE_BARRELS_PER_TONNE, 2),
+            "comparison": compare_with_external(series),
+        }
+
     return {
         "port_id": port.id,
         "port_name": port.name,
         "country": port.country,
         "days": days,
         "method": "draft_change",
-        "summary": summarize_port_volumes(series),
+        "summary": summary,
+        "external": external,
         "series": series,
     }

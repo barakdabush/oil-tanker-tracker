@@ -109,10 +109,30 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
             role: 'export',
             blind_days: 1,
           },
+          external: {
+            source: 'IMF PortWatch',
+            portid: 'port362',
+            portname: 'Fujairah',
+            latest_date: '2026-12-01',
+            barrels_per_tonne: 7.31,
+            comparison: {
+              days: 1,
+              from: '2026-11-30',
+              to: '2026-11-30',
+              ours_loaded_bbl: 1_900_000,
+              ext_loaded_bbl: 2_000_000,
+              loaded_ratio: 0.95,
+              ours_discharged_bbl: 0,
+              ext_discharged_bbl: 300_000,
+              discharged_ratio: 0,
+              ours_ship_moves: 1,
+              ext_tanker_calls: 3,
+            },
+          },
           series: [
-            { date: '2026-11-30', loaded_bbl: 1_900_000, discharged_bbl: 0, net_bbl: 1_900_000, loading_events: 1, discharge_events: 0, coverage: 'ok' },
-            { date: '2026-12-01', loaded_bbl: 0, discharged_bbl: 0, net_bbl: 0, loading_events: 0, discharge_events: 0, coverage: 'blind' },
-            { date: '2026-12-02', loaded_bbl: 700_000, discharged_bbl: 400_000, net_bbl: 300_000, loading_events: 2, discharge_events: 1, coverage: 'ok' },
+            { date: '2026-11-30', loaded_bbl: 1_900_000, discharged_bbl: 0, net_bbl: 1_900_000, loading_events: 1, discharge_events: 0, coverage: 'ok', ext_loaded_bbl: 2_000_000, ext_discharged_bbl: 300_000, ext_tanker_calls: 3 },
+            { date: '2026-12-01', loaded_bbl: 0, discharged_bbl: 0, net_bbl: 0, loading_events: 0, discharge_events: 0, coverage: 'blind', ext_loaded_bbl: 500_000, ext_discharged_bbl: 0, ext_tanker_calls: 1 },
+            { date: '2026-12-02', loaded_bbl: 700_000, discharged_bbl: 400_000, net_bbl: 300_000, loading_events: 2, discharge_events: 1, coverage: 'ok', ext_loaded_bbl: null, ext_discharged_bbl: null, ext_tanker_calls: null },
           ],
         },
       });
@@ -138,5 +158,8 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
     await volumes.getByRole('button', { name: 'Show table' }).click();
     await expect(volumes.locator('tbody tr', { hasText: '2026-12-02' })).toContainText('700,000');
     await expect(volumes.locator('tbody tr', { hasText: '2026-12-01' })).toContainText('blind');
+    await expect(volumes.locator('tbody tr', { hasText: '2026-11-30' })).toContainText('2,000,000');
+    await expect(volumes.getByTestId('port-volume-comparison')).toContainText('ours = 95% of PortWatch');
+    await expect(volumes.getByTestId('port-volume-comparison')).toContainText('runs to 2026-12-01');
   });
 });
