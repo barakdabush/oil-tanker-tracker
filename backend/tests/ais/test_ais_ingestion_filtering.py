@@ -1,5 +1,7 @@
 """Unit tests for AIS ingestion filtering, pending buffer replay, and Open Waters normalization."""
 
+import asyncio
+import logging
 import pytest
 
 from app.services import ais_ingestion
