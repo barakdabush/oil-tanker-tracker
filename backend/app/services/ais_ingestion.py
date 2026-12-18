@@ -1514,7 +1514,7 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
             _known_dwts.get(mmsi),
         )
         if not dim_decision.accept and dim_decision.reason != "no_new_value":
-            logger.warning(
+            logger.debug(
                 "Ignoring conflicting static dimensions for MMSI %s: new %sx%s m vs known %sx%s m (%s)",
                 mmsi, length, beam, _known_lengths.get(mmsi), _known_beams.get(mmsi), dim_decision.reason,
             )
