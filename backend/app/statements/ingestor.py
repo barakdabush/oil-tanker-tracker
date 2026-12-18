@@ -202,6 +202,7 @@ class StatementIngestor:
         self._llm_articles_today = 0
         self._llm_day = None
         self._host_cooldown: dict[str, datetime] = {}  # host -> do not call before
+        self._host_failures: dict[str, int] = {}  # host -> consecutive 429 count
         self._sense_pending = True  # check at start for statements the model has not scored
 
     async def run_periodic(self):
@@ -272,8 +273,13 @@ class StatementIngestor:
             res = await self.fetch_channel(client, c)
             last_call[host] = asyncio.get_running_loop().time()
             if res["retry_after"]:
-                self._host_cooldown[host] = datetime.now(timezone.utc) + timedelta(seconds=res["retry_after"])
-                logger.warning(f"Statements: {host} rate-limited us; pausing it for {res['retry_after'] / 60:.0f} min.")
+                self._host_failures[host] = self._host_failures.get(host, 0) + 1
+                backoff = res["retry_after"] * (2 ** (self._host_failures[host] - 1))
+                backoff = min(backoff, 4 * 60 * 60)  # cap at 4 hours
+                self._host_cooldown[host] = datetime.now(timezone.utc) + timedelta(seconds=backoff)
+                logger.warning(f"Statements: {host} rate-limited us; pausing it for {backoff / 60:.0f} min.")
+            else:
+                self._host_failures[host] = 0
             results.append(res)
         return results
 
