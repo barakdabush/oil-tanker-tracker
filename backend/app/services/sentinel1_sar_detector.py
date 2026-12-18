@@ -1358,8 +1358,14 @@ async def _fetch_sar_png(
     width: int,
     height: int,
     speckle_window: int = 0,
+    data_type: str = "sentinel-1-grd",
+    evalscript: Optional[str] = None,
 ) -> Optional[bytes]:
-    """Fetch a Sentinel-1 orthorectified RGBA PNG in EPSG:3857 with LRU caching & deduplication."""
+    """Fetch a Sentinel-1 (or Sentinel-2) RGBA PNG in EPSG:3857 with LRU caching & deduplication.
+
+    ``data_type`` selects the Sentinel Hub collection: ``sentinel-1-grd`` (radar, default)
+    or ``sentinel-2-l2a`` (optical true colour, used by STS satellite verification).
+    """
     global _CDSE_PROCESS_BACKOFF_UNTIL
     cached = cache.get(cache_key)
     if cached is not None:
@@ -1398,18 +1404,37 @@ async def _fetch_sar_png(
         t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
         t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        processing: dict = {
-            "backCoeff": "SIGMA0_ELLIPSOID",
-            "orthorectify": True,
-            "demInstance": "COPERNICUS_30",
-            "upsampling": "BILINEAR",
-            "downsampling": "BILINEAR",
-        }
-        if speckle_window >= 3:
-            processing["speckleFilter"] = {
-                "type": "LEE",
-                "windowSizeX": speckle_window,
-                "windowSizeY": speckle_window,
+        if data_type == "sentinel-1-grd":
+            processing: dict = {
+                "backCoeff": "SIGMA0_ELLIPSOID",
+                "orthorectify": True,
+                "demInstance": "COPERNICUS_30",
+                "upsampling": "BILINEAR",
+                "downsampling": "BILINEAR",
+            }
+            if speckle_window >= 3:
+                processing["speckleFilter"] = {
+                    "type": "LEE",
+                    "windowSizeX": speckle_window,
+                    "windowSizeY": speckle_window,
+                }
+            data_entry: dict = {
+                "type": "sentinel-1-grd",
+                "dataFilter": {
+                    "timeRange": {"from": t_from, "to": t_to},
+                    "acquisitionMode": "IW",
+                    "polarization": "DV",
+                },
+                "processing": processing,
+            }
+        else:
+            data_entry = {
+                "type": data_type,
+                "dataFilter": {
+                    "timeRange": {"from": t_from, "to": t_to},
+                    "maxCloudCoverage": 100,
+                },
+                "processing": {"upsampling": "BICUBIC", "downsampling": "BILINEAR"},
             }
 
         payload = {
@@ -1418,17 +1443,7 @@ async def _fetch_sar_png(
                     "bbox": bbox_3857,
                     "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
                 },
-                "data": [
-                    {
-                        "type": "sentinel-1-grd",
-                        "dataFilter": {
-                            "timeRange": {"from": t_from, "to": t_to},
-                            "acquisitionMode": "IW",
-                            "polarization": "DV",
-                        },
-                        "processing": processing,
-                    }
-                ],
+                "data": [data_entry],
             },
             "output": {
                 "width": width,
@@ -1437,7 +1452,7 @@ async def _fetch_sar_png(
                     {"identifier": "default", "format": {"type": "image/png"}}
                 ],
             },
-            "evalscript": SENTINEL1_OVERLAY_EVALSCRIPT,
+            "evalscript": evalscript or SENTINEL1_OVERLAY_EVALSCRIPT,
         }
 
         png_bytes: Optional[bytes] = None

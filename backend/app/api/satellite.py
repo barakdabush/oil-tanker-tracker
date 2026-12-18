@@ -1,7 +1,11 @@
 """Satellite SAR vessel detection & overpass API endpoints."""
 
+import uuid
+
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+import httpx
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
@@ -10,12 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
+from app.models.alert import STSEvent
 from app.models.satellite import SatelliteDetection, SatelliteScene
 from app.schemas.satellite import (
     SatelliteDetectionListResponse,
     SatelliteDetectionResponse,
     SatelliteSceneResponse,
     SatelliteSummaryResponse,
+    STSSatellitePass,
+    STSSatelliteResponse,
+    STSSatelliteVessel,
 )
 from app.services.sentinel1_sar_detector import (
     TRANSPARENT_1X1_PNG,
@@ -26,6 +34,7 @@ from app.services.sentinel1_sar_detector import (
     get_cdse_imagery_status,
     tile_intersects_bbox,
 )
+from app.services import sts_satellite
 
 router = APIRouter()
 
@@ -289,3 +298,215 @@ async def reprocess_satellite_scenes(
     return result
 
 
+
+
+# ─── STS transfer satellite verification ───────────────────────────────────────
+
+
+async def _load_sts_event(db: AsyncSession, event_id: str) -> STSEvent:
+    try:
+        event_uuid = uuid.UUID(event_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="STS event not found") from exc
+    event = await db.get(STSEvent, event_uuid)
+    if event is None:
+        raise HTTPException(status_code=404, detail="STS event not found")
+    return event
+
+
+def _sts_window(event: STSEvent) -> tuple[datetime, datetime, bool]:
+    start = event.start_time
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    ongoing = event.end_time is None
+    end = datetime.now(timezone.utc) if ongoing else event.end_time
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    return start, end, ongoing
+
+
+async def _sts_search_location(db: AsyncSession, event: STSEvent, start: datetime) -> tuple[float, float]:
+    if event.lat is not None and event.lon is not None:
+        return float(event.lat), float(event.lon)
+    for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi):
+        pos = await sts_satellite.ais_position_at(db, mmsi, start)
+        if pos is not None:
+            return pos["lat"], pos["lon"]
+    raise HTTPException(status_code=422, detail="STS event has no known location")
+
+
+async def _build_sts_pass(
+    db: AsyncSession, event: STSEvent, start: datetime, end: datetime, raw: dict, radius_km: float
+) -> Optional[STSSatellitePass]:
+    acquired = raw["acquired_at"]
+    relation = raw.get("relation", "during")
+    if relation == "before":
+        outside_min: Optional[float] = round((start - acquired).total_seconds() / 60.0, 1)
+    elif relation == "after":
+        outside_min = round((acquired - end).total_seconds() / 60.0, 1)
+    else:
+        outside_min = None
+    pos_a = await sts_satellite.ais_position_at(db, event.vessel_a_mmsi, acquired)
+    pos_b = await sts_satellite.ais_position_at(db, event.vessel_b_mmsi, acquired)
+    center = sts_satellite.chip_center(event.lat, event.lon, [pos_a, pos_b])
+    if center is None:
+        return None
+    bbox = sts_satellite.chip_bbox(center[0], center[1], radius_km)
+    vessels: list[STSSatelliteVessel] = []
+    for role, mmsi, pos in (("a", event.vessel_a_mmsi, pos_a), ("b", event.vessel_b_mmsi, pos_b)):
+        if pos is None:
+            continue
+        x, y = sts_satellite.position_in_chip(pos["lat"], pos["lon"], bbox)
+        vessels.append(
+            STSSatelliteVessel(
+                mmsi=mmsi,
+                role=role,
+                lat=pos["lat"],
+                lon=pos["lon"],
+                x_frac=round(x, 4),
+                y_frac=round(y, 4),
+                sample_gap_min=pos["sample_gap_min"],
+                interpolated=pos["interpolated"],
+            )
+        )
+    return STSSatellitePass(
+        product_id=raw["product_id"],
+        mission=raw["mission"],
+        satellite=raw["satellite"],
+        acquired_at=acquired,
+        cloud_cover=raw.get("cloud_cover"),
+        relation=relation,
+        in_window=relation == "during",
+        minutes_outside_window=outside_min,
+        minutes_after_start=round((acquired - start).total_seconds() / 60.0, 1),
+        center_lat=center[0],
+        center_lon=center[1],
+        radius_km=radius_km,
+        vessels=vessels,
+    )
+
+
+async def _sts_raw_passes(
+    db: AsyncSession, event: STSEvent, include_nearby: bool = False, nearby_days: int = 0
+) -> tuple[datetime, datetime, bool, list[dict]]:
+    start, end, ongoing = _sts_window(event)
+    lat, lon = await _sts_search_location(db, event, start)
+    cache_key = f"{event.id}:{start.isoformat()}:{'ongoing' if ongoing else end.isoformat()}:{lat:.4f}:{lon:.4f}"
+    raw = list(await sts_satellite.cached_search_passes(cache_key, lat, lon, start, end, ongoing))
+    if include_nearby:
+        raw.extend(
+            await sts_satellite.cached_search_nearby_passes(
+                cache_key, lat, lon, start, end, ongoing, nearby_days
+            )
+        )
+        raw.sort(key=lambda r: r["acquired_at"])
+    return start, end, ongoing, raw
+
+
+_INCLUDE_NEARBY_Q = Query(
+    False,
+    description="Also return the nearest pass of each satellite just before the start and just "
+    "after the end of the STS window (context only, not taken during the transfer)",
+)
+_NEARBY_DAYS_Q = Query(
+    sts_satellite.NEARBY_DEFAULT_DAYS,
+    ge=1,
+    le=sts_satellite.NEARBY_MAX_DAYS,
+    description="How many days before/after the window to look for the nearest pass",
+)
+
+
+@router.get("/sts/{event_id}/passes", response_model=STSSatelliteResponse)
+async def list_sts_satellite_passes(
+    event_id: str = Path(..., description="STS event id"),
+    radius_km: float = Query(sts_satellite.DEFAULT_CHIP_RADIUS_KM, ge=0.5, le=5.0),
+    include_nearby: bool = _INCLUDE_NEARBY_Q,
+    nearby_days: int = _NEARBY_DAYS_Q,
+    db: AsyncSession = Depends(get_db),
+):
+    """Sentinel-1 radar and Sentinel-2 optical passes over an STS transfer during its time window.
+
+    By default only acquisitions between the event's start and end (or now, while
+    ongoing) are returned, so every image is evidence from the transfer itself. With
+    ``include_nearby`` the nearest passes outside the window are added, marked with
+    ``in_window: false``.
+    """
+    event = await _load_sts_event(db, event_id)
+    start, end, ongoing = _sts_window(event)
+    imagery_status = get_cdse_imagery_status()
+    base = dict(
+        event_id=str(event.id),
+        window_start=start,
+        window_end=end,
+        ongoing=ongoing,
+        nearby_days=nearby_days if include_nearby else None,
+        imagery_available=bool(imagery_status["available"]),
+        imagery_unavailable_reason=(
+            str(imagery_status["reason"]) if imagery_status["reason"] is not None else None
+        ),
+    )
+    try:
+        start, end, ongoing, raw = await _sts_raw_passes(db, event, include_nearby, nearby_days)
+    except httpx.HTTPError as exc:
+        return STSSatelliteResponse(**base, passes=[], catalog_error=f"Copernicus catalogue unavailable ({type(exc).__name__})")
+
+    passes = []
+    for item in raw:
+        built = await _build_sts_pass(db, event, start, end, item, radius_km)
+        if built is not None:
+            passes.append(built)
+    return STSSatelliteResponse(**base, passes=passes)
+
+
+@router.get("/sts/{event_id}/image")
+async def get_sts_satellite_image(
+    event_id: str = Path(..., description="STS event id"),
+    product_id: str = Query(..., description="product_id from /sts/{event_id}/passes"),
+    radius_km: float = Query(sts_satellite.DEFAULT_CHIP_RADIUS_KM, ge=0.5, le=5.0),
+    include_nearby: bool = _INCLUDE_NEARBY_Q,
+    nearby_days: int = _NEARBY_DAYS_Q,
+    db: AsyncSession = Depends(get_db),
+):
+    """Render a PNG chip of one satellite pass, centred on the transfer.
+
+    The product must be one of the event's own passes, which guarantees the image was
+    taken during the STS window. A nearest before/after pass is only rendered when
+    ``include_nearby`` is passed explicitly.
+    """
+    event = await _load_sts_event(db, event_id)
+    try:
+        start, end, _ongoing, raw = await _sts_raw_passes(db, event, include_nearby, nearby_days)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Copernicus catalogue unavailable") from exc
+
+    match = next((p for p in raw if p["product_id"] == product_id), None)
+    if match is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "No such satellite pass for this STS event"
+                + ("" if include_nearby else " inside its time window")
+            ),
+        )
+
+    if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
+
+    built = await _build_sts_pass(db, event, start, end, match, radius_km)
+    if built is None:
+        raise HTTPException(status_code=422, detail="STS event has no known location")
+
+    try:
+        png_bytes = await sts_satellite.fetch_sts_chip_png(
+            match, built.center_lat, built.center_lon, radius_km
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch satellite image: {exc}") from exc
+    if not png_bytes:
+        raise HTTPException(status_code=503, detail="Satellite image unavailable")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )

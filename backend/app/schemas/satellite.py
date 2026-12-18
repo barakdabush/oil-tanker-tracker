@@ -58,3 +58,46 @@ class SatelliteSummaryResponse(BaseModel):
     sources_configured: dict[str, bool]
     imagery_available: bool = True
     imagery_unavailable_reason: Optional[str] = None
+
+
+class STSSatelliteVessel(BaseModel):
+    """Where AIS places one STS vessel at the satellite acquisition time."""
+
+    mmsi: int
+    role: str  # "a" or "b"
+    lat: float
+    lon: float
+    x_frac: float  # 0 = left edge of the chip, 1 = right edge
+    y_frac: float  # 0 = top edge of the chip, 1 = bottom edge
+    sample_gap_min: float  # minutes between the overpass and the nearest AIS sample
+    interpolated: bool
+
+
+class STSSatellitePass(BaseModel):
+    product_id: str
+    mission: str  # "sentinel-1" (radar) or "sentinel-2" (optical)
+    satellite: str
+    acquired_at: datetime
+    cloud_cover: Optional[float] = None
+    # "during" = taken inside the STS window (evidence); "before"/"after" = nearest pass
+    # outside it, returned only with include_nearby=true (context, not proof).
+    relation: str = "during"
+    in_window: bool = True
+    minutes_after_start: float
+    minutes_outside_window: Optional[float] = None  # >0 for before/after passes
+    center_lat: float
+    center_lon: float
+    radius_km: float
+    vessels: list[STSSatelliteVessel] = []
+
+
+class STSSatelliteResponse(BaseModel):
+    event_id: str
+    window_start: datetime
+    window_end: datetime
+    ongoing: bool
+    passes: list[STSSatellitePass] = []
+    nearby_days: Optional[int] = None  # set when nearby passes were requested
+    imagery_available: bool
+    imagery_unavailable_reason: Optional[str] = None
+    catalog_error: Optional[str] = None

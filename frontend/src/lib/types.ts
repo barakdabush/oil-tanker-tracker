@@ -1343,3 +1343,45 @@ export interface PortVolumesResponse {
   external: PortVolumesExternal | null;
   series: PortVolumeDay[];
 }
+
+// ─── STS satellite verification ─────────────────────────────────────────────
+
+export interface STSSatelliteVessel {
+  mmsi: number;
+  role: "a" | "b";
+  lat: number;
+  lon: number;
+  x_frac: number;
+  y_frac: number;
+  sample_gap_min: number;
+  interpolated: boolean;
+}
+
+export interface STSSatellitePass {
+  product_id: string;
+  mission: "sentinel-1" | "sentinel-2";
+  satellite: string;
+  acquired_at: string;
+  cloud_cover: number | null;
+  /** "during" = taken inside the STS window; "before"/"after" = nearest pass outside it (context only). */
+  relation: "during" | "before" | "after";
+  in_window: boolean;
+  minutes_after_start: number;
+  minutes_outside_window: number | null;
+  center_lat: number;
+  center_lon: number;
+  radius_km: number;
+  vessels: STSSatelliteVessel[];
+}
+
+export interface STSSatelliteResponse {
+  event_id: string;
+  window_start: string;
+  window_end: string;
+  ongoing: boolean;
+  passes: STSSatellitePass[];
+  nearby_days: number | null;
+  imagery_available: boolean;
+  imagery_unavailable_reason: string | null;
+  catalog_error: string | null;
+}
