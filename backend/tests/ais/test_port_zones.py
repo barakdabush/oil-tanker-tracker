@@ -193,3 +193,15 @@ def test_boxes_to_multipolygon_wkt_rejects_degenerate_box():
     assert boxes_to_multipolygon_wkt([(1, 2, 3, 4)]).startswith("MULTIPOLYGON(((1.00 2.00")
     with pytest.raises(ValueError):
         boxes_to_multipolygon_wkt([(3, 2, 1, 4)])
+
+
+def test_oil_terminal_boxes_within_a_zone_do_not_touch():
+    """Boxes of one MULTIPOLYGON must not overlap or share an edge (PostGIS ST_IsValid)."""
+    from app.utils.port_zones import OIL_TERMINAL_ZONE_BOXES
+
+    for name, zones in OIL_TERMINAL_ZONE_BOXES.items():
+        for kind, boxes in zones.items():
+            for i, a in enumerate(boxes):
+                for b in boxes[i + 1 :]:
+                    touching = a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+                    assert not touching, f"{name} {kind} boxes {a} and {b} touch"

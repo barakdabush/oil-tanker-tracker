@@ -666,7 +666,7 @@ OIL_TERMINAL_ZONE_BOXES: dict[str, dict[str, list[Box]]] = {
     # Ningbo-Zhoushan: Zhenhai / Beilun / Daxie crude berths and Zhoushan (Aoshan, Cezi, Mamu)
     # storage terminals; Xiazhimen outer anchorage.
     "Ningbo-Zhoushan": {
-        "berth": [(121.55, 29.85, 121.98, 30.02), (121.98, 29.85, 122.35, 30.30)],
+        "berth": [(121.55, 29.85, 121.98, 30.02), (121.99, 29.85, 122.35, 30.30)],
         "anchorage": [(122.35, 29.70, 122.70, 30.10)],
     },
     # Qingdao: Huangdao oil port and Dongjiakou crude terminal; Jiaozhou Bay outer anchorage.
