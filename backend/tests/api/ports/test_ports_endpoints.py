@@ -191,3 +191,71 @@ async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_tot
     assert "ORDER BY" in vessels_stmt_sql
     assert "LIMIT" in vessels_stmt_sql
     assert vessels_stmt_sql.index("ORDER BY") < vessels_stmt_sql.index("LIMIT")
+
+
+@pytest.mark.asyncio
+async def test_get_port_volumes_buckets_events_by_departure_day():
+    from fastapi import HTTPException
+
+    from app.api.ports import get_port_volumes
+
+    today = datetime.now(timezone.utc).date()
+    yesterday_noon = datetime.combine(today - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=12)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(id=25, name="Rotterdam", country="Netherlands", portwatch_portid=None)
+    db.execute.side_effect = [
+        _MockResult(rows=[
+            (yesterday_noon, "unloading", 600_000.0),
+            (yesterday_noon, "loading", 100_000.0),
+        ]),
+        _MockResult(rows=[(today - timedelta(days=2), "blind")]),
+        _MockResult(rows=[yesterday_noon, yesterday_noon, yesterday_noon]),  # port call departures
+    ]
+
+    resp = await get_port_volumes(port_id=25, days=7, db=db)
+
+    assert resp["port_name"] == "Rotterdam" and len(resp["series"]) == 7
+    by_date = {r["date"]: r for r in resp["series"]}
+    y = by_date[(today - timedelta(days=1)).isoformat()]
+    assert (y["discharged_bbl"], y["loaded_bbl"], y["net_bbl"]) == (600_000.0, 100_000.0, -500_000.0)
+    assert by_date[(today - timedelta(days=2)).isoformat()]["coverage"] == "blind"
+    assert resp["summary"]["role"] == "import"
+    assert y["calls_seen"] == 3
+    assert resp["external"] is None
+
+    db.execute.side_effect = None
+    db.get.return_value = None
+    with pytest.raises(HTTPException) as exc:
+        await get_port_volumes(port_id=999, days=7, db=db)
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_get_port_volumes_adds_portwatch_benchmark():
+    from app.api.ports import get_port_volumes
+    from app.utils.cargo import CRUDE_BARRELS_PER_TONNE
+
+    today = datetime.now(timezone.utc).date()
+    d2 = today - timedelta(days=2)
+    d2_noon = datetime.combine(d2, datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=12)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(id=9, name="Fujairah", country="UAE", portwatch_portid="port362")
+    pw_row = SimpleNamespace(date=d2, portname="Fujairah", portcalls_tanker=4, import_tanker_t=0.0, export_tanker_t=100_000.0)
+    db.execute.side_effect = [
+        _MockResult(rows=[(d2_noon, "loading", 650_000.0)]),
+        _MockResult(rows=[]),
+        _MockResult(rows=[d2_noon]),
+        _MockResult(rows=[pw_row]),
+        _MockResult(scalar=d2),
+    ]
+
+    resp = await get_port_volumes(port_id=9, days=7, db=db)
+
+    ext = resp["external"]
+    assert ext["source"] == "IMF PortWatch" and ext["latest_date"] == d2.isoformat()
+    day = {r["date"]: r for r in resp["series"]}[d2.isoformat()]
+    assert day["ext_loaded_bbl"] == pytest.approx(100_000.0 * CRUDE_BARRELS_PER_TONNE)
+    assert day["ext_tanker_calls"] == 4
+    assert {r["date"]: r for r in resp["series"]}[today.isoformat()]["ext_loaded_bbl"] is None
+    assert ext["comparison"]["days"] == 1
+    assert ext["comparison"]["loaded_ratio"] == round(650_000.0 / (100_000.0 * CRUDE_BARRELS_PER_TONNE), 2)

@@ -4,12 +4,12 @@ import json
 from typing import Optional
 from datetime import datetime, timezone, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat
+from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
@@ -25,6 +25,15 @@ from app.utils.port_capacity import (
 from app.utils.port_zones import (
     classify_berth_usage_level,
     commercial_tanker_filter,
+)
+from app.utils.cargo import CRUDE_BARRELS_PER_TONNE
+from app.utils.port_volumes import (
+    ExternalPortDay,
+    PortCargoEventRow,
+    attach_external_volumes,
+    build_daily_port_volumes,
+    compare_with_external,
+    summarize_port_volumes,
 )
 
 router = APIRouter()
@@ -805,3 +814,96 @@ async def get_port_activity(
     result = await db.execute(query)
     events = result.scalars().all()
     return [CargoEventResponse.model_validate(e) for e in events]
+
+
+@router.get("/{port_id}/volumes")
+async def get_port_volumes(
+    port_id: int,
+    days: int = Query(30, ge=7, le=180),
+    db: AsyncSession = Depends(get_db),
+):
+    """Barrels loaded and discharged per UTC day, from tanker draft changes during port calls.
+
+    Days are bucketed by departure time. `calls_seen` counts every port call we saw,
+    including those whose draft showed no cargo change. Each day carries the tracker's coverage status:
+    on `blind` days a zero means "not seen", not "nothing moved".
+    """
+    port = await db.get(Port, port_id)
+    if port is None:
+        raise HTTPException(status_code=404, detail="Port not found")
+
+    end = datetime.now(timezone.utc).date()
+    start = end - timedelta(days=days - 1)
+    since = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
+    event_time = func.coalesce(CargoEvent.departure_time, CargoEvent.created_at)
+
+    event_rows = (
+        await db.execute(
+            select(event_time, CargoEvent.event_type, CargoEvent.estimated_volume_barrels)
+            .where(and_(CargoEvent.port_id == port_id, event_time >= since))
+        )
+    ).all()
+    coverage_rows = (
+        await db.execute(
+            select(DataCoverageDaily.stat_date, DataCoverageDaily.status)
+            .where(DataCoverageDaily.stat_date >= start)
+        )
+    ).all()
+    call_departures = (
+        await db.execute(
+            select(PortCall.departure_time).where(
+                and_(PortCall.port_id == port_id, PortCall.departure_time >= since)
+            )
+        )
+    ).scalars().all()
+
+    series = build_daily_port_volumes(
+        (
+            PortCargoEventRow(day=t.astimezone(timezone.utc).date(), event_type=kind, barrels=bbl)
+            for t, kind, bbl in event_rows
+        ),
+        start,
+        end,
+        {d: status for d, status in coverage_rows},
+        (t.astimezone(timezone.utc).date() for t in call_departures),
+    )
+    summary = summarize_port_volumes(series)
+
+    external = None
+    if port.portwatch_portid:
+        ext_rows = (
+            await db.execute(
+                select(PortWatchPortDaily).where(
+                    and_(PortWatchPortDaily.portid == port.portwatch_portid, PortWatchPortDaily.date >= start)
+                )
+            )
+        ).scalars().all()
+        latest_ext = (
+            await db.execute(
+                select(func.max(PortWatchPortDaily.date)).where(PortWatchPortDaily.portid == port.portwatch_portid)
+            )
+        ).scalar()
+        series = attach_external_volumes(
+            series,
+            {r.date: ExternalPortDay(r.portcalls_tanker, r.import_tanker_t, r.export_tanker_t) for r in ext_rows},
+            CRUDE_BARRELS_PER_TONNE,
+        )
+        external = {
+            "source": "IMF PortWatch",
+            "portid": port.portwatch_portid,
+            "portname": ext_rows[0].portname if ext_rows else None,
+            "latest_date": latest_ext.isoformat() if latest_ext else None,
+            "barrels_per_tonne": round(CRUDE_BARRELS_PER_TONNE, 2),
+            "comparison": compare_with_external(series),
+        }
+
+    return {
+        "port_id": port.id,
+        "port_name": port.name,
+        "country": port.country,
+        "days": days,
+        "method": "draft_change",
+        "summary": summary,
+        "external": external,
+        "series": series,
+    }

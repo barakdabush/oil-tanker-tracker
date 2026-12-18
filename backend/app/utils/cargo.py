@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Optional
 
 from app.config import settings
@@ -138,22 +139,42 @@ def get_class_laden_ballast_thresholds(length_m: Optional[float]) -> Optional[tu
     return (4.0, 5.5)        # Coastal
 
 
-def estimate_cargo_volume(length: float, beam: float, draft_change: float) -> float:
-    """Estimate cargo volume in barrels using vessel dimensions and draft change.
+SEAWATER_DENSITY_T_PER_M3 = 1.025
+CRUDE_DENSITY_T_PER_M3 = 0.86     # medium crude, ~33 API
+PRODUCT_DENSITY_T_PER_M3 = 0.80   # blended clean/dirty products
+BARRELS_PER_M3 = 6.2898
+# Barrels in one metric tonne of crude (~7.31); used to convert tonne-based statistics.
+CRUDE_BARRELS_PER_TONNE = BARRELS_PER_M3 / CRUDE_DENSITY_T_PER_M3
+# Hulls this long or longer mostly carry crude; shorter ones mostly carry products.
+CRUDE_CARRIER_MIN_LENGTH_M = 230.0
+# Crude payload factor: 90% of DWT is cargo (the rest is fuel, water, stores) × 7.31 bbl/t
+# ≈ 6.6 bbl per tonne of DWT. Also used in SQL aggregates.
+LADEN_BARRELS_PER_DWT = 6.6
 
-    Formula: LBP × Beam × Δdraft × block_coefficient × density_factor
-    1 cubic meter ≈ 6.29 barrels
+
+def cargo_density_for_hull(length_m: Optional[float]) -> float:
+    """Return the assumed cargo density (t/m³): crude for Aframax and larger, products below."""
+    eff_len = _effective_hull_length(length_m)
+    if eff_len is not None and eff_len >= CRUDE_CARRIER_MIN_LENGTH_M:
+        return CRUDE_DENSITY_T_PER_M3
+    return PRODUCT_DENSITY_T_PER_M3
+
+
+def estimate_cargo_volume(length: float, beam: float, draft_change: float) -> float:
+    """Estimate barrels loaded or discharged from a change in draft.
+
+    The hull sinks by ``draft_change`` and pushes aside a volume of seawater
+    ``L × B × Δdraft × C`` whose weight equals the cargo's weight. Oil is lighter
+    than seawater, so the same weight fills more barrels:
+    ``barrels = seawater_m³ × (1.025 / cargo_density) × 6.29``.
     """
     if not length or not beam or not draft_change:
         return 0.0
 
-    volume_m3 = abs(length) * abs(beam) * abs(draft_change) * settings.BLOCK_COEFFICIENT
-    barrels = volume_m3 * 6.29  # 1 m³ ≈ 6.29 barrels of oil
-    return round(barrels, 0)
-
-
-# Standard crude/product tanker cargo payload factor: ~90% of DWT is cargo × 7.33 bbl/metric ton ≈ 6.6 bbl/DWT
-LADEN_BARRELS_PER_DWT = 6.6
+    seawater_m3 = abs(length) * abs(beam) * abs(draft_change) * settings.BLOCK_COEFFICIENT
+    cargo_tonnes = seawater_m3 * SEAWATER_DENSITY_T_PER_M3
+    cargo_m3 = cargo_tonnes / cargo_density_for_hull(max(abs(length), abs(beam)))
+    return round(cargo_m3 * BARRELS_PER_M3, 0)
 
 
 def estimate_laden_barrels_from_dwt(
@@ -177,3 +198,106 @@ def estimate_laden_barrels_from_dwt(
     return round(eff_dwt * LADEN_BARRELS_PER_DWT, 0)
 
 
+
+
+# Typical (ballast_draft_m, full_load_draft_m) per hull class, used when a ship has
+# too little draft history of its own.
+CLASS_DRAFT_RANGE_M: dict[str, tuple[float, float]] = {
+    "ULCC": (11.0, 24.0),
+    "VLCC": (10.0, 21.5),
+    "Suezmax": (8.0, 17.0),
+    "Aframax": (7.0, 14.8),
+    "LR1": (6.5, 13.0),
+    "MR": (6.0, 12.0),
+    "Handysize": (5.0, 9.5),
+    "Coastal": (3.0, 6.5),
+}
+# A ship's own min/max drafts are trusted once they are at least this far apart (m).
+MIN_OWN_DRAFT_SPAN_M = 2.0
+# Relative ± error of a single-ship estimate, by what it was based on.
+FILL_BASIS_REL_ERROR = {
+    "vessel_history": 0.15,  # this hull's own empty and full drafts
+    "class_drafts": 0.25,    # typical drafts for its size class
+    "full_load": 0.35,       # no usable draft: assumed full because it is laden
+}
+
+
+@dataclass(frozen=True)
+class CargoEstimate:
+    """Barrels on board one tanker, with a ± range and what the estimate rests on."""
+
+    barrels: float
+    low: float
+    high: float
+    fill_fraction: float
+    basis: str  # key of FILL_BASIS_REL_ERROR
+
+
+def _draft_reference_points(
+    min_draft: Optional[float],
+    max_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+) -> Optional[tuple[float, float, str]]:
+    """Return `(empty_draft, full_draft, basis)` for a hull, or None when unknown."""
+    valid_min = min_draft if is_draft_physically_valid(min_draft, length_m) else None
+    valid_max = max_draft if is_draft_physically_valid(max_draft, length_m) else None
+    hull_class = classify_tanker_hull(length_m, beam_m)
+    class_range = CLASS_DRAFT_RANGE_M.get(hull_class) if hull_class else None
+    thresholds = get_class_laden_ballast_thresholds(_effective_hull_length(length_m, beam_m))
+
+    seen_laden = (
+        valid_max is not None and thresholds is not None and valid_max >= thresholds[1]
+    )
+    if (
+        valid_min is not None
+        and valid_max is not None
+        and seen_laden
+        and valid_max - valid_min >= MIN_OWN_DRAFT_SPAN_M
+    ):
+        return valid_min, valid_max, "vessel_history"
+    if class_range is not None:
+        return class_range[0], class_range[1], "class_drafts"
+    return None
+
+
+def estimate_cargo_on_board(
+    draft_m: Optional[float],
+    *,
+    min_draft: Optional[float],
+    max_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    assume_laden: bool = False,
+) -> Optional[CargoEstimate]:
+    """Estimate barrels on board from how deep the hull sits between its empty and full drafts.
+
+    ``fill = (draft − empty_draft) / (full_draft − empty_draft)``, clipped to 0..1, times
+    the full-load capacity. With no usable draft, a ship already known to be laden
+    (``assume_laden``) is counted as full with a wide range. Returns None when the
+    capacity is unknown, or when neither the draft nor ``assume_laden`` says anything.
+    """
+    capacity = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
+    if capacity is None:
+        return None
+
+    refs = _draft_reference_points(min_draft, max_draft, length_m, beam_m)
+    if is_draft_physically_valid(draft_m, length_m) and refs is not None:
+        empty_draft, full_draft, basis = refs
+        fill = (float(draft_m) - empty_draft) / (full_draft - empty_draft)
+        fill = min(1.0, max(0.0, fill))
+    elif assume_laden:
+        fill, basis = 1.0, "full_load"
+    else:
+        return None
+
+    barrels = round(capacity * fill, 0)
+    rel_err = FILL_BASIS_REL_ERROR[basis]
+    return CargoEstimate(
+        barrels=barrels,
+        low=round(barrels * (1 - rel_err), 0),
+        high=round(min(capacity, barrels * (1 + rel_err)), 0),
+        fill_fraction=round(fill, 3),
+        basis=basis,
+    )

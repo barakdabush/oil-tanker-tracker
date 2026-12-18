@@ -33,6 +33,8 @@ class Port(Base):
     max_vessel_size = Column(String(50), nullable=True)
     oil_capacity_barrels = Column(Float, nullable=True)
     max_parallel_berths = Column(Integer, nullable=True)
+    # Matching IMF PortWatch port id (e.g. "port1091"); NULL when PortWatch has no counterpart.
+    portwatch_portid = Column(String(32), nullable=True)
 
     cargo_events = relationship("CargoEvent", back_populates="port", lazy="dynamic")
 
@@ -56,4 +58,22 @@ class PortDailyStat(Base):
     median_wait_hours = Column(Float, nullable=True)
     utilization_pct = Column(Float, nullable=True)
     data_source = Column(String(16), nullable=False, default="live", server_default="live")  # live | backfill
+    updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+
+class PortWatchPortDaily(Base):
+    """IMF PortWatch daily tanker port calls and cargo volumes (metric tonnes) for one port.
+
+    PortWatch estimates these from satellite AIS draft changes, so they are a peer
+    benchmark for our own estimates, not official statistics.
+    """
+
+    __tablename__ = "portwatch_port_daily"
+
+    portid = Column(String(32), primary_key=True)
+    date = Column(Date, primary_key=True)
+    portname = Column(String(128), nullable=False)
+    portcalls_tanker = Column(Integer, nullable=False, default=0)
+    import_tanker_t = Column(Float, nullable=False, default=0)
+    export_tanker_t = Column(Float, nullable=False, default=0)
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
