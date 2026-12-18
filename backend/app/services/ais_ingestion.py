@@ -57,13 +57,48 @@ CHOKEPOINT_BBOXES = [
 CORRIDOR_BBOXES = [
     (5.0, 66.0, 23.5, 82.0),      # West India & Sri Lanka (Jamnagar, Mumbai, Colombo — Hormuz <-> Malacca)
     (30.5, 22.0, 38.0, 36.5),     # Eastern Mediterranean & Aegean (Suez <-> Bosporus + Laconian Gulf STS)
-    (34.5, -9.0, 38.5, 3.0),      # Strait of Gibraltar & Western Med approach
+    (34.5, -9.2, 38.5, 3.0),      # Strait of Gibraltar & Western Med approach (incl. Sines anchorage)
     (49.0, -5.5, 54.0, 6.5),      # English Channel & Rotterdam / ARA refining hub
     (21.0, 113.0, 33.0, 125.0),   # East / South China Sea (Zhoushan, Ningbo, Taiwan Strait)
     (25.0, -98.0, 30.5, -87.0),   # US Gulf Coast (Houston, Corpus Christi, LOOP crude exports)
 ]
 
-AISSTREAM_BBOXES = CHOKEPOINT_BBOXES + CORRIDOR_BBOXES
+# Tight boxes around big oil terminals outside the zones above, so their berth/anchorage
+# polygons (app/utils/port_zones.py) see port calls. aisstream.io only; each box hugs one
+# terminal cluster to keep non-tanker message volume low. Coverage inside a box still depends
+# on aisstream's shore receivers (e.g. Ningbo, Kharg and Muscat sit inside boxes but are
+# nearly silent).
+TERMINAL_BBOXES = [
+    (23.5, 37.6, 24.4, 38.6),       # Yanbu
+    (36.9, 14.9, 37.5, 15.6),       # Augusta (Sicily)
+    (36.7, 6.6, 37.2, 7.3),         # Skikda
+    (45.4, 13.3, 45.9, 14.0),       # Trieste
+    (53.4, 7.6, 54.1, 8.4),         # Wilhelmshaven (Jade)
+    (60.6, 4.5, 61.0, 5.3),         # Mongstad
+    (60.3, -1.6, 60.8, -0.9),       # Sullom Voe
+    (44.4, 37.3, 44.9, 38.2),       # Novorossiysk & CPC
+    (59.5, 27.8, 60.5, 29.0),       # Primorsk & Ust-Luga
+    (68.8, 32.8, 69.4, 33.7),       # Murmansk
+    (43.4, 50.8, 43.8, 51.4),       # Aktau
+    (35.4, 119.6, 36.3, 120.7),     # Qingdao & Dongjiakou
+    (38.7, 121.4, 39.2, 122.1),     # Dalian
+    (35.2, 129.2, 35.7, 129.8),     # Ulsan
+    (34.4, 127.4, 35.0, 128.0),     # Yeosu
+    (35.2, 139.5, 35.7, 140.2),     # Tokyo Bay (Chiba, Yokohama)
+    (42.5, 132.8, 42.9, 133.4),     # Kozmino
+    (19.9, 86.4, 20.5, 87.1),       # Paradip
+    (3.9, 6.7, 4.6, 7.4),           # Bonny
+    (5.0, 4.6, 5.8, 5.6),           # Escravos & Forcados
+    (-9.0, 12.9, -8.5, 13.4),       # Luanda
+    (33.5, -118.4, 33.9, -117.9),   # Long Beach / Los Angeles
+    (60.85, -146.9, 61.2, -146.2),  # Valdez
+    (19.9, -92.4, 20.5, -91.7),     # Cayo Arcas
+    (9.9, -65.2, 10.5, -64.6),      # Jose
+    (10.3, -71.9, 11.3, -71.3),     # Lake Maracaibo
+    (-24.0, -45.7, -22.8, -44.0),   # Angra dos Reis & São Sebastião
+]
+
+AISSTREAM_BBOXES = CHOKEPOINT_BBOXES + CORRIDOR_BBOXES + TERMINAL_BBOXES
 
 # Display names, index-aligned with CHOKEPOINT_BBOXES / CORRIDOR_BBOXES.
 CHOKEPOINT_BBOX_NAMES = [
@@ -84,8 +119,38 @@ CORRIDOR_BBOX_NAMES = [
     "East / South China Sea",
     "US Gulf Coast",
 ]
+TERMINAL_BBOX_NAMES = [
+    "Yanbu",
+    "Augusta",
+    "Skikda",
+    "Trieste",
+    "Wilhelmshaven",
+    "Mongstad",
+    "Sullom Voe",
+    "Novorossiysk & CPC",
+    "Primorsk & Ust-Luga",
+    "Murmansk",
+    "Aktau",
+    "Qingdao",
+    "Dalian",
+    "Ulsan",
+    "Yeosu",
+    "Tokyo Bay",
+    "Kozmino",
+    "Paradip",
+    "Bonny",
+    "Escravos & Forcados",
+    "Luanda",
+    "Long Beach",
+    "Valdez",
+    "Cayo Arcas",
+    "Jose",
+    "Lake Maracaibo",
+    "Angra dos Reis & São Sebastião",
+]
 assert len(CHOKEPOINT_BBOX_NAMES) == len(CHOKEPOINT_BBOXES)
 assert len(CORRIDOR_BBOX_NAMES) == len(CORRIDOR_BBOXES)
+assert len(TERMINAL_BBOX_NAMES) == len(TERMINAL_BBOXES)
 
 
 def get_monitored_zones() -> list[dict]:
@@ -94,6 +159,7 @@ def get_monitored_zones() -> list[dict]:
     for kind, names, boxes in (
         ("primary", CHOKEPOINT_BBOX_NAMES, CHOKEPOINT_BBOXES),
         ("corridor", CORRIDOR_BBOX_NAMES, CORRIDOR_BBOXES),
+        ("terminal", TERMINAL_BBOX_NAMES, TERMINAL_BBOXES),
     ):
         for name, (min_lat, min_lon, max_lat, max_lon) in zip(names, boxes):
             zones.append({
@@ -595,7 +661,8 @@ async def _connect_and_consume_aisstream():
         await ws.send(json.dumps(subscribe_msg))
         logger.info(
             f"✅ Connected to aisstream.io — receiving AIS data across "
-            f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors)"
+            f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors + "
+            f"{len(TERMINAL_BBOXES)} oil terminals)"
         )
 
         async for raw_msg in ws:

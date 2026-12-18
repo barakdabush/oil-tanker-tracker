@@ -63,12 +63,12 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
 
 1. **Check the rewrite on live data.** After deploy, open Rotterdam, Singapore and Antwerp and
    read "Port calls, ours vs PortWatch". The detector rebuilds 60 days of calls on its first run.
-2. **AIS coverage, not polygons, is now the limit.** Every port has berth/anchorage polygons
-   (the 45 big terminals were added as boxes in `OIL_TERMINAL_ZONE_BOXES`, `port_zones.py`).
-   But aisstream is subscribed only to the boxes in `app/services/ais_ingestion.py`, and in a
-   30-day check 39 of those 45 terminals had no tanker positions at all (Novorossiysk,
-   Primorsk, Ust-Luga, Yanbu, Ulsan, Chiba, Mongstad, ...). Widening the subscription boxes
-   is what turns those polygons into port calls.
+2. **AIS coverage.** Every port has berth/anchorage polygons (`OIL_TERMINAL_ZONE_BOXES` in
+   `port_zones.py` for the 45 big terminals), and `TERMINAL_BBOXES` in
+   `app/services/ais_ingestion.py` subscribes aisstream to a tight box around each one
+   (`test_ais_terminal_coverage.py` keeps the two in step). What remains is receiver
+   coverage: Ningbo-Zhoushan, Kharg, Mina Al Ahmadi, Muscat and LOOP sit inside subscribed
+   boxes but aisstream gets almost nothing there.
 3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
