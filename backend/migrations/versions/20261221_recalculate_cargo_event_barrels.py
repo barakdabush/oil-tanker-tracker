@@ -35,19 +35,21 @@ LADEN_BARRELS_PER_DWT = 6.6
 
 
 def upgrade() -> None:
+    # Every parameter is cast: migrations run on asyncpg, which sends typed binds, and a
+    # CASE whose branches are all untyped parameters resolves to text ("double / text").
     op.get_bind().execute(
         text("""
             WITH dims AS (
                 SELECT ce.id,
                        GREATEST(ABS(v.length), ABS(COALESCE(v.beam, 0))) AS hull_len,
                        ABS(v.length) * ABS(v.beam) * ABS(ce.draft_change)
-                           * :cb * :sw AS cargo_tonnes,
+                           * CAST(:cb AS double precision) * CAST(:sw AS double precision) AS cargo_tonnes,
                        COALESCE(
                            NULLIF(v.dwt, 0),
                            -- DWT ≈ 0.045 × L² × B, as in estimate_dwt_from_dimensions
                            0.045 * POWER(GREATEST(ABS(v.length), ABS(v.beam)), 2)
                                * LEAST(ABS(v.length), ABS(v.beam))
-                       ) * :bbl_per_dwt AS capacity_bbl
+                       ) * CAST(:bbl_per_dwt AS double precision) AS capacity_bbl
                 FROM cargo_events ce
                 JOIN vessels v ON v.mmsi = ce.mmsi
                 WHERE ce.draft_change IS NOT NULL
@@ -56,8 +58,8 @@ def upgrade() -> None:
             UPDATE cargo_events ce
             SET estimated_volume_barrels = ROUND(LEAST(
                     d.cargo_tonnes
-                        / CASE WHEN d.hull_len >= :crude_len THEN :crude ELSE :product END
-                        * :bbl_m3,
+                        / CASE WHEN d.hull_len >= CAST(:crude_len AS double precision) THEN CAST(:crude AS double precision) ELSE CAST(:product AS double precision) END
+                        * CAST(:bbl_m3 AS double precision),
                     d.capacity_bbl
                 )::numeric)
             FROM dims d
