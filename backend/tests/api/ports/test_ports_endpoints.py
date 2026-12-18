@@ -209,6 +209,7 @@ async def test_get_port_volumes_buckets_events_by_departure_day():
             (yesterday_noon, "loading", 100_000.0),
         ]),
         _MockResult(rows=[(today - timedelta(days=2), "blind")]),
+        _MockResult(rows=[yesterday_noon, yesterday_noon, yesterday_noon]),  # port call departures
     ]
 
     resp = await get_port_volumes(port_id=25, days=7, db=db)
@@ -219,8 +220,10 @@ async def test_get_port_volumes_buckets_events_by_departure_day():
     assert (y["discharged_bbl"], y["loaded_bbl"], y["net_bbl"]) == (600_000.0, 100_000.0, -500_000.0)
     assert by_date[(today - timedelta(days=2)).isoformat()]["coverage"] == "blind"
     assert resp["summary"]["role"] == "import"
+    assert y["calls_seen"] == 3
     assert resp["external"] is None
 
+    db.execute.side_effect = None
     db.get.return_value = None
     with pytest.raises(HTTPException) as exc:
         await get_port_volumes(port_id=999, days=7, db=db)
@@ -241,6 +244,7 @@ async def test_get_port_volumes_adds_portwatch_benchmark():
     db.execute.side_effect = [
         _MockResult(rows=[(d2_noon, "loading", 650_000.0)]),
         _MockResult(rows=[]),
+        _MockResult(rows=[d2_noon]),
         _MockResult(rows=[pw_row]),
         _MockResult(scalar=d2),
     ]

@@ -9,7 +9,7 @@ from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily
+from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
@@ -822,9 +822,10 @@ async def get_port_volumes(
     days: int = Query(30, ge=7, le=180),
     db: AsyncSession = Depends(get_db),
 ):
-    """Barrels loaded and discharged per UTC day, from tanker draft changes during port stays.
+    """Barrels loaded and discharged per UTC day, from tanker draft changes during port calls.
 
-    Days are bucketed by departure time. Each day carries the tracker's coverage status:
+    Days are bucketed by departure time. `calls_seen` counts every port call we saw,
+    including those whose draft showed no cargo change. Each day carries the tracker's coverage status:
     on `blind` days a zero means "not seen", not "nothing moved".
     """
     port = await db.get(Port, port_id)
@@ -848,6 +849,13 @@ async def get_port_volumes(
             .where(DataCoverageDaily.stat_date >= start)
         )
     ).all()
+    call_departures = (
+        await db.execute(
+            select(PortCall.departure_time).where(
+                and_(PortCall.port_id == port_id, PortCall.departure_time >= since)
+            )
+        )
+    ).scalars().all()
 
     series = build_daily_port_volumes(
         (
@@ -857,6 +865,7 @@ async def get_port_volumes(
         start,
         end,
         {d: status for d, status in coverage_rows},
+        (t.astimezone(timezone.utc).date() for t in call_departures),
     )
     summary = summarize_port_volumes(series)
 

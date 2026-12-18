@@ -23,8 +23,14 @@ def build_daily_port_volumes(
     start: date,
     end: date,
     coverage_by_day: dict[date, str],
+    call_days: Iterable[date] = (),
 ) -> list[dict]:
-    """One row per UTC day from `start` to `end` inclusive, zero-filled."""
+    """One row per UTC day from `start` to `end` inclusive, zero-filled.
+
+    `call_days` holds the departure day of every port call we saw (from `port_calls`,
+    whether or not its draft showed a cargo change). `calls_seen` is at least the day's
+    event count, so events from before port calls were recorded still count as calls.
+    """
     days: dict[date, dict] = {}
     cursor = start
     while cursor <= end:
@@ -34,6 +40,7 @@ def build_daily_port_volumes(
             "discharged_bbl": 0.0,
             "loading_events": 0,
             "discharge_events": 0,
+            "calls_seen": 0,
             "coverage": coverage_by_day.get(cursor, "unknown"),
         }
         cursor += timedelta(days=1)
@@ -50,8 +57,13 @@ def build_daily_port_volumes(
             row["discharged_bbl"] += barrels
             row["discharge_events"] += 1
 
+    for day in call_days:
+        if day in days:
+            days[day]["calls_seen"] += 1
+
     for row in days.values():
         row["net_bbl"] = row["loaded_bbl"] - row["discharged_bbl"]
+        row["calls_seen"] = max(row["calls_seen"], row["loading_events"] + row["discharge_events"])
     return list(days.values())
 
 
@@ -73,6 +85,7 @@ def summarize_port_volumes(series: list[dict]) -> dict:
         "discharged_bbl": discharged,
         "loading_events": sum(r["loading_events"] for r in series),
         "discharge_events": sum(r["discharge_events"] for r in series),
+        "calls_seen": sum(r["calls_seen"] for r in series),
         "role": role,
         "blind_days": sum(1 for r in series if r["coverage"] == "blind"),
     }
@@ -110,14 +123,14 @@ def attach_external_volumes(
 def compare_with_external(series: list[dict]) -> Optional[dict]:
     """Our totals vs PortWatch's over the days both cover (blind days left out).
 
-    Our side starts at the first day we recorded any cargo event at this port in the
+    Our side starts at the first day we saw any port call at this port in the
     window: ports added to our list later have no history before then, and counting
     those days as "we saw nothing" would understate us. A port with no events at all
     is compared over every shared day, so a port we cannot see shows up as ours = 0.
 
     `*_ratio` is ours / theirs: 1.0 means the two estimates agree.
     """
-    first_own = next((r["date"] for r in series if r["loading_events"] + r["discharge_events"] > 0), None)
+    first_own = next((r["date"] for r in series if r["calls_seen"] > 0), None)
     days = [
         r
         for r in series
@@ -145,6 +158,6 @@ def compare_with_external(series: list[dict]) -> Optional[dict]:
         "ours_discharged_bbl": ours_discharged,
         "ext_discharged_bbl": ext_discharged,
         "discharged_ratio": ratio(ours_discharged, ext_discharged),
-        "ours_ship_moves": sum(r["loading_events"] + r["discharge_events"] for r in days),
+        "ours_calls_seen": sum(r["calls_seen"] for r in days),
         "ext_tanker_calls": sum(r["ext_tanker_calls"] for r in days),
     }

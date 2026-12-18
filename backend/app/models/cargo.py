@@ -9,7 +9,10 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
+    String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -50,3 +53,31 @@ class VoyageLeg(Base):
     cargo_type = Column(Enum("loaded", "ballast", "unknown", name="cargo_type"), nullable=True)
     estimated_volume_barrels = Column(Float, nullable=True)
     distance_nm = Column(Float, nullable=True)
+
+
+class PortCall(Base):
+    """A completed tanker port call, built from the vessel state history.
+
+    Every call the detector sees is kept, including those with no usable draft
+    change, so "calls seen" and "cargo measured" can be told apart. Calls that moved
+    cargo link to their `cargo_events` row.
+    """
+
+    __tablename__ = "port_calls"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    mmsi = Column(BigInteger, ForeignKey("vessels.mmsi", ondelete="CASCADE"), nullable=False)
+    port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), nullable=False)
+    arrival_time = Column(DateTime(timezone=True), nullable=False)
+    berth_start = Column(DateTime(timezone=True), nullable=False)
+    departure_time = Column(DateTime(timezone=True), nullable=False)
+    draft_in = Column(Float, nullable=True)
+    draft_out = Column(Float, nullable=True)
+    outcome = Column(String(16), nullable=False)  # loading | unloading | no_change | no_draft
+    cargo_event_id = Column(UUID(as_uuid=True), ForeignKey("cargo_events.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+    __table_args__ = (
+        UniqueConstraint("mmsi", "port_id", "arrival_time", name="uq_port_calls_visit"),
+        Index("idx_port_calls_port_departure", "port_id", "departure_time"),
+    )

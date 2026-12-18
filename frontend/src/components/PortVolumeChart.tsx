@@ -79,6 +79,9 @@ function VolumeTooltip({
       <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Our estimate</div>
       <TooltipRow color={LOADED_COLOR} label="Loaded" value={`${formatBarrels(d.loaded_bbl)} bbl`} note={`${d.loading_events} ships`} />
       <TooltipRow color={DISCHARGED_COLOR} label="Discharged" value={`${formatBarrels(d.discharged_bbl)} bbl`} note={`${d.discharge_events} ships`} />
+      <div style={{ color: "var(--text-muted)" }}>
+        {d.calls_seen} port call{d.calls_seen === 1 ? "" : "s"} seen
+      </div>
       {showExternal && (
         <>
           <div style={{ color: "var(--text-muted)", fontSize: 11, marginTop: 6 }}>IMF PortWatch</div>
@@ -174,7 +177,7 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
   const blind = useMemo(() => blindRuns(data?.series ?? []), [data]);
   const s = data?.summary;
   const ext = data?.external ?? null;
-  const hasEvents = !!s && s.loading_events + s.discharge_events > 0;
+  const hasEvents = !!s && s.calls_seen > 0;
   const hasExternal = rows.some((r) => (r.ext_loaded_bbl ?? 0) > 0 || (r.ext_discharged_bbl ?? 0) > 0);
   const drawExternal = hasExternal && showExternal;
 
@@ -211,6 +214,11 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
           <div data-testid="port-volume-summary" style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12, marginBottom: 8 }}>
             <Kpi label="Loaded (ours)" value={`${formatBarrels(s.loaded_bbl)} bbl`} sub={`${s.loading_events} ships`} />
             <Kpi label="Discharged (ours)" value={`${formatBarrels(s.discharged_bbl)} bbl`} sub={`${s.discharge_events} ships`} />
+            <Kpi
+              label="Port calls seen"
+              value={`${s.calls_seen}`}
+              sub={`${s.loading_events + s.discharge_events} with a cargo change`}
+            />
             <Kpi label="Port role (ours)" value={ROLE_LABEL[s.role]} />
             {s.blind_days > 0 && <Kpi label="Blind days" value={`${s.blind_days}`} sub="our zeros there mean not seen" />}
           </div>
@@ -268,8 +276,9 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
           <ExternalComparison external={ext} />
 
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
-            Ours: estimated from how much deeper or shallower each tanker sat in the water when it left the port, corrected for oil being
-            lighter than seawater, counted on the departure day.
+            Ours: each port call (berth and anchorage zones) compares the tanker&apos;s draft before arrival with the draft reported up to
+            12 h after it sailed; deeper means it loaded. Barrels are corrected for oil being lighter than seawater and counted on the
+            departure day.
             {ext && ` PortWatch is the IMF's own estimate from satellite AIS (tonnes, converted at ${ext.barrels_per_tonne} bbl/t): a second opinion, not official statistics.`}
           </div>
         </>
@@ -307,7 +316,11 @@ function ExternalComparison({ external }: { external: PortVolumesExternal | null
               value={`${formatBarrels(c.ours_discharged_bbl)} vs ${formatBarrels(c.ext_discharged_bbl)} bbl`}
               sub={`ours = ${formatRatio(c.discharged_ratio)} of PortWatch`}
             />
-            <Kpi label="Ship moves vs tanker calls" value={`${c.ours_ship_moves} vs ${c.ext_tanker_calls}`} />
+            <Kpi
+              label="Port calls, ours vs PortWatch"
+              value={`${c.ours_calls_seen} vs ${c.ext_tanker_calls}`}
+              sub={`we saw ${formatRatio(c.ext_tanker_calls > 0 ? c.ours_calls_seen / c.ext_tanker_calls : null)} of them`}
+            />
           </div>
         </>
       ) : (
@@ -345,7 +358,7 @@ const bblCell = (v: number | null | undefined) => (v === null || v === undefined
 function VolumeTable({ rows, withExternal }: { rows: ChartRow[]; withExternal: boolean }) {
   const shown = rows.filter(
     (r) =>
-      r.loading_events + r.discharge_events > 0 ||
+      r.calls_seen > 0 ||
       r.coverage === "blind" ||
       (withExternal && ((r.ext_loaded_bbl ?? 0) > 0 || (r.ext_discharged_bbl ?? 0) > 0)),
   );
@@ -357,7 +370,7 @@ function VolumeTable({ rows, withExternal }: { rows: ChartRow[]; withExternal: b
             <th>Date</th>
             <th style={{ textAlign: "right" }}>Loaded, ours (bbl)</th>
             <th style={{ textAlign: "right" }}>Discharged, ours (bbl)</th>
-            <th style={{ textAlign: "right" }}>Ships</th>
+            <th style={{ textAlign: "right" }}>Calls seen</th>
             {withExternal && <th style={{ textAlign: "right" }}>Export, PortWatch (bbl)</th>}
             {withExternal && <th style={{ textAlign: "right" }}>Import, PortWatch (bbl)</th>}
             <th>Our coverage</th>
@@ -369,7 +382,7 @@ function VolumeTable({ rows, withExternal }: { rows: ChartRow[]; withExternal: b
               <td>{r.date}</td>
               <td style={{ textAlign: "right" }}>{bblCell(r.loaded_bbl)}</td>
               <td style={{ textAlign: "right" }}>{bblCell(r.discharged_bbl)}</td>
-              <td style={{ textAlign: "right" }}>{r.loading_events + r.discharge_events}</td>
+              <td style={{ textAlign: "right" }}>{r.calls_seen}</td>
               {withExternal && <td style={{ textAlign: "right" }}>{bblCell(r.ext_loaded_bbl)}</td>}
               {withExternal && <td style={{ textAlign: "right" }}>{bblCell(r.ext_discharged_bbl)}</td>}
               <td>{r.coverage}</td>
