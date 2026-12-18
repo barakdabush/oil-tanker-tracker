@@ -98,7 +98,10 @@ const S1_PASS = {
   satellite: "S1A",
   acquired_at: isoAgo(3),
   cloud_cover: null,
+  relation: "during",
+  in_window: true,
   minutes_after_start: 60,
+  minutes_outside_window: null,
   center_lat: 25.7155,
   center_lon: 55.0935,
   radius_km: 1.5,
@@ -117,6 +120,31 @@ const S2_PASS = {
   cloud_cover: 4.2,
   minutes_after_start: 90,
 };
+
+const S1_BEFORE = {
+  ...S1_PASS,
+  product_id: "S1C_IW_GRDH_1SDV_BEFORE.SAFE",
+  satellite: "S1C",
+  acquired_at: isoAgo(6),
+  relation: "before",
+  in_window: false,
+  minutes_after_start: -120,
+  minutes_outside_window: 120,
+};
+
+function passesBody(passes: unknown[], nearbyDays: number | null = null) {
+  return {
+    event_id: STS_EVENT.id,
+    window_start: STS_EVENT.start_time,
+    window_end: STS_EVENT.end_time,
+    ongoing: false,
+    passes,
+    nearby_days: nearbyDays,
+    imagery_available: true,
+    imagery_unavailable_reason: null,
+    catalog_error: null,
+  };
+}
 
 async function mockMap(page: import("@playwright/test").Page) {
   await page.route("**/api/vessels**", async (route) => {
@@ -153,16 +181,7 @@ test.describe("STS satellite verification", () => {
       const url = new URL(route.request().url());
       if (url.pathname.endsWith("/passes")) {
         return route.fulfill({
-          json: {
-            event_id: STS_EVENT.id,
-            window_start: STS_EVENT.start_time,
-            window_end: STS_EVENT.end_time,
-            ongoing: false,
-            passes: [S1_PASS, S2_PASS],
-            imagery_available: true,
-            imagery_unavailable_reason: null,
-            catalog_error: null,
-          },
+          json: passesBody([S1_PASS, S2_PASS]),
         });
       }
       imageRequests.push(url.searchParams.get("product_id") || "");
@@ -196,21 +215,46 @@ test.describe("STS satellite verification", () => {
     await mockMap(page);
     await page.route("**/api/satellite/sts/**", (route) =>
       route.fulfill({
-        json: {
-          event_id: STS_EVENT.id,
-          window_start: STS_EVENT.start_time,
-          window_end: STS_EVENT.end_time,
-          ongoing: false,
-          passes: [],
-          imagery_available: true,
-          imagery_unavailable_reason: null,
-          catalog_error: null,
-        },
+        json: passesBody([]),
       })
     );
     await openStsPanel(page);
     await page.getByTestId("sts-satellite-search").click();
     await expect(page.getByTestId("sts-satellite-empty")).toBeVisible();
+    await expect(page.getByTestId("sts-satellite-pass")).toHaveCount(0);
+  });
+
+  test("nearest before/after toggle adds clearly marked passes outside the window", async ({ page }) => {
+    await mockMap(page);
+    const passRequests: string[] = [];
+    const imageRequests: string[] = [];
+    await page.route("**/api/satellite/sts/**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/passes")) {
+        const nearby = url.searchParams.get("include_nearby") === "true";
+        passRequests.push(nearby ? "nearby" : "window");
+        return route.fulfill({ json: passesBody(nearby ? [S1_BEFORE] : [], nearby ? 3 : null) });
+      }
+      imageRequests.push(url.search);
+      return route.fulfill({ body: PNG_1PX, contentType: "image/png" });
+    });
+
+    await openStsPanel(page);
+    await page.getByTestId("sts-satellite-search").click();
+    await expect(page.getByTestId("sts-satellite-empty")).toContainText("nearest passes");
+    await expect(page.getByTestId("sts-satellite-pass")).toHaveCount(0);
+
+    await page.getByTestId("sts-satellite-nearby-toggle").check();
+    const pass = page.getByTestId("sts-satellite-pass");
+    await expect(pass).toHaveCount(1);
+    await expect(pass).toHaveAttribute("data-relation", "before");
+    await expect(pass).toContainText("2h before start");
+    await expect(page.getByTestId("sts-satellite-empty")).toBeVisible();
+    await expect(page.getByTestId("sts-satellite-outside-badge")).toContainText("OUTSIDE STS WINDOW");
+    await expect.poll(() => imageRequests.join(" ")).toContain("include_nearby=true");
+    expect(passRequests).toEqual(["window", "nearby"]);
+
+    await page.getByTestId("sts-satellite-nearby-toggle").uncheck();
     await expect(page.getByTestId("sts-satellite-pass")).toHaveCount(0);
   });
 });

@@ -1363,7 +1363,11 @@ export interface STSSatellitePass {
   satellite: string;
   acquired_at: string;
   cloud_cover: number | null;
+  /** "during" = taken inside the STS window; "before"/"after" = nearest pass outside it (context only). */
+  relation: "during" | "before" | "after";
+  in_window: boolean;
   minutes_after_start: number;
+  minutes_outside_window: number | null;
   center_lat: number;
   center_lon: number;
   radius_km: number;
@@ -1376,6 +1380,7 @@ export interface STSSatelliteResponse {
   window_end: string;
   ongoing: boolean;
   passes: STSSatellitePass[];
+  nearby_days: number | null;
   imagery_available: boolean;
   imagery_unavailable_reason: string | null;
   catalog_error: string | null;

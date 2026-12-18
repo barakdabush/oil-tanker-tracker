@@ -256,3 +256,137 @@ async def test_image_endpoint_refuses_products_outside_the_window():
     assert ok.status_code == 200 and ok.headers["content-type"] == "image/png"
     assert ok.content == b"\x89PNGfake"
     assert chip.await_args.args[1] == pytest.approx(26.0002)
+
+
+# ─── Nearest pass before / after the window ───────────────────────────────────
+
+
+def _fake_catalog(responses, calls):
+    """AsyncClient stand-in: ``responses(params)`` -> list of OData items."""
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            calls.append(params)
+            return httpx.Response(
+                200, json={"value": responses(params)}, request=httpx.Request("GET", url)
+            )
+
+    return _FakeClient
+
+
+@pytest.mark.asyncio
+async def test_search_nearby_picks_closest_pass_each_side_per_mission():
+    calls = []
+
+    def responses(params):
+        f = params["$filter"]
+        if "SENTINEL-1" in f:
+            return [
+                _item("S1A_IW_GRDH_far_before.SAFE", "2026-12-09T02:10:00Z"),
+                _item("S1A_IW_GRDH_near_before.SAFE", "2026-12-09T14:20:00Z"),
+                _item("S1A_IW_GRDH_near_after.SAFE", "2026-12-11T14:20:00Z"),
+                _item("S1A_IW_GRDH_far_after.SAFE", "2026-12-12T02:10:00Z"),
+            ]
+        return []
+
+    with patch.object(sts.httpx, "AsyncClient", _fake_catalog(responses, calls)):
+        out = await sts.search_nearby_passes(
+            26.0, 56.0, START, END, days=3, now=END + timedelta(days=10)
+        )
+    assert [(p["product_id"], p["relation"]) for p in out] == [
+        ("S1A_IW_GRDH_near_before.SAFE", "before"),
+        ("S1A_IW_GRDH_near_after.SAFE", "after"),
+    ]
+    before_q = [c for c in calls if "desc" in c["$orderby"]]
+    assert before_q and "le 2026-12-10T00:59:59.000Z" in before_q[0]["$filter"]
+    assert "ge 2026-12-07T01:00:00.000Z" in before_q[0]["$filter"]
+    assert len(calls) == 4  # before + after for S1 and S2
+
+
+@pytest.mark.asyncio
+async def test_search_nearby_has_no_after_pass_while_ongoing_or_in_the_future():
+    calls = []
+    with patch.object(sts.httpx, "AsyncClient", _fake_catalog(lambda p: [], calls)):
+        await sts.search_nearby_passes(26.0, 56.0, START, END, days=3, ongoing=True)
+    assert all("desc" in c["$orderby"] for c in calls)
+    calls.clear()
+    with patch.object(sts.httpx, "AsyncClient", _fake_catalog(lambda p: [], calls)):
+        await sts.search_nearby_passes(26.0, 56.0, START, END, days=3, now=END)
+    assert all("desc" in c["$orderby"] for c in calls)
+
+
+NEARBY_RAW = [
+    {"product_id": "S1A_IW_GRDH_before.SAFE", "mission": "sentinel-1", "satellite": "S1A",
+     "acquired_at": START - timedelta(hours=2), "cloud_cover": None, "relation": "before"},
+    {"product_id": "S2B_MSIL2A_after.SAFE", "mission": "sentinel-2", "satellite": "S2B",
+     "acquired_at": END + timedelta(minutes=45), "cloud_cover": 2.0, "relation": "after"},
+]
+
+
+@pytest.mark.asyncio
+async def test_passes_endpoint_include_nearby_marks_outside_window_passes():
+    from app.database import get_db
+    sts._PASSES_CACHE.clear()
+    app, client = _client(_event())
+    try:
+        with (
+            patch.object(sts, "search_passes", AsyncMock(return_value=[dict(RAW[0], relation="during")])),
+            patch.object(sts, "search_nearby_passes", AsyncMock(return_value=NEARBY_RAW)) as nearby,
+            patch.object(sts, "ais_position_at", side_effect=_ais),
+        ):
+            async with client:
+                plain = await client.get(f"/api/satellite/sts/{EVENT_ID}/passes")
+                r = await client.get(
+                    f"/api/satellite/sts/{EVENT_ID}/passes",
+                    params={"include_nearby": "true", "nearby_days": 5},
+                )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+    assert [p["relation"] for p in plain.json()["passes"]] == ["during"]
+    assert plain.json()["nearby_days"] is None
+    body = r.json()
+    assert body["nearby_days"] == 5
+    assert [(p["relation"], p["in_window"]) for p in body["passes"]] == [
+        ("before", False), ("during", True), ("after", False),
+    ]
+    assert body["passes"][0]["minutes_outside_window"] == 120.0
+    assert body["passes"][2]["minutes_outside_window"] == 45.0
+    assert body["passes"][1]["minutes_outside_window"] is None
+    assert nearby.await_args.kwargs["days"] == 5
+
+
+@pytest.mark.asyncio
+async def test_image_endpoint_serves_nearby_pass_only_when_asked():
+    from app.config import settings
+    from app.database import get_db
+    sts._PASSES_CACHE.clear()
+    app, client = _client(_event())
+    try:
+        with (
+            patch.object(sts, "search_passes", AsyncMock(return_value=RAW)),
+            patch.object(sts, "search_nearby_passes", AsyncMock(return_value=NEARBY_RAW)),
+            patch.object(sts, "ais_position_at", side_effect=_ais),
+            patch.object(sts, "fetch_sts_chip_png", AsyncMock(return_value=b"\x89PNGnear")),
+            patch.object(settings, "CDSE_CLIENT_ID", "id"),
+            patch.object(settings, "CDSE_CLIENT_SECRET", "secret"),
+            patch.object(settings, "SENTINEL1_ENABLED", True),
+        ):
+            async with client:
+                url = f"/api/satellite/sts/{EVENT_ID}/image"
+                refused = await client.get(url, params={"product_id": "S1A_IW_GRDH_before.SAFE"})
+                ok = await client.get(
+                    url, params={"product_id": "S1A_IW_GRDH_before.SAFE", "include_nearby": "true"}
+                )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+    assert refused.status_code == 404
+    assert ok.status_code == 200 and ok.content == b"\x89PNGnear"

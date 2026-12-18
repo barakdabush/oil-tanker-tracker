@@ -47,6 +47,9 @@ DEFAULT_CHIP_RADIUS_KM = 1.5
 CHIP_SIZE_PX = 512
 # AIS samples further than this from the overpass are too stale to place a marker.
 AIS_MAX_GAP = timedelta(hours=3)
+# How far before/after the STS window to look for the nearest context pass.
+NEARBY_DEFAULT_DAYS = 3
+NEARBY_MAX_DAYS = 10
 
 SENTINEL2_TRUE_COLOR_EVALSCRIPT = """//VERSION=3
 function setup() {
@@ -149,6 +152,29 @@ def parse_catalog_items(
     return sorted(best.values(), key=lambda r: r["acquired_at"])
 
 
+async def _query_mission(
+    client: httpx.AsyncClient,
+    mission: str,
+    lat: float,
+    lon: float,
+    start: datetime,
+    end: datetime,
+    *,
+    order: str = "asc",
+    top: int = 100,
+) -> list[dict]:
+    params = {
+        "$filter": build_catalog_filter(mission, lat, lon, start, end),
+        "$orderby": f"ContentDate/Start {order}",
+        "$top": str(top),
+        "$expand": "Attributes",
+    }
+    resp = await client.get(CDSE_CATALOG_URL, params=params)
+    resp.raise_for_status()
+    items = resp.json().get("value") or []
+    return parse_catalog_items(items, mission, start, end)
+
+
 async def search_passes(
     lat: float, lon: float, start: datetime, end: datetime, *, timeout: float = 25.0
 ) -> list[dict]:
@@ -156,35 +182,88 @@ async def search_passes(
     passes: list[dict] = []
     async with httpx.AsyncClient(timeout=timeout) as client:
         for mission in (MISSION_S1, MISSION_S2):
-            params = {
-                "$filter": build_catalog_filter(mission, lat, lon, start, end),
-                "$orderby": "ContentDate/Start asc",
-                "$top": "100",
-                "$expand": "Attributes",
-            }
-            resp = await client.get(CDSE_CATALOG_URL, params=params)
-            resp.raise_for_status()
-            items = resp.json().get("value") or []
-            passes.extend(parse_catalog_items(items, mission, start, end))
+            passes.extend(await _query_mission(client, mission, lat, lon, start, end))
+    for p in passes:
+        p["relation"] = "during"
     passes.sort(key=lambda r: r["acquired_at"])
     return passes
 
 
-async def cached_search_passes(
-    cache_key: str, lat: float, lon: float, start: datetime, end: datetime, ongoing: bool
+async def search_nearby_passes(
+    lat: float,
+    lon: float,
+    start: datetime,
+    end: datetime,
+    *,
+    days: int = NEARBY_DEFAULT_DAYS,
+    ongoing: bool = False,
+    now: Optional[datetime] = None,
+    timeout: float = 25.0,
 ) -> list[dict]:
+    """Nearest pass of each mission just before the STS window and just after it.
+
+    These are context only (``relation`` "before" / "after"): they were NOT taken during
+    the transfer. Looks back/forward at most ``days``. No "after" search while ongoing.
+    """
+    start_u, end_u = _utc(start), _utc(end)
+    now_u = _utc(now) if now else datetime.now(timezone.utc)
+    lookaround = timedelta(days=days)
+    out: list[dict] = []
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for mission in (MISSION_S1, MISSION_S2):
+            before = await _query_mission(
+                client, mission, lat, lon,
+                start_u - lookaround, start_u - timedelta(seconds=1),
+                order="desc", top=20,
+            )
+            if before:
+                p = before[-1]  # parse sorts ascending: the last one is closest to the start
+                p["relation"] = "before"
+                out.append(p)
+            after_end = min(end_u + lookaround, now_u)
+            if not ongoing and after_end > end_u:
+                after = await _query_mission(
+                    client, mission, lat, lon,
+                    end_u + timedelta(seconds=1), after_end,
+                    order="asc", top=20,
+                )
+                if after:
+                    p = after[0]
+                    p["relation"] = "after"
+                    out.append(p)
+    out.sort(key=lambda r: r["acquired_at"])
+    return out
+
+
+async def _cached(cache_key: str, ongoing: bool, producer) -> list[dict]:
     now = time.monotonic()
     hit = _PASSES_CACHE.get(cache_key)
     ttl = _PASSES_TTL_ONGOING_S if ongoing else _PASSES_TTL_FINISHED_S
     if hit is not None and now - hit[0] < ttl:
         _PASSES_CACHE.move_to_end(cache_key)
         return hit[1]
-    passes = await search_passes(lat, lon, start, end)
+    passes = await producer()
     _PASSES_CACHE[cache_key] = (now, passes)
     _PASSES_CACHE.move_to_end(cache_key)
     while len(_PASSES_CACHE) > _PASSES_CACHE_MAX:
         _PASSES_CACHE.popitem(last=False)
     return passes
+
+
+async def cached_search_passes(
+    cache_key: str, lat: float, lon: float, start: datetime, end: datetime, ongoing: bool
+) -> list[dict]:
+    return await _cached(cache_key, ongoing, lambda: search_passes(lat, lon, start, end))
+
+
+async def cached_search_nearby_passes(
+    cache_key: str, lat: float, lon: float, start: datetime, end: datetime, ongoing: bool, days: int
+) -> list[dict]:
+    return await _cached(
+        f"{cache_key}:nearby{days}",
+        ongoing,
+        lambda: search_nearby_passes(lat, lon, start, end, days=days, ongoing=ongoing),
+    )
 
 
 def interpolate_position(

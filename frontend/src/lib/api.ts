@@ -221,13 +221,14 @@ export const getSatelliteTileUrlTemplate = (sceneId: string) =>
 export const getSatelliteChipUrl = (sceneId: string, lat: number, lon: number, radiusKm = 2) =>
   `${getApiUrl()}/api/satellite/chip?scene_id=${encodeURIComponent(sceneId)}&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&radius_km=${radiusKm}`;
 
-export const getSTSSatellitePasses = (eventId: string) =>
+export const getSTSSatellitePasses = (eventId: string, includeNearby = false) =>
   fetchJSON<import("./types").STSSatelliteResponse>(
-    `/api/satellite/sts/${encodeURIComponent(eventId)}/passes`
+    `/api/satellite/sts/${encodeURIComponent(eventId)}/passes${includeNearby ? "?include_nearby=true" : ""}`
   );
 
-export const getSTSSatelliteImageUrl = (eventId: string, productId: string) =>
-  `${getApiUrl()}/api/satellite/sts/${encodeURIComponent(eventId)}/image?product_id=${encodeURIComponent(productId)}`;
+/** includeNearby must be set to render a pass from just outside the STS window. */
+export const getSTSSatelliteImageUrl = (eventId: string, productId: string, includeNearby = false) =>
+  `${getApiUrl()}/api/satellite/sts/${encodeURIComponent(eventId)}/image?product_id=${encodeURIComponent(productId)}${includeNearby ? "&include_nearby=true" : ""}`;
 
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);

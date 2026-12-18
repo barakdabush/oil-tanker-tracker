@@ -79,7 +79,12 @@ class STSSatellitePass(BaseModel):
     satellite: str
     acquired_at: datetime
     cloud_cover: Optional[float] = None
+    # "during" = taken inside the STS window (evidence); "before"/"after" = nearest pass
+    # outside it, returned only with include_nearby=true (context, not proof).
+    relation: str = "during"
+    in_window: bool = True
     minutes_after_start: float
+    minutes_outside_window: Optional[float] = None  # >0 for before/after passes
     center_lat: float
     center_lon: float
     radius_km: float
@@ -92,6 +97,7 @@ class STSSatelliteResponse(BaseModel):
     window_end: datetime
     ongoing: bool
     passes: list[STSSatellitePass] = []
+    nearby_days: Optional[int] = None  # set when nearby passes were requested
     imagery_available: bool
     imagery_unavailable_reason: Optional[str] = None
     catalog_error: Optional[str] = None
