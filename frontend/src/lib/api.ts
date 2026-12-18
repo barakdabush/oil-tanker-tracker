@@ -221,5 +221,13 @@ export const getSatelliteTileUrlTemplate = (sceneId: string) =>
 export const getSatelliteChipUrl = (sceneId: string, lat: number, lon: number, radiusKm = 2) =>
   `${getApiUrl()}/api/satellite/chip?scene_id=${encodeURIComponent(sceneId)}&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&radius_km=${radiusKm}`;
 
+export const getSTSSatellitePasses = (eventId: string) =>
+  fetchJSON<import("./types").STSSatelliteResponse>(
+    `/api/satellite/sts/${encodeURIComponent(eventId)}/passes`
+  );
+
+export const getSTSSatelliteImageUrl = (eventId: string, productId: string) =>
+  `${getApiUrl()}/api/satellite/sts/${encodeURIComponent(eventId)}/image?product_id=${encodeURIComponent(productId)}`;
+
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);

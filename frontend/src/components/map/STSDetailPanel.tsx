@@ -8,6 +8,7 @@ import {
   STS_CLOSE_CONTACT_ENTER_M,
   type STSContactAnalysis,
 } from "./utils";
+import { STSSatelliteSection } from "./STSSatelliteSection";
 
 function formatDuration(start: string, end: string | null): string {
   const s = new Date(start).getTime();
@@ -310,6 +311,8 @@ export function STSDetailPanel({
             </div>
           </div>
         )}
+
+        <STSSatelliteSection event={event} />
       </div>
     </div>
   );
