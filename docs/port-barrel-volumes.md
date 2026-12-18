@@ -1,0 +1,79 @@
+# Port barrel volumes: how we estimate oil loaded and discharged
+
+Context for the next developer. Covers PR #205 (Dec 2026).
+
+## Goal
+
+Show, per port and per day, how many barrels tankers **loaded** and **discharged**, and
+check our numbers against an independent source. This is the first step towards a public,
+scored "barrel nowcast" (for example, Gulf exports per day vs official figures).
+
+## The method in one paragraph
+
+We never see inside a tanker. A loaded hull sits deeper, and every ship reports its depth
+(the **draft**) over AIS. When a tanker leaves a port, we compare its draft before
+arrival with its draft after departure: deeper means it loaded, shallower means it
+discharged. The extra depth × hull size gives the weight of seawater pushed aside, which
+equals the cargo's weight. Oil is lighter than seawater, so that weight fills more barrels.
+
+## What exists now
+
+| Piece | Where | What it does |
+|---|---|---|
+| Cargo physics | `backend/app/utils/cargo.py` | `estimate_cargo_volume` (draft change → barrels, density-corrected), `estimate_cargo_on_board` (fill fraction between a hull's empty and full drafts, with a ± range and a basis label) |
+| Port calls | `backend/app/utils/port_calls.py`, `backend/app/services/cargo_detector.py` | Builds completed port calls from `vessel_state_history`, reads drafts in and out from `vessel_positions`, writes `port_calls` and `cargo_events` |
+| External benchmark | `backend/app/services/portwatch_port_fetcher.py` | IMF PortWatch daily tanker calls and import / export tonnes per port → `portwatch_port_daily` |
+| API | `GET /api/ports/{id}/volumes` in `backend/app/api/ports.py`, logic in `backend/app/utils/port_volumes.py` | Daily series: our loaded / discharged barrels, port calls seen, coverage status, PortWatch values, and an ours-vs-PortWatch comparison |
+| UI | `frontend/src/components/PortVolumeChart.tsx` (Ports page → click a port) | Bars above and below zero for ours, lines for PortWatch, blind days shaded, comparison panel, table view |
+
+## Key decisions and why
+
+- **Density correction.** The old formula treated displaced seawater as oil and undercounted
+  by 19–28%. Crude is assumed for hulls of 230 m and longer (0.86 t/m³), products for
+  shorter ones (0.80). Migration `recalculate_cargo_event_barrels` fixed old rows.
+- **Port calls come from the state classifier, not from distance.** The old detector
+  watched a 5 km circle around one port point, in memory. Large ports stretch tens of km,
+  so it caught under 10% of calls at Rotterdam, Singapore and Antwerp. `VesselStateClassifier`
+  already places ships in berth / anchorage polygons and logs intervals in
+  `vessel_state_history`; a call is a run of in-port intervals at one port with at least one
+  berthed interval (breaks under 3 h are merged).
+- **Draft out is read up to 12 h after departure**, and a call is judged 6 h after it ends,
+  because crews often update the AIS draft only after sailing.
+- **Every call is kept in `port_calls`** (`loading` / `unloading` / `no_change` / `no_draft`).
+  Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
+  the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the
+  event time, so new events set `created_at` = departure time and no "unknown" rows are added.
+- **PortWatch is a second opinion, not ground truth.** The IMF also builds it from satellite
+  AIS draft changes. It runs about a week late, is in metric tonnes (converted at 7.31 bbl/t),
+  and is weak at the Gulf export terminals, just as we are. Port mapping
+  (`ports.portwatch_portid`) was reviewed by hand. Forcados, LOOP and Shinas have no match.
+- **Fair comparison.** The ours-vs-PortWatch comparison starts at our first call at that port
+  (some ports were added late) and leaves out days our tracker was blind.
+
+## What we learned from live data (before the detector rewrite)
+
+- Where we did catch a call, our barrels per call matched PortWatch closely
+  (Amsterdam: 37k vs 40k bbl).
+- Share of PortWatch tanker calls we caught: Amsterdam 51%, Antwerp 7%, Singapore 2%,
+  Rotterdam under 1%. Detection, not physics, was the bottleneck; that is what the rewrite targets.
+- Gulf terminals (Ras Tanura, Kharg, Basra, Mina Al Ahmadi) show almost nothing in either
+  source: AIS coverage there is poor.
+
+## Known limits and next steps
+
+1. **Check the rewrite on live data.** After deploy, open Rotterdam, Singapore and Antwerp and
+   read "Port calls, ours vs PortWatch". The detector rebuilds 60 days of calls on its first run.
+2. **45 of 74 ports have no berth polygons** and still match ships by distance (via the
+   classifier). Adding polygons for big oil terminals is the cheapest accuracy win.
+3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
+   the crew never updated. They could fall back to class-typical cargo with a wide range.
+4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
+   transit direction (`cargo_inference.py`) and satellite detections for those flows.
+5. **Calibrate against official data** (JODI monthly exports, EIA weekly imports) and publish
+   a scorecard: the "Beat the Number" feature.
+
+## Settings and migrations
+
+- Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`.
+- `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
+  no longer read. They are kept so a `.env` that still sets them does not fail validation.
