@@ -318,7 +318,7 @@ export interface STSEvent {
 
 export interface MonitoredZone {
   name: string;
-  kind: "primary" | "corridor";
+  kind: "primary" | "corridor" | "terminal";
   min_lat: number;
   min_lon: number;
   max_lat: number;
