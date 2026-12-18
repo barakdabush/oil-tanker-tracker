@@ -1251,6 +1251,12 @@ html, body {
     flex-shrink: 0;
   }
 
+  /* The mobile layer row scrolls sideways and grows with every new layer toggle.
+     Keep the Measure tool first so it is always on screen without scrolling. */
+  .map-layer-btn.map-measure-btn {
+    order: -1;
+  }
+
   /* Legend toggles as a floating popover card on mobile */
   .map-legend {
     display: none;
