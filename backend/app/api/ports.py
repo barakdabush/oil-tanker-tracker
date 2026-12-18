@@ -4,12 +4,12 @@ import json
 from typing import Optional
 from datetime import datetime, timezone, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat
+from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
@@ -25,6 +25,11 @@ from app.utils.port_capacity import (
 from app.utils.port_zones import (
     classify_berth_usage_level,
     commercial_tanker_filter,
+)
+from app.utils.port_volumes import (
+    PortCargoEventRow,
+    build_daily_port_volumes,
+    summarize_port_volumes,
 )
 
 router = APIRouter()
@@ -805,3 +810,56 @@ async def get_port_activity(
     result = await db.execute(query)
     events = result.scalars().all()
     return [CargoEventResponse.model_validate(e) for e in events]
+
+
+@router.get("/{port_id}/volumes")
+async def get_port_volumes(
+    port_id: int,
+    days: int = Query(30, ge=7, le=180),
+    db: AsyncSession = Depends(get_db),
+):
+    """Barrels loaded and discharged per UTC day, from tanker draft changes during port stays.
+
+    Days are bucketed by departure time. Each day carries the tracker's coverage status:
+    on `blind` days a zero means "not seen", not "nothing moved".
+    """
+    port = await db.get(Port, port_id)
+    if port is None:
+        raise HTTPException(status_code=404, detail="Port not found")
+
+    end = datetime.now(timezone.utc).date()
+    start = end - timedelta(days=days - 1)
+    since = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
+    event_time = func.coalesce(CargoEvent.departure_time, CargoEvent.created_at)
+
+    event_rows = (
+        await db.execute(
+            select(event_time, CargoEvent.event_type, CargoEvent.estimated_volume_barrels)
+            .where(and_(CargoEvent.port_id == port_id, event_time >= since))
+        )
+    ).all()
+    coverage_rows = (
+        await db.execute(
+            select(DataCoverageDaily.stat_date, DataCoverageDaily.status)
+            .where(DataCoverageDaily.stat_date >= start)
+        )
+    ).all()
+
+    series = build_daily_port_volumes(
+        (
+            PortCargoEventRow(day=t.astimezone(timezone.utc).date(), event_type=kind, barrels=bbl)
+            for t, kind, bbl in event_rows
+        ),
+        start,
+        end,
+        {d: status for d, status in coverage_rows},
+    )
+    return {
+        "port_id": port.id,
+        "port_name": port.name,
+        "country": port.country,
+        "days": days,
+        "method": "draft_change",
+        "summary": summarize_port_volumes(series),
+        "series": series,
+    }

@@ -1284,3 +1284,32 @@ export interface StatementCandidate {
   actor: ActorRef | null;
   examples: { title: string; url: string; source_name: string | null; published_at: string }[];
 }
+
+// ─── Port barrel volumes (loaded / discharged per day) ─────────────────────
+
+export interface PortVolumeDay {
+  date: string;
+  loaded_bbl: number;
+  discharged_bbl: number;
+  net_bbl: number;
+  loading_events: number;
+  discharge_events: number;
+  coverage: CoverageStatus | "unknown";
+}
+
+export interface PortVolumesResponse {
+  port_id: number;
+  port_name: string;
+  country: string | null;
+  days: number;
+  method: "draft_change";
+  summary: {
+    loaded_bbl: number;
+    discharged_bbl: number;
+    loading_events: number;
+    discharge_events: number;
+    role: "export" | "import" | "mixed" | "idle";
+    blind_days: number;
+  };
+  series: PortVolumeDay[];
+}

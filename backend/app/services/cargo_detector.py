@@ -18,7 +18,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition, Port, CargoEvent
 from app.utils.geo import haversine_km
-from app.utils.cargo import estimate_cargo_volume
+from app.utils.cargo import estimate_cargo_volume, estimate_laden_barrels_from_dwt
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +130,11 @@ class CargoDetector:
                         volume = estimate_cargo_volume(
                             vessel.length, vessel.beam, draft_change,
                         )
+                        capacity = estimate_laden_barrels_from_dwt(
+                            vessel.dwt, length_m=vessel.length, beam_m=vessel.beam,
+                        )
+                        if capacity:
+                            volume = min(volume, capacity)
 
                         cargo_event = CargoEvent(
                             mmsi=mmsi,

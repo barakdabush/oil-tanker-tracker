@@ -19,6 +19,7 @@ import {
   getPortVessels,
 } from "@/lib/api";
 import PortTrendChart from "@/components/PortTrendChart";
+import PortVolumeChart from "@/components/PortVolumeChart";
 import {
   formatDwtCompact,
   formatWaitHours,
@@ -929,6 +930,8 @@ export default function PortsPage() {
                       )
                     )}
                   </div>
+
+                  <PortVolumeChart portId={selectedPort.port_id} days={historyDays} />
 
                   {/* Live Tankers at this Port */}
                   <div>

@@ -93,14 +93,35 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
       await route.fulfill({ json: [] });
     });
 
+    await page.route('**/api/ports/42/volumes*', async (route) => {
+      await route.fulfill({
+        json: {
+          port_id: 42,
+          port_name: 'Fujairah',
+          country: 'UAE',
+          days: 30,
+          method: 'draft_change',
+          summary: {
+            loaded_bbl: 2_600_000,
+            discharged_bbl: 400_000,
+            loading_events: 3,
+            discharge_events: 1,
+            role: 'export',
+            blind_days: 1,
+          },
+          series: [
+            { date: '2026-11-30', loaded_bbl: 1_900_000, discharged_bbl: 0, net_bbl: 1_900_000, loading_events: 1, discharge_events: 0, coverage: 'ok' },
+            { date: '2026-12-01', loaded_bbl: 0, discharged_bbl: 0, net_bbl: 0, loading_events: 0, discharge_events: 0, coverage: 'blind' },
+            { date: '2026-12-02', loaded_bbl: 700_000, discharged_bbl: 400_000, net_bbl: 300_000, loading_events: 2, discharge_events: 1, coverage: 'ok' },
+          ],
+        },
+      });
+    });
+
     await page.goto('/ports');
 
     await expect(page.locator('h2:has-text("Ports Intelligence")')).toBeVisible();
-    await expect(page.locator('.recharts-responsive-container').first()).toBeVisible({ timeout: 10000 });
-
-    // Switch chart view mode
-    await page.getByRole('button', { name: 'Wait & Fullness %' }).click();
-    await page.getByRole('button', { name: 'Longest Wait' }).click();
+    await expect(page.getByRole('heading', { name: /Port Status Overview/ })).toBeVisible({ timeout: 10000 });
 
     // Click Fujairah row in table to open drill-down
     await page.locator('table.data-table tbody tr', { hasText: 'Fujairah' }).click();
@@ -108,5 +129,14 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
     await expect(drilldown).toBeVisible();
     await expect(drilldown.getByText('VLCC PERSIA')).toBeVisible();
     await expect(drilldown.getByRole('link', { name: /Locate/ })).toHaveAttribute('href', '/map?mmsi=538009999');
+
+    // Daily barrels loaded / discharged
+    const volumes = drilldown.getByTestId('port-volume-chart');
+    await expect(volumes.getByTestId('port-volume-summary')).toContainText('2.6M bbl');
+    await expect(volumes.getByTestId('port-volume-summary')).toContainText('Mostly loading (export)');
+    await expect(volumes.locator('.recharts-bar-rectangle').first()).toBeVisible();
+    await volumes.getByRole('button', { name: 'Show table' }).click();
+    await expect(volumes.locator('tbody tr', { hasText: '2026-12-02' })).toContainText('700,000');
+    await expect(volumes.locator('tbody tr', { hasText: '2026-12-01' })).toContainText('blind');
   });
 });

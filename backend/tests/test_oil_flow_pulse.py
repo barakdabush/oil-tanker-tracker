@@ -28,10 +28,11 @@ def test_resolve_transit_cargo_uses_entry_draft_and_computes_barrels():
         draft=11.0,
         cargo_status="ballast",
     )
-    # Entry draft 19.5m overrides current ballast status -> laden + ~1.98M bbl
+    # Entry draft 19.5m overrides current ballast status -> laden, 90% full on its own
+    # 10.5..20.5m draft range -> 0.9 × ~1.98M bbl
     status, bbl = _resolve_transit_cargo(draft_on_entry=19.5, vessel=vlcc)
     assert status == "laden"
-    assert bbl == round(300_000.0 * LADEN_BARRELS_PER_DWT, 0)
+    assert bbl == round(300_000.0 * LADEN_BARRELS_PER_DWT * 0.9, 0)
 
     # Entry draft 11.0m -> ballast + 0 barrels
     status_b, bbl_b = _resolve_transit_cargo(draft_on_entry=11.0, vessel=vlcc)

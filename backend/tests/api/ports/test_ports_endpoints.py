@@ -191,3 +191,36 @@ async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_tot
     assert "ORDER BY" in vessels_stmt_sql
     assert "LIMIT" in vessels_stmt_sql
     assert vessels_stmt_sql.index("ORDER BY") < vessels_stmt_sql.index("LIMIT")
+
+
+@pytest.mark.asyncio
+async def test_get_port_volumes_buckets_events_by_departure_day():
+    from fastapi import HTTPException
+
+    from app.api.ports import get_port_volumes
+
+    today = datetime.now(timezone.utc).date()
+    yesterday_noon = datetime.combine(today - timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=12)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(id=25, name="Rotterdam", country="Netherlands")
+    db.execute.side_effect = [
+        _MockResult(rows=[
+            (yesterday_noon, "unloading", 600_000.0),
+            (yesterday_noon, "loading", 100_000.0),
+        ]),
+        _MockResult(rows=[(today - timedelta(days=2), "blind")]),
+    ]
+
+    resp = await get_port_volumes(port_id=25, days=7, db=db)
+
+    assert resp["port_name"] == "Rotterdam" and len(resp["series"]) == 7
+    by_date = {r["date"]: r for r in resp["series"]}
+    y = by_date[(today - timedelta(days=1)).isoformat()]
+    assert (y["discharged_bbl"], y["loaded_bbl"], y["net_bbl"]) == (600_000.0, 100_000.0, -500_000.0)
+    assert by_date[(today - timedelta(days=2)).isoformat()]["coverage"] == "blind"
+    assert resp["summary"]["role"] == "import"
+
+    db.get.return_value = None
+    with pytest.raises(HTTPException) as exc:
+        await get_port_volumes(port_id=999, days=7, db=db)
+    assert exc.value.status_code == 404

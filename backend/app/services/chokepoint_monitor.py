@@ -27,7 +27,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import ChokepointTransit, Vessel
 from app.services.vessel_state_classifier import determine_cargo_status
-from app.utils.cargo import estimate_laden_barrels_from_dwt
+from app.utils.cargo import estimate_cargo_on_board
 from app.utils.geo import (
     bearing_to_direction,
     haversine_km,
@@ -64,8 +64,16 @@ def _resolve_transit_cargo(
             status = fallback
 
     if status == "laden":
-        est_bbl = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
-        return status, est_bbl
+        estimate = estimate_cargo_on_board(
+            draft_on_entry if draft_on_entry is not None else getattr(vessel, "draft", None),
+            min_draft=min_draft,
+            max_draft=max_draft,
+            length_m=length_m,
+            beam_m=beam_m,
+            dwt=dwt,
+            assume_laden=True,
+        )
+        return status, estimate.barrels if estimate else None
     if status == "ballast":
         return status, 0.0
     return "unknown", None
