@@ -127,3 +127,69 @@ def test_small_barge_and_harbor_craft_filter():
     assert "vessels.length >=" in sql_str
     assert "vessels.beam >=" in sql_str
     assert "vessels.dwt >=" in sql_str
+
+
+def _bbox(zone_wkt: str) -> tuple[float, float, float, float]:
+    parsed = parse_geojson_zone(_wkt_multipolygon_to_geojson(zone_wkt))
+    assert parsed is not None
+    return parsed[0]
+
+
+def _overlaps(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def test_oil_terminal_zones_do_not_overlap_other_ports():
+    from app.utils.port_zones import OIL_TERMINAL_ZONE_BOXES
+
+    assert len(OIL_TERMINAL_ZONE_BOXES) >= 40
+    names = list(MAJOR_PORT_ZONE_WKT)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if a not in OIL_TERMINAL_ZONE_BOXES and b not in OIL_TERMINAL_ZONE_BOXES:
+                continue
+            for za in ("berth", "anchorage"):
+                for zb in ("berth", "anchorage"):
+                    assert not _overlaps(
+                        _bbox(MAJOR_PORT_ZONE_WKT[a][za]), _bbox(MAJOR_PORT_ZONE_WKT[b][zb])
+                    ), f"{a} {za} overlaps {b} {zb}"
+
+
+def test_ras_tanura_berth_leaves_juaymah_spms_to_juaymah():
+    def zone(name, kind):
+        return parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT[name][kind]))
+
+    # Ju'aymah SPM field vs. Ras Tanura Sea Island
+    assert point_in_zone(50.05, 26.90, zone("Ju'aymah", "berth"))
+    assert not point_in_zone(50.05, 26.90, zone("Ras Tanura", "berth"))
+    assert point_in_zone(50.17, 26.68, zone("Ras Tanura", "berth"))
+
+
+def test_oil_terminal_zones_match_observed_tanker_positions():
+    """Stationary tanker positions seen in our AIS feed land in the intended zone."""
+
+    def zone(name, kind):
+        return parse_geojson_zone(_wkt_multipolygon_to_geojson(MAJOR_PORT_ZONE_WKT[name][kind]))
+
+    cases = [
+        ("Milford Haven", "berth", -4.999, 51.699),  # Valero Pembroke jetty
+        ("Milford Haven", "berth", -5.079, 51.698),
+        ("Milford Haven", "anchorage", -5.342, 51.501),  # St Brides Bay
+        ("Sines", "berth", -8.887, 37.951),
+        ("Basra Oil Terminal", "berth", 48.757, 29.634),
+        ("Basra Oil Terminal", "anchorage", 49.297, 29.312),
+        ("Bandar Abbas", "anchorage", 56.403, 26.933),
+        ("Ju'aymah", "anchorage", 50.215, 27.072),
+    ]
+    for name, kind, lon, lat in cases:
+        assert point_in_zone(lon, lat, zone(name, kind)), f"{name} {kind} misses ({lat}, {lon})"
+
+
+def test_boxes_to_multipolygon_wkt_rejects_degenerate_box():
+    import pytest
+
+    from app.utils.port_zones import boxes_to_multipolygon_wkt
+
+    assert boxes_to_multipolygon_wkt([(1, 2, 3, 4)]).startswith("MULTIPOLYGON(((1.00 2.00")
+    with pytest.raises(ValueError):
+        boxes_to_multipolygon_wkt([(3, 2, 1, 4)])

@@ -465,11 +465,11 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
             "))"
         ),
     },
-    # Ras Tanura: North/South Piers, Sea Island & Ju'aymah SPM + Offshore Tanker Anchorage.
+    # Ras Tanura: North/South Piers & Sea Island (berth trimmed at 26.78N; Ju'aymah SPMs have their own zone) + offshore tanker anchorage.
     "Ras Tanura": {
         "berth": (
             "MULTIPOLYGON(("
-            "(50.00 26.61, 50.23 26.61, 50.23 26.97, 50.00 26.97, 50.00 26.61)"
+            "(50.00 26.61, 50.23 26.61, 50.23 26.78, 50.00 26.78, 50.00 26.61)"
             "))"
         ),
         "anchorage": (
@@ -584,6 +584,154 @@ MAJOR_PORT_ZONE_WKT: dict[str, dict[str, str]] = {
         ),
     },
 }
+
+
+Box = tuple[float, float, float, float]  # (min_lon, min_lat, max_lon, max_lat)
+
+
+def boxes_to_multipolygon_wkt(boxes: list[Box]) -> str:
+    """WKT MULTIPOLYGON of one closed rectangle per (min_lon, min_lat, max_lon, max_lat) box."""
+    polys = []
+    for x0, y0, x1, y1 in boxes:
+        if not (x0 < x1 and y0 < y1):
+            raise ValueError(f"degenerate box {(x0, y0, x1, y1)}")
+        polys.append(
+            f"(({x0:.2f} {y0:.2f}, {x1:.2f} {y0:.2f}, {x1:.2f} {y1:.2f}, "
+            f"{x0:.2f} {y1:.2f}, {x0:.2f} {y0:.2f}))"
+        )
+    return "MULTIPOLYGON(" + ",".join(polys) + ")"
+
+
+# Berth/anchorage boxes for the big crude & product export/import terminals that had only the
+# 5 km radius fallback. Drawn from terminal geography (jetties, SPM buoy fields, published
+# anchorages) and, where our AIS feed sees traffic (Milford Haven, Sines, Ju'aymah, Basra,
+# Bandar Abbas), checked against where stationary tankers actually sit. Berth boxes never
+# overlap another port's berth box (the classifier gives an overlap to the lowest port id).
+# Most of these terminals lie outside the aisstream subscription boxes in
+# app/services/ais_ingestion.py, so their polygons only take effect once coverage reaches them.
+OIL_TERMINAL_ZONE_BOXES: dict[str, dict[str, list[Box]]] = {
+    # --- Middle East ---
+    # Ju'aymah: Saudi Aramco offshore crude SPMs and LPG trestle north of Ras Tanura.
+    "Ju'aymah": {"berth": [(49.95, 26.80, 50.12, 27.00)], "anchorage": [(49.98, 27.04, 50.40, 27.30)]},
+    # Basra Oil Terminal (Mina al-Bakr), Khor al-Amaya and the SPMs; waiting area to the SE.
+    "Basra Oil Terminal": {"berth": [(48.70, 29.55, 49.00, 29.82)], "anchorage": [(48.95, 29.20, 49.50, 29.55)]},
+    # Kharg Island: T-jetty (east) and Sea Island (west); waiting tankers east of the island.
+    "Kharg Island": {"berth": [(50.24, 29.18, 50.38, 29.30)], "anchorage": [(50.38, 29.10, 50.65, 29.40)]},
+    # Mina Al Ahmadi: South/North piers and offshore SPMs; Kuwait outer anchorage.
+    "Mina Al Ahmadi": {"berth": [(48.12, 29.02, 48.26, 29.12)], "anchorage": [(48.26, 28.95, 48.50, 29.20)]},
+    # Bandar Abbas: Shahid Rajaee liquid-bulk jetties; tanker anchorage off Larak / Qeshm.
+    "Bandar Abbas": {"berth": [(56.00, 27.06, 56.30, 27.20)], "anchorage": [(56.05, 26.80, 56.65, 27.06)]},
+    # Muscat: Mina al Fahal crude SPMs (Oman Export Blend) and Port Sultan Qaboos.
+    "Muscat": {"berth": [(58.47, 23.62, 58.60, 23.70)], "anchorage": [(58.45, 23.70, 58.70, 23.85)]},
+    # Yanbu: commercial port (north) and Aramco crude / refinery terminals at King Fahd port.
+    "Yanbu": {
+        "berth": [(38.02, 24.05, 38.10, 24.12), (38.12, 23.88, 38.32, 24.02)],
+        "anchorage": [(37.95, 23.78, 38.18, 23.95)],
+    },
+    # Ain Sukhna: SUMED pipeline southern terminal; Gulf of Suez waiting area.
+    "Ain Sukhna": {"berth": [(32.30, 29.55, 32.42, 29.66)], "anchorage": [(32.42, 29.45, 32.58, 29.62)]},
+    # Sidi Kerir: SUMED pipeline Mediterranean SPMs west of Alexandria.
+    "Sidi Kerir": {"berth": [(29.60, 31.11, 29.76, 31.22)], "anchorage": [(29.55, 31.22, 29.80, 31.35)]},
+    # --- Europe / Mediterranean / Black Sea / Baltic / Arctic ---
+    # Milford Haven: Valero Pembroke, Puma and LNG jetties along the Haven; St Brides offshore anchorage.
+    "Milford Haven": {"berth": [(-5.12, 51.68, -4.95, 51.72)], "anchorage": [(-5.45, 51.45, -5.15, 51.67)]},
+    # Sines: Port of Sines liquid-bulk / petrochemical terminals; offshore anchorage to the west.
+    "Sines": {"berth": [(-8.91, 37.925, -8.86, 37.965)], "anchorage": [(-9.05, 37.80, -8.92, 37.92)]},
+    # Augusta: Priolo / Melilli / Augusta refinery jetties; outer roads east of the breakwater.
+    "Augusta": {"berth": [(15.17, 37.12, 15.26, 37.26)], "anchorage": [(15.26, 37.10, 15.40, 37.28)]},
+    # Trieste: SIOT (TAL pipeline) crude jetties in Muggia bay; Gulf of Trieste anchorage.
+    "Trieste": {"berth": [(13.74, 45.59, 13.82, 45.66)], "anchorage": [(13.55, 45.62, 13.72, 45.72)]},
+    # Skikda: Sonatrach oil & LNG port; outer roads.
+    "Skikda": {"berth": [(6.88, 36.86, 6.98, 36.92)], "anchorage": [(6.85, 36.93, 7.08, 37.05)]},
+    # Wilhelmshaven: NWO crude jetty and Jade terminals; Jade approach anchorage.
+    "Wilhelmshaven": {"berth": [(8.10, 53.50, 8.20, 53.62)], "anchorage": [(7.80, 53.75, 8.15, 53.95)]},
+    # Mongstad: Equinor refinery / crude terminal; Fensfjord approaches.
+    "Mongstad": {"berth": [(4.97, 60.79, 5.06, 60.84)], "anchorage": [(4.75, 60.76, 4.96, 60.86)]},
+    # Sullom Voe: Shetland crude terminal jetties; Yell Sound anchorage.
+    "Sullom Voe": {"berth": [(-1.33, 60.43, -1.24, 60.50)], "anchorage": [(-1.35, 60.51, -1.15, 60.62)]},
+    # Novorossiysk: Sheskharis oil harbour (Tsemes Bay) and CPC SPMs at Yuzhnaya Ozereyevka.
+    "Novorossiysk": {
+        "berth": [(37.76, 44.66, 37.83, 44.73), (37.58, 44.62, 37.70, 44.70)],
+        "anchorage": [(37.72, 44.52, 37.98, 44.65)],
+    },
+    # Primorsk: Baltic Pipeline System crude & product berths; Gulf of Finland anchorage.
+    "Primorsk": {"berth": [(28.60, 60.31, 28.76, 60.37)], "anchorage": [(28.45, 60.20, 28.75, 60.30)]},
+    # Ust-Luga: Luga Bay oil & product terminals; Narva/Luga Bay anchorage.
+    "Ust-Luga": {"berth": [(28.33, 59.64, 28.46, 59.72)], "anchorage": [(28.05, 59.62, 28.32, 59.80)]},
+    # Murmansk: Kola Bay oil transshipment; outer Kola Bay waiting area.
+    "Murmansk": {"berth": [(33.00, 68.93, 33.12, 69.10)], "anchorage": [(33.15, 69.10, 33.45, 69.25)]},
+    # Aktau: Caspian crude & product berths.
+    "Aktau": {"berth": [(51.12, 43.58, 51.22, 43.67)], "anchorage": [(51.00, 43.55, 51.11, 43.68)]},
+    # --- Asia ---
+    # Ningbo-Zhoushan: Zhenhai / Beilun / Daxie crude berths and Zhoushan (Aoshan, Cezi, Mamu)
+    # storage terminals; Xiazhimen outer anchorage.
+    "Ningbo-Zhoushan": {
+        "berth": [(121.55, 29.85, 121.98, 30.02), (121.98, 29.85, 122.35, 30.30)],
+        "anchorage": [(122.35, 29.70, 122.70, 30.10)],
+    },
+    # Qingdao: Huangdao oil port and Dongjiakou crude terminal; Jiaozhou Bay outer anchorage.
+    "Qingdao": {
+        "berth": [(120.18, 35.98, 120.34, 36.10), (119.75, 35.55, 119.90, 35.65)],
+        "anchorage": [(120.25, 35.85, 120.50, 35.97)],
+    },
+    # Dalian: main harbour and Xingang (Dagushan) crude terminal; outer anchorage.
+    "Dalian": {
+        "berth": [(121.60, 38.90, 121.72, 38.96), (121.80, 38.97, 121.92, 39.03)],
+        "anchorage": [(121.70, 38.80, 121.95, 38.89)],
+    },
+    # Ulsan: SK / S-Oil refinery jetties and offshore SPMs; outer anchorage.
+    "Ulsan": {"berth": [(129.33, 35.40, 129.46, 35.54)], "anchorage": [(129.46, 35.35, 129.60, 35.55)]},
+    # Yeosu: GS Caltex refinery jetties in Gwangyang Bay; southern anchorage.
+    "Yeosu": {"berth": [(127.60, 34.72, 127.80, 34.88)], "anchorage": [(127.70, 34.55, 127.90, 34.71)]},
+    # Chiba: east Tokyo Bay refineries (Chiba, Sodegaura, Ichihara); bay-centre waiting area.
+    "Chiba": {"berth": [(139.95, 35.40, 140.12, 35.62)], "anchorage": [(139.85, 35.45, 139.94, 35.60)]},
+    # Yokohama: Negishi refinery, Yokohama and Kawasaki oil berths; Yokohama anchorage.
+    "Yokohama": {"berth": [(139.60, 35.38, 139.75, 35.52)], "anchorage": [(139.70, 35.30, 139.82, 35.37)]},
+    # Kozmino: ESPO crude terminal; Nakhodka Gulf anchorage.
+    "Kozmino": {"berth": [(133.03, 42.69, 133.14, 42.75)], "anchorage": [(133.00, 42.60, 133.20, 42.68)]},
+    # Vadinar: Nayara / IOCL SPMs and Sikka (Jamnagar) SPMs in the Gulf of Kutch.
+    "Vadinar": {"berth": [(69.60, 22.42, 69.92, 22.60)], "anchorage": [(69.40, 22.50, 69.59, 22.70)]},
+    # Mumbai (JNPT): JNPT liquid berths, Jawahar Dweep (Butcher Island) and Pir Pau piers.
+    "Mumbai (JNPT)": {"berth": [(72.84, 18.88, 72.98, 19.02)], "anchorage": [(72.70, 18.80, 72.83, 19.00)]},
+    # Paradip: oil jetties and IOCL SPM offshore; outer anchorage.
+    "Paradip": {"berth": [(86.60, 20.20, 86.85, 20.32)], "anchorage": [(86.70, 20.05, 86.95, 20.19)]},
+    # --- Africa ---
+    # Bonny: Bonny River terminal and Bonny offshore SPMs; fairway anchorage.
+    "Bonny": {
+        "berth": [(7.10, 4.38, 7.22, 4.48), (7.00, 4.10, 7.25, 4.28)],
+        "anchorage": [(6.85, 4.05, 6.99, 4.30)],
+    },
+    # Escravos: Chevron offshore crude loading; western waiting area.
+    "Escravos": {"berth": [(4.95, 5.45, 5.20, 5.65)], "anchorage": [(4.80, 5.40, 4.94, 5.65)]},
+    # Forcados: offshore crude SPMs.
+    "Forcados": {"berth": [(5.20, 5.20, 5.42, 5.40)], "anchorage": [(5.05, 5.15, 5.19, 5.40)]},
+    # Luanda: port oil berths; outer roads (most Angolan crude loads from offshore FPSOs).
+    "Luanda": {"berth": [(13.20, -8.83, 13.27, -8.75)], "anchorage": [(13.10, -8.80, 13.19, -8.68)]},
+    # --- Americas ---
+    # Louisiana Offshore Oil Port: deepwater SPMs; safety-fairway anchorage to the west.
+    "Louisiana Offshore Oil Port": {"berth": [(-90.08, 28.84, -89.97, 28.93)], "anchorage": [(-90.20, 28.75, -90.09, 28.95)]},
+    # Long Beach: Long Beach / Los Angeles liquid-bulk berths; San Pedro Bay anchorages.
+    "Long Beach": {"berth": [(-118.28, 33.72, -118.14, 33.78)], "anchorage": [(-118.25, 33.62, -118.05, 33.71)]},
+    # Valdez: Alyeska Marine Terminal (TAPS); Valdez Arm waiting area.
+    "Valdez": {"berth": [(-146.42, 61.07, -146.32, 61.12)], "anchorage": [(-146.75, 60.95, -146.55, 61.08)]},
+    # Cayo Arcas: Pemex offshore crude SPMs and FSO.
+    "Cayo Arcas": {"berth": [(-92.08, 20.12, -91.90, 20.30)], "anchorage": [(-92.25, 20.10, -92.09, 20.35)]},
+    # Jose: PDVSA José terminal SPMs; offshore waiting area.
+    "Jose": {"berth": [(-64.98, 10.08, -64.82, 10.20)], "anchorage": [(-64.98, 10.21, -64.78, 10.35)]},
+    # Maracaibo: Lake Maracaibo strait terminals (Bajo Grande, La Salina); outer-bar anchorage.
+    "Maracaibo": {"berth": [(-71.70, 10.40, -71.40, 10.75)], "anchorage": [(-71.70, 10.95, -71.45, 11.15)]},
+    # Angra dos Reis: TEBIG (Ilha Grande) crude terminal; Ilha Grande bay anchorage.
+    "Angra dos Reis": {"berth": [(-44.30, -23.10, -44.18, -22.98)], "anchorage": [(-44.40, -23.15, -44.31, -23.00)]},
+    # São Sebastião: TEBAR in the São Sebastião channel; northern channel-entrance anchorage.
+    "São Sebastião": {"berth": [(-45.43, -23.85, -45.36, -23.75)], "anchorage": [(-45.42, -23.74, -45.30, -23.62)]},
+}
+
+MAJOR_PORT_ZONE_WKT.update(
+    {
+        name: {zone: boxes_to_multipolygon_wkt(boxes) for zone, boxes in zones.items()}
+        for name, zones in OIL_TERMINAL_ZONE_BOXES.items()
+    }
+)
 
 
 def classify_berth_usage_level(utilization_pct: Optional[float]) -> Optional[str]:
