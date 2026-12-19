@@ -3,6 +3,7 @@
 import pytest
 
 from app.services import ais_ingestion
+from app.utils.dimensions import DimensionGuard
 
 
 @pytest.fixture(autouse=True)
@@ -373,6 +374,30 @@ async def test_whitelisted_short_vessel_queues_dim_update_while_unseen_does_not(
         "length": 21.0,
         "beam": 6.0,
     }
+
+
+def test_dimension_guard_small_length_not_rejected():
+    """New dimensions with length < 60 m must not be rejected as 'known_fits_deadweight'.
+
+    dwt_fit() returns None for such lengths (estimate_dwt_from_dimensions rejects
+    length < 60 m), so the guard should fall through to the persistence logic
+    instead of immediately discarding the new dimensions.
+    """
+    guard = DimensionGuard()
+    # known dimensions (84 x 14) fit the deadweight; new dimensions (50 x 12) have
+    # length < 60 m, so dwt_fit(new) is None.
+    decision = guard.evaluate(
+        mmsi=374583000,
+        known_len=84.0,
+        known_beam=14.0,
+        new_len=50.0,
+        new_beam=12.0,
+        dwt=10000.0,
+    )
+    assert decision.reason != "known_fits_deadweight"
+    # The new dimensions should be pending confirmation (unconfirmed_conflict)
+    assert decision.reason == "unconfirmed_conflict"
+    assert guard._pending[374583000] == (50.0, 12.0, 1)
 
 
 

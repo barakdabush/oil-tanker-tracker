@@ -104,7 +104,7 @@ class DimensionGuard:
         if fit_new is True and fit_known is not True:
             self._pending.pop(mmsi, None)
             return DimensionDecision(True, "fits_deadweight")
-        if fit_known is True and fit_new is not True:
+        if fit_known is True and fit_new is not True and fit_new is not None:
             self._pending.pop(mmsi, None)
             return DimensionDecision(False, "known_fits_deadweight")
 
