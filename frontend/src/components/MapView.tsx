@@ -160,6 +160,7 @@ export default function MapView() {
   const [replayLoop, setReplayLoop] = useState(true);
   const [replayShowTails, setReplayShowTails] = useState(true);
   const [replayHideSpoofed, setReplayHideSpoofed] = useState(false);
+  const [replayFocusMmsi, setReplayFocusMmsi] = useState<number | null>(null);
 
   // Regional GNSS Spoofing / EW overlay state
   const [showSpoofing, setShowSpoofing] = useState(true);
@@ -726,6 +727,7 @@ export default function MapView() {
         const startEpoch = Math.floor(Date.parse(data.start_time) / 1000);
         replayClockRef.current.currentSec = startEpoch;
         setReplayData(data);
+        setReplayFocusMmsi((prev) => (prev != null && data.vessels.some((v) => v.mmsi === prev) ? prev : null));
         setReplayPlaying(data.vessel_count > 0);
       } catch (err: any) {
         if (err?.name !== "AbortError") {
@@ -760,6 +762,7 @@ export default function MapView() {
         setReplayPlaying(false);
         setReplayMode(false);
         setReplayData(null);
+        setReplayFocusMmsi(null);
         setReplayError(null);
         replayClockRef.current.currentSec = 0;
         replayClockRef.current.activeCount = 0;
@@ -1178,6 +1181,7 @@ export default function MapView() {
                 loop={replayLoop}
                 showWakeTails={replayShowTails}
                 selectedMmsi={selectedVessel?.mmsi ?? null}
+                focusMmsi={replayFocusMmsi}
                 onSelectVessel={handleSelectReplayVessel}
                 onPlaybackEnd={handleReplayPlaybackEnd}
               />
@@ -1257,6 +1261,8 @@ export default function MapView() {
               showWakeTails={replayShowTails}
               onToggleWakeTails={() => setReplayShowTails((t) => !t)}
               hideSpoofed={replayHideSpoofed}
+              focusMmsi={replayFocusMmsi}
+              onChangeFocusMmsi={setReplayFocusMmsi}
               onToggleHideSpoofed={handleToggleHideSpoofed}
               onLoadViewport={() => loadReplayForViewport()}
               onClose={() => handleToggleReplayMode(false)}
