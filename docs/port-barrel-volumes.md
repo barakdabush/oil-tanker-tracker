@@ -106,9 +106,31 @@ AIS, never PortWatch/JODI/EIA (those stay a scorecard).
 - **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
   number (barrels moved per day) from loads/discharges.
 
+## Barrels moved per day (own estimator)
+
+`app/utils/oil_flow.py` (tests in `tests/test_oil_flow.py`), run every 6 h by `OilFlowEstimator`
+into `oil_flow_estimates`, served at `GET /api/analytics/oil-flow`, shown in `BarrelsMovedCard`.
+
+- **Observed loads and discharges.** For each ocean-going tanker, take the last draft it
+  reported on each UTC day. A jump of at least 1 m and a quarter of capacity between two
+  observed days is a load or a discharge. It is sized with the same draft-to-barrels function
+  as the oil-on-water stock. A jump counts only if the ship was heard within 3 days before it.
+  This number is a floor: it misses ships we did not hear before and after.
+- **Global flow (Little's law).** Flow = barrels on water ÷ days a barrel spends aboard.
+  Days aboard = 1 / turnover, where turnover = loads / barrel-days aboard over 30 days.
+  Turnover is measured only on ships heard (with a draft) on at least 40% of those days.
+  Ships heard mostly near ports would inflate it, because we would see their loads but not
+  their weeks at sea. Range = bootstrap over those ships × the oil-on-water range.
+- **First look (600-ship live sample, Dec 20):** about 34 days aboard, so about
+  27M bbl/day (range 14–50M). Discharge turnover agrees within about 25%.
+- **Known biases:** crews who never update the draft hide loads but still count as barrels
+  aboard. That pushes turnover down and the flow low. Before Dec 20 only chokepoints and
+  terminals were covered, so few ships qualify yet. Compare with JODI/EIA in the scorecard
+  before trusting the absolute level.
+
 ## Settings and migrations
 
 - Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`,
-  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`.
+  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`, `add_oil_flow_estimates`.
 - `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
   no longer read. They are kept so a `.env` that still sets them does not fail validation.

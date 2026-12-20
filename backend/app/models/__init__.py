@@ -75,4 +75,4 @@ __all__ = [
     "ActorCandidateMention",
 ]
 
-from app.models.oil_on_water import OilOnWaterSnapshot  # noqa: F401
+from app.models.oil_on_water import OilFlowEstimate, OilOnWaterSnapshot  # noqa: F401

@@ -8,6 +8,7 @@ import SanctionedVesselsCard from "@/components/SanctionedVesselsCard";
 import GlobalScheduleDelaysSection from "@/components/GlobalScheduleDelaysSection";
 import OilFlowPulseChart from "@/components/OilFlowPulseChart";
 import OilOnWaterCard from "@/components/OilOnWaterCard";
+import BarrelsMovedCard from "@/components/BarrelsMovedCard";
 import { getApiUrl } from "@/lib/config";
 
 // Dynamically import Recharts components (they don't support SSR well)
@@ -80,6 +81,9 @@ export default function AnalyticsPage() {
       <div className="page-body">
         {/* Global oil on water: barrels aboard the tracked fleet now (own AIS estimate) */}
         <OilOnWaterCard />
+
+        {/* Barrels moved per day: observed draft jumps + Little's-law global flow */}
+        <BarrelsMovedCard />
 
         {/* Seaborne Oil Flow Pulse & Unified Daily Feature Explorer */}
         <OilFlowPulseChart />

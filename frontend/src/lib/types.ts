@@ -1428,3 +1428,51 @@ export interface OilOnWaterResponse {
   current: OilOnWaterCurrent;
   history: OilOnWaterPoint[];
 }
+
+export interface OilFlowDay {
+  date: string;
+  loads_bbl: number;
+  loads: number;
+  discharges_bbl: number;
+  discharges: number;
+  ships_observed: number;
+}
+
+export interface OilFlowCurrent {
+  window_start: string;
+  window_end: string;
+  flow_bbl_d: number | null;
+  flow_low_bbl_d: number | null;
+  flow_high_bbl_d: number | null;
+  stock_bbl: number | null;
+  stock_low_bbl: number | null;
+  stock_high_bbl: number | null;
+  turnover_per_day: number | null;
+  turnover_low: number | null;
+  turnover_high: number | null;
+  discharge_turnover_per_day: number | null;
+  days_aboard: number | null;
+  well_observed_ships: number;
+  observed_loads_bbl_d: number;
+  observed_discharges_bbl_d: number;
+  observed_loads: number;
+  observed_discharges: number;
+  days: OilFlowDay[];
+}
+
+export interface OilFlowPoint {
+  time: string;
+  flow_bbl_d: number | null;
+  flow_low_bbl_d: number | null;
+  flow_high_bbl_d: number | null;
+  turnover_per_day: number | null;
+  well_observed_ships: number;
+  observed_loads_bbl_d: number | null;
+}
+
+export interface OilFlowResponse {
+  as_of: string | null;
+  method: string;
+  current: OilFlowCurrent | null;
+  history: OilFlowPoint[];
+}
