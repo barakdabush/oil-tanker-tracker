@@ -882,3 +882,58 @@ async def get_oil_flow_pulse(
     }
 
 
+
+
+@router.get("/oil-on-water")
+async def get_oil_on_water(
+    days: int = Query(30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+):
+    """Barrels aboard the tracked tanker fleet now (a range), its breakdown, and its history.
+
+    Built only from our own AIS (app/utils/oil_on_water.py). The total covers ships heard
+    live plus ships carried forward while silent; ships unheard for 30+ days are excluded
+    and only extrapolated separately (``untracked_extrapolated_bbl``).
+    """
+    from app.models import OilOnWaterSnapshot
+    from app.services.oil_on_water_estimator import OilOnWaterEstimator
+
+    now_utc = datetime.now(timezone.utc)
+    latest = (
+        await db.execute(select(OilOnWaterSnapshot).order_by(desc(OilOnWaterSnapshot.time)).limit(1))
+    ).scalar_one_or_none()
+    if latest is not None:
+        as_of, current = latest.time, dict(latest.detail)
+    else:  # no snapshot yet (fresh deploy): compute one now, without storing it
+        as_of, current = now_utc, (await OilOnWaterEstimator().compute(db, now_utc)).as_dict()
+
+    history_rows = (
+        await db.execute(
+            select(
+                OilOnWaterSnapshot.time,
+                OilOnWaterSnapshot.total_bbl,
+                OilOnWaterSnapshot.low_bbl,
+                OilOnWaterSnapshot.high_bbl,
+                OilOnWaterSnapshot.ships_live,
+                OilOnWaterSnapshot.ships_carried,
+            )
+            .where(OilOnWaterSnapshot.time >= now_utc - timedelta(days=days))
+            .order_by(OilOnWaterSnapshot.time.asc())
+        )
+    ).all()
+    return {
+        "as_of": as_of.isoformat(),
+        "method": "own_ais_draft_stock",
+        "current": current,
+        "history": [
+            {
+                "time": r.time.isoformat(),
+                "total_bbl": round(r.total_bbl),
+                "low_bbl": round(r.low_bbl),
+                "high_bbl": round(r.high_bbl),
+                "ships_live": r.ships_live,
+                "ships_carried": r.ships_carried,
+            }
+            for r in history_rows
+        ],
+    }
