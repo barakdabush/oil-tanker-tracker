@@ -28,6 +28,11 @@ from app.utils.mmsi_mid import (
     normalize_flag_code,
 )
 from app.utils.port_zones import is_small_barge_or_harbor_craft
+from app.services.ais_coverage import (
+    AISCoverageController,
+    read_host_available_mb,
+    read_process_rss_mb,
+)
 from app.ws_manager import manager
 
 logger = logging.getLogger(__name__)
@@ -369,6 +374,11 @@ _source_stats = {
     "hormuz_now": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
 }
 
+# Worldwide-vs-zones switch for aisstream.io and the live socket it may need to close.
+_coverage = AISCoverageController.from_settings()
+_aisstream_ws = None
+COVERAGE_SAMPLE_SECONDS = 10.0
+
 
 def _parse_ais_timestamp(timestamp_str: Optional[str], fallback: datetime) -> datetime:
     """Parse AIS timestamp strings from both ISO 8601 (Open Waters) and Go time.String() (aisstream.io)."""
@@ -415,6 +425,8 @@ def get_ingestion_stats() -> dict:
         "known_tankers": len(_known_tankers),
         "known_short_vessels": len(_known_short_vessels),
         "pending_positions": len(_pending_positions),
+        "known_non_tankers": len(_known_non_tankers),
+        **_coverage.stats(),
     }
 
 
@@ -565,6 +577,7 @@ async def start_ais_ingestion():
     tasks = []
     if settings.AIS_API_KEY and settings.AIS_API_KEY != "your_aisstream_api_key_here":
         tasks.append(_run_stream_loop("aisstream.io", _connect_and_consume_aisstream))
+        tasks.append(_coverage_monitor_loop())
     else:
         logger.warning("AIS_API_KEY is not configured; skipping aisstream.io connection.")
 
@@ -579,6 +592,43 @@ async def start_ais_ingestion():
         return
 
     await asyncio.gather(*tasks)
+
+
+async def _coverage_monitor_loop():
+    """Sample ingest load every few seconds; drop worldwide coverage back to zones when told to."""
+    loop = asyncio.get_event_loop()
+    while True:
+        try:
+            await _coverage_monitor_tick(loop)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # never let telemetry take the AIS feeds down
+            logger.error(f"AIS coverage monitor error: {e}")
+
+
+async def _coverage_monitor_tick(loop) -> None:
+    started = loop.time()
+    await asyncio.sleep(COVERAGE_SAMPLE_SECONDS)
+    lag_ms = max(0.0, (loop.time() - started - COVERAGE_SAMPLE_SECONDS) * 1000.0)
+    stats = _source_stats["aisstream"]
+    reason = _coverage.sample(
+        loop.time(),
+        stats["messages_received"],
+        stats["tanker_positions"],
+        read_process_rss_mb(),
+        read_host_available_mb(),
+        lag_ms,
+    )
+    if reason:
+        logger.warning(
+            f"AIS worldwide coverage switched back to zones ({reason}); load while global: {_coverage.stats()}"
+        )
+        ws = _aisstream_ws
+        if ws is not None:
+            try:
+                await ws.close()  # the stream loop reconnects with the zone boxes
+            except Exception as e:
+                logger.warning(f"Closing aisstream socket after coverage revert failed: {e}")
 
 
 AIS_STREAM_STABLE_SECONDS = 60.0
@@ -645,7 +695,7 @@ async def _connect_and_consume_aisstream():
         "APIKey": settings.AIS_API_KEY,
         "BoundingBoxes": [
             [[max_lat, min_lon], [min_lat, max_lon]]
-            for (min_lat, min_lon, max_lat, max_lon) in AISSTREAM_BBOXES
+            for (min_lat, min_lon, max_lat, max_lon) in _coverage.subscription_boxes(AISSTREAM_BBOXES)
         ],
         "FilterMessageTypes": list(POSITION_MSG_TYPES + STATIC_MSG_TYPES),
     }
@@ -658,12 +708,17 @@ async def _connect_and_consume_aisstream():
         settings.AIS_WS_URL,
         open_timeout=30,
     ) as ws:
+        global _aisstream_ws
+        _aisstream_ws = ws
         await ws.send(json.dumps(subscribe_msg))
-        logger.info(
-            f"✅ Connected to aisstream.io — receiving AIS data across "
-            f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors + "
-            f"{len(TERMINAL_BBOXES)} oil terminals)"
-        )
+        if _coverage.global_active:
+            logger.info(f"✅ Connected to aisstream.io — WORLDWIDE coverage (mode={_coverage.mode})")
+        else:
+            logger.info(
+                f"✅ Connected to aisstream.io — receiving AIS data across "
+                f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors + "
+                f"{len(TERMINAL_BBOXES)} oil terminals)"
+            )
 
         async for raw_msg in ws:
             try:

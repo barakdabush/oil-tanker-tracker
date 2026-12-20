@@ -25,6 +25,12 @@ class Settings(BaseSettings):
 
     # AIS ingestion settings
     AIS_WS_URL: str = "wss://stream.aisstream.io/v0/stream"
+    # aisstream coverage: "zones" | "global" | "global_trial" (see app/services/ais_coverage.py)
+    AIS_COVERAGE_MODE: str = "zones"
+    AIS_GLOBAL_TRIAL_MINUTES: float = 60.0
+    AIS_GLOBAL_MAX_RSS_MB: float = 1000.0          # ingest process memory limit while global
+    AIS_GLOBAL_MIN_HOST_AVAILABLE_MB: float = 250.0  # keep this much host RAM free while global
+    AIS_GLOBAL_MAX_LOOP_LAG_MS: float = 2000.0     # event-loop lag = falling behind the feed
     OPENWATERS_ENABLED: bool = True
     OPENWATERS_WS_URL: str = "wss://ais.openwaters.io/v1/stream"
     OPENWATERS_API_KEY: str = ""

@@ -68,7 +68,9 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    `app/services/ais_ingestion.py` subscribes aisstream to a tight box around each one
    (`test_ais_terminal_coverage.py` keeps the two in step). What remains is receiver
    coverage: Ningbo-Zhoushan, Kharg, Mina Al Ahmadi, Muscat and LOOP sit inside subscribed
-   boxes but aisstream gets almost nothing there.
+   boxes but aisstream gets almost nothing there. A worldwide subscription is behind
+   `AIS_COVERAGE_MODE` (`app/services/ais_coverage.py`); `global_trial` runs it for an hour
+   with a memory / lag guard and reports the load in `/api/system/health` telemetry.
 3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
