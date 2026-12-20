@@ -135,6 +135,8 @@ export const getPortVolumes = (id: number, days = 30) =>
 
 export const getOilOnWater = (days = 30) =>
   fetchJSON<import("./types").OilOnWaterResponse>(`/api/analytics/oil-on-water?days=${days}`);
+export const getBarrelsMoved = (days = 30) =>
+  fetchJSON<import("./types").OilFlowResponse>(`/api/analytics/oil-flow?days=${days}`);
 
 export const getPortsTrends = (days = 30) =>
   fetchJSON<import("./types").PortTrendsResponse>(`/api/ports/trends?days=${days}`);

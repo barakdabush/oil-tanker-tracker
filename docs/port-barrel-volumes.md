@@ -106,9 +106,48 @@ AIS, never PortWatch/JODI/EIA (those stay a scorecard).
 - **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
   number (barrels moved per day) from loads/discharges.
 
+## Barrels moved per day (own estimator)
+
+`app/utils/oil_flow.py` (tests in `tests/test_oil_flow.py`), run every 6 h by `OilFlowEstimator`
+into `oil_flow_estimates`, served at `GET /api/analytics/oil-flow`, shown in `BarrelsMovedCard`.
+
+- **Observed loads and discharges.** For each ocean-going tanker, take the last draft it
+  reported on each UTC day. A jump of at least 1 m and a quarter of capacity between two
+  observed days is a load or a discharge. It is sized with the same draft-to-barrels function
+  as the oil-on-water stock. A jump counts only if the ship was heard within 3 days before it.
+  A crude-size hull that jumps and jumps back within 2 days is treated as a typo; small
+  product and bunker tankers really cycle that fast, so theirs are kept. This number is a
+  floor: it misses ships we did not hear before and after.
+- **Global flow (Little's law).** Flow = barrels on water ÷ days a barrel spends aboard.
+  Turnover = loads ÷ barrel-days aboard, measured over the last 30 days on ships heard
+  (with a draft) on at least 40% of days. It is computed separately for crude-size hulls
+  (Aframax and larger) and product-size hulls, then weighted by each band's share of the
+  oil-on-water stock (`by_class` in the snapshot). Without the split, fast-cycling small
+  tankers, which dominate the well-observed sample, would set the rate for a stock that is
+  mostly VLCCs. A band with fewer than 30 such ships borrows the pooled rate (flagged in
+  `bands`). Range = bootstrap over ships × the oil-on-water range.
+- **Data sources and freshness:**
+  - Drafts come from `vessel_positions.draft`, which ingestion stamps with the latest
+    *static* draft it holds for the ship.
+  - **Until 2026-12-03 ~08:00 UTC ingestion divided aisstream drafts by 10** (fixed in
+    `4f585ee`). Stored drafts before then read 0.5–1.5 m and are not metres, so days before
+    `DRAFTS_RELIABLE_SINCE` (2026-12-04) are ignored and the window is clamped to it. Hull
+    validity bounds reject those values anyway; `vessels.draft` and the stock are not
+    affected.
+  - The stock is the latest oil-on-water snapshot. If it is older than 6 h, the flow is
+    withheld rather than scaled by a stale number.
+- **First look (600-ship live sample, Dec 20, 16 usable days):**
+  - 108 well-observed ships; about 23–28 days aboard; about 33–40M bbl/day.
+  - Crude-size ships carry about two thirds of the stock.
+  - Before the review fixes, the 13 unusable days had produced about 27M bbl/day from
+    only 39 qualifying ships.
+- **Known biases:** crews who never update the draft hide loads but still count as barrels
+  aboard. That pushes turnover down and the flow low. The figure covers the tankers we track,
+  not the world. Compare with JODI/EIA in the scorecard before trusting the absolute level.
+
 ## Settings and migrations
 
 - Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`,
-  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`.
+  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`, `add_oil_flow_estimates`.
 - `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
   no longer read. They are kept so a `.env` that still sets them does not fail validation.

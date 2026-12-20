@@ -937,3 +937,58 @@ async def get_oil_on_water(
             for r in history_rows
         ],
     }
+
+
+@router.get("/oil-flow")
+async def get_barrels_moved(
+    days: int = Query(30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+):
+    """Barrels moved per day: global flow estimate (a range) and the observed daily series.
+
+    Built only from our own AIS (app/utils/oil_flow.py). ``current`` is null until the
+    worker stores its first estimate (a few minutes after start); the global flow inside
+    it is null while too few ships are heard on most days to measure turnover.
+    """
+    from app.models import OilFlowEstimate
+
+    now_utc = datetime.now(timezone.utc)
+    latest = (
+        await db.execute(select(OilFlowEstimate).order_by(desc(OilFlowEstimate.time)).limit(1))
+    ).scalar_one_or_none()
+    history_rows = (
+        await db.execute(
+            select(
+                OilFlowEstimate.time,
+                OilFlowEstimate.flow_bbl_d,
+                OilFlowEstimate.flow_low_bbl_d,
+                OilFlowEstimate.flow_high_bbl_d,
+                OilFlowEstimate.turnover_per_day,
+                OilFlowEstimate.well_observed_ships,
+                OilFlowEstimate.observed_loads_bbl_d,
+            )
+            .where(OilFlowEstimate.time >= now_utc - timedelta(days=days))
+            .order_by(OilFlowEstimate.time.asc())
+        )
+    ).all()
+
+    def _rd(x):
+        return round(x) if x is not None else None
+
+    return {
+        "as_of": latest.time.isoformat() if latest else None,
+        "method": "own_ais_draft_steps_littles_law",
+        "current": dict(latest.detail) if latest else None,
+        "history": [
+            {
+                "time": r.time.isoformat(),
+                "flow_bbl_d": _rd(r.flow_bbl_d),
+                "flow_low_bbl_d": _rd(r.flow_low_bbl_d),
+                "flow_high_bbl_d": _rd(r.flow_high_bbl_d),
+                "turnover_per_day": round(r.turnover_per_day, 5) if r.turnover_per_day is not None else None,
+                "well_observed_ships": r.well_observed_ships,
+                "observed_loads_bbl_d": _rd(r.observed_loads_bbl_d),
+            }
+            for r in history_rows
+        ],
+    }

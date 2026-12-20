@@ -104,3 +104,11 @@ def test_random_error_shrinks_relative_to_total_as_fleet_grows():
     small = estimate_oil_on_water([vessel(i, draft=21.5, status="laden") for i in range(10)])
     big = estimate_oil_on_water([vessel(i, draft=21.5, status="laden") for i in range(1000)])
     assert big.random_sigma_bbl / big.total_bbl < small.random_sigma_bbl / small.total_bbl / 5
+
+
+def test_by_class_breakdown_adds_up_to_total():
+    fleet = [vessel(1, draft=21.5, status="laden"), vessel(2, draft=12.0, status="laden", length_m=183.0, beam_m=32.0, dwt=50_000.0)]
+    est = estimate_oil_on_water(fleet)
+    d = est.as_dict()
+    assert set(d["by_class"]) == {"VLCC", "MR"}
+    assert sum(b["bbl"] for b in d["by_class"].values()) == pytest.approx(d["total_bbl"], abs=2)

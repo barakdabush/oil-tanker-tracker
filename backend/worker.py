@@ -23,6 +23,7 @@ from app.services.macro_market_fetcher import MacroMarketFetcher
 from app.services.oil_fundamentals_fetcher import OilFundamentalsFetcher
 from app.services.portwatch_fetcher import PortWatchFetcher
 from app.services.portwatch_port_fetcher import PortWatchPortFetcher
+from app.services.oil_flow_estimator import OilFlowEstimator
 from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.services.market_bars_fetcher import MarketBarsFetcher
 from app.services.deep_forecast_tracker import DeepForecastTracker
@@ -62,6 +63,7 @@ async def run_workers():
     portwatch_fetcher = PortWatchFetcher()
     portwatch_port_fetcher = PortWatchPortFetcher()
     oil_on_water_estimator = OilOnWaterEstimator()
+    oil_flow_estimator = OilFlowEstimator()
     market_bars_fetcher = MarketBarsFetcher()
     deep_forecast_tracker = DeepForecastTracker()
     ofac_fetcher = OfacSanctionsFetcher()
@@ -92,6 +94,7 @@ async def run_workers():
     portwatch_task = asyncio.create_task(portwatch_fetcher.run_periodic())
     portwatch_port_task = asyncio.create_task(portwatch_port_fetcher.run_periodic())
     oil_on_water_task = asyncio.create_task(oil_on_water_estimator.run_periodic())
+    oil_flow_task = asyncio.create_task(oil_flow_estimator.run_periodic())
     market_bars_task = asyncio.create_task(market_bars_fetcher.run_periodic())
     deep_forecast_task = asyncio.create_task(deep_forecast_tracker.run_periodic())
     ofac_task = asyncio.create_task(ofac_fetcher.run_periodic())
@@ -119,7 +122,7 @@ async def run_workers():
             feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, ofac_task, log_flush_task,
             state_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task, statement_task,
             sentinel1_task, gfw_sar_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
-            coverage_task, oil_on_water_task,
+            coverage_task, oil_on_water_task, oil_flow_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")
