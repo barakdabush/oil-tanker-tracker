@@ -90,6 +90,30 @@ export const STATE_REASON_LABELS: Record<string, { label: string; detail: string
     label: "Out of AIS Range",
     detail: "Silent for 6h+, but its last position or projected track is outside where our AIS feeds hear ships",
   },
+  last_position_uncovered: {
+    label: "Out of AIS Range · Last Position",
+    detail: "Silent for 6h+; its last position is in an area where our AIS feeds rarely hear tankers",
+  },
+  sailed_out_of_coverage: {
+    label: "Out of AIS Range · Projected",
+    detail: "Silent for 6h+; projecting its recent track forward takes it out of the area our AIS feeds cover",
+  },
+  silent_near_port: {
+    label: "Silent Near Port",
+    detail: "Silent for 6h+ within 25 km of a port or its destination: most likely arrived; not projected out to sea",
+  },
+  silent_inside_coverage: {
+    label: "Silent Inside Coverage",
+    detail: "Silent for 6h+ while its projected track stays where our AIS feeds normally hear tankers",
+  },
+  silent_while_stationary: {
+    label: "Silent While Stopped",
+    detail: "Silent for 6h+ after stopping inside the area our AIS feeds cover",
+  },
+  coverage_unknown: {
+    label: "Silent · Coverage Unknown",
+    detail: "Silent for 6h+; the coverage map was not available to judge it",
+  },
   active_sts_encounter: { label: "Active STS Encounter", detail: "Currently paired in an active ship-to-ship transfer" },
   offshore_laden_7d_plus: { label: "Laden Offshore >=7d", detail: "Laden tanker stationary offshore for 7+ days" },
   underway_laden: { label: "Underway (Laden)", detail: "Moving >3 kn in laden draft state" },

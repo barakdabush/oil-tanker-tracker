@@ -79,3 +79,46 @@ def test_classifier_marks_stale_out_of_coverage_ships_out_of_range():
     # An open dark gap wins; a fresh position wins over an old out-of-coverage gap.
     assert _classify(is_dark=True, out_of_coverage=True)[0] == "dark"
     assert _classify(age_hours=1.0, out_of_coverage=True)[0] != "out_of_range"
+
+
+# --- near-port rule and track-derived motion (AL SAMHA, Dec 20) --------------------------
+
+from datetime import datetime, timedelta, timezone
+
+from app.utils.ais_coverage_grid import NEAR_PORT_KM, track_motion
+
+T0 = datetime(2026, 12, 20, 2, 36, tzinfo=timezone.utc)
+# AL SAMHA's last hormuz.now positions: heading SW into Abu Dhabi, while AIS said 321° (NW).
+AL_SAMHA_TRACK = [
+    (T0 - timedelta(minutes=81), 24.75, 54.31),
+    (T0 - timedelta(minutes=51), 24.71, 54.25),
+    (T0 - timedelta(minutes=21), 24.66, 54.20),
+    (T0, 24.6456, 54.2199),
+]
+
+
+def test_track_motion_uses_the_ships_own_track():
+    speed, course = track_motion(AL_SAMHA_TRACK)
+    assert 200 <= course <= 240           # south-west, not the reported 321°
+    assert 4.0 <= speed <= 8.0            # ~14 km in 81 min
+
+
+def test_track_motion_needs_enough_span():
+    # 21 min is enough span; it reads 128° here (manoeuvring in the channel), which is why the
+    # earliest point within the 3 h lookback is preferred when there is one
+    assert track_motion(AL_SAMHA_TRACK[-2:]) is not None
+    assert track_motion([(T0 - timedelta(minutes=10), 24.7, 54.3), (T0, 24.6, 54.2)]) is None
+    assert track_motion([(T0 - timedelta(hours=5), 24.7, 54.3), (T0, 24.6, 54.2)]) is None
+    assert track_motion([(T0, 24.6, 54.2)]) is None
+
+
+def test_silent_near_port_is_not_projected_out_to_sea():
+    grid = CoverageGrid(frozenset({(24, 54)}))   # only the Abu Dhabi cell is covered
+    lat, lon = AL_SAMHA_TRACK[-1][1:]
+    # reported 8.5 kn / 321° for 12 h would leave the covered cell ...
+    assert classify_silence(grid, lat, lon, 8.5, 321.0, 12.0) == ("out_of_coverage", "sailed_out_of_coverage")
+    # ... but 21 km from Mina Zayed it most likely arrived: dark, no projection
+    assert classify_silence(grid, lat, lon, 8.5, 321.0, 12.0, near_port=True) == ("dark", "silent_near_port")
+    # an uncovered last position is still out of coverage, port or not
+    assert classify_silence(grid, 30.0, 60.0, 0.0, None, 12.0, near_port=True)[0] == "out_of_coverage"
+    assert NEAR_PORT_KM >= 21.0

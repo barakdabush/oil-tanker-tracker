@@ -145,9 +145,31 @@ into `oil_flow_estimates`, served at `GET /api/analytics/oil-flow`, shown in `Ba
   aboard. That pushes turnover down and the flow low. The figure covers the tankers we track,
   not the world. Compare with JODI/EIA in the scorecard before trusting the absolute level.
 
+## Dark vs out of AIS range
+
+`app/utils/ais_coverage_grid.py`, run by `DarkFleetDetector` every 15 min.
+
+- **Coverage:** a 1° cell is covered if tanker positions from any feed arrived in at least
+  50% of the last 168 hours (`ais_coverage_cells`, refreshed hourly).
+- **Rule for a tanker silent 6 h or more:**
+  - Last position uncovered → out of range (`last_position_uncovered`).
+  - Within 25 km of a port, or of its resolved destination → dark, with no projection
+    (`silent_near_port`). Ships near port have most likely arrived.
+  - Moving at 3 kn or more → dead-reckon up to 48 h. Leaving covered cells → out of range
+    (`sailed_out_of_coverage`); otherwise dark (`silent_inside_coverage`).
+  - Stopped → dark (`silent_while_stationary`).
+- **Motion:** comes from the ship's own last 3 h of positions (20 min minimum span), worked out
+  once per gap. AIS-reported speed and course are the fallback; they are often stale near
+  ports. Example: AL SAMHA reported 321° but its track was 218°, into Abu Dhabi.
+- **Storage:** `ais_gaps.silence_reason` and `motion_source` / `motion_speed_kn` /
+  `motion_course` record the verdict and the motion used. The classifier copies the reason
+  into `vessels.state_reason`, so the map panel shows why.
+- **Map panel:** the badge for dark and out-of-range ships counts from *last seen*, not from
+  when the label was applied.
+
 ## Settings and migrations
 
 - Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`,
-  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`, `add_oil_flow_estimates`.
+  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`, `add_oil_flow_estimates`, `add_ais_gap_silence_reason`.
 - `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
   no longer read. They are kept so a `.env` that still sets them does not fail validation.

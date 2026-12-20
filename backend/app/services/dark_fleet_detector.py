@@ -15,13 +15,48 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import settings
 from app.database import async_session
-from app.models import Vessel, AISGap, AISCoverageCell, Port
-from app.utils.ais_coverage_grid import CoverageGrid, classify_silence
+from app.models import Vessel, AISGap, AISCoverageCell, Port, VesselSchedule
+from app.utils.ais_coverage_grid import (
+    NEAR_PORT_KM,
+    TRACK_LOOKBACK_H,
+    CoverageGrid,
+    classify_silence,
+    track_motion,
+)
 from app.utils.geo import haversine_km
 
 logger = logging.getLogger(__name__)
 
 APP_START_TIME = datetime.now(timezone.utc)
+
+TRACK_BATCH = 500
+# Each ship's positions in the TRACK_LOOKBACK_H before it went silent, oldest first.
+TRACK_SQL = text(
+    """
+    SELECT c.mmsi, p.time, p.latitude, p.longitude
+    FROM unnest(CAST(:mmsis AS bigint[]), CAST(:ends AS timestamptz[])) AS c(mmsi, ends)
+    JOIN LATERAL (
+        SELECT time, latitude, longitude
+        FROM vessel_positions
+        WHERE mmsi = c.mmsi
+          AND time BETWEEN c.ends - CAST(:lookback AS interval) AND c.ends
+        ORDER BY time
+    ) p ON true
+    ORDER BY c.mmsi, p.time
+    """
+)
+
+
+def _near_any_port(lat, lon, ports: list[tuple[float, float]]) -> bool:
+    if lat is None or lon is None:
+        return False
+    box = NEAR_PORT_KM / 111.0 + 0.05  # cheap prefilter in degrees
+    for plat, plon in ports:
+        if abs(plat - lat) > box or abs(plon - lon) > box * 3:
+            continue
+        if haversine_km(lat, lon, plat, plon) <= NEAR_PORT_KM:
+            return True
+    return False
 
 
 class DarkFleetDetector:
@@ -124,6 +159,7 @@ class DarkFleetDetector:
             )
             result = await session.execute(vessels_q)
             vessels = result.scalars().all()
+            long_silent: list[tuple[Vessel, AISGap | None, float]] = []
 
             for vessel in vessels:
                 if vessel.last_seen is None:
@@ -170,39 +206,11 @@ class DarkFleetDetector:
                         stats["suspicious"] += 1
                         logger.debug(f"AIS gap detected: {vessel.name} (MMSI={vessel.mmsi}), {gap_minutes:.0f} min")
                 else:
-                    # Silent long enough to matter: dark only if we would have heard it.
-                    verdict, _reason = classify_silence(
-                        grid,
-                        vessel.last_lat,
-                        vessel.last_lon,
-                        vessel.last_speed,
-                        vessel.last_course,
-                        gap_hours,
-                    )
-                    if verdict == "out_of_coverage":
-                        target, stat_key = "out_of_coverage", "out_of_coverage"
-                    elif gap_hours < settings.DARK_FLEET_EXTENDED_HOURS:
-                        target, stat_key = "dark", "dark"
-                    else:
-                        target, stat_key = "extended_dark", "extended"
-                    if existing_gap and existing_gap.status != target:
-                        existing_gap.status = target
-                        stats[stat_key] += 1
-                        logger.debug(
-                            f"AIS gap {target}: {vessel.name} (MMSI={vessel.mmsi}), "
-                            f"silent {gap_hours:.1f}h ({_reason})"
-                        )
-                    elif not existing_gap:
-                        session.add(
-                            AISGap(
-                                mmsi=vessel.mmsi,
-                                gap_start=vessel.last_seen,
-                                last_known_lat=vessel.last_lat,
-                                last_known_lon=vessel.last_lon,
-                                status=target,
-                            )
-                        )
-                        stats[stat_key] += 1
+                    # Silent long enough to matter: judged below, in one batch.
+                    long_silent.append((vessel, existing_gap, gap_hours))
+
+            if long_silent:
+                await self._judge_long_silences(session, grid, long_silent, stats)
 
             await session.commit()
 
@@ -215,6 +223,107 @@ class DarkFleetDetector:
             )
         else:
             logger.info(f"DarkFleet scan complete in {duration:.1f}s — No new events.")
+
+    async def _judge_long_silences(
+        self,
+        session,
+        grid: CoverageGrid,
+        long_silent: list[tuple[Vessel, "AISGap | None", float]],
+        stats: dict,
+    ) -> None:
+        """Dark only if we would have heard it: coverage, port proximity and track motion."""
+        ports = [
+            (p.latitude, p.longitude)
+            for p in (await session.execute(select(Port.latitude, Port.longitude))).all()
+            if p.latitude is not None and p.longitude is not None
+        ]
+        mmsis = [v.mmsi for v, _, _ in long_silent]
+        near_destination = {
+            r.mmsi
+            for r in (
+                await session.execute(
+                    select(VesselSchedule.mmsi).where(
+                        VesselSchedule.mmsi.in_(mmsis),
+                        VesselSchedule.remaining_distance_nm.isnot(None),
+                        VesselSchedule.remaining_distance_nm <= NEAR_PORT_KM / 1.852,
+                    )
+                )
+            ).all()
+        }
+        # Track motion is fixed for a gap (the ship is silent), so it is worked out once per gap.
+        need_motion = [v for v, gap, _ in long_silent if gap is None or gap.motion_source is None]
+        motions = await self._track_motions(session, need_motion)
+
+        for vessel, existing_gap, gap_hours in long_silent:
+            if existing_gap is not None and existing_gap.motion_source is not None:
+                source = existing_gap.motion_source
+                speed, course = existing_gap.motion_speed_kn, existing_gap.motion_course
+            elif vessel.mmsi in motions:
+                source, (speed, course) = "track", motions[vessel.mmsi]
+            elif vessel.last_speed is not None:
+                source, speed, course = "reported", vessel.last_speed, vessel.last_course
+            else:
+                source, speed, course = "none", None, None
+
+            near_port = vessel.mmsi in near_destination or _near_any_port(
+                vessel.last_lat, vessel.last_lon, ports
+            )
+            verdict, reason = classify_silence(
+                grid, vessel.last_lat, vessel.last_lon, speed, course, gap_hours, near_port=near_port
+            )
+            if verdict == "out_of_coverage":
+                target, stat_key = "out_of_coverage", "out_of_coverage"
+            elif gap_hours < settings.DARK_FLEET_EXTENDED_HOURS:
+                target, stat_key = "dark", "dark"
+            else:
+                target, stat_key = "extended_dark", "extended"
+
+            gap = existing_gap
+            if gap is None:
+                gap = AISGap(
+                    mmsi=vessel.mmsi,
+                    gap_start=vessel.last_seen,
+                    last_known_lat=vessel.last_lat,
+                    last_known_lon=vessel.last_lon,
+                    status=target,
+                )
+                session.add(gap)
+                stats[stat_key] += 1
+            elif gap.status != target:
+                gap.status = target
+                stats[stat_key] += 1
+                logger.debug(
+                    f"AIS gap {target}: {vessel.name} (MMSI={vessel.mmsi}), silent {gap_hours:.1f}h ({reason})"
+                )
+            gap.silence_reason = reason
+            gap.motion_source = source
+            gap.motion_speed_kn = round(speed, 2) if speed is not None else None
+            gap.motion_course = round(course, 1) if course is not None else None
+
+    async def _track_motions(self, session, vessels: list[Vessel]) -> dict[int, tuple[float, float]]:
+        """(speed_kn, course_deg) from each ship's positions in the hours before it went silent."""
+        out: dict[int, tuple[float, float]] = {}
+        todo = [v for v in vessels if v.last_seen is not None]
+        for i in range(0, len(todo), TRACK_BATCH):
+            batch = todo[i : i + TRACK_BATCH]
+            rows = (
+                await session.execute(
+                    TRACK_SQL,
+                    {
+                        "mmsis": [v.mmsi for v in batch],
+                        "ends": [v.last_seen for v in batch],
+                        "lookback": timedelta(hours=TRACK_LOOKBACK_H),
+                    },
+                )
+            ).all()
+            by_mmsi: dict[int, list] = {}
+            for r in rows:
+                by_mmsi.setdefault(r.mmsi, []).append((r.time, r.latitude, r.longitude))
+            for mmsi, pts in by_mmsi.items():
+                m = track_motion(pts)
+                if m is not None:
+                    out[mmsi] = m
+        return out
 
     async def _resolve_gap(self, session, gap: AISGap, vessel: Vessel, now: datetime):
         """Resolve an AIS gap when the vessel reappears."""

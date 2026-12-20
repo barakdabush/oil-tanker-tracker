@@ -42,6 +42,13 @@ class AISGap(Base):
     )
     spoofing_suspected = Column(Boolean, default=False)
     near_port_on_reappear = Column(String(255), nullable=True)
+    # Why a long silence is dark or out of coverage (app/utils/ais_coverage_grid.py), and the
+    # motion its projection used: "track" (its own last positions), "reported" (AIS SOG/COG)
+    # or "none". motion_source NULL = not worked out yet.
+    silence_reason = Column(String(40), nullable=True)
+    motion_source = Column(String(16), nullable=True)
+    motion_speed_kn = Column(Float, nullable=True)
+    motion_course = Column(Float, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
 
