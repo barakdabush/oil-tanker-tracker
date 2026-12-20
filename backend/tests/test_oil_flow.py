@@ -10,7 +10,7 @@ from app.utils.cargo import estimate_laden_barrels_from_dwt
 
 VLCC = F.ShipSpec(1, 330.0, 60.0, 300_000.0, None, None)  # class drafts 10.0 .. 21.5 m
 CAP = estimate_laden_barrels_from_dwt(300_000.0)
-END = date(2026, 12, 19)
+END = date(2027, 1, 31)  # window entirely after DRAFTS_RELIABLE_SINCE
 START = END - timedelta(days=F.WINDOW_DAYS - 1)
 
 
@@ -63,6 +63,7 @@ def test_turnover_recovers_known_cycle():
     assert t.per_day == pytest.approx(0.1, rel=0.15)
     assert t.days_aboard == pytest.approx(10, rel=0.15)
     assert t.low <= t.per_day <= t.high
+    assert est.weighting == "pooled"  # no stock split given
     assert est.flow_bbl_d == pytest.approx(t.per_day * 1e9)
     assert est.flow_low_bbl_d <= est.flow_bbl_d <= est.flow_high_bbl_d
 
@@ -98,3 +99,69 @@ def test_as_dict_shape():
     assert d["well_observed_ships"] == 40
     assert d["observed_loads"] == sum(x["loads"] for x in d["days"] if x["date"] >= START.isoformat())
     assert d["days_aboard"] is not None
+
+
+def test_drafts_before_scale_fix_are_ignored():
+    # stored before the 4f585ee fix: real 8.8 m reads 0.88 (rejected anyway), and any day before
+    # the cutoff is dropped even if the value happens to look valid
+    early = F.DRAFTS_RELIABLE_SINCE - timedelta(days=1)
+    series = F.clean_series(VLCC, [(early, 10.0), (F.DRAFTS_RELIABLE_SINCE, 21.5)])
+    assert series == [(F.DRAFTS_RELIABLE_SINCE, 21.5)]
+
+
+def test_window_is_clamped_to_reliable_drafts():
+    end = F.DRAFTS_RELIABLE_SINCE + timedelta(days=9)  # only 10 usable days
+    fleet = [(ship(m), cycle_series(F.DRAFTS_RELIABLE_SINCE, 4, 2, n=10)) for m in range(40)]
+    est = F.estimate_flow(fleet, window_end=end, series_start=end - timedelta(days=44), stock_bbl=1e9)
+    assert est.window_start == F.DRAFTS_RELIABLE_SINCE
+    assert est.days[0].day == F.DRAFTS_RELIABLE_SINCE
+    assert est.turnover.per_day is None and est.flow_bbl_d is None  # under MIN_WINDOW_DAYS
+
+
+def test_crude_size_reversal_is_a_typo_but_small_tankers_keep_it():
+    d0 = START
+    flip = [(d0, 10.0), (d0 + timedelta(days=1), 21.5), (d0 + timedelta(days=2), 10.0)]
+    steps, dropped = F.drop_reversals(VLCC, F.detect_steps(VLCC, flip))
+    assert steps == [] and dropped == 2
+    mr = F.ShipSpec(2, 183.0, 32.0, 50_000.0, None, None)  # MR: real 1-2 day cycles happen
+    small = [(d0, 6.5), (d0 + timedelta(days=1), 11.5), (d0 + timedelta(days=2), 6.5)]
+    steps, dropped = F.drop_reversals(mr, F.detect_steps(mr, small))
+    assert len(steps) == 2 and dropped == 0
+
+
+def test_band_weighting_uses_each_band_rate_on_its_own_stock():
+    # as on live data: fast product tankers outnumber crude carriers among well-observed ships,
+    # while crude carriers hold most of the stock
+    vlccs = [(ship(m), cycle_series(START - timedelta(days=m % 40), 40, 20, n=F.WINDOW_DAYS + 40)) for m in range(40)]
+    mrs = [
+        (F.ShipSpec(1000 + m, 183.0, 32.0, 50_000.0, None, None),
+         cycle_series(START - timedelta(days=m % 10), 10, 5, laden=12.0, ballast=6.0, n=F.WINDOW_DAYS + 10))
+        for m in range(200)
+    ]
+    kw = dict(window_end=END, series_start=START, stock_bbl=1e9, stock_low_bbl=8e8, stock_high_bbl=1.2e9)
+    weighted = F.estimate_flow(vlccs + mrs, stock_band_share={"crude": 0.8, "product": 0.2}, **kw)
+    pooled = F.estimate_flow(vlccs + mrs, **kw)
+    assert weighted.weighting == "by_band"
+    crude, product = weighted.bands["crude"], weighted.bands["product"]
+    assert crude["turnover_source"] == product["turnover_source"] == "own"
+    assert crude["turnover_per_day"] == pytest.approx(1 / 20, rel=0.2)   # laden 20 days per cycle
+    assert product["turnover_per_day"] == pytest.approx(1 / 5, rel=0.2)  # laden 5 days per cycle
+    assert weighted.flow_bbl_d == pytest.approx(
+        1e9 * (0.8 * crude["turnover_per_day"] + 0.2 * product["turnover_per_day"]), rel=1e-3
+    )
+    # the pooled rate is pulled up by the fast product tankers: weighting lowers the flow here
+    assert weighted.flow_bbl_d < pooled.flow_bbl_d
+    assert weighted.flow_low_bbl_d <= weighted.flow_bbl_d <= weighted.flow_high_bbl_d
+
+
+def test_band_with_too_few_ships_borrows_pooled_rate():
+    mrs = [
+        (F.ShipSpec(1000 + m, 183.0, 32.0, 50_000.0, None, None),
+         cycle_series(START - timedelta(days=m % 10), 10, 5, laden=12.0, ballast=6.0, n=F.WINDOW_DAYS + 10))
+        for m in range(40)
+    ]
+    est = F.estimate_flow(mrs, window_end=END, series_start=START, stock_bbl=1e9,
+                          stock_band_share={"crude": 0.5, "product": 0.5})
+    assert est.bands["crude"]["turnover_source"] == "pooled"
+    assert est.bands["crude"]["well_observed_ships"] == 0
+    assert est.flow_bbl_d == pytest.approx(est.turnover.per_day * 1e9, rel=1e-3)

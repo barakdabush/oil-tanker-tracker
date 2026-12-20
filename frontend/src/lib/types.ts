@@ -1438,9 +1438,24 @@ export interface OilFlowDay {
   ships_observed: number;
 }
 
+export interface OilFlowBand {
+  well_observed_ships: number;
+  turnover_per_day: number | null;
+  turnover_low: number | null;
+  turnover_high: number | null;
+  turnover_source: "own" | "pooled";
+  stock_share: number | null;
+}
+
 export interface OilFlowCurrent {
   window_start: string;
   window_end: string;
+  window_days: number;
+  drafts_reliable_since: string;
+  stock_as_of: string | null;
+  weighting: "by_band" | "pooled" | "none";
+  bands: Partial<Record<"crude" | "product", OilFlowBand>>;
+  reversals_dropped: number;
   flow_bbl_d: number | null;
   flow_low_bbl_d: number | null;
   flow_high_bbl_d: number | null;
@@ -1448,10 +1463,11 @@ export interface OilFlowCurrent {
   stock_low_bbl: number | null;
   stock_high_bbl: number | null;
   turnover_per_day: number | null;
-  turnover_low: number | null;
-  turnover_high: number | null;
-  discharge_turnover_per_day: number | null;
   days_aboard: number | null;
+  pooled_turnover_per_day: number | null;
+  pooled_turnover_low: number | null;
+  pooled_turnover_high: number | null;
+  discharge_turnover_per_day: number | null;
   well_observed_ships: number;
   observed_loads_bbl_d: number;
   observed_discharges_bbl_d: number;

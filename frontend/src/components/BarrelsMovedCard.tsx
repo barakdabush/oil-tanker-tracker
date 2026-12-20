@@ -96,12 +96,26 @@ export default function BarrelsMovedCard() {
               </span>
             </div>
             <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
-              Loaded onto tankers worldwide, {c.window_start} to {c.window_end}. A barrel spends about{" "}
-              {c.days_aboard?.toFixed(0)} days aboard (measured on {c.well_observed_ships.toLocaleString()} tankers we
-              hear on most days); {mbbl(c.stock_bbl, 0)} bbl on water ÷ {c.days_aboard?.toFixed(0)} days ={" "}
-              {mbbl(c.flow_bbl_d)} bbl/day.
+              Loaded onto the tankers we track, averaged over {c.window_start} to {c.window_end} ({c.window_days}{" "}
+              days). A barrel spends about {c.days_aboard?.toFixed(0)} days aboard, measured on{" "}
+              {c.well_observed_ships.toLocaleString()} tankers we hear on most days; {mbbl(c.stock_bbl, 0)} bbl on
+              water ÷ {c.days_aboard?.toFixed(0)} days = {mbbl(c.flow_bbl_d)} bbl/day.
+              {c.weighting === "by_band" && (
+                <>
+                  {" "}
+                  Crude carriers (Aframax and larger) and product tankers are timed separately and weighted by their
+                  share of the oil on water
+                  {Object.values(c.bands).some((b) => b?.turnover_source === "pooled") &&
+                    " (one size band has too few ships yet and borrows the combined rate)"}
+                  .
+                </>
+              )}
             </p>
           </>
+        ) : !c.stock_as_of ? (
+          <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+            The global number is withheld: there is no oil-on-water estimate from the last 6 hours to scale it by.
+          </p>
         ) : (
           <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
             Not enough tankers heard on most days yet to measure how long a barrel stays aboard (
@@ -161,8 +175,9 @@ export default function BarrelsMovedCard() {
           </ResponsiveContainer>
         </div>
         <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-          Observed draft jumps per day (ships heard within 3 days before the jump). Before Dec 20 our AIS covered mainly
-          chokepoints and terminals, so earlier days see fewer ships.
+          Observed draft jumps per day (ships heard within 3 days before the jump). Stored drafts are usable from{" "}
+          {c.drafts_reliable_since}; before Dec 20 our AIS covered mainly chokepoints and terminals, so earlier days see
+          fewer ships.
         </div>
       </div>
     </Panel>

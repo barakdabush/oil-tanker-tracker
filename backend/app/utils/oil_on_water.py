@@ -98,6 +98,7 @@ class OilOnWaterEstimate:
     systematic_bbl: float = 0.0
     by_group: dict[str, dict[str, float]] = field(default_factory=dict)
     by_basis: dict[str, dict[str, float]] = field(default_factory=dict)
+    by_class: dict[str, dict[str, float]] = field(default_factory=dict)  # hull class -> ships, bbl
     laden_share_by_class: dict[str, float] = field(default_factory=dict)
     # Not part of the total: what the ships unheard for 30+ days would add if they looked
     # like the tracked ships of the same size class. An assumption, shown separately.
@@ -119,6 +120,7 @@ class OilOnWaterEstimate:
             "systematic_bbl": round(self.systematic_bbl),
             "by_group": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_group.items()},
             "by_basis": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_basis.items()},
+            "by_class": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_class.items()},
             "laden_share_by_class": {k: round(v, 3) for k, v in self.laden_share_by_class.items()},
             "untracked_extrapolated_bbl": round(self.untracked_extrapolated_bbl),
         }
@@ -237,7 +239,7 @@ def estimate_oil_on_water(vessels: list[FleetVessel]) -> OilOnWaterEstimate:
             prior_full_bbl += LADEN_FILL * sc.capacity
         out.total_bbl += sc.barrels
         var += sc.sigma**2
-        for bucket, key in ((out.by_group, sc.group), (out.by_basis, sc.basis)):
+        for bucket, key in ((out.by_group, sc.group), (out.by_basis, sc.basis), (out.by_class, cls)):
             b = bucket.setdefault(key, {"ships": 0, "bbl": 0.0})
             b["ships"] += 1
             b["bbl"] += sc.barrels

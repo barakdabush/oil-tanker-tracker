@@ -12,7 +12,7 @@ from sqlalchemy import and_, desc, select, text
 from app.config import settings
 from app.database import async_session
 from app.models import OilFlowEstimate, OilOnWaterSnapshot, Vessel
-from app.utils.oil_flow import WINDOW_DAYS, FlowEstimate, ShipSpec, estimate_flow
+from app.utils.oil_flow import WINDOW_DAYS, FlowEstimate, ShipSpec, band_of_class, estimate_flow
 from app.utils.oil_on_water import OCEAN_MIN_DWT, OCEAN_MIN_LENGTH_M
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 INTERVAL_SECONDS = 6 * 3600
 STARTUP_DELAY_SECONDS = 300
 SERIES_DAYS = 45  # observed daily loads/discharges shown, ending yesterday
+STOCK_MAX_AGE = timedelta(hours=6)  # an older oil-on-water snapshot means that estimator is stuck
 
 # Last reported draft per ship per UTC day. Positions carry the latest static draft.
 DAILY_DRAFTS_SQL = text(
@@ -87,6 +88,13 @@ class OilFlowEstimator:
         stock = (
             await session.execute(select(OilOnWaterSnapshot).order_by(desc(OilOnWaterSnapshot.time)).limit(1))
         ).scalar_one_or_none()
+        if stock is not None and now - stock.time > STOCK_MAX_AGE:
+            logger.warning(f"Oil flow: latest oil-on-water snapshot is from {stock.time}; flow not published")
+            stock = None
+        band_share: dict[str, float] = {}
+        for cls, b in ((stock.detail or {}).get("by_class") or {}).items() if stock else ():
+            band = band_of_class(cls)
+            band_share[band] = band_share.get(band, 0.0) + float(b.get("bbl", 0.0))
         return estimate_flow(
             [(specs[m], daily[m]) for m in specs],
             window_end=window_end,
@@ -94,6 +102,8 @@ class OilFlowEstimator:
             stock_bbl=stock.total_bbl if stock else None,
             stock_low_bbl=stock.low_bbl if stock else None,
             stock_high_bbl=stock.high_bbl if stock else None,
+            stock_band_share=band_share or None,
+            stock_as_of=stock.time.isoformat() if stock else None,
         )
 
     async def snapshot(self) -> FlowEstimate:
@@ -108,7 +118,7 @@ class OilFlowEstimator:
                     flow_bbl_d=est.flow_bbl_d,
                     flow_low_bbl_d=est.flow_low_bbl_d,
                     flow_high_bbl_d=est.flow_high_bbl_d,
-                    turnover_per_day=est.turnover.per_day,
+                    turnover_per_day=d["turnover_per_day"],
                     well_observed_ships=est.turnover.ships,
                     observed_loads_bbl_d=d["observed_loads_bbl_d"],
                     detail=d,
