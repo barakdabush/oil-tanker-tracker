@@ -53,6 +53,11 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
             and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
         )
     )).scalar() or 0
+    out_of_range = (await db.execute(
+        select(func.count()).select_from(AISGap).where(
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+        )
+    )).scalar() or 0
 
     # Ongoing STS events (must still be open, i.e. end_time IS NULL)
     ongoing_sts = (await db.execute(
@@ -103,6 +108,7 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
             in_transit=in_transit,
             at_port=at_port,
             currently_dark=currently_dark,
+            out_of_range=out_of_range,
             loaded=loaded,
             ballast=ballast,
         ),
@@ -241,12 +247,18 @@ async def get_fleet_status(db: AsyncSession = Depends(get_db)):
             and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
         )
     )).scalar() or 0
+    out_of_range = (await db.execute(
+        select(func.count()).select_from(AISGap).where(
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+        )
+    )).scalar() or 0
 
     return FleetStatus(
         total_vessels=total,
         in_transit=in_transit,
         at_port=at_port,
         currently_dark=currently_dark,
+        out_of_range=out_of_range,
         loaded=loaded,
         ballast=ballast,
     )

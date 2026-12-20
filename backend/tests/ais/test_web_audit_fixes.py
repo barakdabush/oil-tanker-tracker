@@ -174,8 +174,8 @@ def test_clean_ofac_program_and_csv_parser():
 @pytest.mark.asyncio
 async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts():
     # Sequence of queries in get_fleet_status:
-    # 1: total, 2: in_transit, 3: at_port, 4: loaded, 5: ballast, 6: currently_dark
-    fleet_scalar_vals = [120, 70, 35, 55, 42, 9]
+    # 1: total, 2: in_transit, 3: at_port, 4: loaded, 5: ballast, 6: currently_dark, 7: out_of_range
+    fleet_scalar_vals = [120, 70, 35, 55, 42, 9, 4]
     fleet_idx = 0
 
     async def fake_fleet_exec(stmt):
@@ -194,13 +194,15 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert fleet.loaded == 55
     assert fleet.ballast == 42
     assert fleet.currently_dark == 9
+    assert fleet.out_of_range == 4
 
     # Sequence of queries in get_dashboard:
-    # 1..7 scalars (total, in_transit, at_port, loaded, ballast, currently_dark, ongoing_sts)
-    # 8: chokepoints list (get_chokepoint_statuses -> 1: Chokepoints, 2: active counts)
-    # 9: recent_cargo_events
-    # 10: daily_volume scalar
-    dash_scalars = [120, 70, 35, 55, 42, 9, 3]
+    # 1..8 scalars (total, in_transit, at_port, loaded, ballast, currently_dark, out_of_range,
+    #   ongoing_sts)
+    # 9: chokepoints list (get_chokepoint_statuses -> 1: Chokepoints, 2: active counts)
+    # 11: recent_cargo_events
+    # 12: daily_volume scalar
+    dash_scalars = [120, 70, 35, 55, 42, 9, 4, 3]
     cp_malacca = SimpleNamespace(
         id=1, name="Malacca", region="SE Asia", avg_daily_oil_flow_mbd=16.0, congestion_threshold=20
     )
@@ -213,16 +215,16 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         nonlocal call_no
         call_no += 1
         res = MagicMock()
-        if call_no <= 7:
+        if call_no <= 8:
             res.scalar.return_value = dash_scalars[call_no - 1]
-        elif call_no == 8:
-            res.scalars.return_value.all.return_value = [cp_malacca, cp_hormuz]
         elif call_no == 9:
+            res.scalars.return_value.all.return_value = [cp_malacca, cp_hormuz]
+        elif call_no == 10:
             res.all.return_value = [
                 SimpleNamespace(chokepoint_id=1, active_count=45),  # > 20 * 1.5 => congested
                 SimpleNamespace(chokepoint_id=2, active_count=18),  # normal
             ]
-        elif call_no == 10:
+        elif call_no == 11:
             res.all.return_value = []
         else:
             res.scalar.return_value = 5_000_000.0
@@ -234,7 +236,8 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert dash.fleet.loaded == 55
     assert dash.fleet.ballast == 42
     assert dash.congested_chokepoints == 1
-    assert dash.active_alerts == 9 + 3 + 1
+    assert dash.active_alerts == 9 + 3 + 1  # out-of-range ships are not alerts
+    assert dash.fleet.out_of_range == 4
     assert dash.daily_volume_barrels == 5_000_000.0
 
 

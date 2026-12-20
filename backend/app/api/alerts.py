@@ -36,7 +36,9 @@ async def list_spoofing_events(
 
 @router.get("/dark-fleet", response_model=list[AISGapResponse])
 async def list_dark_fleet(
-    status: Optional[str] = Query(None, description="monitoring, dark, extended_dark, resolved"),
+    status: Optional[str] = Query(
+        None, description="monitoring, dark, extended_dark, out_of_coverage, resolved"
+    ),
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
@@ -52,7 +54,8 @@ async def list_dark_fleet(
         elif status_list:
             query = query.where(AISGap.status == status_list[0])
     else:
-        query = query.where(AISGap.status != "resolved")
+        # Default list is the dark fleet: silences we would have heard, not ships out of range.
+        query = query.where(AISGap.status.notin_(["resolved", "out_of_coverage"]))
 
     severity_rank = case(
         (AISGap.status == "extended_dark", 0),

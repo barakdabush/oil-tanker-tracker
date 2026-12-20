@@ -106,7 +106,20 @@ class _FakeSession:
 
 
 def _vessel(last_seen):
-    return SimpleNamespace(mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0)
+    return SimpleNamespace(
+        mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0, last_speed=None, last_course=None
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_coverage_grid(monkeypatch):
+    """These tests cover gap escalation; with no coverage grid every long silence stays dark."""
+    from app.utils.ais_coverage_grid import CoverageGrid
+
+    async def _empty_grid(self, session, force=False):
+        return CoverageGrid(frozenset())
+
+    monkeypatch.setattr(dfd.DarkFleetDetector, "refresh_coverage", _empty_grid)
 
 
 @pytest.mark.asyncio

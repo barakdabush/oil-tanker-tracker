@@ -424,6 +424,7 @@ export interface FleetStatus {
   in_transit: number;
   at_port: number;
   currently_dark: number;
+  out_of_range?: number;
   loaded: number;
   ballast: number;
 }

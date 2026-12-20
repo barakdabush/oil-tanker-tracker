@@ -63,6 +63,7 @@ export default function AnalyticsPage() {
         { name: "In Transit", value: fleet.in_transit, fill: "#06b6d4" },
         { name: "At Port", value: fleet.at_port, fill: "#10b981" },
         { name: "Dark (AIS Off)", value: fleet.currently_dark, fill: "#ef4444" },
+        { name: "Out of AIS Range", value: fleet.out_of_range ?? 0, fill: "#64748b" },
       ]
     : [];
 

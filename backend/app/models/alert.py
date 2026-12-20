@@ -34,13 +34,29 @@ class AISGap(Base):
     reappear_lon = Column(Float, nullable=True)
     distance_jumped_km = Column(Float, nullable=True)
     status = Column(
-        Enum("monitoring", "dark", "extended_dark", "resolved", name="ais_gap_status"),
+        Enum(
+            "monitoring", "dark", "extended_dark", "resolved", "out_of_coverage", name="ais_gap_status"
+        ),
         nullable=False,
         default="monitoring",
     )
     spoofing_suspected = Column(Boolean, default=False)
     near_port_on_reappear = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+
+class AISCoverageCell(Base):
+    """1-degree cell of the empirical AIS coverage grid (app/utils/ais_coverage_grid.py)."""
+
+    __tablename__ = "ais_coverage_cells"
+
+    cell_lat = Column(Integer, primary_key=True)  # floor(latitude)
+    cell_lon = Column(Integer, primary_key=True)  # floor(longitude)
+    active_hours = Column(Integer, nullable=False)  # hours with >=1 tanker position in the window
+    window_hours = Column(Integer, nullable=False)
+    vessels = Column(Integer, nullable=False)  # distinct tankers heard in the window
+    covered = Column(Boolean, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
 
 
 class STSEvent(Base):
