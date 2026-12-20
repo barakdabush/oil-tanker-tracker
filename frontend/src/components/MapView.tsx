@@ -888,6 +888,7 @@ export default function MapView() {
 
   const handleSelectReplayVessel = useCallback(
     async (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => {
+      setReplayFocusMmsi(track.mmsi);
       const cached = allVesselsRef.current.get(track.mmsi);
       if (cached) {
         handleVesselClick(cached);
