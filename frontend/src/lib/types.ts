@@ -424,6 +424,7 @@ export interface FleetStatus {
   in_transit: number;
   at_port: number;
   currently_dark: number;
+  out_of_range?: number;
   loaded: number;
   ballast: number;
 }
@@ -1384,4 +1385,46 @@ export interface STSSatelliteResponse {
   imagery_available: boolean;
   imagery_unavailable_reason: string | null;
   catalog_error: string | null;
+}
+
+// ─── Global oil on water (own-AIS estimate) ────────────────────────────────
+
+export interface OilOnWaterBucket {
+  ships: number;
+  bbl: number;
+}
+
+export interface OilOnWaterCurrent {
+  total_bbl: number;
+  low_bbl: number;
+  high_bbl: number;
+  ships_counted: number;
+  ships_live: number;
+  ships_carried: number;
+  ships_expired: number;
+  ships_laden: number;
+  ships_ballast: number;
+  ships_unknown: number;
+  random_sigma_bbl: number;
+  systematic_bbl: number;
+  by_group: Record<string, OilOnWaterBucket>;
+  by_basis: Record<string, OilOnWaterBucket>;
+  laden_share_by_class: Record<string, number>;
+  untracked_extrapolated_bbl: number;
+}
+
+export interface OilOnWaterPoint {
+  time: string;
+  total_bbl: number;
+  low_bbl: number;
+  high_bbl: number;
+  ships_live: number;
+  ships_carried: number;
+}
+
+export interface OilOnWaterResponse {
+  as_of: string;
+  method: string;
+  current: OilOnWaterCurrent;
+  history: OilOnWaterPoint[];
 }

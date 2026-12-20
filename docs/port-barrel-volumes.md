@@ -71,6 +71,12 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    boxes but aisstream gets almost nothing there. A worldwide subscription is behind
    `AIS_COVERAGE_MODE` (`app/services/ais_coverage.py`); `global_trial` runs it for an hour
    with a memory / lag guard and reports the load in `/api/system/health` telemetry.
+   The Dec 20 trial (66 min over two runs) took about 5,600 msgs/min (peak 10k). Process RSS
+   stayed flat at about 185 MB, loop lag was 2 ms or less, and host free memory never went
+   below 480 MB. Stored positions per hour rose about 3×, almost all of the gain from aisstream.
+   Production now runs `global` (set in `docker-compose.prod.yml`). The same guard still
+   switches back to zones if memory or lag breaches its limits; set `AIS_COVERAGE_MODE=zones`
+   to opt out.
 3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
@@ -78,9 +84,31 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
 5. **Calibrate against official data** (JODI monthly exports, EIA weekly imports) and publish
    a scorecard: the "Beat the Number" feature.
 
+## Global oil on water (own estimator)
+
+A second, global number: barrels aboard the tracked tanker fleet right now. It uses only our
+AIS, never PortWatch/JODI/EIA (those stay a scorecard).
+
+- **Logic:** `app/utils/oil_on_water.py` (pure, tested in `tests/test_oil_on_water.py`).
+  Ocean-going tankers only (≥120 m or ≥10k DWT). Each ship gets a mean and σ:
+  ballast → 0; laden → draft estimate (or 95% of capacity without a draft); ambiguous draft →
+  draft estimate with σ = 20% of capacity; no draft at all → laden share of live ships of the
+  same hull class (prior) × 95% of capacity.
+- **Who counts:** heard within 6 h = live; silent up to 30 days = carried forward with its last
+  state (grouped as out_of_range or dark using the coverage verdicts from #223); silent longer =
+  expired, left out of the total and shown separately as an extrapolation.
+- **Range:** 2 × random σ (cancels across thousands of ships) plus systematic terms: 20% of
+  carried-forward barrels and 10 points of laden share on no-draft ships. On live data
+  (Dec 2026) this gave about 900M bbl, 705M–1,095M; the systematic part dominates.
+- **Plumbing:** `OilOnWaterEstimator` in the worker snapshots every 30 min into
+  `oil_on_water_snapshots`; `GET /api/analytics/oil-on-water?days=30` serves current detail and
+  history; `OilOnWaterCard` sits on the analytics page.
+- **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
+  number (barrels moved per day) from loads/discharges.
+
 ## Settings and migrations
 
 - Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`,
-  `add_oil_terminal_zone_polygons`.
+  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`.
 - `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
   no longer read. They are kept so a `.env` that still sets them does not fail validation.

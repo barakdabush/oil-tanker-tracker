@@ -38,10 +38,13 @@ export const STATE_COLORS: Record<string, string> = {
   floating_storage: "#a855f7",
   // Dark / AIS Off -> Red
   dark: "#ef4444",
+  // Silent outside our AIS coverage (not evidence of AIS off) -> Slate
+  out_of_range: "#64748b",
 };
 
 export const STATE_LABELS: Record<string, string> = {
   dark: "Dark (AIS off)",
+  out_of_range: "Out of AIS Range",
   sts_transfer: "STS Transfer",
   at_port: "At Berth (Port)",
   anchored_waiting: "Anchored (Queue Wait)",
@@ -83,6 +86,10 @@ export const STATE_REASON_LABELS: Record<string, { label: string; detail: string
   },
   dark_gap_open: { label: "Open AIS Dark Gap", detail: "Active dark-fleet AIS silence gap" },
   ais_stale_over_6h: { label: "AIS Stale (>6h)", detail: "No AIS signal received for over 6 hours" },
+  out_of_coverage: {
+    label: "Out of AIS Range",
+    detail: "Silent for 6h+, but its last position or projected track is outside where our AIS feeds hear ships",
+  },
   active_sts_encounter: { label: "Active STS Encounter", detail: "Currently paired in an active ship-to-ship transfer" },
   offshore_laden_7d_plus: { label: "Laden Offshore >=7d", detail: "Laden tanker stationary offshore for 7+ days" },
   underway_laden: { label: "Underway (Laden)", detail: "Moving >3 kn in laden draft state" },
@@ -100,6 +107,7 @@ export function getVesselStateKey(v: Vessel): string {
     ? (Date.now() - new Date(v.last_seen).getTime()) / 3600000
     : 999;
 
+  if (v.operational_state === "out_of_range") return "out_of_range";
   if (hoursSinceLastSeen > 6) return "dark";
   if (v.operational_state && v.operational_state !== "dark" && STATE_COLORS[v.operational_state]) {
     return v.operational_state;
@@ -118,6 +126,7 @@ export function getVesselStatus(v: Vessel): string {
     ? (Date.now() - new Date(v.last_seen).getTime()) / 3600000
     : 999;
 
+  if (v.operational_state === "out_of_range") return STATE_LABELS.out_of_range;
   if (hoursSinceLastSeen > 24) return "EXTENDED DARK";
   if (hoursSinceLastSeen > 6) return "DARK";
   if (v.operational_state && v.operational_state !== "dark" && STATE_LABELS[v.operational_state]) {

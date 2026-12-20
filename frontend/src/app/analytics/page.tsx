@@ -7,6 +7,7 @@ import PortWatchChart from "@/components/PortWatchChart";
 import SanctionedVesselsCard from "@/components/SanctionedVesselsCard";
 import GlobalScheduleDelaysSection from "@/components/GlobalScheduleDelaysSection";
 import OilFlowPulseChart from "@/components/OilFlowPulseChart";
+import OilOnWaterCard from "@/components/OilOnWaterCard";
 import { getApiUrl } from "@/lib/config";
 
 // Dynamically import Recharts components (they don't support SSR well)
@@ -63,6 +64,7 @@ export default function AnalyticsPage() {
         { name: "In Transit", value: fleet.in_transit, fill: "#06b6d4" },
         { name: "At Port", value: fleet.at_port, fill: "#10b981" },
         { name: "Dark (AIS Off)", value: fleet.currently_dark, fill: "#ef4444" },
+        { name: "Out of AIS Range", value: fleet.out_of_range ?? 0, fill: "#64748b" },
       ]
     : [];
 
@@ -76,6 +78,9 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="page-body">
+        {/* Global oil on water: barrels aboard the tracked fleet now (own AIS estimate) */}
+        <OilOnWaterCard />
+
         {/* Seaborne Oil Flow Pulse & Unified Daily Feature Explorer */}
         <OilFlowPulseChart />
 

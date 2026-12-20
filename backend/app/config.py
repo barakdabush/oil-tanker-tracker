@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     DARK_FLEET_SUSPICIOUS_MIN: int = 240
     DARK_FLEET_DARK_HOURS: int = 6
     DARK_FLEET_EXTENDED_HOURS: int = 24
+    # Empirical AIS coverage grid (app/utils/ais_coverage_grid.py): a 1-degree cell is covered
+    # when tanker positions arrived in >= this share of the hours in the window.
+    AIS_COVERAGE_WINDOW_HOURS: int = 168
+    AIS_COVERAGE_MIN_ACTIVE_SHARE: float = 0.5
+    AIS_COVERAGE_REFRESH_MINUTES: int = 60
     STS_PROXIMITY_M: float = 50.0  # Hull-to-hull: AIS GPS error is ~10 m, so >50 m apart is not a transfer
     STS_MAX_POSITION_AGE_S: int = 300  # Both AIS fixes must be fresh and near-simultaneous
     STS_MIN_DURATION_MIN: int = 30

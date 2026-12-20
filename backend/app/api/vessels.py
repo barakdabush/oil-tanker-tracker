@@ -19,6 +19,7 @@ from app.models import (
     ChokepointTransit,
     UnlocodePort,
     VesselSchedule,
+    AISGap,
 )
 from app.schemas import (
     VesselResponse,
@@ -196,7 +197,7 @@ def _resolve_seen_within_hours(
     """Resolve effective recency window: explicit value wins, otherwise skip 6h cutoff on search or dark filter."""
     if seen_within_hours is not None:
         return seen_within_hours
-    if (search and search.strip()) or status == "dark":
+    if (search and search.strip()) or status in ("dark", "out_of_range"):
         return 0.0
     return 6.0
 
@@ -206,7 +207,7 @@ async def list_vessels(
     limit: int = Query(500, ge=1, le=5000),
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(None),
-    status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark"),
+    status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark, out_of_range"),
     schedule_status: Optional[str] = Query(None, description="Comma-separated schedule statuses (e.g. delayed,overdue)"),
     seen_within_hours: Optional[float] = Query(
         None,
@@ -249,9 +250,18 @@ async def list_vessels(
         query = query.where(Vessel.last_speed > 3)
     elif status == "at_port":
         query = query.where(Vessel.last_speed <= 1)
-    elif status == "dark":
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
-        query = query.where(Vessel.last_seen < cutoff)
+    elif status in ("dark", "out_of_range"):
+        # dark: silent where we would have heard it; out_of_range: silent outside AIS coverage.
+        gap_statuses = ["dark", "extended_dark"] if status == "dark" else ["out_of_coverage"]
+        query = query.where(
+            select(AISGap.id)
+            .where(
+                AISGap.mmsi == Vessel.mmsi,
+                AISGap.gap_end.is_(None),
+                AISGap.status.in_(gap_statuses),
+            )
+            .exists()
+        )
 
     if schedule_status:
         statuses = [s.strip() for s in schedule_status.split(",") if s.strip()]

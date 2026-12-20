@@ -536,7 +536,7 @@ export default function MapView() {
           const existing = allVesselsRef.current.get(data.mmsi);
           let updated: Vessel | undefined;
           if (existing) {
-            const clearedState = existing.operational_state === "dark" ? null : existing.operational_state;
+            const clearedState = existing.operational_state === "dark" || existing.operational_state === "out_of_range" ? null : existing.operational_state;
             updated = {
               ...existing,
               operational_state: clearedState,
@@ -603,7 +603,7 @@ export default function MapView() {
             prev && prev.mmsi === selectedUpdate.mmsi
               ? {
                   ...prev,
-                  operational_state: prev.operational_state === "dark" ? null : prev.operational_state,
+                  operational_state: prev.operational_state === "dark" || prev.operational_state === "out_of_range" ? null : prev.operational_state,
                   last_lat: selectedUpdate.lat,
                   last_lon: selectedUpdate.lon,
                   last_speed: selectedUpdate.speed,

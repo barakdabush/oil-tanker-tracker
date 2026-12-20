@@ -192,6 +192,7 @@ def classify_vessel_state_with_reason(
     anchorage_zone_port_id: Optional[int] = None,
     is_small_craft: bool = False,
     kinematics: Optional[StationaryKinematics] = None,
+    out_of_coverage: bool = False,
 ) -> tuple[str, Optional[int], str]:
     """Return `(operational_state, current_port_id, state_reason)` using mutually-exclusive priority rules.
 
@@ -201,6 +202,9 @@ def classify_vessel_state_with_reason(
     if is_dark:
         return "dark", None, "dark_gap_open"
     if age_hours > DARK_AGE_HOURS:
+        if out_of_coverage:
+            # Silent, but outside where our feeds hear ships: not evidence of AIS being off.
+            return "out_of_range", None, "out_of_coverage"
         return "dark", None, "ais_stale_over_6h"
 
     if in_active_sts:
@@ -411,18 +415,18 @@ class VesselStateClassifier:
 
                 mmsis = [v.mmsi for v in vessels]
 
-                # 3. Open dark gaps
-                dark_mmsis = set(
-                    (
-                        await session.execute(
-                            select(AISGap.mmsi).where(
-                                AISGap.mmsi.in_(mmsis),
-                                AISGap.gap_end.is_(None),
-                                AISGap.status.in_(["dark", "extended_dark"]),
-                            )
+                # 3. Open AIS gaps: dark (silent where we'd hear it) vs out of coverage
+                gap_rows = (
+                    await session.execute(
+                        select(AISGap.mmsi, AISGap.status).where(
+                            AISGap.mmsi.in_(mmsis),
+                            AISGap.gap_end.is_(None),
+                            AISGap.status.in_(["dark", "extended_dark", "out_of_coverage"]),
                         )
-                    ).scalars().all()
-                )
+                    )
+                ).all()
+                dark_mmsis = {r.mmsi for r in gap_rows if r.status != "out_of_coverage"}
+                out_of_coverage_mmsis = {r.mmsi for r in gap_rows if r.status == "out_of_coverage"}
 
                 # 4. Active STS encounters in the last 6h
                 sts_cutoff = now - timedelta(hours=6)
@@ -606,6 +610,7 @@ class VesselStateClassifier:
                         nav_status=nav_by_mmsi.get(v.mmsi),
                         cargo_status=cargo_status,
                         is_dark=(v.mmsi in dark_mmsis and age_hours >= DARK_AGE_HOURS),
+                        out_of_coverage=v.mmsi in out_of_coverage_mmsis,
                         in_active_sts=v.mmsi in sts_mmsis,
                         nearest_port_id=nearest_port_id,
                         nearest_port_dist_km=nearest_dist_km,

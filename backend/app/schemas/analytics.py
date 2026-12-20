@@ -29,7 +29,8 @@ class FleetStatus(BaseModel):
     total_vessels: int
     in_transit: int
     at_port: int
-    currently_dark: int
+    currently_dark: int  # silent where our AIS coverage would have heard them
+    out_of_range: int = 0  # silent outside AIS coverage (not evidence of AIS being off)
     loaded: int
     ballast: int
 

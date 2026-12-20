@@ -120,7 +120,8 @@ const VESSEL_LEGEND_GROUPS: Array<{
   { keys: ["anchored_waiting"], label: "Anchored (Queue Wait)", color: "#f59e0b", badge: "anchor" },
   { keys: ["idle_drifting"], label: "Idle / Drifting", color: "#f59e0b" },
   { keys: ["sts_transfer", "floating_storage"], label: "STS / Floating Storage", color: "#a855f7" },
-  { keys: ["dark"], label: "Dark (AIS off > 6h)", color: "#ef4444" },
+  { keys: ["dark"], label: "Dark (silent inside AIS coverage)", color: "#ef4444" },
+  { keys: ["out_of_range"], label: "Out of AIS Range", color: "#64748b" },
 ];
 
 export function MapLegend({
