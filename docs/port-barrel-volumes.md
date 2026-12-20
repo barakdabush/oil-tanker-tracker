@@ -71,6 +71,12 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    boxes but aisstream gets almost nothing there. A worldwide subscription is behind
    `AIS_COVERAGE_MODE` (`app/services/ais_coverage.py`); `global_trial` runs it for an hour
    with a memory / lag guard and reports the load in `/api/system/health` telemetry.
+   The Dec 20 trial (66 min over two runs) took about 5,600 msgs/min (peak 10k). Process RSS
+   stayed flat at about 185 MB, loop lag was 2 ms or less, and host free memory never went
+   below 480 MB. Stored positions per hour rose about 3×, almost all of the gain from aisstream.
+   Production now runs `global` (set in `docker-compose.prod.yml`). The same guard still
+   switches back to zones if memory or lag breaches its limits; set `AIS_COVERAGE_MODE=zones`
+   to opt out.
 3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
