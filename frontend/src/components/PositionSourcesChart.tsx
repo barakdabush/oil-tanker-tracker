@@ -32,6 +32,8 @@ function getSourceColor(source: string, idx: number): string {
   if (source === "aisstream") return "#06b6d4";
   if (source.startsWith("openwaters")) return "#10b981";
   if (source === "hormuz_now") return "#f59e0b";
+  if (source === "digitraffic") return "#8b5cf6";
+  if (source === "barentswatch") return "#ec4899";
   if (source === "unknown") return "#64748b";
   return SOURCE_PALETTE[idx % SOURCE_PALETTE.length];
 }
@@ -40,6 +42,8 @@ function formatSourceDisplay(source: string): string {
   if (source === "aisstream") return "AISStream.io";
   if (source === "hormuz_now") return "Hormuz Live";
   if (source === "openwaters") return "OpenWaters";
+  if (source === "digitraffic") return "Digitraffic (Finland, CC BY 4.0)";
+  if (source === "barentswatch") return "BarentsWatch (Norway, NLOD)";
   if (source.startsWith("openwaters:station:")) {
     const tail = source.split(":").pop() || "";
     return `OpenWaters station …${tail.slice(-6)}`;

@@ -1017,6 +1017,8 @@ async def test_start_ais_ingestion_seeds_hormuz_real_ais_provenance_for_shadow_t
     monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
     monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
     monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "DIGITRAFFIC_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "BARENTSWATCH_CLIENT_ID", "")
 
     await ais_ingestion.start_ais_ingestion()
 
@@ -1330,6 +1332,8 @@ async def test_start_ais_ingestion_imo_seeding_prefers_mid_flag_compatible_owner
     monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
     monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
     monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "DIGITRAFFIC_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "BARENTSWATCH_CLIENT_ID", "")
 
     await ais_ingestion.start_ais_ingestion()
 

@@ -37,6 +37,16 @@ class Settings(BaseSettings):
     HORMUZ_NOW_ENABLED: bool = True
     HORMUZ_NOW_SNAPSHOT_URL: str = "https://hormuz.now/api/snapshot?format=compact"
     HORMUZ_NOW_POLL_SECONDS: int = 60
+    # Finnish coastal AIS network (Gulf of Finland / northern Baltic), open data, no key
+    DIGITRAFFIC_ENABLED: bool = True
+    DIGITRAFFIC_BASE_URL: str = "https://meri.digitraffic.fi"
+    DIGITRAFFIC_POLL_SECONDS: int = 60
+    # Norwegian Coastal Administration open AIS via BarentsWatch (free account + API client, scope "ais");
+    # runs only when both are set
+    BARENTSWATCH_CLIENT_ID: str = ""
+    BARENTSWATCH_CLIENT_SECRET: str = ""
+    BARENTSWATCH_LIVE_URL: str = "https://live.ais.barentswatch.no"
+    BARENTSWATCH_POLL_SECONDS: int = 60
     AIS_TANKER_TYPES: list[int] = list(range(80, 90))  # AIS ship types 80-89
     MIN_TANKER_LENGTH_M: float = 60.0  # Exclude harbor launches/slop boats/small barges (<60m)
     MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad

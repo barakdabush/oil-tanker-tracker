@@ -1,0 +1,40 @@
+# AIS position sources
+
+Every source is turned into aisstream-shaped `PositionReport` / `ShipStaticData` messages and goes
+through the same pipeline in `backend/app/services/ais_ingestion.py`: tanker whitelist (AIS types
+80–89), size filter, teleport guard, a position is dropped unless it is newer than the last one
+kept for that ship, and the 30 min / 10 km save throttle. So overlapping feeds don't duplicate rows;
+the newest fix wins. `vessel_positions.source` says which feed a stored row came from;
+`get_ingestion_stats()` and the 📊 log line count messages per feed.
+
+| Source | Area | Access | Module | Draught unit on the wire |
+|---|---|---|---|---|
+| aisstream.io | Worldwide (community terrestrial; none in Korea / China) | API key `AIS_API_KEY` | `ais_ingestion.py` | metres |
+| Open Waters | 8 chokepoint boxes | optional `OPENWATERS_API_KEY` | `ais_ingestion.py` | metres |
+| hormuz.now | Gulf / Strait of Hormuz | none | `hormuz_now_ingestion.py` | no draught |
+| **Digitraffic** (Finland) | Gulf of Finland, Archipelago Sea, Gulf of Bothnia, northern Baltic | none, CC BY 4.0 | `digitraffic_ingestion.py` | **1/10 m**, converted |
+| **BarentsWatch** (Norway) | Norwegian EEZ, Svalbard, Jan Mayen (terrestrial, offshore, Norwegian satellites) | free account + API client, NLOD | `barentswatch_ingestion.py` | **1/10 m**, converted |
+
+## Digitraffic
+
+Polls `https://meri.digitraffic.fi/api/ais/v1/vessels?from=<ms>` (static) then
+`/api/ais/v1/locations?from=<ms>` (GeoJSON, `[lon, lat]`) every `DIGITRAFFIC_POLL_SECONDS` (60 s).
+Formats from the Digitraffic source (`tmfg/digitraffic-marine`): `draught` in 1/10 m, `eta` as the
+raw AIS bit field, sog 102.3 / cog 360 / heading 511 = not available. Sends the `Digitraffic-User`
+header Digitraffic asks for. Switch off with `DIGITRAFFIC_ENABLED=false`.
+
+Live check on 2026-12-20: 101 tankers in 24 h of static data, 48 heard in 15 minutes, of which 44
+aisstream already had. So it mostly confirms aisstream in Finnish waters and adds a few ships
+(4 of 48 that day) plus drafts.
+
+## BarentsWatch
+
+Runs only when `BARENTSWATCH_CLIENT_ID` and `BARENTSWATCH_CLIENT_SECRET` are set in the server's
+`.env`. To get them, register at barentswatch.no, then on My Page create an API client. Token:
+`POST https://id.barentswatch.no/connect/token` (client credentials, `scope=ais`). Data:
+`GET https://live.ais.barentswatch.no/v1/latest/combined?since=<ISO>&modelType=Full` every 60 s.
+Static data is forwarded only when it changes. Refused credentials stop the feed (logged) instead of
+retrying. Covers Mongstad, Sture and Kårstø, where aisstream saw no port calls over Dec 5–11 (PortWatch had 29 at Mongstad).
+
+Attribution: Digitraffic data © Fintraffic / digitraffic.fi, CC BY 4.0; Norwegian AIS © Norwegian
+Coastal Administration (Kystverket) via BarentsWatch, NLOD. Both are named in the position-sources chart.
