@@ -338,13 +338,18 @@ def is_mmsi_flag_compatible(mmsi: Optional[int], flag: Optional[str]) -> bool:
 
 
 def is_valid_imo(imo: Optional[int]) -> bool:
-    """Return True if *imo* is a valid 7-digit IMO ship number passing the official check digit."""
+    """Return True if *imo* is a valid 7-digit IMO ship number passing the official check digit.
+
+    Ship IMO numbers run 5000000-9999999 and, for ships registered since the 9xxxxxx block
+    filled up, 1000000-1999999. In our own fleet 846 of 850 IMOs starting with 1 pass the
+    check digit (junk would pass ~10%), while 2xxxxxx-4xxxxxx values fail as junk should.
+    """
     if not isinstance(imo, int) or isinstance(imo, bool):
         return False
-    if not (5_000_000 <= imo <= 9_999_999):
+    if not (1_000_000 <= imo <= 1_999_999 or 5_000_000 <= imo <= 9_999_999):
         return False
     digits_str = str(imo)
-    if len(set(digits_str)) == 1:
+    if len(set(digits_str)) == 1 or imo == 1_234_567:
         return False
     digits = [int(ch) for ch in digits_str]
     checksum = sum((7 - idx) * digits[idx] for idx in range(6)) % 10
