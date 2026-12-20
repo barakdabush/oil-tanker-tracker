@@ -73,10 +73,14 @@ export function VesselDetailPanel({
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
   const stateDuration = formatDurationSince(selectedVessel.state_since);
-  const isClientDarkOverride =
-    (status === "DARK" || status === "EXTENDED DARK") &&
-    selectedVessel.operational_state !== "dark";
-  const badgeDuration = isClientDarkOverride ? null : stateDuration;
+  // For a silent ship the useful number is how long it has been silent, not how long it has
+  // carried this label (the label can start later, e.g. when it moved from dark to out of range).
+  const isSilent =
+    selectedVessel.operational_state === "dark" ||
+    selectedVessel.operational_state === "out_of_range" ||
+    status === "DARK" ||
+    status === "EXTENDED DARK";
+  const badgeDuration = isSilent ? formatDurationSince(selectedVessel.last_seen) : stateDuration;
   const isStationary = Boolean(
     selectedVessel.operational_state && STATIONARY_STATES.has(selectedVessel.operational_state)
   );

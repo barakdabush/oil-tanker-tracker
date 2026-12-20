@@ -418,7 +418,7 @@ class VesselStateClassifier:
                 # 3. Open AIS gaps: dark (silent where we'd hear it) vs out of coverage
                 gap_rows = (
                     await session.execute(
-                        select(AISGap.mmsi, AISGap.status).where(
+                        select(AISGap.mmsi, AISGap.status, AISGap.silence_reason).where(
                             AISGap.mmsi.in_(mmsis),
                             AISGap.gap_end.is_(None),
                             AISGap.status.in_(["dark", "extended_dark", "out_of_coverage"]),
@@ -427,6 +427,12 @@ class VesselStateClassifier:
                 ).all()
                 dark_mmsis = {r.mmsi for r in gap_rows if r.status != "out_of_coverage"}
                 out_of_coverage_mmsis = {r.mmsi for r in gap_rows if r.status == "out_of_coverage"}
+                # why the silence was judged dark / out of coverage (stored by DarkFleetDetector)
+                silence_reason_by_mmsi = {
+                    r.mmsi: getattr(r, "silence_reason", None)
+                    for r in gap_rows
+                    if getattr(r, "silence_reason", None)
+                }
 
                 # 4. Active STS encounters in the last 6h
                 sts_cutoff = now - timedelta(hours=6)
@@ -620,6 +626,8 @@ class VesselStateClassifier:
                         is_small_craft=small_craft,
                         kinematics=kinematics_by_mmsi.get(v.mmsi),
                     )
+                    if new_state in ("dark", "out_of_range") and v.mmsi in silence_reason_by_mmsi:
+                        new_reason = silence_reason_by_mmsi[v.mmsi]
 
                     if getattr(v, "state_reason", None) != new_reason:
                         v.state_reason = new_reason

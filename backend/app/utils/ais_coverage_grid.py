@@ -6,15 +6,24 @@ data, so it follows whatever sources and subscription boxes are live.
 
 When a tanker falls silent we only call it dark if we would have expected to hear it:
 - last position in an uncovered cell -> out of coverage;
-- moving: dead-reckon along its last course/speed; leaving covered cells -> out of coverage;
+- within NEAR_PORT_KM of a port or of its destination -> dark (it most likely arrived; we do
+  not project it out to sea);
+- moving: dead-reckon along its motion; leaving covered cells -> out of coverage. The motion
+  comes from its own track over the last few hours when we have one (``track_motion``), since
+  the reported course is often stale or wrong near ports; else from reported speed/course;
 - otherwise (stopped, or its projected track stays inside coverage) -> dark.
+
+Reasons (stored on the gap and shown in the UI): last_position_uncovered,
+sailed_out_of_coverage, silent_near_port, silent_inside_coverage, silent_while_stationary,
+coverage_unknown.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from datetime import datetime
+from typing import Iterable, Optional, Sequence
 
 EARTH_RADIUS_KM = 6371.0088
 KNOT_KMH = 1.852
@@ -22,6 +31,9 @@ KNOT_KMH = 1.852
 MOVING_MIN_KNOTS = 3.0      # below this the ship is treated as stationary
 MAX_PROJECTION_HOURS = 48.0  # dead reckoning beyond this is meaningless
 PATH_STEP_KM = 25.0
+NEAR_PORT_KM = 25.0          # silent this close to a port or its destination: it likely arrived
+TRACK_LOOKBACK_H = 3.0       # motion is measured over at most this much of the track ...
+TRACK_MIN_SPAN_H = 1.0 / 3.0  # ... and at least this much (shorter spans are GPS jitter)
 
 Cell = tuple[int, int]
 
@@ -79,12 +91,20 @@ def classify_silence(
     speed_kn: Optional[float],
     course_deg: Optional[float],
     silent_hours: float,
+    *,
+    near_port: bool = False,
 ) -> tuple[str, str]:
-    """Return ("dark" | "out_of_coverage", reason) for a tanker silent for ``silent_hours``."""
+    """Return ("dark" | "out_of_coverage", reason) for a tanker silent for ``silent_hours``.
+
+    ``speed_kn``/``course_deg`` should be the track-derived motion when available.
+    ``near_port``: last position within NEAR_PORT_KM of a port or of its destination.
+    """
     if grid.is_empty() or lat is None or lon is None:
         return "dark", "coverage_unknown"
     if not grid.is_covered(lat, lon):
         return "out_of_coverage", "last_position_uncovered"
+    if near_port:
+        return "dark", "silent_near_port"
     spd = speed_kn or 0.0
     if spd >= MOVING_MIN_KNOTS and course_deg is not None and 0.0 <= course_deg < 360.0:
         for plat, plon in projected_path(lat, lon, spd, course_deg, silent_hours):
@@ -92,3 +112,39 @@ def classify_silence(
                 return "out_of_coverage", "sailed_out_of_coverage"
         return "dark", "silent_inside_coverage"
     return "dark", "silent_while_stationary"
+
+
+def track_motion(points: Sequence[tuple[datetime, float, float]]) -> Optional[tuple[float, float]]:
+    """(speed_kn, course_deg) over the ship's last TRACK_LOOKBACK_H of positions.
+
+    ``points`` are (time, lat, lon) in time order, ending with the last position heard. The
+    reference is the earliest point at most TRACK_LOOKBACK_H and at least TRACK_MIN_SPAN_H
+    before the last one. Returns None when no such point exists.
+    """
+    if len(points) < 2:
+        return None
+    t_end, lat_end, lon_end = points[-1]
+    for t, lat, lon in points:
+        span_h = (t_end - t).total_seconds() / 3600.0
+        if span_h > TRACK_LOOKBACK_H:
+            continue
+        if span_h < TRACK_MIN_SPAN_H:
+            return None
+        dist_km = _haversine_km(lat, lon, lat_end, lon_end)
+        return dist_km / KNOT_KMH / span_h, _initial_bearing(lat, lon, lat_end, lon_end)
+    return None
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
+
+
+def _initial_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    x = math.sin(dl) * math.cos(p2)
+    y = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(x, y)) + 360.0) % 360.0
