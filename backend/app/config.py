@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     SENTINEL1_ENABLED: bool = True
     CDSE_CLIENT_ID: str = ""  # Free Copernicus Data Space Ecosystem OAuth client ID
     CDSE_CLIENT_SECRET: str = ""  # Free Copernicus Data Space Ecosystem OAuth client secret
+    # Rendered SAR/STS PNGs are cached on disk so restarts never re-spend Copernicus processing
+    # units. Empty string disables. Mount a volume here to survive container recreation.
+    SAR_DISK_CACHE_DIR: str = "/tmp/sar_png_cache"
+    SAR_DISK_CACHE_MAX_MB: int = 512
     SENTINEL1_LOOKBACK_DAYS: int = 14
     SENTINEL1_RUN_INTERVAL_HOURS: int = 6
     GFW_SAR_ENABLED: bool = True

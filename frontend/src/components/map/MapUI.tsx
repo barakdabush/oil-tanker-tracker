@@ -621,7 +621,9 @@ export function SarPassBar({
   const radarTitle = imageryUnavailable
     ? imageryUnavailableReason === "not_configured"
       ? "Copernicus Sentinel-1 imagery is not configured — cached vessel markers remain visible"
-      : "Copernicus Sentinel-1 imagery service is temporarily unavailable — cached vessel markers remain visible"
+      : imageryUnavailableReason === "quota_exceeded"
+        ? "Copernicus processing quota is exhausted — cached vessel markers remain visible"
+        : "Copernicus Sentinel-1 imagery service is temporarily unavailable — cached vessel markers remain visible"
     : isAllMode
       ? "Select a specific pass to view raw SAR radar image"
       : "Toggle raw Sentinel-1 SAR radar image";
