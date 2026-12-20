@@ -436,6 +436,12 @@ export default function MapView() {
     };
   }, [API, showSatellite]);
 
+  // Time of the last client-side imagery load failure. The status poll must not
+  // clear an error-derived "unavailable" flag right away, or the overlay would
+  // reload, fail and flip the Radar button in an endless loop.
+  const sarImageryErrorAtRef = useRef<number>(0);
+  const SAR_IMAGERY_RETRY_MS = 5 * 60 * 1000;
+
   useEffect(() => {
     if (!showSatellite) return;
     let cancelled = false;
@@ -446,22 +452,28 @@ export default function MapView() {
         if (!res.ok || cancelled) return;
         const payload = await res.json();
         if (cancelled || typeof payload?.imagery_available !== "boolean") return;
-        setSarImageryUnavailable(!payload.imagery_available);
-        setSarImageryReason(payload.imagery_unavailable_reason ?? null);
+        const unavailable = !payload.imagery_available;
+        if (
+          !unavailable &&
+          Date.now() - sarImageryErrorAtRef.current < SAR_IMAGERY_RETRY_MS
+        ) {
+          return;
+        }
+        setSarImageryUnavailable(unavailable);
+        setSarImageryReason(unavailable ? payload.imagery_unavailable_reason ?? null : null);
       } catch (_) {}
     };
 
     checkImageryStatus();
-    if (!sarImageryUnavailable) return () => { cancelled = true; };
-
     const intervalId = setInterval(checkImageryStatus, 60 * 1000);
     return () => {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [API, showSatellite, sarImageryUnavailable]);
+  }, [API, showSatellite]);
 
   const handleSarImageryError = useCallback(() => {
+    sarImageryErrorAtRef.current = Date.now();
     setSarImageryUnavailable(true);
     setSarImageryReason((prev) => prev ?? "upstream_unavailable");
   }, []);
