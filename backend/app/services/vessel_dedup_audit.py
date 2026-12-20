@@ -221,6 +221,18 @@ def _pair_distance_and_max_km(
     return dist_km, max_km
 
 
+# Two hulls whose reported lengths differ by more than this share are different ships, even
+# with the same name side by side (e.g. two "PACIFIC SPIRIT"s, 99 m and 183 m, off Singapore).
+SAME_HULL_MAX_LENGTH_DIFF = 0.25
+
+
+def _clearly_different_hulls(a: Vessel, b: Vessel) -> bool:
+    len_a, len_b = getattr(a, "length", None), getattr(b, "length", None)
+    if not len_a or not len_b or len_a <= 0 or len_b <= 0:
+        return False
+    return abs(len_a - len_b) > SAME_HULL_MAX_LENGTH_DIFF * max(len_a, len_b)
+
+
 def _is_same_name_proximity_pair(a: Vessel, b: Vessel, dist_km: float) -> bool:
     if dist_km > 5.0:
         return False
@@ -234,9 +246,11 @@ def _is_same_name_proximity_pair(a: Vessel, b: Vessel, dist_km: float) -> bool:
         or getattr(a, "last_source", None) == "hormuz_now"
         or getattr(b, "last_source", None) == "hormuz_now"
     )
+    if at_least_one_syn_or_hn:
+        return True
     imo_a, imo_b = getattr(a, "imo", None), getattr(b, "imo", None)
     two_distinct_valid_imos = is_valid_imo(imo_a) and is_valid_imo(imo_b) and imo_a != imo_b
-    return at_least_one_syn_or_hn or (not two_distinct_valid_imos)
+    return not two_distinct_valid_imos and not _clearly_different_hulls(a, b)
 
 
 def _match_synthetic_to_real(
