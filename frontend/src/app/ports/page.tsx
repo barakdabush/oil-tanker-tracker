@@ -877,6 +877,9 @@ export default function PortsPage() {
                     <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
                       📈 Daily Congestion &amp; Wait Time Trend ({historyDays}d)
                     </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6 }}>
+                      Finished wait: each tanker that berthed that UTC day, counted once, from arrival in the port area to its first berth.
+                    </div>
                     {!portHistory || drilldownHistorySeries.length === 0 ? (
                       <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
                         Not enough historical daily rollups recorded for this port in the last {historyDays} days yet.
@@ -920,10 +923,21 @@ export default function PortsPage() {
                               yAxisId="right"
                               type="monotone"
                               dataKey="typical_wait_hours"
-                              name="Typical Wait (h)"
+                              name="Still Waiting at Day End (median so far, h)"
                               stroke="#22d3ee"
                               strokeWidth={2.5}
                               dot={{ r: 3 }}
+                            />
+                            <Line
+                              yAxisId="right"
+                              type="monotone"
+                              dataKey="finished_avg_wait_hours"
+                              name="Finished Wait (avg, arrival → berth, h)"
+                              stroke="#a3e635"
+                              strokeWidth={2}
+                              strokeDasharray="5 3"
+                              dot={{ r: 3 }}
+                              connectNulls
                             />
                           </ComposedChart>
                         </ResponsiveContainer>
@@ -1155,6 +1169,9 @@ export default function PortsPage() {
                     <th>Waiting (vs 7d)</th>
                     <th>Berthed</th>
                     <th>Median Wait (P50)</th>
+                    <th title="Average wait from arrival to first berth, of tankers that berthed in the last 7 days (each counted once)">
+                      Finished Wait (7d)
+                    </th>
                     <th>Parked ≥7d</th>
                     <th>Fullness (vs Peak)</th>
                     <th>Conclusion</th>
@@ -1242,6 +1259,17 @@ export default function PortsPage() {
                           }
                         >
                           {formatWaitHours(typicalWait)}
+                        </td>
+                        <td
+                          data-testid="finished-wait-7d"
+                          style={{ color: "#a3e635", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}
+                          title={
+                            p.finished_berthings_7d
+                              ? `${p.finished_berthings_7d} berthed · ${p.finished_waited_7d ?? 0} waited ≥1h · Median: ${formatWaitHours(p.finished_median_wait_hours_7d)} · P90: ${formatWaitHours(p.finished_p90_wait_hours_7d)}`
+                              : "No tanker berthed here in the last 7 days"
+                          }
+                        >
+                          {p.finished_berthings_7d ? formatWaitHours(p.finished_avg_wait_hours_7d) : "—"}
                         </td>
                         <td style={{ fontVariantNumeric: "tabular-nums", color: longStay > 0 ? "#c084fc" : "var(--text-muted)" }}>
                           {longStay > 0 ? longStay : "—"}

@@ -15,6 +15,7 @@ from sqlalchemy import select, func, and_, or_, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
+from app.services.port_wait_tracker import average_finished_wait_hours
 from app.models import Vessel, AISGap, STSEvent, ChokepointTransit, CargoEvent
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
@@ -321,19 +322,14 @@ class GlobalOilFeatureBuilder:
 
             port_row = (await session.execute(
                 text("""
-                    SELECT
-                        AVG(avg_wait_hours) FILTER (WHERE anchored_waiting_count > 0) AS avg_wait,
-                        AVG(utilization_pct) AS avg_util
+                    SELECT AVG(utilization_pct) AS avg_util
                     FROM port_daily_stats
                     WHERE stat_date = :target_date
                 """),
                 {"target_date": target_date},
             )).one()
-            avg_port_wait_hours = (
-                round(float(port_row.avg_wait), 2)
-                if getattr(port_row, "avg_wait", None) is not None
-                else None
-            )
+            # Finished waits (arrival to first berth) of calls that berthed this UTC day
+            avg_port_wait_hours = await average_finished_wait_hours(session, day_start, day_end)
             port_congestion_pct = (
                 round(float(port_row.avg_util), 1)
                 if getattr(port_row, "avg_util", None) is not None

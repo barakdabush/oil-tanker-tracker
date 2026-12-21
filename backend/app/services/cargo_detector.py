@@ -19,11 +19,12 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, select, text
 
 from app.config import settings
 from app.database import async_session
 from app.models import CargoEvent, PortCall, Vessel, VesselStateHistory
+from app.services.state_intervals import load_state_intervals
 from app.utils.cargo import estimate_cargo_volume, estimate_laden_barrels_from_dwt, is_draft_physically_valid
 from app.utils.port_calls import (
     DEPARTURE_SETTLE,
@@ -31,7 +32,6 @@ from app.utils.port_calls import (
     LOADING,
     UNLOADING,
     PortCall as CallWindow,
-    StateInterval,
     classify_call_cargo,
     group_port_calls,
 )
@@ -123,7 +123,7 @@ class CargoDetector:
         return dict(stats)
 
     async def _detect_chunk(self, session, mmsis: list[int], since: datetime, now: datetime, stats) -> None:
-        intervals = await self._load_intervals(session, mmsis, since)
+        intervals = await load_state_intervals(session, mmsis, since - CALL_CONTEXT)
         known = await self._known_calls(session, mmsis, since)
 
         new_calls: list[tuple[int, CallWindow]] = []
@@ -171,28 +171,6 @@ class CargoDetector:
             session.add(row)
             stats["calls"] += 1
             stats[row.outcome] += 1
-
-    async def _load_intervals(self, session, mmsis: list[int], since: datetime) -> dict[int, list[StateInterval]]:
-        rows = (
-            await session.execute(
-                select(
-                    VesselStateHistory.mmsi,
-                    VesselStateHistory.state,
-                    VesselStateHistory.port_id,
-                    VesselStateHistory.started_at,
-                    VesselStateHistory.ended_at,
-                ).where(
-                    and_(
-                        VesselStateHistory.mmsi.in_(mmsis),
-                        or_(VesselStateHistory.ended_at.is_(None), VesselStateHistory.ended_at >= since - CALL_CONTEXT),
-                    )
-                )
-            )
-        ).all()
-        out: dict[int, list[StateInterval]] = defaultdict(list)
-        for mmsi, state, port_id, started_at, ended_at in rows:
-            out[mmsi].append(StateInterval(state, port_id, started_at, ended_at))
-        return out
 
     async def _known_calls(self, session, mmsis: list[int], since: datetime) -> set[tuple]:
         rows = await session.execute(
