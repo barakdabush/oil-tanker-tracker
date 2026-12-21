@@ -1,5 +1,7 @@
 """Application configuration via environment variables."""
 
+from datetime import date
+
 from pydantic_settings import BaseSettings
 
 
@@ -82,6 +84,10 @@ class Settings(BaseSettings):
     AIS_COVERAGE_REFRESH_MINUTES: int = 60
     STS_PROXIMITY_M: float = 50.0  # Hull-to-hull: AIS GPS error is ~10 m, so >50 m apart is not a transfer
     STS_MAX_POSITION_AGE_S: int = 300  # Both AIS fixes must be fresh and near-simultaneous
+    # First day STS counts are comparable with today's: on 2026-12-06 the detector moved from
+    # 250 m to 50 m proximity, and stored events keep no separation to re-test old ones against.
+    # Forecast features ignore STS counts before this date.
+    STS_SERIES_CONSISTENT_SINCE: date = date(2026, 12, 6)
     STS_MIN_DURATION_MIN: int = 30
     STS_PORT_DISTANCE_KM: float = 20.0
     STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port

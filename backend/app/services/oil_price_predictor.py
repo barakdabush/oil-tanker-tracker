@@ -28,6 +28,7 @@ import numpy as np
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.chokepoint import PortWatchChokepointDaily
 from app.models.global_oil_features import (
     OilFundamentalsWeekly,
@@ -118,6 +119,13 @@ def _verdict_from_return(ret_pct: float, horizon_days: int) -> tuple[str, str]:
     if ret_pct <= -mild_th:
         return "Bearish", "bearish"
     return "Neutral", "neutral"
+
+
+def _consistent_sts(snapshot_date: date, value: Optional[float]) -> Optional[float]:
+    """An STS daily count, or None for days before the detector's current rules (see config)."""
+    if value is None or snapshot_date < settings.STS_SERIES_CONSISTENT_SINCE:
+        return None
+    return value
 
 
 def _trailing_z(values: list[float], latest: Optional[float]) -> Optional[float]:
@@ -290,7 +298,12 @@ async def build_bottom_line_forecast(
         (
             await db.execute(
                 select(OilMarketSnapshot)
-                .where(OilMarketSnapshot.snapshot_date >= cutoff_date)
+                .where(
+                    OilMarketSnapshot.snapshot_date >= cutoff_date,
+                    # Today's snapshot is still filling (counts only part of the day): the
+                    # latest finished day is the current value.
+                    OilMarketSnapshot.snapshot_date < now.date(),
+                )
                 .order_by(OilMarketSnapshot.snapshot_date.asc())
             )
         ).scalars().all()
@@ -397,7 +410,7 @@ async def build_bottom_line_forecast(
             "suez_canal_transits": s.suez_canal_transits,
             "dark_vessels_count": s.dark_vessels_count,
             "new_ais_gaps_24h": s.new_ais_gaps_24h,
-            "sts_events_24h": s.sts_events_24h,
+            "sts_events_24h": _consistent_sts(s.snapshot_date, s.sts_events_24h),
             "vessels_idle_gt_48h": s.vessels_idle_gt_48h,
             "floating_storage_count": s.floating_storage_count,
             "hormuz_crisis_pressure": rk.hormuz_crisis_pressure if rk else None,
@@ -1394,7 +1407,10 @@ async def build_forecast_replay(
     risk_q = select(StraitRiskDaily).where(StraitRiskDaily.date >= snap_cutoff)
     macro_q = select(OilMacroDaily).where(OilMacroDaily.date >= snap_cutoff)
     fund_q = select(OilFundamentalsWeekly).where(OilFundamentalsWeekly.report_date >= snap_cutoff)
-    if not is_live:
+    if is_live:
+        # Same as build_bottom_line_forecast: today's snapshot is still filling.
+        snap_q = snap_q.where(OilMarketSnapshot.snapshot_date < now_utc.date())
+    else:
         snap_q = snap_q.where(OilMarketSnapshot.snapshot_date <= anchor_date)
         risk_q = risk_q.where(StraitRiskDaily.date <= anchor_date)
         macro_q = macro_q.where(OilMacroDaily.date <= anchor_date)
@@ -1488,8 +1504,11 @@ async def build_forecast_replay(
         z_d = _trailing_z(dark_hist, latest_snap.dark_vessels_count)
         if z_d is not None:
             df_signals.append(z_d * 35.0)
-        sts_hist = [s.sts_events_24h for s in recent_30[:-1] if s.sts_events_24h is not None]
-        z_s = _trailing_z(sts_hist, latest_snap.sts_events_24h)
+        sts_hist = [
+            v for s in recent_30[:-1]
+            if (v := _consistent_sts(s.snapshot_date, s.sts_events_24h)) is not None
+        ]
+        z_s = _trailing_z(sts_hist, _consistent_sts(latest_snap.snapshot_date, latest_snap.sts_events_24h))
         if z_s is not None:
             df_signals.append(z_s * 25.0)
         float_hist = [s.floating_storage_count for s in recent_30[:-1] if s.floating_storage_count is not None]
