@@ -213,14 +213,12 @@ test.describe("Web App Audit Fixes E2E", () => {
         },
       })
     );
-    await page.route("**/api/system/logs*", (route) =>
-      route.fulfill({ json: { total_returned: 0, logs: [] } })
-    );
-
     await page.goto("/system");
     await expect(page.getByText("🟢 aisstream")).toBeVisible();
     await expect(page.getByText("11,065 tankers · 482 filtered (<60m) · 12 buffered")).toBeVisible();
     await expect(page.getByText("known_tankers")).toHaveCount(0);
+    // Raw log viewer was removed from the UI
+    await expect(page.getByText("Container & Worker Logs")).toHaveCount(0);
 
     // Freshness table is wrapped in horizontal scroll container and never overflows viewport width
     const docOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
@@ -255,12 +253,15 @@ test.describe("Web App Audit Fixes E2E", () => {
 
     await page.goto("/");
     // While dashboard fetch is pending, fake "0 bbl" is NOT flashed
-    await expect(page.getByText("Loading recent cargo events…")).toBeVisible();
+    await expect(page.getByText("Loading alert breakdown…")).toBeVisible();
     await expect(page.getByText("0 bbl")).toHaveCount(0);
 
     resolveDash();
     await expect(page.getByText("11,065")).toBeVisible();
     await expect(page.getByText("9 STS · 2 congested · 1,240 dark")).toBeVisible();
+    // Cargo-event table and duplicate Alert Summary panel were dropped
+    await expect(page.getByText("Recent Cargo Events")).toHaveCount(0);
+    await expect(page.getByText("Alert Summary")).toHaveCount(0);
 
     // Dashboard compact card does NOT embed DeepModelCard or Wave GBT jargon
     await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
@@ -376,18 +377,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(banner).toContainText("Brent -0.35% (7d)");
   });
 
-  test("Analytics renders colored Fleet Breakdown donut, grouped OpenWaters, clean OFAC pills, and hides empty Top Routes", async ({ page }) => {
-    await page.route("**/api/schedules/summary*", (route) =>
-      route.fulfill({
-        json: {
-          total_active_vessels: 100, evaluated_vessels: 80, on_time_count: 60, slight_delay_count: 10,
-          delayed_count: 6, overdue_count: 4, arrived_count: 10, for_orders_count: 5, stale_eta_count: 3, unmapped_count: 2,
-          on_time_pct: 75, delayed_pct: 25, avg_delay_hours: 14, delayed_dwt_total: 1200000, by_region: [],
-        },
-      })
-    );
-    await page.route("**/api/schedules/ports*", (route) => route.fulfill({ json: [] }));
-    await page.route("**/api/schedules/vessels*", (route) => route.fulfill({ json: { vessels: [], total: 0 } }));
+  test("Analytics keeps only the flow charts and hides empty Top Routes", async ({ page }) => {
     await page.route("**/api/chokepoints/portwatch*", (route) =>
       route.fulfill({
         json: {
@@ -404,70 +394,19 @@ test.describe("Web App Audit Fixes E2E", () => {
         },
       })
     );
-    await page.route("**/api/analytics/ingestion*", (route) => route.fulfill({ json: [] }));
-    await page.route("**/api/analytics/position-sources*", (route) =>
-      route.fulfill({
-        json: [
-          { source: "aisstream", count: 80000, percentage: 80.0 },
-          { source: "openwaters:station:ed25519:abcdef123456", count: 12000, percentage: 12.0 },
-          { source: "openwaters:station:ed25519:999999abcdef", count: 8000, percentage: 8.0 },
-        ],
-      })
-    );
-    await page.route("**/api/analytics/sanctions*", (route) =>
-      route.fulfill({
-        json: {
-          total_ofac_vessels: 115,
-          matched_tracked_count: 1,
-          vessels: [
-            {
-              mmsi: 273444555,
-              imo: 9333444,
-              name: "SHADOW STAR",
-              flag: "Russia",
-              last_speed: 10.5,
-              last_seen: "2026-12-04T09:00:00Z",
-              program: "UKRAINE-EO13662 · RUSSIA-EO14024",
-            },
-          ],
-        },
-      })
-    );
-    await page.route("**/api/analytics/volume*", (route) =>
-      route.fulfill({ json: [{ date: "2026-12-03", volume_barrels: 4200000, vessel_count: 12 }] })
-    );
     await page.route("**/api/analytics/top-routes*", (route) => route.fulfill({ json: [] }));
-    await page.route("**/api/analytics/fleet-status*", (route) =>
-      route.fulfill({
-        json: { total_vessels: 5000, in_transit: 3000, at_port: 1500, currently_dark: 400, loaded: 1800, ballast: 1200 },
-      })
-    );
 
     await page.goto("/analytics");
+    await expect(page.getByRole("heading", { name: "Analytics" })).toBeVisible();
 
     // Top Tanker Routes hidden when empty
     await expect(page.getByText("Top Tanker Routes")).toHaveCount(0);
 
-    // Fleet Breakdown donut has colored SVG sectors + Cargo Laden/Ballast counts
-    const fleetPanel = page.getByTestId("fleet-breakdown-panel");
-    await expect(fleetPanel).toBeVisible();
-    await expect(fleetPanel).toContainText("1,800");
-    await expect(fleetPanel).toContainText("1,200");
-    await expect(fleetPanel.locator(".recharts-sector").first()).toBeVisible({ timeout: 10000 });
-    const sectorFills = await fleetPanel.locator(".recharts-sector").evaluateAll((els) =>
-      els.map((el) => el.getAttribute("fill") || (el as SVGElement).style.fill)
-    );
-    expect(sectorFills).toContain("#06b6d4");
-    expect(sectorFills).toContain("#10b981");
-
-    // OpenWaters stations grouped into 1 readable label
-    await expect(page.getByText("OpenWaters (2 stations)")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Show 2 stations" })).toBeVisible();
-
-    // OFAC program pills + Map link
-    await expect(page.getByText("UKRAINE-EO13662")).toBeVisible();
-    await expect(page.getByText("RUSSIA-EO14024")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Locate →" })).toHaveAttribute("href", "/map?mmsi=273444555");
+    // Table-heavy sections were dropped in favour of charts
+    await expect(page.getByTestId("fleet-breakdown-panel")).toHaveCount(0);
+    await expect(page.getByText("US Treasury OFAC SDN")).toHaveCount(0);
+    await expect(page.getByText("Vessel Schedule Leaderboard")).toHaveCount(0);
+    await expect(page.getByText("Where the oil is")).toHaveCount(0);
   });
 
   test("Ports drilldown suppresses duplicate Singapore · Singapore header", async ({ page }) => {
@@ -513,30 +452,9 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(drilldown).not.toContainText("Singapore · Singapore");
   });
 
-  test("Alerts page uses true dark KPI, defaults to Dark Only filter, links vessel names, and labels chokepoint zone count", async ({ page }) => {
+  test("Alerts page uses true dark KPI, drops long vessel tables, and labels chokepoint zone count", async ({ page }) => {
     await page.route("**/api/analytics/fleet-status*", (route) =>
       route.fulfill({ json: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 0, ballast: 0 } })
-    );
-    await page.route("**/api/alerts/dark-fleet*", (route) =>
-      route.fulfill({
-        json: [
-          {
-            id: "g1",
-            mmsi: 636019822,
-            vessel_name: "PACIFIC EAGLE",
-            gap_start: "2026-12-03T10:00:00Z",
-            gap_end: null,
-            last_known_lat: 26.2,
-            last_known_lon: 56.3,
-            reappear_lat: null,
-            reappear_lon: null,
-            distance_jumped_km: null,
-            status: "extended_dark",
-            spoofing_suspected: false,
-            near_port_on_reappear: null,
-          },
-        ],
-      })
     );
     await page.route("**/api/alerts/sts-events*", (route) =>
       route.fulfill({
@@ -571,10 +489,8 @@ test.describe("Web App Audit Fixes E2E", () => {
 
     await page.goto("/alerts");
     await expect(page.getByText("1,240")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Dark Only" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Resolved & Spoofing" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "PACIFIC EAGLE" })).toHaveAttribute("href", "/map?mmsi=636019822");
-    await expect(page.getByRole("link", { name: "NORDIC PRIDE" })).toHaveAttribute("href", "/map?mmsi=538001111");
+    await expect(page.getByText("Dark Fleet Monitor")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /Ship-to-Ship Transfers/ })).toHaveCount(0);
     await expect(page.getByText("in zone now").first()).toBeVisible();
   });
 
@@ -644,7 +560,8 @@ test.describe("Web App Audit Fixes E2E", () => {
     );
 
     await page.goto("/market");
-    await expect(page.locator("table.data-table")).toContainText("$103.60");
+    await expect(page.locator(".stat-card-value").filter({ hasText: "$103.60" })).toBeVisible();
+    await expect(page.getByText("Daily Market & Tanker History")).toHaveCount(0);
     await expect(page.getByText("-0.00")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Recalculate Market Features/i })).toHaveCount(0);
     await page.getByTestId("market-tools-btn").click();

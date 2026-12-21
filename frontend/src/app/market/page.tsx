@@ -114,6 +114,8 @@ function formatR(r: number | null): string {
   return `${r >= 0 ? "+" : ""}${r.toFixed(2)}`;
 }
 
+const CORRELATION_PREVIEW_ROWS = 10;
+
 export default function MarketIntelligencePage() {
   const [data, setData] = useState<MarketSnapshotResponse[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -126,7 +128,7 @@ export default function MarketIntelligencePage() {
   const [featureGroupFilter, setFeatureGroupFilter] = useState<"all" | FeatureGroup>("all");
   const [windowDays, setWindowDays] = useState<90 | 180 | 365 | 730>(90);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
-  const [showAllRawRows, setShowAllRawRows] = useState<boolean>(false);
+  const [showAllFeatures, setShowAllFeatures] = useState<boolean>(false);
 
   const fetchSnapshots = useCallback(async () => {
     const API = getApiUrl();
@@ -421,6 +423,13 @@ export default function MarketIntelligencePage() {
     return absB - absA;
   });
 
+  const groupCorrelationRows = correlationRows.filter(
+    (row) => featureGroupFilter === "all" || row.group === featureGroupFilter
+  );
+  const visibleCorrelationRows = showAllFeatures
+    ? groupCorrelationRows
+    : groupCorrelationRows.slice(0, CORRELATION_PREVIEW_ROWS);
+
   const activeFeatureConfig = FEATURE_OPTIONS.find((o) => o.key === selectedFeature) || FEATURE_OPTIONS[0];
 
   return (
@@ -451,19 +460,6 @@ export default function MarketIntelligencePage() {
               <div className="stat-card-sub">{latestWti ? `Futures close · ${latestWti.snapshot_date}` : "US Benchmark"}</div>
             </div>
 
-            <div className="stat-card" style={{ "--card-accent": "var(--accent-blue)" } as React.CSSProperties}>
-              <div className="stat-card-label">Global Active Fleet</div>
-              <div className="stat-card-value">{latest.total_active_vessels}</div>
-              <div className="stat-card-icon">🚢</div>
-              <div className="stat-card-sub">Active tracked vessels today</div>
-            </div>
-
-            <div className="stat-card" style={{ "--card-accent": "var(--accent-red)" } as React.CSSProperties}>
-              <div className="stat-card-label">Global Dark Fleet</div>
-              <div className="stat-card-value">{latest.dark_vessels_count}</div>
-              <div className="stat-card-icon">⚫</div>
-              <div className="stat-card-sub">Vessels hiding locations</div>
-            </div>
           </div>
         )}
 
@@ -854,9 +850,7 @@ export default function MarketIntelligencePage() {
                 </tr>
               </thead>
               <tbody>
-                {correlationRows
-                  .filter((row) => featureGroupFilter === "all" || row.group === featureGroupFilter)
-                  .map((row) => {
+                {visibleCorrelationRows.map((row) => {
                   const isSelected = row.key === selectedFeature;
                   const rColor =
                     row.rBrent == null
@@ -944,86 +938,29 @@ export default function MarketIntelligencePage() {
                 })}
               </tbody>
             </table>
-          </div>
-        </div>
-
-        {/* Daily Market & Tanker Snapshots Table */}
-        <div className="panel animate-in" style={{ animationDelay: "0.2s" }}>
-          <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
-            <div>
-              <h3>🗄️ Daily Market &amp; Tanker History</h3>
-              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                Showing {showAllRawRows ? data.length : Math.min(14, data.length)} of {data.length} daily snapshots
-              </span>
-            </div>
-            {data.length > 14 && (
-              <button
-                type="button"
-                onClick={() => setShowAllRawRows((v) => !v)}
-                style={{
-                  padding: "5px 10px",
-                  borderRadius: 6,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg-secondary)",
-                  color: "#38bdf8",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                {showAllRawRows ? "Show latest 14 days ▲" : `Show all ${data.length} days ▼`}
-              </button>
+            {groupCorrelationRows.length > CORRELATION_PREVIEW_ROWS && (
+              <div style={{ padding: "10px 16px", textAlign: "center" }}>
+                <button
+                  type="button"
+                  data-testid="correlation-toggle"
+                  onClick={() => setShowAllFeatures((v) => !v)}
+                  style={{
+                    padding: "5px 12px",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    borderRadius: 6,
+                    cursor: "pointer",
+                    border: "1px solid var(--border)",
+                    background: "transparent",
+                    color: "var(--accent-cyan)",
+                  }}
+                >
+                  {showAllFeatures
+                    ? `Show top ${CORRELATION_PREVIEW_ROWS} ▲`
+                    : `Show all ${groupCorrelationRows.length} features ▼`}
+                </button>
+              </div>
             )}
-          </div>
-          
-          <div style={{ overflowX: "auto" }}>
-            <table className="data-table" style={{ minWidth: 1350 }}>
-              <thead>
-                <tr>
-                  <th style={{ whiteSpace: "nowrap" }}>Date</th>
-                  <th>Brent ($)</th>
-                  <th>WTI ($)</th>
-                  <th>Active Fleet</th>
-                  <th>In Transit</th>
-                  <th>Dark Fleet</th>
-                  <th>STS Events</th>
-                  <th>Avg Speed</th>
-                  <th>Cargo Events</th>
-                  <th>Other Straits</th>
-                  <th>Cape Transits</th>
-                  <th>Other Delay</th>
-                  <th>Cape Tankers (PW)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {[...data]
-                  .reverse()
-                  .slice(0, showAllRawRows ? data.length : 14)
-                  .map((row) => (
-                  <tr key={row.snapshot_date}>
-                    <td style={{ color: "var(--text-secondary)", fontWeight: 500, whiteSpace: "nowrap" }}>
-                      {row.snapshot_date}
-                    </td>
-                    <td style={{ fontWeight: 600, color: "var(--accent-amber)", fontVariantNumeric: "tabular-nums" }}>
-                      {row.brent_close_usd != null ? `$${row.brent_close_usd.toFixed(2)}` : "—"}
-                    </td>
-                    <td style={{ fontWeight: 600, color: "var(--accent-purple)", fontVariantNumeric: "tabular-nums" }}>
-                      {row.wti_close_usd != null ? `$${row.wti_close_usd.toFixed(2)}` : "—"}
-                    </td>
-                    <td>{row.total_active_vessels ?? "—"}</td>
-                    <td>{row.vessels_in_transit ?? "—"}</td>
-                    <td style={{ color: "var(--accent-red)", fontWeight: 600 }}>{row.dark_vessels_count ?? "—"}</td>
-                    <td>{row.sts_events_24h ?? "—"}</td>
-                    <td>{row.avg_fleet_speed != null ? `${row.avg_fleet_speed.toFixed(1)} kn` : "—"}</td>
-                    <td style={{ color: "var(--accent-emerald)" }}>{row.cargo_events_24h ?? "—"}</td>
-                    <td style={{ color: "var(--accent-cyan)", fontWeight: 600 }}>{row.other_straits_transits ?? "—"}</td>
-                    <td>{row.cape_of_good_hope_transits ?? "—"}</td>
-                    <td>{row.other_straits_avg_transit_min != null ? `${row.other_straits_avg_transit_min.toFixed(0)}m` : "—"}</td>
-                    <td>{row.portwatch_cape_tankers ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         </div>
       </div>

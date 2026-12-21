@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { getOilOnWater } from "@/lib/api";
-import type { OilOnWaterBucket, OilOnWaterResponse } from "@/lib/types";
+import type { OilOnWaterResponse } from "@/lib/types";
 
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
 const Area = dynamic(() => import("recharts").then((m) => m.Area), { ssr: false });
@@ -16,63 +16,9 @@ const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.Respo
 
 const SERIES_COLOR = "#338ced"; // validated slot 1 on the dark surface
 
-const GROUP_LABELS: Record<string, string> = {
-  underway: "Underway (heard live)",
-  port_or_anchor: "At port or anchor (heard live)",
-  floating_storage: "Floating storage / STS (heard live)",
-  out_of_range: "Out of AIS range (carried forward)",
-  dark: "Dark (carried forward)",
-};
-const BASIS_LABELS: Record<string, string> = {
-  vessel_history: "Draft vs. the ship's own empty/full drafts",
-  class_drafts: "Draft vs. typical drafts for its size",
-  full_load: "Known laden, no draft: assumed full",
-  ambiguous_draft: "Draft in the ambiguous middle",
-  prior: "No draft: laden share of similar ships",
-  ballast: "In ballast (counted as empty)",
-};
-
 function mbbl(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   return `${Math.round(n / 1e6).toLocaleString()}M`;
-}
-
-function BucketTable({
-  title,
-  buckets,
-  labels,
-  total,
-}: {
-  title: string;
-  buckets: Record<string, OilOnWaterBucket>;
-  labels: Record<string, string>;
-  total: number;
-}) {
-  const rows = Object.entries(buckets).sort((a, b) => b[1].bbl - a[1].bbl || b[1].ships - a[1].ships);
-  return (
-    <div style={{ overflowX: "auto" }}>
-      <table className="data-table" aria-label={title}>
-        <thead>
-          <tr>
-            <th>{title}</th>
-            <th style={{ textAlign: "right" }}>Ships</th>
-            <th style={{ textAlign: "right" }}>Barrels</th>
-            <th style={{ textAlign: "right" }}>Share</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(([key, b]) => (
-            <tr key={key}>
-              <td>{labels[key] ?? key.replace(/_/g, " ")}</td>
-              <td style={{ textAlign: "right" }}>{b.ships.toLocaleString()}</td>
-              <td style={{ textAlign: "right" }}>{mbbl(b.bbl)}</td>
-              <td style={{ textAlign: "right" }}>{total > 0 ? `${Math.round((100 * b.bbl) / total)}%` : "–"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
 }
 
 export default function OilOnWaterCard() {
@@ -209,18 +155,6 @@ export default function OilOnWaterCard() {
             History builds up with a new estimate every 30 minutes.
           </div>
         )}
-      </div>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-          gap: 16,
-          padding: "0 16px 16px",
-        }}
-      >
-        <BucketTable title="Where the oil is" buckets={c.by_group} labels={GROUP_LABELS} total={c.total_bbl} />
-        <BucketTable title="What the estimate rests on" buckets={c.by_basis} labels={BASIS_LABELS} total={c.total_bbl} />
       </div>
     </div>
   );

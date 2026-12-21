@@ -87,8 +87,8 @@ test.describe('Mocked Market Intelligence UI E2E', () => {
     await expect(page.locator('h2:has-text("Market Intelligence")')).toBeVisible();
     await expect(page.locator('.stat-card-value').filter({ hasText: '$89.00' })).toBeVisible(); // Latest Brent
     await expect(page.locator('.stat-card-value').filter({ hasText: '$84.50' })).toBeVisible(); // Latest WTI
-    await expect(page.locator('.stat-card-value').filter({ hasText: '4050' })).toBeVisible(); // Latest Active Vessels
-    await expect(page.locator('.stat-card-value').filter({ hasText: '10' })).toBeVisible(); // Latest Dark Fleet
+    // Fleet KPI cards were dropped (they disagreed with the Dashboard's fleet definition)
+    await expect(page.locator('.stat-card-label').filter({ hasText: 'Global Active Fleet' })).toHaveCount(0);
 
     // Check that Recharts SVG rendered
     const rechartsContainer = page.locator('.recharts-responsive-container');
@@ -102,9 +102,9 @@ test.describe('Mocked Market Intelligence UI E2E', () => {
     await selectDropdown.selectOption('other_straits_avg_transit_min');
     await page.getByRole('button', { name: 'Strait Traffic & Delays' }).click();
     
-    // Check raw data table renders rows
-    await expect(page.locator('table.data-table')).toBeVisible();
-    // Verify the latest row data exists exactly as stringified
-    await expect(page.locator('td').filter({ hasText: '2026-04-10' })).toBeVisible();
+    // Correlation ranking table renders; the raw daily history table was dropped
+    const rankingPanel = page.locator('.panel', { has: page.getByRole('heading', { name: /Feature Correlation Ranking/ }) });
+    await expect(rankingPanel.locator('table')).toBeVisible();
+    await expect(page.getByText('Daily Market & Tanker History')).toHaveCount(0);
   });
 });

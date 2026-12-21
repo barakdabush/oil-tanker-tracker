@@ -261,11 +261,14 @@ function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; l
   );
 }
 
+const NEWS_PREVIEW_CARDS = 10;
+
 export default function NewsIntelligencePage() {
   const [summary, setSummary] = useState<NewsSummaryResponse | null>(null);
   const [forecast, setForecast] = useState<BottomLineForecastResponse | null>(null);
   const [matrix, setMatrix] = useState<ImpactMatrixResponse | null>(null);
   const [events, setEvents] = useState<NewsEventResponse[]>([]);
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const [briefing, setBriefing] = useState<AIMarketBriefingResponse | null>(null);
   const [symbol, setSymbol] = useState<"BZ=F" | "CL=F">("BZ=F");
   const [days, setDays] = useState<7 | 14 | 30 | 90>(14);
@@ -1303,7 +1306,7 @@ export default function NewsIntelligencePage() {
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {events.map((ev) => {
+            {(showAllEvents ? events : events.slice(0, NEWS_PREVIEW_CARDS)).map((ev) => {
               const dir = directionBadge(ev.effective_direction);
               const tier = impactTier(ev.prior_rank_score);
               const isOpen = expandedId === ev.id;
@@ -1856,6 +1859,26 @@ export default function NewsIntelligencePage() {
                 </div>
               );
             })}
+            {events.length > NEWS_PREVIEW_CARDS && (
+              <button
+                type="button"
+                data-testid="news-events-toggle"
+                onClick={() => setShowAllEvents((v) => !v)}
+                style={{
+                  alignSelf: "center",
+                  padding: "6px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "var(--accent-cyan)",
+                }}
+              >
+                {showAllEvents ? `Show top ${NEWS_PREVIEW_CARDS} ▲` : `Show all ${events.length} stories ▼`}
+              </button>
+            )}
           </div>
         )}
       </div>
