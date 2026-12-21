@@ -1332,6 +1332,8 @@ export interface PortVolumesResponse {
   country: string | null;
   days: number;
   method: "draft_change";
+  // First day in the window a tanker was recorded at this port; earlier days are blind. null: never in the window.
+  tracked_since?: string | null;
   summary: {
     loaded_bbl: number;
     discharged_bbl: number;

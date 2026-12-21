@@ -210,6 +210,7 @@ async def test_get_port_volumes_buckets_events_by_departure_day():
         ]),
         _MockResult(rows=[(today - timedelta(days=2), "blind")]),
         _MockResult(rows=[yesterday_noon, yesterday_noon, yesterday_noon]),  # port call departures
+        _MockResult(scalar=datetime.combine(today - timedelta(days=6), datetime.min.time(), tzinfo=timezone.utc)),
     ]
 
     resp = await get_port_volumes(port_id=25, days=7, db=db)
@@ -245,6 +246,7 @@ async def test_get_port_volumes_adds_portwatch_benchmark():
         _MockResult(rows=[(d2_noon, "loading", 650_000.0)]),
         _MockResult(rows=[]),
         _MockResult(rows=[d2_noon]),
+        _MockResult(scalar=datetime.combine(today - timedelta(days=6), datetime.min.time(), tzinfo=timezone.utc)),
         _MockResult(rows=[pw_row]),
         _MockResult(scalar=d2),
     ]
@@ -259,3 +261,32 @@ async def test_get_port_volumes_adds_portwatch_benchmark():
     assert {r["date"]: r for r in resp["series"]}[today.isoformat()]["ext_loaded_bbl"] is None
     assert ext["comparison"]["days"] == 1
     assert ext["comparison"]["loaded_ratio"] == round(650_000.0 / (100_000.0 * CRUDE_BARRELS_PER_TONNE), 2)
+
+
+@pytest.mark.asyncio
+async def test_get_port_volumes_marks_days_before_the_port_was_tracked_blind():
+    """A port added to our AIS areas mid-window: earlier zeros are 'not seen', not 'nothing moved'."""
+    from app.api.ports import get_port_volumes
+
+    today = datetime.now(timezone.utc).date()
+    first_seen = datetime.combine(today - timedelta(days=2), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=9)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(id=30, name="Mongstad", country="Norway", portwatch_portid=None)
+    db.execute.side_effect = [
+        _MockResult(rows=[]),
+        _MockResult(rows=[(today - timedelta(days=d), "ok") for d in range(7)]),
+        _MockResult(rows=[]),
+        _MockResult(scalar=first_seen),
+    ]
+
+    resp = await get_port_volumes(port_id=30, days=7, db=db)
+
+    assert resp["tracked_since"] == (today - timedelta(days=2)).isoformat()
+    cov = [r["coverage"] for r in resp["series"]]
+    assert cov[:4] == ["blind"] * 4 and cov[4:] == ["ok"] * 3
+    assert resp["summary"]["blind_days"] == 4
+
+    # Never a tanker in the window: every day blind.
+    db.execute.side_effect = [_MockResult(rows=[]), _MockResult(rows=[]), _MockResult(rows=[]), _MockResult(scalar=None)]
+    resp = await get_port_volumes(port_id=30, days=7, db=db)
+    assert resp["tracked_since"] is None and resp["summary"]["blind_days"] == 7

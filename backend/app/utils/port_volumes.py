@@ -24,12 +24,19 @@ def build_daily_port_volumes(
     end: date,
     coverage_by_day: dict[date, str],
     call_days: Iterable[date] = (),
+    tracked_since: Optional[date] = None,
+    port_tracking_known: bool = False,
 ) -> list[dict]:
     """One row per UTC day from `start` to `end` inclusive, zero-filled.
 
     `call_days` holds the departure day of every port call we saw (from `port_calls`,
     whether or not its draft showed a cargo change). `calls_seen` is at least the day's
     event count, so events from before port calls were recorded still count as calls.
+
+    With `port_tracking_known`, `tracked_since` is the first day in the window on which any
+    tanker was recorded at this port (None: none at all). Days before it are `blind` for
+    this port even when the global feed was fine: the port was outside our AIS areas or no
+    receiver hears it, so a zero there means "not seen", not "nothing moved".
     """
     days: dict[date, dict] = {}
     cursor = start
@@ -43,6 +50,8 @@ def build_daily_port_volumes(
             "calls_seen": 0,
             "coverage": coverage_by_day.get(cursor, "unknown"),
         }
+        if port_tracking_known and (tracked_since is None or cursor < tracked_since):
+            days[cursor]["coverage"] = "blind"
         cursor += timedelta(days=1)
 
     for ev in events:

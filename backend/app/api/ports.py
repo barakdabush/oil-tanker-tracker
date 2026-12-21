@@ -5,11 +5,11 @@ from typing import Optional
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, func, and_, desc, case
+from sqlalchemy import DateTime, cast, literal, select, func, and_, or_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall
+from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
 from app.schemas import PortResponse, PortListResponse, CargoEventResponse
 from app.utils.port_status import (
     LONG_STAY_HOURS,
@@ -857,6 +857,20 @@ async def get_port_volumes(
         )
     ).scalars().all()
 
+    # First moment in the window a tanker was recorded at this port (any state with this port_id).
+    first_presence = (
+        await db.execute(
+            select(func.min(func.greatest(VesselStateHistory.started_at, cast(literal(since), DateTime(timezone=True))))).where(
+                and_(
+                    VesselStateHistory.port_id == port_id,
+                    VesselStateHistory.started_at <= datetime.now(timezone.utc),
+                    or_(VesselStateHistory.ended_at.is_(None), VesselStateHistory.ended_at >= since),
+                )
+            )
+        )
+    ).scalar()
+    tracked_since = first_presence.astimezone(timezone.utc).date() if first_presence else None
+
     series = build_daily_port_volumes(
         (
             PortCargoEventRow(day=t.astimezone(timezone.utc).date(), event_type=kind, barrels=bbl)
@@ -866,6 +880,8 @@ async def get_port_volumes(
         end,
         {d: status for d, status in coverage_rows},
         (t.astimezone(timezone.utc).date() for t in call_departures),
+        tracked_since=tracked_since,
+        port_tracking_known=True,
     )
     summary = summarize_port_volumes(series)
 
@@ -903,6 +919,7 @@ async def get_port_volumes(
         "country": port.country,
         "days": days,
         "method": "draft_change",
+        "tracked_since": tracked_since.isoformat() if tracked_since else None,
         "summary": summary,
         "external": external,
         "series": series,
