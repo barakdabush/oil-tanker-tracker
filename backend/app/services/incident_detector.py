@@ -2,7 +2,9 @@
 
 Runs inside the scheduler worker every 10 minutes:
 
-1. Reads new ERROR/CRITICAL rows from ``system_logs`` and groups them by a
+1. Reads new ERROR/CRITICAL rows from ``system_logs`` (warnings are never incidents:
+   they record handled conditions, and opening issues for them only burned the triage
+   agent's AI budget) and groups them by a
    fingerprint (service + logger + normalized message), so the same bug always
    maps to the same incident regardless of numbers, ids, timestamps or URLs.
 2. Checks data-pipeline freshness / service health (reusing ``/api/system/health``).
@@ -188,19 +190,21 @@ def should_auto_resolve(inc: Incident, now: datetime) -> bool:
     return (now - last_seen) >= estimate_quiet_window(inc)
 
 
+# Kind of incidents recorded from WARNING logs before warnings stopped being incidents;
+# rows of this kind may still exist and must never open an issue.
+LEGACY_WARNING_KIND = "log_warning"
+INCIDENT_LOG_LEVELS = ("ERROR", "CRITICAL")
+
+
 def should_open_issue(
     kind: str,
     occurrences: int,
     min_occurrences: int,
     min_anomaly_runs: int,
-    min_warning_occurrences: int = 5,
 ) -> bool:
-    if kind == "log_error":
-        threshold = min_occurrences
-    elif kind == "log_warning":
-        threshold = min_warning_occurrences
-    else:
-        threshold = min_anomaly_runs
+    if kind == LEGACY_WARNING_KIND:
+        return False
+    threshold = min_occurrences if kind == "log_error" else min_anomaly_runs
     return occurrences >= threshold
 
 
@@ -238,7 +242,9 @@ def group_log_rows(rows: list) -> list[Signal]:
         if is_upstream_transient_error(r.message):
             continue
         level = (getattr(r, "level", None) or "ERROR").upper()
-        kind = "log_warning" if level == "WARNING" else "log_error"
+        if level not in INCIDENT_LOG_LEVELS:
+            continue
+        kind = "log_error"
         norm = normalize_message(r.message)
         fp = fingerprint_for(kind, r.service, logger_name, norm)
         sig = grouped.get(fp)
@@ -359,7 +365,7 @@ class IncidentDetector:
             logger.info(f"Incident detector: processed {len(signals)} signal(s).")
 
     async def _collect_log_signals(self, session, now: datetime) -> list[Signal]:
-        q = select(SystemLog).where(SystemLog.level.in_(("WARNING", "ERROR", "CRITICAL")))
+        q = select(SystemLog).where(SystemLog.level.in_(INCIDENT_LOG_LEVELS))
         if self._last_log_id is None:
             q = q.where(SystemLog.created_at >= now - timedelta(minutes=INITIAL_LOOKBACK_MINUTES))
         else:
@@ -458,7 +464,6 @@ class IncidentDetector:
                     inc.occurrences,
                     settings.INCIDENT_MIN_OCCURRENCES,
                     settings.INCIDENT_MIN_ANOMALY_RUNS,
-                    settings.INCIDENT_MIN_WARNING_OCCURRENCES,
                 ):
                     continue
                 if issued_24h >= settings.INCIDENT_MAX_ISSUES_PER_DAY:

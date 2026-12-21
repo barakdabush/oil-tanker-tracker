@@ -25,6 +25,20 @@ MAX_FILE_CHARS = 16000
 MAX_CMD_CHARS = 12000
 LLM_WALL_TIMEOUT_SECONDS = 120
 AGENT_WALL_BUDGET_SECONDS = 20 * 60
+# HTTP codes that mean "no credit / quota left" (402 payment required, 429 rate or daily limit)
+NO_CREDIT_HTTP_CODES = (402, 429)
+# First line of --output when no provider could run: the workflow skips triage quietly.
+AI_UNAVAILABLE_MARKER = "AI_UNAVAILABLE:"
+
+
+class LLMHTTPError(RuntimeError):
+    def __init__(self, code: int, body: str):
+        super().__init__(f"LLM HTTP {code}: {body[:500]}")
+        self.code = code
+
+
+class ProvidersUnavailable(RuntimeError):
+    """No configured provider has credit or quota left (or none is configured)."""
 
 
 def _resolve_providers() -> list[tuple[str, str, str]]:
@@ -328,7 +342,7 @@ def _chat_once(url: str, api_key: str, model: str, messages: list, tools: list) 
             if e.code in (429, 500, 502, 503, 504) and attempt < 2:
                 time.sleep(2 ** (attempt + 1))
                 continue
-            raise RuntimeError(f"LLM HTTP {e.code}: {body[:500]}")
+            raise LLMHTTPError(e.code, body)
         except Exception as e:
             executor.shutdown(wait=False)
             if attempt < 2:
@@ -338,19 +352,39 @@ def _chat_once(url: str, api_key: str, model: str, messages: list, tools: list) 
     raise RuntimeError("Exceeded LLM retries")
 
 
+def _history_message(msg: dict) -> dict:
+    """The assistant reply as it is sent back on later turns, valid for every provider.
+
+    A tool-call reply comes back with `"content": null` (plus provider-only keys such
+    as `reasoning`). Gemini rejects a null content ("Value is not a string: null"), so
+    once one turn fell back to another provider, every later Gemini request failed.
+    """
+    out = {"role": "assistant", "content": msg.get("content") or ""}
+    if msg.get("tool_calls"):
+        out["tool_calls"] = msg["tool_calls"]
+    return out
+
+
 def _chat(providers: list[tuple[str, str, str]], messages: list, tools: list) -> tuple[dict, str]:
+    if not providers:
+        raise ProvidersUnavailable("no LLM provider is configured")
     last_err: Exception | None = None
+    errors: list[Exception] = []
     for idx, (url, api_key, model) in enumerate(providers):
         try:
             return _chat_once(url, api_key, model, messages, tools), model
         except Exception as e:
             last_err = e
+            errors.append(e)
             if idx + 1 < len(providers):
                 next_url, _, next_model = providers[idx + 1]
                 print(
                     f"Provider {model} ({url}) failed: {e}; falling back to {next_model} ({next_url})",
                     file=sys.stderr,
                 )
+    if all(isinstance(e, LLMHTTPError) and e.code in NO_CREDIT_HTTP_CODES for e in errors):
+        reasons = "; ".join(f"{m}: HTTP {e.code}" for (_, _, m), e in zip(providers, errors))
+        raise ProvidersUnavailable(f"no AI credit or quota left ({reasons})")
     raise RuntimeError(str(last_err) if last_err else "No LLM providers available")
 
 
@@ -370,8 +404,26 @@ def main():
 
     prompt_text = Path(args.prompt_file).read_text(encoding="utf-8")
     messages: list[dict] = [{"role": "user", "content": prompt_text}]
-    url, _, model = providers[0]
+    url, _, model = providers[0] if providers else ("-", "", "none")
     print(f"Running {args.mode} agent with model={model} via {url} ({len(providers)} provider(s) configured)", file=sys.stderr)
+    try:
+        _run(args, providers, messages, tools, allow_write, max_turns, model)
+    except ProvidersUnavailable as exc:
+        # Not a failure of the agent or of the code under triage: end quietly so the
+        # workflow can mark the issue as skipped instead of failing.
+        print(f"AI unavailable, skipping: {exc}", file=sys.stderr)
+        Path(args.output).write_text(f"{AI_UNAVAILABLE_MARKER} {exc}\n", encoding="utf-8")
+        _write_stats(args, {"turns": 0, "max_turns": max_turns, "prompt_tokens": 0,
+                            "completion_tokens": 0, "total_tokens": 0, "model": "none", "skipped": True})
+
+
+def _write_stats(args, stats: dict) -> None:
+    print(f"Agent finished: {json.dumps(stats)}", file=sys.stderr)
+    if args.stats_output:
+        Path(args.stats_output).write_text(json.dumps(stats, indent=2), encoding="utf-8")
+
+
+def _run(args, providers, messages: list, tools: list, allow_write: bool, max_turns: int, model: str) -> None:
 
     deadline = time.monotonic() + AGENT_WALL_BUDGET_SECONDS
     final_text = ""
@@ -396,7 +448,7 @@ def main():
         completion_tokens += c_tok
         total_tokens += t_tok
 
-        msg = resp["choices"][0]["message"]
+        msg = _history_message(resp["choices"][0]["message"])
         messages.append(msg)
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
@@ -439,6 +491,8 @@ def main():
             total_tokens += t_tok
             final_text = (resp["choices"][0]["message"].get("content") or "").strip()
             print(f"Wrap-up turn ({used_model}): +{t_tok} tok", file=sys.stderr)
+        except ProvidersUnavailable:
+            raise
         except Exception as exc:
             print(f"Wrap-up turn failed: {exc}", file=sys.stderr)
 
@@ -451,9 +505,7 @@ def main():
         "total_tokens": total_tokens,
         "model": last_model,
     }
-    print(f"Agent finished: {json.dumps(stats)}", file=sys.stderr)
-    if args.stats_output:
-        Path(args.stats_output).write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    _write_stats(args, stats)
 
 
 if __name__ == "__main__":
