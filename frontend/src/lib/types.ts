@@ -556,6 +556,12 @@ export interface PortCongestionItem {
   prev_7d_median_waiting?: number | null;
   prev_7d_median_berthed?: number | null;
   prev_7d_median_wait_hours?: number | null;
+  /** Finished waits (arrival to first berth, once per call) of calls berthed in the last 7 days. */
+  finished_berthings_7d?: number;
+  finished_waited_7d?: number;
+  finished_avg_wait_hours_7d?: number | null;
+  finished_median_wait_hours_7d?: number | null;
+  finished_p90_wait_hours_7d?: number | null;
   queue_delta_vs_7d?: number | null;
   queue_delta_pct_vs_7d?: number | null;
   status?: PortStatusLevel;
@@ -630,6 +636,13 @@ export interface PortHistoryPoint {
   avg_wait_hours: number | null;
   median_wait_hours?: number | null;
   utilization_pct: number | null;
+  /** Calls that berthed this UTC day, and their finished waits (arrival to first berth). */
+  berthings?: number;
+  waited_berthings?: number;
+  unknown_arrival_berthings?: number;
+  finished_avg_wait_hours?: number | null;
+  finished_median_wait_hours?: number | null;
+  finished_p90_wait_hours?: number | null;
 }
 
 export interface PortHistoryResponse {

@@ -15,6 +15,10 @@ from typing import Iterable, Optional
 
 IN_PORT_STATES = ("at_port", "anchored_waiting")
 BERTHED_STATE = "at_port"
+# A finished wait at least this long counts the call as one that waited at anchor.
+WAITED_MIN_HOURS = 1.0
+# Before a stay that starts after one of these, the ship's arrival time is unknown.
+SILENT_STATES = ("dark", "out_of_range")
 # A break shorter than this between two stays at the same port is one call.
 MAX_BREAK = timedelta(hours=3)
 # Wait this long after departure before judging the call: crews often update the
@@ -44,8 +48,61 @@ class PortCall:
     departure_time: datetime
 
 
+@dataclass(frozen=True)
+class Berthing:
+    """The first berth of a port call, and the wait from arrival in the port area to it."""
+
+    port_id: int
+    arrival_time: datetime
+    berth_start: datetime
+    # False when the stay starts right after an AIS silence or at the start of the
+    # history read: the ship may have arrived earlier, so the wait is a lower bound.
+    arrival_known: bool
+
+    @property
+    def wait_hours(self) -> float:
+        return max(0.0, (self.berth_start - self.arrival_time).total_seconds() / 3600.0)
+
+
 def _is_in_port(iv: StateInterval) -> bool:
     return iv.state in IN_PORT_STATES and iv.port_id is not None
+
+
+def find_berthings(intervals: Iterable[StateInterval]) -> list[Berthing]:
+    """One berthing per port call of one vessel, oldest first, once the ship reaches a berth.
+
+    Stays are grouped into calls as in `group_port_calls`: a break shorter than
+    `MAX_BREAK` before returning to the same port does not end the call. Unlike a call,
+    a berthing does not wait for the departure: the wait is final once the berth starts.
+    Later berth shifts in the same call do not make a second berthing.
+    """
+    ordered = sorted(intervals, key=lambda iv: iv.started_at)
+    berthings: list[Berthing] = []
+    port_id: Optional[int] = None
+    arrival: Optional[datetime] = None
+    arrival_known = False
+    berthed = False
+    last_stay_end: Optional[datetime] = None
+
+    for i, iv in enumerate(ordered):
+        if not _is_in_port(iv):
+            continue
+        same_call = (
+            port_id == iv.port_id
+            and last_stay_end is not None
+            and iv.started_at - last_stay_end < MAX_BREAK
+        )
+        if not same_call:
+            previous = ordered[i - 1] if i > 0 else None
+            port_id, arrival, berthed = iv.port_id, iv.started_at, False
+            arrival_known = previous is not None and previous.state not in SILENT_STATES
+        if iv.state == BERTHED_STATE and not berthed:
+            berthings.append(Berthing(port_id, arrival, iv.started_at, arrival_known))
+            berthed = True
+        last_stay_end = iv.ended_at
+        if last_stay_end is None:
+            break  # still in port: nothing can follow
+    return berthings
 
 
 def group_port_calls(intervals: Iterable[StateInterval], now: datetime) -> list[PortCall]:
