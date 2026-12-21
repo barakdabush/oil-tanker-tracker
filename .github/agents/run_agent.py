@@ -338,6 +338,19 @@ def _chat_once(url: str, api_key: str, model: str, messages: list, tools: list) 
     raise RuntimeError("Exceeded LLM retries")
 
 
+def _history_message(msg: dict) -> dict:
+    """The assistant reply as it is sent back on later turns, valid for every provider.
+
+    A tool-call reply comes back with `"content": null` (plus provider-only keys such
+    as `reasoning`). Gemini rejects a null content ("Value is not a string: null"), so
+    once one turn fell back to another provider, every later Gemini request failed.
+    """
+    out = {"role": "assistant", "content": msg.get("content") or ""}
+    if msg.get("tool_calls"):
+        out["tool_calls"] = msg["tool_calls"]
+    return out
+
+
 def _chat(providers: list[tuple[str, str, str]], messages: list, tools: list) -> tuple[dict, str]:
     last_err: Exception | None = None
     for idx, (url, api_key, model) in enumerate(providers):
@@ -396,7 +409,7 @@ def main():
         completion_tokens += c_tok
         total_tokens += t_tok
 
-        msg = resp["choices"][0]["message"]
+        msg = _history_message(resp["choices"][0]["message"])
         messages.append(msg)
         tool_calls = msg.get("tool_calls") or []
         if not tool_calls:
