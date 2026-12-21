@@ -8,6 +8,10 @@ short breaks (AIS gaps, a speed blip, shifting anchorage) do not restart the clo
 Rows are keyed by (mmsi, port, berth start), so re-running over the same history never
 counts a ship twice. Daily and 7-day figures are aggregated from these rows by the API,
 bucketed by the UTC day of the berth.
+
+The interval log starts on the day the classifier was deployed: ships already in port
+then have no arrival. Berths before `history_handover()` (a week after the log starts)
+are therefore rebuilt from stored positions instead (`app.services.port_berthing_replay`).
 """
 
 import asyncio
@@ -15,7 +19,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
@@ -27,10 +31,71 @@ logger = logging.getLogger(__name__)
 
 RUN_INTERVAL_SECONDS = 10 * 60
 LIVE_LOOKBACK = timedelta(days=2)
-REBUILD_LOOKBACK = timedelta(days=60)
+UPSERT_BATCH = 1000
 # Intervals this far before a berth are read so a long wait's arrival is found.
 WAIT_CONTEXT = timedelta(days=21)
 MMSI_CHUNK = 300
+# Berths this long after the interval log starts are recorded from it; earlier ones are replayed.
+HISTORY_WARMUP = timedelta(days=7)
+
+
+async def history_handover(session) -> datetime | None:
+    """Midnight UTC from which berthings come from the interval log (None: no log yet)."""
+    first = (await session.execute(select(func.min(VesselStateHistory.started_at)))).scalar()
+    if first is None:
+        return None
+    day = (first + HISTORY_WARMUP).astimezone(timezone.utc).date()
+    return datetime.combine(day, datetime.min.time(), timezone.utc)
+
+
+def berthing_row(mmsi: int, b: Berthing, source: str = "history") -> dict:
+    return {
+        "mmsi": mmsi,
+        "port_id": b.port_id,
+        "arrival_time": b.arrival_time,
+        "berth_start": b.berth_start,
+        "wait_hours": round(b.wait_hours, 2),
+        "arrival_known": b.arrival_known,
+        "source": source,
+    }
+
+
+async def upsert_berthings(session, rows: list[dict]) -> int:
+    """Insert berthings; on a repeat, keep the earlier arrival (a later run may read further back)."""
+    for i in range(0, len(rows), UPSERT_BATCH):
+        stmt = pg_insert(PortBerthing).values(rows[i : i + UPSERT_BATCH])
+        stmt = stmt.on_conflict_do_update(
+            constraint="uq_port_berthings_berth",
+            set_={
+                "arrival_time": stmt.excluded.arrival_time,
+                "wait_hours": stmt.excluded.wait_hours,
+                "arrival_known": stmt.excluded.arrival_known,
+                "source": stmt.excluded.source,
+            },
+            where=stmt.excluded.arrival_time < PortBerthing.arrival_time,
+        )
+        await session.execute(stmt)
+    return len(rows)
+
+
+async def average_finished_wait_hours(session, day_start: datetime, day_end: datetime) -> float | None:
+    """Mean finished wait of all calls (every port) that berthed in `[day_start, day_end)`.
+
+    Each call counts once, so busy ports weigh more than quiet ones. Calls with an unknown
+    arrival are left out (their wait is only a lower bound).
+    """
+    value = (
+        await session.execute(
+            select(func.avg(PortBerthing.wait_hours)).where(
+                and_(
+                    PortBerthing.arrival_known.is_(True),
+                    PortBerthing.berth_start >= day_start,
+                    PortBerthing.berth_start < day_end,
+                )
+            )
+        )
+    ).scalar()
+    return round(float(value), 2) if value is not None else None
 
 
 class PortWaitTracker:
@@ -49,12 +114,21 @@ class PortWaitTracker:
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
     async def refresh(self, since: datetime | None = None) -> int:
-        """Upsert berthings whose berth started since `since` (default: 2 days, or 60 on the first run)."""
+        """Upsert berthings whose berth started since `since` (default: 2 days, or all of the log on the first run).
+
+        Never earlier than `history_handover()`: those days belong to the position replay.
+        """
         started = time.time()
         async with async_session() as session:
+            handover = await history_handover(session)
+            if handover is None:
+                return 0
             if since is None:
-                has_rows = (await session.execute(select(PortBerthing.id).limit(1))).first() is not None
-                since = datetime.now(timezone.utc) - (LIVE_LOOKBACK if has_rows else REBUILD_LOOKBACK)
+                has_rows = (
+                    await session.execute(select(PortBerthing.id).where(PortBerthing.source == "history").limit(1))
+                ).first() is not None
+                since = datetime.now(timezone.utc) - LIVE_LOOKBACK if has_rows else handover
+            since = max(since, handover)
             mmsis = await self._berthed_mmsis(session, since)
 
         written = 0
@@ -84,34 +158,9 @@ class PortWaitTracker:
     async def _refresh_chunk(self, session, mmsis: list[int], since: datetime) -> int:
         intervals = await load_state_intervals(session, mmsis, since - WAIT_CONTEXT)
         rows = [
-            self._row(mmsi, b)
+            berthing_row(mmsi, b)
             for mmsi, ivs in intervals.items()
             for b in find_berthings(ivs)
             if b.berth_start >= since
         ]
-        if not rows:
-            return 0
-        stmt = pg_insert(PortBerthing).values(rows)
-        # A later run can read further back and find an earlier arrival: keep the longer wait.
-        stmt = stmt.on_conflict_do_update(
-            constraint="uq_port_berthings_berth",
-            set_={
-                "arrival_time": stmt.excluded.arrival_time,
-                "wait_hours": stmt.excluded.wait_hours,
-                "arrival_known": stmt.excluded.arrival_known,
-            },
-            where=stmt.excluded.arrival_time < PortBerthing.arrival_time,
-        )
-        await session.execute(stmt)
-        return len(rows)
-
-    @staticmethod
-    def _row(mmsi: int, b: Berthing) -> dict:
-        return {
-            "mmsi": mmsi,
-            "port_id": b.port_id,
-            "arrival_time": b.arrival_time,
-            "berth_start": b.berth_start,
-            "wait_hours": round(b.wait_hours, 2),
-            "arrival_known": b.arrival_known,
-        }
+        return await upsert_berthings(session, rows)

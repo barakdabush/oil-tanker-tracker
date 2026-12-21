@@ -102,6 +102,9 @@ class PortBerthing(Base):
     wait_hours = Column(Float, nullable=False)
     # False: the ship appeared in the port area after an AIS silence, so wait_hours is a lower bound.
     arrival_known = Column(Boolean, nullable=False)
+    # history: from the live state classifier's interval log; replay: rebuilt from stored
+    # positions for days before that log existed (see app.services.port_berthing_replay).
+    source = Column(String(16), nullable=False, default="history", server_default="history")
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
     __table_args__ = (

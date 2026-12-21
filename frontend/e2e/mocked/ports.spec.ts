@@ -20,6 +20,11 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
             ballast_waiting_count: 5,
             avg_wait_hours: 22.4,
             max_wait_hours: 68.5,
+            finished_berthings_7d: 12,
+            finished_waited_7d: 8,
+            finished_avg_wait_hours_7d: 31.5,
+            finished_median_wait_hours_7d: 20.0,
+            finished_p90_wait_hours_7d: 70.0,
             total_dwt_waiting: 2400000,
             total_dwt_berthed: 800000,
             utilization_pct: 84,
@@ -57,7 +62,7 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
           days: 30,
           series: [
             { date: '2026-11-30', berthed_count: 4, anchored_waiting_count: 10, avg_wait_hours: 18.0, utilization_pct: 72 },
-            { date: '2026-12-01', berthed_count: 5, anchored_waiting_count: 14, avg_wait_hours: 22.4, utilization_pct: 84 },
+            { date: '2026-12-01', berthed_count: 5, anchored_waiting_count: 14, avg_wait_hours: 22.4, utilization_pct: 84, berthings: 3, finished_avg_wait_hours: 26.0 },
           ],
         },
       });
@@ -144,10 +149,17 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
     await expect(page.locator('h2:has-text("Ports Intelligence")')).toBeVisible();
     await expect(page.getByRole('heading', { name: /Port Status Overview/ })).toBeVisible({ timeout: 10000 });
 
+    // Finished waits (arrival to first berth, last 7 days) have their own column
+    const fujairahRow = page.locator('table.data-table tbody tr', { hasText: 'Fujairah' });
+    await expect(fujairahRow.getByTestId('finished-wait-7d')).toHaveText('31.5h');
+    await expect(fujairahRow.getByTestId('finished-wait-7d')).toHaveAttribute('title', /12 berthed · 8 waited/);
+    await expect(page.locator('table.data-table tbody tr', { hasText: 'Rotterdam' }).getByTestId('finished-wait-7d')).toHaveText('—');
+
     // Click Fujairah row in table to open drill-down
     await page.locator('table.data-table tbody tr', { hasText: 'Fujairah' }).click();
     const drilldown = page.getByTestId('port-drilldown-panel');
     await expect(drilldown).toBeVisible();
+    await expect(drilldown.locator('.recharts-legend-item-text', { hasText: 'Finished Wait (avg, arrival → berth, h)' })).toBeVisible();
     await expect(drilldown.getByText('VLCC PERSIA')).toBeVisible();
     await expect(drilldown.getByRole('link', { name: /Locate/ })).toHaveAttribute('href', '/map?mmsi=538009999');
 

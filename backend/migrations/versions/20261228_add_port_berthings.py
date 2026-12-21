@@ -27,6 +27,7 @@ def upgrade() -> None:
         sa.Column("berth_start", sa.DateTime(timezone=True), nullable=False),
         sa.Column("wait_hours", sa.Float(), nullable=False),
         sa.Column("arrival_known", sa.Boolean(), nullable=False),
+        sa.Column("source", sa.String(length=16), nullable=False, server_default="history"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("NOW()")),
         sa.UniqueConstraint("mmsi", "port_id", "berth_start", name="uq_port_berthings_berth"),
     )
