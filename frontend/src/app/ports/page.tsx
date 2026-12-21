@@ -151,6 +151,8 @@ function deriveFallbackStatus(p: PortCongestionItem): PortStatusLevel {
   return "normal";
 }
 
+const PORT_TABLE_PREVIEW_ROWS = 10;
+
 export default function PortsPage() {
   const [summary, setSummary] = useState<PortsSummaryResponse | null>(null);
   const [ports, setPorts] = useState<PortCongestionItem[]>([]);
@@ -159,6 +161,7 @@ export default function PortsPage() {
 
   const [regionFilter, setRegionFilter] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<"" | PortStatusLevel>("");
+  const [showAllPorts, setShowAllPorts] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortBy, setSortBy] = useState<PortSortKey>("queue");
 
@@ -736,57 +739,6 @@ export default function PortsPage() {
           </div>
         )}
 
-        {/* 4. Anomalies & Data Quality Callouts */}
-        {summary?.anomalies && summary.anomalies.length > 0 && (
-          <div className="panel animate-in" style={{ marginBottom: 22 }}>
-            <div className="panel-header">
-              <div>
-                <h3 style={{ margin: 0 }}>⚡ Key Anomalies &amp; Data Notes</h3>
-                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  Bottlenecks, queue surges vs. 7d median, long-stay outliers (≥7d), and missing-data disclosures
-                </span>
-              </div>
-            </div>
-            <div className="panel-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10 }}>
-              {summary.anomalies.map((a, idx) => {
-                const borderColor =
-                  a.severity === "high"
-                    ? "rgba(239, 68, 68, 0.45)"
-                    : a.severity === "medium"
-                    ? "rgba(245, 158, 11, 0.45)"
-                    : "rgba(148, 163, 184, 0.28)";
-                const titleColor =
-                  a.severity === "high"
-                    ? "#f87171"
-                    : a.severity === "medium"
-                    ? "#fbbf24"
-                    : "#94a3b8";
-                const matchedPort = a.port_id != null ? ports.find((p) => p.port_id === a.port_id) : null;
-                return (
-                  <div
-                    key={idx}
-                    onClick={matchedPort ? () => handleSelectPort(matchedPort) : undefined}
-                    style={{
-                      padding: "10px 12px",
-                      borderRadius: 8,
-                      border: `1px solid ${borderColor}`,
-                      background: "rgba(15, 23, 42, 0.48)",
-                      cursor: matchedPort ? "pointer" : "default",
-                    }}
-                  >
-                    <div style={{ fontSize: 12.5, fontWeight: 700, color: titleColor, marginBottom: 3 }}>
-                      {a.title}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.4 }}>
-                      {a.detail}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         {/* 5. Selected Port Drill-Down Section */}
         {selectedPort && (
           <div
@@ -1167,24 +1119,15 @@ export default function PortsPage() {
                     <th>Status</th>
                     <th>Port / Region</th>
                     <th>Waiting (vs 7d)</th>
-                    <th>Berthed</th>
                     <th>Median Wait (P50)</th>
-                    <th title="Average wait from arrival to first berth, of tankers that berthed in the last 7 days (each counted once)">
-                      Finished Wait (7d)
-                    </th>
-                    <th>Parked ≥7d</th>
-                    <th>Fullness (vs Peak)</th>
                     <th>Conclusion</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredSortedPorts.map((p) => {
+                  {(showAllPorts ? filteredSortedPorts : filteredSortedPorts.slice(0, PORT_TABLE_PREVIEW_ROWS)).map((p) => {
                     const isSelected = selectedPort?.port_id === p.port_id;
                     const st = deriveFallbackStatus(p);
-                    const utilPct = p.utilization_pct != null ? Math.min(100, Math.max(0, p.utilization_pct)) : null;
-                    const hasEnoughHistory = p.history_days == null || p.history_days >= 7;
                     const typicalWait = p.active_median_wait_hours ?? p.median_wait_hours ?? p.avg_wait_hours;
-                    const longStay = p.long_stay_count ?? 0;
 
                     return (
                       <tr
@@ -1212,107 +1155,29 @@ export default function PortsPage() {
                             {formatDeltaBadge(p.queue_delta_vs_7d, p.queue_delta_pct_vs_7d, p.baseline_days)}
                           </div>
                         </td>
-                        <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                          <div style={{ color: "#38bdf8", fontWeight: 700 }}>
-                            {p.berthed_count}
-                            {p.max_parallel_berths ? (
-                              <span
-                                title="Typical busy-day berthed count (95th percentile of the last 90 days)"
-                                style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}
-                              >
-                                /{p.max_parallel_berths}
-                              </span>
-                            ) : null}
-                          </div>
-                          {p.berth_utilization_pct != null && (
-                            <div
-                              style={{
-                                fontSize: 10.5,
-                                fontWeight: 600,
-                                color:
-                                  p.usage_level === "full"
-                                    ? "#ef4444"
-                                    : p.usage_level === "high"
-                                    ? "#f59e0b"
-                                    : p.usage_level === "normal"
-                                    ? "#38bdf8"
-                                    : "var(--text-muted)",
-                              }}
-                            >
-                              {Math.round(p.berth_utilization_pct)}%{p.above_typical_peak ? "+" : ""} ·{" "}
-                              {p.usage_level === "full"
-                                ? "Full"
-                                : p.usage_level === "high"
-                                ? "High"
-                                : p.usage_level === "normal"
-                                ? "Normal"
-                                : "Low"}
-                            </div>
-                          )}
-                        </td>
                         <td
-                          style={{ color: "#22d3ee", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}
+                          style={{ fontVariantNumeric: "tabular-nums" }}
                           title={
                             p.avg_wait_hours != null
                               ? `Active Median: ${formatWaitHours(typicalWait)} · Raw Mean: ${formatWaitHours(p.avg_wait_hours)} · P90: ${formatWaitHours(p.p90_wait_hours)}`
                               : undefined
                           }
                         >
-                          {formatWaitHours(typicalWait)}
-                        </td>
-                        <td
-                          data-testid="finished-wait-7d"
-                          style={{ color: "#a3e635", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}
-                          title={
-                            p.finished_berthings_7d
-                              ? `${p.finished_berthings_7d} berthed · ${p.finished_waited_7d ?? 0} waited ≥1h · Median: ${formatWaitHours(p.finished_median_wait_hours_7d)} · P90: ${formatWaitHours(p.finished_p90_wait_hours_7d)}`
-                              : "No tanker berthed here in the last 7 days"
-                          }
-                        >
-                          {p.finished_berthings_7d ? formatWaitHours(p.finished_avg_wait_hours_7d) : "—"}
-                        </td>
-                        <td style={{ fontVariantNumeric: "tabular-nums", color: longStay > 0 ? "#c084fc" : "var(--text-muted)" }}>
-                          {longStay > 0 ? longStay : "—"}
-                        </td>
-                        <td
-                          style={{ minWidth: 120 }}
-                          title={
-                            p.history_days && p.history_days > 0
-                              ? `Compared against ${p.history_days}-day observed peak`
-                              : undefined
-                          }
-                        >
-                          {utilPct != null && hasEnoughHistory ? (
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <div
-                                style={{
-                                  flex: 1,
-                                  height: 6,
-                                  background: "rgba(148, 163, 184, 0.16)",
-                                  borderRadius: 999,
-                                  overflow: "hidden",
-                                }}
-                              >
-                                <div
-                                  style={{
-                                    width: `${utilPct}%`,
-                                    height: "100%",
-                                    borderRadius: 999,
-                                    background: utilPct >= 85 ? "#ef4444" : utilPct >= 60 ? "#f59e0b" : "#10b981",
-                                  }}
-                                />
-                              </div>
-                              <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: "tabular-nums", minWidth: 34 }}>
-                                {utilPct.toFixed(0)}%
-                              </span>
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                              {p.history_days != null && p.history_days < 7
-                                ? `Not enough history (${p.history_days}d)`
-                                : "—"}
+                          <div style={{ color: "#22d3ee", fontWeight: 700 }}>{formatWaitHours(typicalWait)}</div>
+                          <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                            finished 7d:{" "}
+                            <span
+                              data-testid="finished-wait-7d"
+                              style={{ color: "#a3e635", fontWeight: 600 }}
+                              title={
+                                p.finished_berthings_7d
+                                  ? `${p.finished_berthings_7d} berthed · ${p.finished_waited_7d ?? 0} waited ≥1h · Median: ${formatWaitHours(p.finished_median_wait_hours_7d)} · P90: ${formatWaitHours(p.finished_p90_wait_hours_7d)}`
+                                  : "No tanker berthed here in the last 7 days"
+                              }
+                            >
+                              {p.finished_berthings_7d ? formatWaitHours(p.finished_avg_wait_hours_7d) : "—"}
                             </span>
-                          )}
+                          </div>
                         </td>
                         <td style={{ fontSize: 12, color: "var(--text-secondary)", maxWidth: 280 }}>
                           {p.status_reason || "—"}
@@ -1322,6 +1187,29 @@ export default function PortsPage() {
                   })}
                 </tbody>
               </table>
+              {filteredSortedPorts.length > PORT_TABLE_PREVIEW_ROWS && (
+                <div style={{ padding: "10px 16px", textAlign: "center" }}>
+                  <button
+                    type="button"
+                    data-testid="ports-table-toggle"
+                    onClick={() => setShowAllPorts((v) => !v)}
+                    style={{
+                      padding: "5px 12px",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      borderRadius: 6,
+                      cursor: "pointer",
+                      border: "1px solid var(--border)",
+                      background: "transparent",
+                      color: "var(--accent-cyan)",
+                    }}
+                  >
+                    {showAllPorts
+                      ? `Show top ${PORT_TABLE_PREVIEW_ROWS} ▲`
+                      : `Show all ${filteredSortedPorts.length} ports ▼`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

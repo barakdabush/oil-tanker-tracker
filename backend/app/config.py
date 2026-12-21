@@ -136,19 +136,13 @@ class Settings(BaseSettings):
     NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or gemini-embedding-001 (gemini)
     NEWS_EMBEDDING_BASE_URL: str = ""     # defaults to NEWS_LLM_BASE_URL or https://api.openai.com/v1
     NEWS_EMBEDDING_DIM: int = 512         # compact L2-normalized vector size for fast Postgres JSONB storage
-    # Who-said-what statements: channels in app/statements/config/channels.toml (LLM pass optional)
-    STATEMENTS_ENABLED: bool = True
-    STATEMENTS_LLM_ENABLED: bool = False  # also needs NEWS_LLM_API_KEY; uses NEWS_LLM_PROVIDER/MODEL
-    STATEMENTS_LLM_MAX_ARTICLES_PER_DAY: int = 60
-    # Optional local sentiment model (ONNX + tokenizer.json + sense.json), see app/statements/sense.py.
-    # Empty or missing folder: sentiment comes from the word lists.
-    STATEMENTS_SENTIMENT_MODEL_DIR: str = ""
-    STATEMENTS_SENTIMENT_MIN_FREE_MB: int = 600  # run the model only with this much RAM free (it peaks ~400 MB)
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings
     ADMIN_DEBUG_TOKEN: str = ""     # required bearer token to enable /api/debug/* diagnostic endpoints
 
     class Config:
         env_file = ".env"
+        # Tolerate retired keys (e.g. the removed STATEMENTS_* settings) left in a server's .env
+        extra = "ignore"
 
 
 settings = Settings()
