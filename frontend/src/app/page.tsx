@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { DashboardStats, NewsEventResponse } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
 import BottomLineCard from "@/components/BottomLineCard";
+import OilOnWaterCard from "@/components/OilOnWaterCard";
 
 // Mock data for when backend is unavailable
 const ZERO_STATS: DashboardStats = {
@@ -144,6 +145,9 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+
+        {/* Oil on water: barrels aboard the tracked fleet, with its trend */}
+        <OilOnWaterCard />
 
         {/* Top Market-Moving News & Predicted Oil Impact */}
         <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>

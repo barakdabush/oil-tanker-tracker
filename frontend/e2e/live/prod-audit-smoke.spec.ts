@@ -126,7 +126,7 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     const guard = attachRuntimeErrorCollectors(page);
 
     await page.goto('/analytics');
-    await expect(page.getByTestId('oil-on-water-card')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId('barrels-moved-card')).toBeVisible({ timeout: 25_000 });
     await expect(page.getByTestId('fleet-breakdown-panel')).toHaveCount(0);
     await expect(page.getByText('US Treasury OFAC SDN')).toHaveCount(0);
     await expect(page.getByText('Vessel Schedule Leaderboard')).toHaveCount(0);

@@ -10,6 +10,7 @@ import type {
   GNSSSpoofingEvent,
 } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
+import AlertTrendCharts, { TREND_DAYS } from "@/components/AlertTrendCharts";
 
 function formatDuration(start: string, end?: string | null): string {
   const s = new Date(start).getTime();
@@ -46,13 +47,14 @@ function buildSpoofingReplayHref(ev: GNSSSpoofingEvent): string {
 export default function AlertsPage() {
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
+  const [stsLoaded, setStsLoaded] = useState(false);
   const [chokepoints, setChokepoints] = useState<Chokepoint[]>([]);
   const [spoofingOverview, setSpoofingOverview] = useState<GNSSSpoofingOverviewResponse | null>(null);
 
   useEffect(() => {
     const API = getApiUrl();
     Promise.allSettled([
-      fetch(`${API}/api/alerts/sts-events`).then((r) => (r.ok ? r.json() : [])),
+      fetch(`${API}/api/alerts/sts-events?days=${TREND_DAYS}&limit=200`).then((r) => (r.ok ? r.json() : [])),
       fetch(`${API}/api/alerts/chokepoints`).then((r) => (r.ok ? r.json() : [])),
       fetch(`${API}/api/analytics/fleet-status`).then((r) => (r.ok ? r.json() : null)),
       fetch(`${API}/api/alerts/spoofing-events?hours=168`).then((r) => (r.ok ? r.json() : null)),
@@ -60,6 +62,7 @@ export default function AlertsPage() {
       if (stsRes.status === "fulfilled" && Array.isArray(stsRes.value)) {
         setStsEvents(stsRes.value);
       }
+      setStsLoaded(true);
       if (cpRes.status === "fulfilled" && Array.isArray(cpRes.value)) {
         setChokepoints(cpRes.value);
       }
@@ -264,6 +267,9 @@ export default function AlertsPage() {
             </table>
           </div>
         </div>
+
+        {/* 30-day trends (replace the long dark-fleet and STS tables) */}
+        <AlertTrendCharts stsEvents={stsEvents} stsLoaded={stsLoaded} />
 
         {/* Chokepoints */}
           <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>

@@ -456,6 +456,13 @@ test.describe("Web App Audit Fixes E2E", () => {
     await page.route("**/api/analytics/fleet-status*", (route) =>
       route.fulfill({ json: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 0, ballast: 0 } })
     );
+    // Dates relative to today so they always fall inside the 30-day trend window
+    const dayIso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+    await page.route("**/api/global-oil-features/snapshots*", (route) =>
+      route.fulfill({
+        json: [3, 2, 1].map((d, i) => ({ snapshot_date: dayIso(d), dark_vessels_count: 1500 + i * 100 })),
+      })
+    );
     await page.route("**/api/alerts/sts-events*", (route) =>
       route.fulfill({
         json: [
@@ -465,8 +472,8 @@ test.describe("Web App Audit Fixes E2E", () => {
             vessel_b_mmsi: 538002222,
             vessel_a_name: "NORDIC PRIDE",
             vessel_b_name: "NORDIC STAR",
-            start_time: "2026-12-03T06:00:00Z",
-            end_time: "2026-12-03T11:00:00Z",
+            start_time: `${dayIso(2)}T06:00:00Z`,
+            end_time: `${dayIso(2)}T11:00:00Z`,
             lat: 36.4,
             lon: 22.8,
             distance_from_port_km: 18.0,
@@ -491,6 +498,9 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(page.getByText("1,240")).toBeVisible();
     await expect(page.getByText("Dark Fleet Monitor")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /Ship-to-Ship Transfers/ })).toHaveCount(0);
+    // 30-day trend charts replace the tables
+    await expect(page.getByTestId("dark-trend-chart").locator(".recharts-line-curve")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("sts-trend-chart").locator(".recharts-bar-rectangle path").first()).toBeVisible();
     await expect(page.getByText("in zone now").first()).toBeVisible();
   });
 

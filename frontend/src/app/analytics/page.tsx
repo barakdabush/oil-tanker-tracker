@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import type { TopRoute } from "@/lib/types";
 import PortWatchChart from "@/components/PortWatchChart";
 import OilFlowPulseChart from "@/components/OilFlowPulseChart";
-import OilOnWaterCard from "@/components/OilOnWaterCard";
 import BarrelsMovedCard from "@/components/BarrelsMovedCard";
 import { getApiUrl } from "@/lib/config";
 
@@ -32,9 +31,6 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="page-body">
-        {/* Global oil on water: barrels aboard the tracked fleet now (own AIS estimate) */}
-        <OilOnWaterCard />
-
         {/* Barrels moved per day: observed draft jumps + Little's-law global flow */}
         <BarrelsMovedCard />
 

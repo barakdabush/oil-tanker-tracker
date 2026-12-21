@@ -16,6 +16,15 @@ const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.Respo
 
 const SERIES_COLOR = "#338ced"; // validated slot 1 on the dark surface
 
+/** Short histories (a few days) get times on the axis, so ticks don't all read the same date. */
+function formatTick(t: number, spanMs: number): string {
+  const d = new Date(t);
+  if (spanMs < 4 * 86_400_000) {
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function mbbl(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   return `${Math.round(n / 1e6).toLocaleString()}M`;
@@ -40,6 +49,7 @@ export default function OilOnWaterCard() {
       })),
     [data]
   );
+  const spanMs = series.length >= 2 ? series[series.length - 1].t - series[0].t : 0;
 
   if (error) {
     return (
@@ -110,9 +120,8 @@ export default function OilOnWaterCard() {
                   type="number"
                   scale="time"
                   domain={["dataMin", "dataMax"]}
-                  tickFormatter={(t: number) =>
-                    new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-                  }
+                  tickFormatter={(t: number) => formatTick(t, spanMs)}
+                  minTickGap={32}
                   tick={{ fill: "var(--text-muted)", fontSize: 11 }}
                   stroke="rgba(148,163,184,0.3)"
                 />
