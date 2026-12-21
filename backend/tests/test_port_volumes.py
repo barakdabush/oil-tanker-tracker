@@ -120,3 +120,14 @@ def test_comparison_starts_at_first_call_even_without_cargo_change():
     series = build_daily_port_volumes([], D1, D3, {}, call_days=[D2])
     cmp = compare_with_external(attach_external_volumes(series, ext, barrels_per_tonne=1.0))
     assert (cmp["from"], cmp["ours_calls_seen"], cmp["loaded_ratio"]) == ("2026-12-02", 1, 0.0)
+
+
+def test_days_before_the_port_was_tracked_are_blind():
+    series = build_daily_port_volumes([], D1, D3, {D1: "ok", D2: "ok", D3: "partial"}, tracked_since=D2, port_tracking_known=True)
+    assert [r["coverage"] for r in series] == ["blind", "ok", "partial"]
+
+    never = build_daily_port_volumes([], D1, D3, {D1: "ok"}, tracked_since=None, port_tracking_known=True)
+    assert all(r["coverage"] == "blind" for r in never)
+
+    legacy = build_daily_port_volumes([], D1, D3, {D1: "ok"})  # callers that don't know port tracking
+    assert legacy[0]["coverage"] == "ok"
