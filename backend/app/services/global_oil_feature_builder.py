@@ -11,15 +11,21 @@ import math
 import time
 from datetime import datetime, timezone, timedelta, date
 
-from sqlalchemy import select, func, and_, or_, text
+from sqlalchemy import select, func, and_, or_, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.services.port_wait_tracker import port_wait_index_hours
-from app.models import Vessel, AISGap, STSEvent, ChokepointTransit, CargoEvent
+from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.sts_event_filter import (
+    PortContext,
+    count_sts_by_day,
+    load_port_context,
+    load_valid_sts_events,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,28 @@ INITIAL_DELAY_SECONDS = 15 * 60
 DARK_MIN_DISPLACEMENT_KM = 20.0
 DARK_OPEN_GAP_MAX_DAYS = 7
 
+# STS counts read a window padded on both sides so the 24h pair dedup and the spoofing-burst
+# check see neighbouring events across midnight, exactly as the Alerts API does.
+STS_COUNT_PAD = timedelta(hours=24)
+
+
+async def count_valid_sts_for_day(
+    session, target_date: date, port_context: PortContext | None = None
+) -> tuple[int, int]:
+    """``(events, confirmed)`` STS transfers that started on ``target_date`` (UTC).
+
+    Uses :func:`load_valid_sts_events`, so stored encounters the detector no longer accepts
+    (in port, self-pairs, spoofing bursts, repeats of one pair) are not counted.
+    """
+    day_start = datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc)
+    events = await load_valid_sts_events(
+        session,
+        start=day_start - STS_COUNT_PAD,
+        end=day_start + timedelta(days=1) + STS_COUNT_PAD,
+        port_context=port_context,
+    )
+    return count_sts_by_day(events, target_date, target_date)[target_date]
+
 class GlobalOilFeatureBuilder:
     """Aggregates daily market features from existing vessel tracking data."""
 
@@ -41,6 +69,12 @@ class GlobalOilFeatureBuilder:
         """Run feature aggregation hourly (backfilling recent missing days + today)."""
         # Small initial delay to let the system stabilise
         await asyncio.sleep(10)
+        try:
+            await self.recompute_sts_history()
+        except asyncio.CancelledError:
+            return
+        except Exception as e:
+            logger.error(f"STS snapshot history recompute failed: {e}")
         while True:
             try:
                 await self.backfill_missing_days(days=7)
@@ -73,6 +107,51 @@ class GlobalOilFeatureBuilder:
                 await self.aggregate(target_date=d)
         if include_today:
             await self.aggregate(target_date=today)
+
+    async def recompute_sts_history(self) -> int:
+        """Rewrite ``sts_events_24h`` / ``sts_confirmed_24h`` on every stored snapshot.
+
+        Snapshots before Dec 4 2026 counted every stored encounter, including the in-port
+        false positives the detector stopped creating that day (~220/day against ~5 real
+        ones), which put a false cliff into the series. This recounts each day with the
+        current read-time filters and touches only those two columns: other features may
+        depend on data that has since been pruned, so they are left as they were.
+
+        Idempotent; runs once per worker start. Returns the number of rows changed.
+        """
+        started = time.time()
+        async with async_session() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        OilMarketSnapshot.snapshot_date,
+                        OilMarketSnapshot.sts_events_24h,
+                        OilMarketSnapshot.sts_confirmed_24h,
+                    ).order_by(OilMarketSnapshot.snapshot_date.asc())
+                )
+            ).all()
+            if not rows:
+                return 0
+            port_context = await load_port_context(session)
+            changed = 0
+            for row in rows:
+                total, confirmed = await count_valid_sts_for_day(
+                    session, row.snapshot_date, port_context=port_context
+                )
+                if (row.sts_events_24h, row.sts_confirmed_24h) == (total, confirmed):
+                    continue
+                await session.execute(
+                    update(OilMarketSnapshot)
+                    .where(OilMarketSnapshot.snapshot_date == row.snapshot_date)
+                    .values(sts_events_24h=total, sts_confirmed_24h=confirmed)
+                )
+                changed += 1
+            await session.commit()
+        logger.info(
+            f"STS snapshot history recomputed: {changed} of {len(rows)} days changed "
+            f"in {time.time() - started:.1f}s"
+        )
+        return changed
 
     async def aggregate(self, target_date: date | None = None):
         """Aggregate all 15 features for the given date (defaults to yesterday UTC).
@@ -185,22 +264,8 @@ class GlobalOilFeatureBuilder:
             )).scalar()
             avg_gap_duration = round(float(avg_gap_hours_result), 2) if avg_gap_hours_result is not None else None
 
-            # --- STS Transfers ---
-            sts_count = (await session.execute(
-                select(func.count()).select_from(STSEvent).where(
-                    and_(STSEvent.created_at >= day_start, STSEvent.created_at < day_end)
-                )
-            )).scalar() or 0
-
-            sts_confirmed = (await session.execute(
-                select(func.count()).select_from(STSEvent).where(
-                    and_(
-                        STSEvent.created_at >= day_start,
-                        STSEvent.created_at < day_end,
-                        STSEvent.status == "confirmed",
-                    )
-                )
-            )).scalar() or 0
+            # --- STS Transfers (same read-time filters as the Alerts API; by event start time) ---
+            sts_count, sts_confirmed = await count_valid_sts_for_day(session, target_date)
 
             # --- Chokepoint Traffic & Delays ---
             cp_row = (await session.execute(

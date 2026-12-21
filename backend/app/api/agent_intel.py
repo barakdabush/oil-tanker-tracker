@@ -180,7 +180,11 @@ async def get_agent_intel_context(
         (
             await db.execute(
                 select(OilMarketSnapshot)
-                .where(OilMarketSnapshot.snapshot_date >= cutoff_date)
+                # Today's snapshot is still filling, so the latest finished day leads.
+                .where(
+                    OilMarketSnapshot.snapshot_date >= cutoff_date,
+                    OilMarketSnapshot.snapshot_date < datetime.now(timezone.utc).date(),
+                )
                 .order_by(OilMarketSnapshot.snapshot_date.desc())
                 .limit(14)
             )
