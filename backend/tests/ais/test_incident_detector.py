@@ -294,22 +294,21 @@ async def test_build_system_health_detects_down_backend_and_stale_scheduler(monk
     assert by_name["db"] == "healthy"
 
 
-def test_warning_logs_grouped_and_thresholded():
-    rows = [
-        SimpleNamespace(
-            level="WARNING",
-            service="scheduler",
-            logger_name="app.services.news_fetcher",
-            message="NewsFetcher GDELT[chokepoints] rate-limited (429)",
+def test_warning_logs_never_become_incidents():
+    def row(level):
+        return SimpleNamespace(
+            level=level,
+            service="websocket",
+            logger_name="app.services.ais_ingestion",
+            message="Ignoring conflicting static dimensions for MMSI 374583000: new 50.0x12.0 m vs known 84.0x14.0 m",
         )
-        for _ in range(4)
-    ]
-    signals = group_log_rows(rows)
-    assert len(signals) == 1
-    assert signals[0].kind == "log_warning"
-    assert signals[0].count == 4
-    assert not should_open_issue("log_warning", 4, 3, 2, 5)
-    assert should_open_issue("log_warning", 5, 3, 2, 5)
+
+    assert group_log_rows([row("WARNING") for _ in range(50)]) == []
+    signals = group_log_rows([row("WARNING"), row("ERROR"), row("CRITICAL")])
+    assert len(signals) == 1 and signals[0].kind == "log_error" and signals[0].count == 2
+    # Incidents recorded from warnings before this change never open an issue
+    assert not should_open_issue("log_warning", 500, 3, 2)
+    assert should_open_issue("log_error", 3, 3, 2)
 
 
 def test_normalize_collapses_chokepoint_entity_ids():
