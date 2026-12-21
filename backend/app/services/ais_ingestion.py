@@ -237,6 +237,8 @@ from app.services.hormuz_now_ingestion import (
     poll_hormuz_now_forever,
     synthetic_mmsi_for_hormuz_id,
 )
+from app.services.digitraffic_ingestion import poll_digitraffic_forever
+from app.services.barentswatch_ingestion import BarentsWatchAuthError, poll_barentswatch_forever
 
 # In-memory caches to avoid excessive DB writes and UI updates
 _last_saved_positions = {}
@@ -372,6 +374,8 @@ _source_stats = {
     "aisstream": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
     "openwaters": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None, "sub_sources": {}},
     "hormuz_now": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "digitraffic": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "barentswatch": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
 }
 
 # Worldwide-vs-zones switch for aisstream.io and the live socket it may need to close.
@@ -422,6 +426,8 @@ def get_ingestion_stats() -> dict:
             "sub_sources": dict(_source_stats["openwaters"]["sub_sources"]),
         },
         "hormuz_now": dict(_source_stats["hormuz_now"]),
+        "digitraffic": dict(_source_stats["digitraffic"]),
+        "barentswatch": dict(_source_stats["barentswatch"]),
         "known_tankers": len(_known_tankers),
         "known_short_vessels": len(_known_short_vessels),
         "pending_positions": len(_pending_positions),
@@ -586,6 +592,14 @@ async def start_ais_ingestion():
 
     if settings.HORMUZ_NOW_ENABLED:
         tasks.append(_run_stream_loop("hormuz.now", _poll_and_consume_hormuz_now))
+
+    if settings.DIGITRAFFIC_ENABLED:
+        tasks.append(_run_stream_loop("digitraffic", _poll_and_consume_digitraffic))
+
+    if settings.BARENTSWATCH_CLIENT_ID and settings.BARENTSWATCH_CLIENT_SECRET:
+        tasks.append(_run_stream_loop("barentswatch", _poll_and_consume_barentswatch))
+    else:
+        logger.info("BARENTSWATCH_CLIENT_ID/SECRET not set; skipping the Norwegian open AIS feed.")
 
     if not tasks:
         logger.error("No AIS stream sources enabled or configured!")
@@ -1250,6 +1264,44 @@ async def _poll_and_consume_hormuz_now():
     await poll_hormuz_now_forever(_ingest_hormuz_now_snapshot)
 
 
+def _counting_consumer(source: str):
+    async def consume(msg: AISMessage):
+        stats = _source_stats[source]
+        stats["messages_received"] += 1
+        stats["last_message_at"] = datetime.now(timezone.utc).isoformat()
+        await _process_message(msg)
+
+    return consume
+
+
+_consume_digitraffic = _counting_consumer("digitraffic")
+_consume_barentswatch = _counting_consumer("barentswatch")
+
+
+async def _poll_and_consume_digitraffic():
+    """Poll the Finnish Digitraffic open AIS feed and feed its tankers into the AIS pipeline."""
+    await poll_digitraffic_forever(
+        _consume_digitraffic,
+        settings.DIGITRAFFIC_BASE_URL,
+        float(settings.DIGITRAFFIC_POLL_SECONDS),
+    )
+
+
+async def _poll_and_consume_barentswatch():
+    """Poll the Norwegian open AIS feed (BarentsWatch) and feed its tankers into the AIS pipeline."""
+    try:
+        await poll_barentswatch_forever(
+            _consume_barentswatch,
+            settings.BARENTSWATCH_CLIENT_ID,
+            settings.BARENTSWATCH_CLIENT_SECRET,
+            settings.BARENTSWATCH_LIVE_URL,
+            float(settings.BARENTSWATCH_POLL_SECONDS),
+        )
+    except BarentsWatchAuthError as e:
+        logger.error(f"{e}. Stopping the BarentsWatch feed until the configuration is updated.")
+        await asyncio.Event().wait()  # don't hammer the token endpoint with bad credentials
+
+
 async def _process_message(msg: AISMessage):
     """Process an incoming AIS message."""
     msg_type = msg.get("MessageType")
@@ -1345,6 +1397,8 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         provider = "openwaters"
     elif source == "hormuz_now":
         provider = "hormuz_now"
+    elif source in _source_stats:
+        provider = source
     else:
         provider = "aisstream"
 
@@ -1837,10 +1891,14 @@ async def start_flush_task():
                 ais_s = _source_stats["aisstream"]
                 ow_s = _source_stats["openwaters"]
                 hn_s = _source_stats["hormuz_now"]
+                dt_s = _source_stats["digitraffic"]
+                bw_s = _source_stats["barentswatch"]
                 logger.info(
                     f"📊 AIS sources: aisstream(msgs={ais_s['messages_received']}, tankers={ais_s['tanker_positions']}, glitches={ais_s['dropped_glitches']}) | "
                     f"openwaters(msgs={ow_s['messages_received']}, tankers={ow_s['tanker_positions']}, glitches={ow_s['dropped_glitches']}, sub={ow_s['sub_sources']}) | "
-                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']})"
+                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']}) | "
+                    f"digitraffic(msgs={dt_s['messages_received']}, tankers={dt_s['tanker_positions']}, glitches={dt_s['dropped_glitches']}) | "
+                    f"barentswatch(msgs={bw_s['messages_received']}, tankers={bw_s['tanker_positions']}, glitches={bw_s['dropped_glitches']})"
                 )
         except asyncio.CancelledError:
             logger.info("Batch flush task cancelled")

@@ -174,6 +174,10 @@ cp .env.example .env
 # Edit .env and set:
 #   AIS_API_KEY=your_aisstream_key
 #   EIA_API_KEY=your_eia_key
+# Optional, free: Norwegian open AIS (register at barentswatch.no, create an API client on My Page)
+#   BARENTSWATCH_CLIENT_ID=...
+#   BARENTSWATCH_CLIENT_SECRET=...
+# The Finnish Digitraffic AIS feed needs no key (DIGITRAFFIC_ENABLED=true by default).
 
 # 3. Start all services
 docker compose up --build
