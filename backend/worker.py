@@ -36,7 +36,6 @@ from app.services.news_fetcher import NewsFetcher
 from app.services.news_embedder import NewsEmbedder
 from app.services.news_llm_enricher import NewsLLMEnricher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer
-from app.statements.ingestor import StatementIngestor
 from app.services.sentinel1_sar_detector import Sentinel1SARDetector
 from app.services.gfw_sar_fetcher import GfwSarFetcher
 from app.services.schedule_evaluator import ScheduleEvaluator
@@ -76,7 +75,6 @@ async def run_workers():
     news_embedder = NewsEmbedder()
     news_llm_enricher = NewsLLMEnricher()
     news_impact_analyzer = NewsImpactAnalyzer()
-    statement_ingestor = StatementIngestor()
     sentinel1_sar_detector = Sentinel1SARDetector()
     gfw_sar_fetcher = GfwSarFetcher()
     schedule_evaluator = ScheduleEvaluator()
@@ -108,7 +106,6 @@ async def run_workers():
     news_embed_task = asyncio.create_task(news_embedder.run_periodic())
     news_llm_task = asyncio.create_task(news_llm_enricher.run_periodic())
     news_impact_task = asyncio.create_task(news_impact_analyzer.run_periodic())
-    statement_task = asyncio.create_task(statement_ingestor.run_periodic())
     sentinel1_task = asyncio.create_task(sentinel1_sar_detector.run_periodic())
     gfw_sar_task = asyncio.create_task(gfw_sar_fetcher.run_periodic())
     schedule_task = asyncio.create_task(schedule_evaluator.run_periodic())
@@ -123,7 +120,7 @@ async def run_workers():
         await asyncio.gather(
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
             feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, ofac_task, log_flush_task,
-            state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task, statement_task,
+            state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
             coverage_task, oil_on_water_task, oil_flow_task,
         )

@@ -12,20 +12,23 @@ test.describe('Live Market Intelligence Integration E2E', () => {
     // We can't guarantee exact numbers on live data since the seed/live DB may fluctuate,
     // but we can guarantee the components render structurally.
     const statCards = page.locator('.stat-card');
-    await expect(statCards).toHaveCount(4, { timeout: 10000 });
+    await expect(statCards).toHaveCount(2, { timeout: 10000 }); // Brent + WTI
     
     // Verify the live chart dynamically built itself
     const rechartsContainer = page.locator('.recharts-responsive-container');
     await expect(rechartsContainer).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('.recharts-surface')).toBeVisible();
+    await expect(page.locator('.recharts-surface').first()).toBeVisible();
 
     // Verify dropdown feature pivots the right axis without API failure
     const selectDropdown = page.locator('select');
     await selectDropdown.selectOption('sts_events_24h');
     
-    // Verify the live raw data table rendered successfully without timing out
-    await expect(page.locator('table.data-table')).toBeVisible();
-    await expect(page.locator('table.data-table tbody tr').first()).toBeVisible({ timeout: 10000 });
+    // Verify the correlation ranking table rendered rows from live data
+    const rankingTable = page
+      .locator('.panel', { has: page.getByRole('heading', { name: /Feature Correlation Ranking/ }) })
+      .locator('table');
+    await expect(rankingTable).toBeVisible();
+    await expect(rankingTable.locator('tbody tr').first()).toBeVisible({ timeout: 10000 });
   });
 
 });

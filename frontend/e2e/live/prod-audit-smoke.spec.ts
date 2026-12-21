@@ -26,7 +26,7 @@ function attachRuntimeErrorCollectors(page: Page) {
   };
 }
 
-test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
+test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
   test.setTimeout(60_000);
 
   test('/ Dashboard loads live fleet KPIs without DeepModelCard or wrapped mobile risk pills', async ({ browser }) => {
@@ -122,30 +122,14 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
     guard.assertClean();
   });
 
-  test('/analytics Analytics renders colored Fleet Breakdown donut and clean OFAC cards', async ({ page }) => {
+  test('/analytics Analytics renders the flow charts without the dropped tables', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
     await page.goto('/analytics');
-    const fleetPanel = page.getByTestId('fleet-breakdown-panel');
-    await expect(fleetPanel).toBeVisible({ timeout: 25_000 });
-    await expect(fleetPanel.locator('.recharts-sector').first()).toBeVisible({ timeout: 20_000 });
-
-    const sectorFills = await fleetPanel.locator('.recharts-sector').evaluateAll((els) =>
-      els.map((el) => el.getAttribute('fill') || (el as SVGElement).style.fill)
-    );
-    expect(
-      sectorFills.some((c) => c === '#06b6d4' || c === '#10b981'),
-      `Expected colored donut slices (#06b6d4 / #10b981), got: ${sectorFills.join(', ')}`
-    ).toBe(true);
-
-    const ofacPanel = page.locator('.panel', { hasText: 'US Treasury OFAC SDN' }).first();
-    await expect(ofacPanel).toBeVisible({ timeout: 15_000 });
-    await expect(ofacPanel).not.toContainText('Loading OFAC SDN cross-reference…', { timeout: 20_000 });
-
-    const locateLinks = ofacPanel.getByRole('link', { name: 'Locate →' });
-    if ((await locateLinks.count()) > 0) {
-      await expect(locateLinks.first()).toHaveAttribute('href', /^\/map\?mmsi=\d+$/);
-    }
+    await expect(page.getByTestId('barrels-moved-card')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByTestId('fleet-breakdown-panel')).toHaveCount(0);
+    await expect(page.getByText('US Treasury OFAC SDN')).toHaveCount(0);
+    await expect(page.getByText('Vessel Schedule Leaderboard')).toHaveCount(0);
 
     guard.assertClean();
   });
@@ -154,10 +138,12 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
     const guard = attachRuntimeErrorCollectors(page);
 
     await page.goto('/market', { waitUntil: 'domcontentloaded' });
-    const table = page.locator('table.data-table').first();
+    const rankingPanel = page.locator('.panel', { has: page.getByRole('heading', { name: /Feature Correlation Ranking/ }) });
+    const table = rankingPanel.locator('table');
     await expect(table).toBeVisible({ timeout: 35_000 });
     await expect(table.locator('tbody tr').first()).toBeVisible({ timeout: 20_000 });
-    await expect(table).toContainText(/\$\d+\.\d{2}/);
+    const brentValue = page.locator('.stat-card', { hasText: 'Brent Crude' }).locator('.stat-card-value');
+    await expect(brentValue).toHaveText(/\$\d+\.\d{2}/, { timeout: 20_000 });
     await expect(page.getByText('-0.00', { exact: true })).toHaveCount(0);
 
     await expect(page.getByRole('button', { name: /Recalculate Market Features/i })).toHaveCount(0);
@@ -183,7 +169,7 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
     guard.assertClean();
   });
 
-  test('/alerts Alerts syncs dark KPI with fleet-status, switches filter tabs, and shows zone labels', async ({ page }) => {
+  test('/alerts Alerts syncs dark KPI with fleet-status and shows zone labels', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
     const fleetRespPromise = page.waitForResponse(
@@ -198,23 +184,8 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
     const darkKpiValue = page.locator('.stat-card', { hasText: 'Dark Vessels' }).locator('.stat-card-value');
     await expect(darkKpiValue).toHaveText(Number(fleetJson.currently_dark).toLocaleString(), { timeout: 15_000 });
 
-    const darkOnlyBtn = page.getByRole('button', { name: 'Dark Only' });
-    const allOpenBtn = page.getByRole('button', { name: 'All Open' });
-    const resolvedBtn = page.getByRole('button', { name: 'Resolved & Spoofing' });
-    await expect(darkOnlyBtn).toBeVisible();
-    await expect(allOpenBtn).toBeVisible();
-    await expect(resolvedBtn).toBeVisible();
-
-    await allOpenBtn.click();
-    await darkOnlyBtn.click();
-
     await expect(page.getByText('in zone now').first()).toBeVisible({ timeout: 20_000 });
-
-    const darkFleetPanel = page.locator('.panel', { hasText: 'Dark Fleet Monitor' });
-    const vesselLink = darkFleetPanel.locator('table.data-table tbody a').first();
-    if ((await vesselLink.count()) > 0) {
-      await expect(vesselLink).toHaveAttribute('href', /^\/map\?mmsi=\d+/);
-    }
+    await expect(page.getByText('Dark Fleet Monitor')).toHaveCount(0);
 
     guard.assertClean();
   });
@@ -226,7 +197,7 @@ test.describe('Live Production Audit Smoke (All 8 Tabs)', () => {
 
     try {
       await page.goto('/system');
-      await expect(page.getByRole('heading', { name: 'System Health & Logs' })).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('heading', { name: 'System Health' })).toBeVisible({ timeout: 20_000 });
       await expect(page.getByText('WebSocket / AIS')).toBeVisible({ timeout: 20_000 });
       await expect(page.getByText('known_tankers')).toHaveCount(0);
 

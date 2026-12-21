@@ -29,9 +29,7 @@ const NAV_ITEMS = [
   { href: "/analytics", id: "nav-analytics", icon: "📈", label: "Analytics" },
   { href: "/market", id: "nav-market", icon: "🌍", label: "Market" },
   { href: "/news", id: "nav-news", icon: "📰", label: "News Intel" },
-  { href: "/statements", id: "nav-statements", icon: "🗣️", label: "Statements" },
   { href: "/alerts", id: "nav-alerts", icon: "🚨", label: "Alerts" },
-  { href: "/system", id: "nav-system", icon: "🖥️", label: "System" },
 ] as const;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -120,6 +118,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className="status-dot"></div>
               <span>AIS Stream Active</span>
             </div>
+            <Link
+              href="/system"
+              id="nav-system"
+              className={`sidebar-system-link${pathname?.startsWith("/system") ? " active" : ""}`}
+              onClick={close}
+            >
+              🖥️ System health
+            </Link>
           </div>
         </aside>
 

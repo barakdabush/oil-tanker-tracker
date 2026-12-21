@@ -1,3 +1,5 @@
+# Statements pipeline was removed from the app; these models stay only so the
+# existing tables (and their data) keep matching the migrations.
 """Who-said-what statement intelligence models.
 
 - ``actors``: public figures, governments, parties and institutions, merged from all topic
