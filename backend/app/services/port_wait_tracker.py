@@ -19,7 +19,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
@@ -78,24 +78,46 @@ async def upsert_berthings(session, rows: list[dict]) -> int:
     return len(rows)
 
 
-async def average_finished_wait_hours(session, day_start: datetime, day_end: datetime) -> float | None:
-    """Mean finished wait of all calls (every port) that berthed in `[day_start, day_end)`.
+# Port wait index (ML feature `avg_port_wait_hours`)
+INDEX_WINDOW = timedelta(days=7)
+INDEX_MIN_CALLS_PER_PORT = 5
+INDEX_MIN_PORTS = 5
 
-    Each call counts once, so busy ports weigh more than quiet ones. Calls with an unknown
-    arrival are left out (their wait is only a lower bound).
+_PORT_WAIT_INDEX_SQL = text("""
+    WITH per_port AS (
+        SELECT port_id, AVG(wait_hours) AS mean_wait
+        FROM port_berthings
+        WHERE arrival_known AND berth_start >= :window_start AND berth_start < :window_end
+        GROUP BY port_id
+        HAVING COUNT(*) >= :min_calls
+    )
+    SELECT COUNT(*) AS ports, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mean_wait) AS median_wait
+    FROM per_port
+""")
+
+
+async def port_wait_index_hours(session, day_end: datetime) -> float | None:
+    """Typical finished wait across ports, for the 7 days up to `day_end`.
+
+    Each port's mean finished wait over the window (ports with at least
+    `INDEX_MIN_CALLS_PER_PORT` calls of known arrival), then the median across ports, so
+    every port counts once however many calls it handles, and a change in which regions
+    the AIS feeds hear moves it far less than a call-weighted mean. None when fewer than
+    `INDEX_MIN_PORTS` ports qualify: too little coverage to speak for ports in general.
     """
-    value = (
+    row = (
         await session.execute(
-            select(func.avg(PortBerthing.wait_hours)).where(
-                and_(
-                    PortBerthing.arrival_known.is_(True),
-                    PortBerthing.berth_start >= day_start,
-                    PortBerthing.berth_start < day_end,
-                )
-            )
+            _PORT_WAIT_INDEX_SQL,
+            {
+                "window_start": day_end - INDEX_WINDOW,
+                "window_end": day_end,
+                "min_calls": INDEX_MIN_CALLS_PER_PORT,
+            },
         )
-    ).scalar()
-    return round(float(value), 2) if value is not None else None
+    ).one()
+    if row.ports < INDEX_MIN_PORTS or row.median_wait is None:
+        return None
+    return round(float(row.median_wait), 2)
 
 
 class PortWaitTracker:

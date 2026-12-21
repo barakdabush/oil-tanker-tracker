@@ -5,14 +5,16 @@ Run from ``backend/`` (DATABASE_URL set, e.g. inside the backend container):
     python -m scripts.backfill_port_berthings --dry-run           # count what the replay would write
     python -m scripts.backfill_port_berthings                     # full rebuild from 2026-03-25
     python -m scripts.backfill_port_berthings --skip-replay       # only the interval-log era + feature
+    python -m scripts.backfill_port_berthings --features-only     # only recompute the ML feature
 
 Three steps, each replacing what it covers, so the script can be re-run at any time:
 
 1. replay: berths from ``--from`` up to the hand-over day (a week after ``vessel_state_history``
    starts) are rebuilt from stored positions (``source='replay'``);
 2. history: berths from the hand-over day on are rebuilt from the interval log (``source='history'``);
-3. features: ``oil_market_snapshots.avg_port_wait_hours`` is recomputed for every snapshot day
-   from ``--from`` on. No other feature column is touched.
+3. features: ``oil_market_snapshots.avg_port_wait_hours`` (the port wait index, see
+   ``port_wait_index_hours``) is recomputed for every snapshot day from ``--from`` on.
+   No other feature column is touched.
 """
 
 from __future__ import annotations
@@ -34,8 +36,8 @@ from app.models import OilMarketSnapshot, PortBerthing  # noqa: E402
 from app.services.port_berthing_replay import replay_berthings  # noqa: E402
 from app.services.port_wait_tracker import (  # noqa: E402
     PortWaitTracker,
-    average_finished_wait_hours,
     history_handover,
+    port_wait_index_hours,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,7 +68,7 @@ async def _recompute_feature(start: date, dry_run: bool) -> dict:
         ).scalars().all()
         filled = 0
         for d in days:
-            value = await average_finished_wait_hours(session, _midnight(d), _midnight(d + timedelta(days=1)))
+            value = await port_wait_index_hours(session, _midnight(d + timedelta(days=1)))
             filled += value is not None
             if not dry_run:
                 await session.execute(
@@ -86,7 +88,10 @@ async def main() -> None:
     p.add_argument("--skip-replay", action="store_true")
     p.add_argument("--skip-history", action="store_true")
     p.add_argument("--skip-features", action="store_true")
+    p.add_argument("--features-only", action="store_true", help="skip replay and history; recompute the ML feature")
     a = p.parse_args()
+    if a.features_only:
+        a.skip_replay = a.skip_history = True
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     async with async_session() as session:
