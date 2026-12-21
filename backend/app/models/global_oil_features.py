@@ -43,6 +43,8 @@ class OilMarketSnapshot(Base):
     cargo_events_24h = Column(Integer)
     estimated_volume_barrels_24h = Column(Float)
     anchored_waiting_count = Column(Integer)
+    # Port wait index: median across ports of each port's 7-day mean finished wait
+    # (arrival to first berth); NULL when fewer than 5 ports have enough calls.
     avg_port_wait_hours = Column(Float)
     port_congestion_pct = Column(Float)
     floating_storage_count = Column(Integer)

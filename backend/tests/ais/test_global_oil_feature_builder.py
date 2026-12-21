@@ -27,7 +27,9 @@ async def test_aggregate_runs_without_attribute_error():
             total_active=0,
             in_transit=0,
             at_port=0,
-            avg_speed=None
+            avg_speed=None,
+            ports=0,  # port wait index: no port qualifies
+            median_wait=None,
         )
         return result
     
@@ -115,6 +117,8 @@ async def test_aggregate_computes_strait_traffic_and_delay_features():
                 other_avg_transit_min=160.0,
                 hormuz_bab_avg_transit_min=95.5,
             )
+        elif "FROM port_berthings" in sql_text:
+            result.one.return_value = SimpleNamespace(ports=6, median_wait=3.456)
         elif "FROM portwatch_chokepoint_daily" in sql_text:
             result.one.return_value = SimpleNamespace(
                 pw_cape_tankers=28,
@@ -159,3 +163,4 @@ async def test_aggregate_computes_strait_traffic_and_delay_features():
     assert captured_values["hormuz_bab_avg_transit_min"] == 95.5
     assert captured_values["portwatch_cape_tankers"] == 28
     assert captured_values["portwatch_other_straits_tankers"] == 112
+    assert captured_values["avg_port_wait_hours"] == 3.46
