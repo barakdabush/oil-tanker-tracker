@@ -14,6 +14,7 @@ Provides:
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
 from sqlalchemy import and_, func, not_, or_
@@ -732,6 +733,23 @@ MAJOR_PORT_ZONE_WKT.update(
         for name, zones in OIL_TERMINAL_ZONE_BOXES.items()
     }
 )
+
+
+def port_zone_boxes(margin_deg: float) -> list[tuple[float, float, float, float]]:
+    """(min_lat, min_lon, max_lat, max_lon) around each port's berth and anchorage zones."""
+    boxes = []
+    for zones in MAJOR_PORT_ZONE_WKT.values():
+        points = [
+            (float(lon), float(lat))
+            for wkt in zones.values()
+            if wkt
+            for lon, lat in re.findall(r"(-?[\d.]+) (-?[\d.]+)", wkt)
+        ]
+        lons, lats = zip(*points)
+        boxes.append(
+            (min(lats) - margin_deg, min(lons) - margin_deg, max(lats) + margin_deg, max(lons) + margin_deg)
+        )
+    return boxes
 
 
 def classify_berth_usage_level(utilization_pct: Optional[float]) -> Optional[str]:
