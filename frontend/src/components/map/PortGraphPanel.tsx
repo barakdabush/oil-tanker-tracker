@@ -15,6 +15,7 @@ import {
   useYAxisScale,
 } from "recharts";
 import type { Port, PortDayPoint, PortOverview } from "@/lib/types";
+import { formatWaitHours } from "@/components/PortCongestionChart";
 import type { DockSize } from "./VesselDetailPanel";
 
 type CountMetric = "inside" | "waiting" | "inbound";
@@ -70,6 +71,10 @@ function toRows(overview: PortOverview): Row[] {
       row[key] = learning ? day[key] : scale(day[key], overview[key].median);
       if (time) row[time.key] = scale(hours(day, time.key), normalHours(time.key));
     }
+    // The card says the wait in hours, not only as a bar
+    const wait = hours(day, "wait_hours");
+    row.waitText =
+      wait == null ? "No data" : `${formatWaitHours(wait)}${day.wait_hours == null ? " (7d avg)" : ""}`;
     return row;
   });
 }
@@ -116,7 +121,7 @@ function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[numb
 const formatDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
-/** One bar per figure for the hovered day, with a mark where normal is (once there is one). */
+/** One bar per figure for the hovered or tapped day, with a mark where normal is (once there is one). */
 function DayBars({ row, title, mostShips }: { row: Row; title: string; mostShips: number | null }) {
   const bars = SERIES.flatMap(({ key, label, color, time }) => [
     { key: key as string, label, color, top: mostShips ?? TOP },
@@ -134,6 +139,7 @@ function DayBars({ row, title, mostShips }: { row: Row; title: string; mostShips
               {typeof value === "number" && <b style={{ width: `${(value / top) * 100}%`, background: color }} />}
               {mostShips === null && <i style={{ left: `${(NORMAL / TOP) * 100}%` }} />}
             </span>
+            {key === "wait_hours" && <em>Avg wait: {row.waitText}</em>}
           </div>
         );
       })}

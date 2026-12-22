@@ -1820,6 +1820,13 @@ html, body {
   gap: 8px;
 }
 
+/* The hours, on their own line under the wait bar */
+.port-graph-hover em {
+  grid-column: 1 / -1;
+  font-style: normal;
+  font-weight: 600;
+}
+
 .port-graph-track {
   position: relative;
   height: 8px;
