@@ -56,6 +56,9 @@ def test_threshold_and_outcome_use_only_the_right_sessions():
     assert rows.threshold[0] == pytest.approx(expected_thr)
     assert rows.move[0] == pytest.approx(abs_ret[first])  # the next session's move
     assert rows.y[0] == (1.0 if abs_ret[first] >= expected_thr else 0.0)
+    # The usual rate is the share of the window at or above the threshold: 1 in 5.
+    assert rows.usual[0] == pytest.approx(0.2, abs=0.01)
+    assert sf._predict_row(sf.FittedSet(stage1=None, stage2=None), rows, 0)["climatology"] == rows.usual[0]
     # The newest row is the live one: its outcome is unknown and its target is the next weekday.
     assert np.isnan(rows.y[-1]) and np.isnan(rows.move[-1])
     assert rows.target[-1] == sf.next_weekday(closes[-1][0])
@@ -78,10 +81,10 @@ def test_backtest_never_looks_ahead():
 
 
 def _signal_series(closes, spike_sessions, seed=5):
-    """A daily series that drops sharply on the calendar day before each spike session."""
+    """A daily series that drops sharply on the signal day (two days before) of each spike session."""
     rng = np.random.default_rng(seed)
     first, last = closes[0][0], closes[-1][0]
-    drop_days = {closes[i][0] - timedelta(days=1) for i in spike_sessions}
+    drop_days = {closes[i][0] - timedelta(days=sf.SIGNAL_LAG_DAYS) for i in spike_sessions}
     out, d = {}, first
     while d <= last:
         out[d] = float(rng.normal(100, 3)) - (45.0 if d in drop_days else 0.0)
@@ -132,12 +135,19 @@ def test_surprise_needs_a_week_of_history_and_is_clipped():
     assert sf._surprise(series, d0) == sf.Z_CLIP
 
 
-def test_live_log_waits_for_the_target_day_and_the_final_snapshot():
+def test_live_log_only_between_the_previous_close_and_the_open():
     friday = date(2026, 12, 18)
     utc = timezone.utc
+    # Winter: London is UTC. Monday's session opens 01:00 UTC.
     assert not sf.live_log_due(friday, datetime(2026, 12, 19, 12, tzinfo=utc))  # Saturday
-    assert not sf.live_log_due(friday, datetime(2026, 12, 21, 1, 30, tzinfo=utc))  # Monday, snapshot not final
-    assert sf.live_log_due(friday, datetime(2026, 12, 21, 3, tzinfo=utc))
+    assert not sf.live_log_due(friday, datetime(2026, 12, 21, 0, 2, tzinfo=utc))  # bars may not be fetched yet
+    assert sf.live_log_due(friday, datetime(2026, 12, 21, 0, 30, tzinfo=utc))
+    assert not sf.live_log_due(friday, datetime(2026, 12, 21, 0, 58, tzinfo=utc))  # too close to the open
+    assert not sf.live_log_due(friday, datetime(2026, 12, 21, 8, 22, tzinfo=utc))  # the session is trading
+    # Summer: London is UTC+1, so the window is 23:05-23:55 UTC the evening before.
+    thursday = date(2026, 7, 9)
+    assert sf.live_log_due(thursday, datetime(2026, 7, 9, 23, 30, tzinfo=utc))
+    assert not sf.live_log_due(thursday, datetime(2026, 7, 10, 0, 30, tzinfo=utc))  # already open (01:30 London)
     assert sf.next_weekday(friday) == date(2026, 12, 21)
 
 
@@ -151,6 +161,8 @@ def test_scores_calibration_and_headline():
         })
     score = sf.score_records(recs)
     assert score["n"] == 4
+    assert score["auc"]["stage2"] == 1.0 and score["auc"]["stage1"] == 1.0
+    assert score["skill_z"]["stage2"] is not None
     assert score["brier"]["climatology"] == pytest.approx(np.mean([0.0625, 0.5625, 0.0625, 0.5625]))
     assert score["brier"]["stage2"] < score["brier"]["stage1"] < score["brier"]["climatology"]
     assert score["skill_pct"]["stage2"] > score["skill_pct"]["stage1"] > 0
@@ -159,3 +171,13 @@ def test_scores_calibration_and_headline():
     assert bins["50–100%"]["n"] == 2 and bins["50–100%"]["observed_pct"] == 100.0
     worse = {"brier": {"stage1": 0.18, "stage2": 0.19}}
     assert sf.pick_headline(worse) == "stage1"
+
+
+def test_auc_and_skill_z():
+    assert sf.auc([0.1, 0.4, 0.4, 0.9], [False, True, False, True]) == pytest.approx(0.875)
+    assert sf.auc([0.2, 0.3], [False, False]) is None
+    rng = np.random.default_rng(0)
+    y = rng.random(400) < 0.25
+    good = np.where(y, 0.6, 0.15)
+    assert sf.skill_z(good, np.full(400, 0.25), y) > 5
+    assert abs(sf.skill_z(np.full(400, 0.25), np.full(400, 0.25), y) or 0.0) == 0.0
