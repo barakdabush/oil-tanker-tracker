@@ -71,10 +71,14 @@ function toRows(overview: PortOverview): Row[] {
       row[key] = learning ? day[key] : scale(day[key], overview[key].median);
       if (time) row[time.key] = scale(hours(day, time.key), normalHours(time.key));
     }
-    // The card says the wait in hours, not only as a bar
-    const wait = hours(day, "wait_hours");
-    row.waitText =
-      wait == null ? "No data" : `${formatWaitHours(wait)}${day.wait_hours == null ? " (7d avg)" : ""}`;
+    // The figures written on the hover card's bars
+    for (const { key, time } of SERIES) {
+      row[`${key}Text`] = day[key] == null ? "No data" : String(day[key]);
+      if (!time) continue;
+      const value = hours(day, time.key);
+      row[`${time.key}Text`] =
+        value == null ? "No data" : `${formatWaitHours(value)}${day[time.key] == null ? " (7d avg)" : ""}`;
+    }
     return row;
   });
 }
@@ -138,8 +142,8 @@ function DayBars({ row, title, mostShips }: { row: Row; title: string; mostShips
             <span className="port-graph-track">
               {typeof value === "number" && <b style={{ width: `${(value / top) * 100}%`, background: color }} />}
               {mostShips === null && <i style={{ left: `${(NORMAL / TOP) * 100}%` }} />}
+              <em>{row[`${key}Text`]}</em>
             </span>
-            {key === "wait_hours" && <em>Avg wait: {row.waitText}</em>}
           </div>
         );
       })}
