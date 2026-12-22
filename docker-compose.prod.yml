@@ -135,8 +135,11 @@ services:
       AIS_API_KEY: ${AIS_API_KEY}
       OPENWATERS_API_KEY: ${OPENWATERS_API_KEY:-}
       HORMUZ_NOW_ENABLED: ${HORMUZ_NOW_ENABLED:-true}
+      DIGITRAFFIC_ENABLED: ${DIGITRAFFIC_ENABLED:-true}
+      BARENTSWATCH_CLIENT_ID: ${BARENTSWATCH_CLIENT_ID:-}
+      BARENTSWATCH_CLIENT_SECRET: ${BARENTSWATCH_CLIENT_SECRET:-}
       # zones | global | global_trial (worldwide for 60 min after start, then zones; guarded)
-      AIS_COVERAGE_MODE: ${AIS_COVERAGE_MODE:-global_trial}
+      AIS_COVERAGE_MODE: ${AIS_COVERAGE_MODE:-global}
     ports:
       - "8001:8001"
     command: uvicorn websocket_app:app --host 0.0.0.0 --port 8001

@@ -19,6 +19,7 @@ from app.models import (
     ChokepointTransit,
     UnlocodePort,
     VesselSchedule,
+    AISGap,
 )
 from app.schemas import (
     VesselResponse,
@@ -188,6 +189,15 @@ def _to_vessel_response(
     return resp
 
 
+async def serialize_vessels(db: AsyncSession, vessels: list[Vessel]) -> list[VesselResponse]:
+    """Vessel responses with sanctions, schedule, port name and inferred cargo attached."""
+    by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
+    sched_map = await _get_schedule_summary_map(db, vessels)
+    port_name_map = await _get_port_name_map(db, vessels)
+    cargo_inf_map = await _get_cargo_inference_map(db, vessels)
+    return [_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels]
+
+
 def _resolve_seen_within_hours(
     seen_within_hours: Optional[float],
     search: Optional[str],
@@ -196,7 +206,7 @@ def _resolve_seen_within_hours(
     """Resolve effective recency window: explicit value wins, otherwise skip 6h cutoff on search or dark filter."""
     if seen_within_hours is not None:
         return seen_within_hours
-    if (search and search.strip()) or status == "dark":
+    if (search and search.strip()) or status in ("dark", "out_of_range"):
         return 0.0
     return 6.0
 
@@ -206,7 +216,7 @@ async def list_vessels(
     limit: int = Query(500, ge=1, le=5000),
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(None),
-    status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark"),
+    status: Optional[str] = Query(None, description="Filter: in_transit, at_port, dark, out_of_range"),
     schedule_status: Optional[str] = Query(None, description="Comma-separated schedule statuses (e.g. delayed,overdue)"),
     seen_within_hours: Optional[float] = Query(
         None,
@@ -249,9 +259,18 @@ async def list_vessels(
         query = query.where(Vessel.last_speed > 3)
     elif status == "at_port":
         query = query.where(Vessel.last_speed <= 1)
-    elif status == "dark":
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
-        query = query.where(Vessel.last_seen < cutoff)
+    elif status in ("dark", "out_of_range"):
+        # dark: silent where we would have heard it; out_of_range: silent outside AIS coverage.
+        gap_statuses = ["dark", "extended_dark"] if status == "dark" else ["out_of_coverage"]
+        query = query.where(
+            select(AISGap.id)
+            .where(
+                AISGap.mmsi == Vessel.mmsi,
+                AISGap.gap_end.is_(None),
+                AISGap.status.in_(gap_statuses),
+            )
+            .exists()
+        )
 
     if schedule_status:
         statuses = [s.strip() for s in schedule_status.split(",") if s.strip()]
@@ -268,15 +287,7 @@ async def list_vessels(
     query = query.order_by(desc(Vessel.last_seen)).limit(limit).offset(offset)
     result = await db.execute(query)
     vessels = list(result.scalars().all())
-    by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
-    sched_map = await _get_schedule_summary_map(db, vessels)
-    port_name_map = await _get_port_name_map(db, vessels)
-    cargo_inf_map = await _get_cargo_inference_map(db, vessels)
-
-    return VesselListResponse(
-        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels],
-        total=total,
-    )
+    return VesselListResponse(vessels=await serialize_vessels(db, vessels), total=total)
 
 
 @router.post("/cleanup-positions")
@@ -438,11 +449,7 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     vessel = result.scalar_one_or_none()
     if not vessel:
         raise HTTPException(status_code=404, detail="Vessel not found")
-    by_imo, by_mmsi = await _get_sanction_maps(db, [vessel])
-    sched_map = await _get_schedule_summary_map(db, [vessel])
-    port_name_map = await _get_port_name_map(db, [vessel])
-    cargo_inf_map = await _get_cargo_inference_map(db, [vessel])
-    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map)
+    return (await serialize_vessels(db, [vessel]))[0]
 
 
 @router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)

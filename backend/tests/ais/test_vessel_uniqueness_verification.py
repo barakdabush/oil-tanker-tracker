@@ -96,9 +96,10 @@ def test_mmsi_mid_flag_imo_and_aspect_ratio_helpers():
     assert is_mmsi_flag_compatible(620800524, None) is True
 
     # Real IMOs pass check digit; junk/all-same/invalid range fail
-    for valid_imo in (9211664, 9102241, 9134361, 9515163, 9235892):
+    # 1xxxxxx: IMOs issued after the 9xxxxxx block (KARA 1014228, PACIFIC SPIRIT 1083190)
+    for valid_imo in (9211664, 9102241, 9134361, 9515163, 9235892, 1014228, 1083190):
         assert is_valid_imo(valid_imo) is True
-    for bad_imo in (0, 1014228, 1234567, 5555555, 9999999, 9211665, None, True):
+    for bad_imo in (0, 1014227, 1234567, 1111111, 2014225, 4000002, 5555555, 9999999, 9211665, None, True):
         assert is_valid_imo(bad_imo) is False
 
     # Tanker aspect ratio catches hijacked foreign length/beam mismatches
@@ -1016,6 +1017,8 @@ async def test_start_ais_ingestion_seeds_hormuz_real_ais_provenance_for_shadow_t
     monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
     monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
     monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "DIGITRAFFIC_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "BARENTSWATCH_CLIENT_ID", "")
 
     await ais_ingestion.start_ais_ingestion()
 
@@ -1329,6 +1332,8 @@ async def test_start_ais_ingestion_imo_seeding_prefers_mid_flag_compatible_owner
     monkeypatch.setattr(ais_ingestion.settings, "AIS_API_KEY", "")
     monkeypatch.setattr(ais_ingestion.settings, "OPENWATERS_ENABLED", False)
     monkeypatch.setattr(ais_ingestion.settings, "HORMUZ_NOW_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "DIGITRAFFIC_ENABLED", False)
+    monkeypatch.setattr(ais_ingestion.settings, "BARENTSWATCH_CLIENT_ID", "")
 
     await ais_ingestion.start_ais_ingestion()
 
@@ -1498,3 +1503,26 @@ async def test_stream_loop_resets_backoff_after_stable_session():
         # stable_seconds=0 -> every session counts as stable, so backoff never escalates
         await ais_ingestion._run_stream_loop("t", connect_fn, stable_seconds=0.0, initial_backoff=5.0)
     assert sleeps == [5.0, 5.0, 5.0]
+
+
+
+def test_same_name_proximity_skips_clearly_different_hulls_and_new_imos():
+    """Live false positive (Dec 20): two different "PACIFIC SPIRIT"s 1.7 km apart off Singapore.
+    Flagging them made the cleanup retire one real ship and delete its history every 30 min."""
+    from types import SimpleNamespace
+
+    from app.services.vessel_dedup_audit import _is_same_name_proximity_pair
+
+    def v(mmsi, imo, length, source="openwaters:udp"):
+        return SimpleNamespace(mmsi=mmsi, name="PACIFIC SPIRIT", imo=imo, length=length, last_source=source)
+
+    sg, mh = v(565709000, 9384083, 99.0), v(538011716, 1083190, 183.0)
+    assert _is_same_name_proximity_pair(sg, mh, 1.7) is False
+    # different IMOs alone are enough now that 1xxxxxx IMOs count as valid
+    assert _is_same_name_proximity_pair(v(1, 9384083, 183.0), v(2, 1083190, 183.0), 1.7) is False
+    # different lengths alone are enough when an IMO is missing
+    assert _is_same_name_proximity_pair(v(1, None, 99.0), v(2, None, 183.0), 1.7) is False
+    # one ship on two MMSIs (BELLA SKY, Dec 20): same hull, one IMO missing -> still a duplicate
+    bella_a = SimpleNamespace(mmsi=636026184, name="BELLA SKY", imo=9337511, length=183.0, last_source="openwaters:aishub")
+    bella_b = SimpleNamespace(mmsi=636028184, name="BELLA SKY", imo=None, length=183.0, last_source="openwaters:aishub")
+    assert _is_same_name_proximity_pair(bella_a, bella_b, 0.023) is True

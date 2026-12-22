@@ -237,6 +237,8 @@ from app.services.hormuz_now_ingestion import (
     poll_hormuz_now_forever,
     synthetic_mmsi_for_hormuz_id,
 )
+from app.services.digitraffic_ingestion import poll_digitraffic_forever
+from app.services.barentswatch_ingestion import BarentsWatchAuthError, poll_barentswatch_forever
 
 # In-memory caches to avoid excessive DB writes and UI updates
 _last_saved_positions = {}
@@ -278,6 +280,59 @@ def _should_log_imo_collision(imo: int, mmsi: int, now_ts: float) -> bool:
             _imo_collision_last_logged.pop(k, None)
     _imo_collision_last_logged[key] = now_ts
     return True
+
+
+# A second MMSI broadcasting the same name from the same spot as an IMO-registered ship is an echo
+# (a misconfigured second transponder or a relay that rewrites the MMSI), not a second hull. The
+# 30-minute dedup audit retires it, but every new message put it straight back on the map.
+TWIN_ECHO_MAX_KM = 1.0
+TWIN_ECHO_MAX_AGE_S = 1800.0
+TWIN_SAME_HULL_MAX_LENGTH_DIFF = 0.25  # same as the audit's SAME_HULL_MAX_LENGTH_DIFF
+_suppressed_twin_positions: dict[int, int] = {}  # echo MMSI -> positions dropped
+_imo_mmsi_cache: tuple[float, set[int]] = (0.0, set())
+
+
+def _mmsis_with_active_imo(now_ts: float) -> set[int]:
+    """MMSIs that own a valid IMO in this process, refreshed at most once a minute."""
+    global _imo_mmsi_cache
+    built_at, mmsis = _imo_mmsi_cache
+    if now_ts - built_at > 60.0:
+        mmsis = set(_imo_to_active_mmsi.values())
+        _imo_mmsi_cache = (now_ts, mmsis)
+    return mmsis
+
+
+def _twin_echo_of(mmsi: int, name: Optional[str], lat: float, lon: float, timestamp: datetime) -> Optional[int]:
+    """The IMO-registered MMSI this position echoes, or None.
+
+    Echo: same name, this MMSI has no IMO, the other has one, it was heard within
+    TWIN_ECHO_MAX_KM and TWIN_ECHO_MAX_AGE_S of this fix, and the hull lengths don't differ by
+    more than the audit's same-hull limit.
+    """
+    if is_synthetic_mmsi(mmsi):
+        return None
+    norm = normalize_vessel_name(name or _real_mmsi_names.get(mmsi))
+    group = _vessel_name_to_mmsi.get(norm) if norm else None
+    if not group or isinstance(group, int) or len(group) < 2:
+        return None
+    with_imo = _mmsis_with_active_imo(timestamp.timestamp())
+    if mmsi in with_imo:
+        return None
+    for other in group:
+        if other == mmsi or other not in with_imo:
+            continue
+        tp = _last_trusted_positions.get(other)
+        if not tp or tp.get("time") is None:
+            continue
+        if abs((timestamp - _ensure_utc(tp["time"])).total_seconds()) > TWIN_ECHO_MAX_AGE_S:
+            continue
+        if haversine_km(tp["lat"], tp["lon"], lat, lon) > TWIN_ECHO_MAX_KM:
+            continue
+        len_a, len_b = _known_lengths.get(mmsi), _known_lengths.get(other)
+        if len_a and len_b and abs(len_a - len_b) > TWIN_SAME_HULL_MAX_LENGTH_DIFF * max(len_a, len_b):
+            continue
+        return other
+    return None
 
 
 def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
@@ -372,6 +427,8 @@ _source_stats = {
     "aisstream": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
     "openwaters": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None, "sub_sources": {}},
     "hormuz_now": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "digitraffic": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "barentswatch": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
 }
 
 # Worldwide-vs-zones switch for aisstream.io and the live socket it may need to close.
@@ -422,10 +479,14 @@ def get_ingestion_stats() -> dict:
             "sub_sources": dict(_source_stats["openwaters"]["sub_sources"]),
         },
         "hormuz_now": dict(_source_stats["hormuz_now"]),
+        "digitraffic": dict(_source_stats["digitraffic"]),
+        "barentswatch": dict(_source_stats["barentswatch"]),
         "known_tankers": len(_known_tankers),
         "known_short_vessels": len(_known_short_vessels),
         "pending_positions": len(_pending_positions),
         "known_non_tankers": len(_known_non_tankers),
+        "suppressed_twin_mmsis": len(_suppressed_twin_positions),
+        "suppressed_twin_positions": sum(_suppressed_twin_positions.values()),
         **_coverage.stats(),
     }
 
@@ -586,6 +647,14 @@ async def start_ais_ingestion():
 
     if settings.HORMUZ_NOW_ENABLED:
         tasks.append(_run_stream_loop("hormuz.now", _poll_and_consume_hormuz_now))
+
+    if settings.DIGITRAFFIC_ENABLED:
+        tasks.append(_run_stream_loop("digitraffic", _poll_and_consume_digitraffic))
+
+    if settings.BARENTSWATCH_CLIENT_ID and settings.BARENTSWATCH_CLIENT_SECRET:
+        tasks.append(_run_stream_loop("barentswatch", _poll_and_consume_barentswatch))
+    else:
+        logger.info("BARENTSWATCH_CLIENT_ID/SECRET not set; skipping the Norwegian open AIS feed.")
 
     if not tasks:
         logger.error("No AIS stream sources enabled or configured!")
@@ -1250,6 +1319,44 @@ async def _poll_and_consume_hormuz_now():
     await poll_hormuz_now_forever(_ingest_hormuz_now_snapshot)
 
 
+def _counting_consumer(source: str):
+    async def consume(msg: AISMessage):
+        stats = _source_stats[source]
+        stats["messages_received"] += 1
+        stats["last_message_at"] = datetime.now(timezone.utc).isoformat()
+        await _process_message(msg)
+
+    return consume
+
+
+_consume_digitraffic = _counting_consumer("digitraffic")
+_consume_barentswatch = _counting_consumer("barentswatch")
+
+
+async def _poll_and_consume_digitraffic():
+    """Poll the Finnish Digitraffic open AIS feed and feed its tankers into the AIS pipeline."""
+    await poll_digitraffic_forever(
+        _consume_digitraffic,
+        settings.DIGITRAFFIC_BASE_URL,
+        float(settings.DIGITRAFFIC_POLL_SECONDS),
+    )
+
+
+async def _poll_and_consume_barentswatch():
+    """Poll the Norwegian open AIS feed (BarentsWatch) and feed its tankers into the AIS pipeline."""
+    try:
+        await poll_barentswatch_forever(
+            _consume_barentswatch,
+            settings.BARENTSWATCH_CLIENT_ID,
+            settings.BARENTSWATCH_CLIENT_SECRET,
+            settings.BARENTSWATCH_LIVE_URL,
+            float(settings.BARENTSWATCH_POLL_SECONDS),
+        )
+    except BarentsWatchAuthError as e:
+        logger.error(f"{e}. Stopping the BarentsWatch feed until the configuration is updated.")
+        await asyncio.Event().wait()  # don't hammer the token endpoint with bad credentials
+
+
 async def _process_message(msg: AISMessage):
     """Process an incoming AIS message."""
     msg_type = msg.get("MessageType")
@@ -1345,6 +1452,8 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         provider = "openwaters"
     elif source == "hormuz_now":
         provider = "hormuz_now"
+    elif source in _source_stats:
+        provider = source
     else:
         provider = "aisstream"
 
@@ -1368,6 +1477,14 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     now = datetime.now(timezone.utc)
     timestamp = _parse_ais_timestamp(meta.get("time_utc", None), now)
+
+    echo_of = _twin_echo_of(mmsi, meta.get("ShipName"), lat, lon, timestamp)
+    if echo_of is not None:
+        first = mmsi not in _suppressed_twin_positions
+        _suppressed_twin_positions[mmsi] = _suppressed_twin_positions.get(mmsi, 0) + 1
+        if first:
+            logger.info(f"Ignoring MMSI {mmsi}: echo of {echo_of} (same name, no IMO, same position)")
+        return
 
     # Drop stale/out-of-order positions (e.g. delayed duplicate from a slower feed)
     last_seen_ts = _last_seen_timestamps.get(mmsi)
@@ -1837,10 +1954,14 @@ async def start_flush_task():
                 ais_s = _source_stats["aisstream"]
                 ow_s = _source_stats["openwaters"]
                 hn_s = _source_stats["hormuz_now"]
+                dt_s = _source_stats["digitraffic"]
+                bw_s = _source_stats["barentswatch"]
                 logger.info(
                     f"📊 AIS sources: aisstream(msgs={ais_s['messages_received']}, tankers={ais_s['tanker_positions']}, glitches={ais_s['dropped_glitches']}) | "
                     f"openwaters(msgs={ow_s['messages_received']}, tankers={ow_s['tanker_positions']}, glitches={ow_s['dropped_glitches']}, sub={ow_s['sub_sources']}) | "
-                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']})"
+                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']}) | "
+                    f"digitraffic(msgs={dt_s['messages_received']}, tankers={dt_s['tanker_positions']}, glitches={dt_s['dropped_glitches']}) | "
+                    f"barentswatch(msgs={bw_s['messages_received']}, tankers={bw_s['tanker_positions']}, glitches={bw_s['dropped_glitches']})"
                 )
         except asyncio.CancelledError:
             logger.info("Batch flush task cancelled")

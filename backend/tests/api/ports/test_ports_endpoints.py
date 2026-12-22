@@ -61,6 +61,11 @@ async def test_get_port_congestion_returns_enriched_metrics():
         dwt_known_berthed_count=4,
         history_days=14,
         utilization_pct=78.4,
+        finished_berthings_7d=9,
+        finished_waited_7d=5,
+        finished_avg_wait_hours_7d=22.4,
+        finished_median_wait_hours_7d=8.5,
+        finished_p90_wait_hours_7d=55.0,
     )
     db = AsyncMock()
     db.execute = AsyncMock(return_value=_MockResult(rows=[row]))
@@ -85,6 +90,10 @@ async def test_get_port_congestion_returns_enriched_metrics():
     assert item["dwt_known_waiting_count"] == 9
     assert item["history_days"] == 14
     assert item["utilization_pct"] == 78.4
+    assert item["finished_berthings_7d"] == 9
+    assert item["finished_waited_7d"] == 5
+    assert item["finished_median_wait_hours_7d"] == 8.5
+    assert item["finished_p90_wait_hours_7d"] == 55.0
 
     # Verify SQL truthfulness invariants
     executed_sql = str(db.execute.call_args[0][0])
@@ -92,6 +101,7 @@ async def test_get_port_congestion_returns_enriched_metrics():
     assert "GREATEST(0.0," in executed_sql
     assert "HAVING COUNT(v.mmsi) > 0" in executed_sql
     assert "OR pds.utilization_pct IS NOT NULL" not in executed_sql
+    assert "LEFT JOIN finished_7d f7" in executed_sql
 
 
 @pytest.mark.asyncio
@@ -113,16 +123,51 @@ async def test_get_port_history_returns_daily_series():
             utilization_pct=85.0,
         ),
     ]
+    finished_rows = [
+        SimpleNamespace(
+            day=date(2026, 11, 21),
+            berthings=6,
+            waited_berthings=4,
+            unknown_arrival_berthings=1,
+            avg_wait_hours=19.5,
+            median_wait_hours=12.0,
+            p90_wait_hours=48.0,
+        ),
+        # A day with berthings but no end-of-day snapshot row (port empty at midnight)
+        SimpleNamespace(
+            day=date(2026, 11, 22),
+            berthings=2,
+            waited_berthings=0,
+            unknown_arrival_berthings=0,
+            avg_wait_hours=0.2,
+            median_wait_hours=0.2,
+            p90_wait_hours=0.3,
+        ),
+    ]
     db = AsyncMock()
-    db.execute = AsyncMock(side_effect=[_MockResult(scalar=port), _MockResult(rows=stat_rows)])
+    db.execute = AsyncMock(
+        side_effect=[_MockResult(scalar=port), _MockResult(rows=stat_rows), _MockResult(rows=finished_rows)]
+    )
 
     res = await get_port_history(port_id=42, days=30, db=db)
 
     assert res["port_id"] == 42
     assert res["name"] == "Fujairah"
-    assert len(res["series"]) == 2
-    assert res["series"][0]["date"] == "2026-11-20"
-    assert res["series"][1]["avg_wait_hours"] == 21.6
+    assert [d["date"] for d in res["series"]] == ["2026-11-20", "2026-11-21", "2026-11-22"]
+    first, second, third = res["series"]
+    assert second["avg_wait_hours"] == 21.6
+    assert first["berthings"] == 0 and first["finished_median_wait_hours"] is None
+    assert second["berthings"] == 6
+    assert second["waited_berthings"] == 4
+    assert second["unknown_arrival_berthings"] == 1
+    assert second["finished_median_wait_hours"] == 12.0
+    assert second["finished_p90_wait_hours"] == 48.0
+    assert third["berthed_count"] == 0 and third["utilization_pct"] is None
+    assert third["finished_avg_wait_hours"] == 0.2
+
+    finished_sql = str(db.execute.call_args_list[2][0][0])
+    assert "FROM port_berthings" in finished_sql
+    assert "FILTER (WHERE arrival_known)" in finished_sql
 
 
 @pytest.mark.asyncio
@@ -210,6 +255,7 @@ async def test_get_port_volumes_buckets_events_by_departure_day():
         ]),
         _MockResult(rows=[(today - timedelta(days=2), "blind")]),
         _MockResult(rows=[yesterday_noon, yesterday_noon, yesterday_noon]),  # port call departures
+        _MockResult(scalar=datetime.combine(today - timedelta(days=6), datetime.min.time(), tzinfo=timezone.utc)),
     ]
 
     resp = await get_port_volumes(port_id=25, days=7, db=db)
@@ -245,6 +291,7 @@ async def test_get_port_volumes_adds_portwatch_benchmark():
         _MockResult(rows=[(d2_noon, "loading", 650_000.0)]),
         _MockResult(rows=[]),
         _MockResult(rows=[d2_noon]),
+        _MockResult(scalar=datetime.combine(today - timedelta(days=6), datetime.min.time(), tzinfo=timezone.utc)),
         _MockResult(rows=[pw_row]),
         _MockResult(scalar=d2),
     ]
@@ -259,3 +306,32 @@ async def test_get_port_volumes_adds_portwatch_benchmark():
     assert {r["date"]: r for r in resp["series"]}[today.isoformat()]["ext_loaded_bbl"] is None
     assert ext["comparison"]["days"] == 1
     assert ext["comparison"]["loaded_ratio"] == round(650_000.0 / (100_000.0 * CRUDE_BARRELS_PER_TONNE), 2)
+
+
+@pytest.mark.asyncio
+async def test_get_port_volumes_marks_days_before_the_port_was_tracked_blind():
+    """A port added to our AIS areas mid-window: earlier zeros are 'not seen', not 'nothing moved'."""
+    from app.api.ports import get_port_volumes
+
+    today = datetime.now(timezone.utc).date()
+    first_seen = datetime.combine(today - timedelta(days=2), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=9)
+    db = AsyncMock()
+    db.get.return_value = SimpleNamespace(id=30, name="Mongstad", country="Norway", portwatch_portid=None)
+    db.execute.side_effect = [
+        _MockResult(rows=[]),
+        _MockResult(rows=[(today - timedelta(days=d), "ok") for d in range(7)]),
+        _MockResult(rows=[]),
+        _MockResult(scalar=first_seen),
+    ]
+
+    resp = await get_port_volumes(port_id=30, days=7, db=db)
+
+    assert resp["tracked_since"] == (today - timedelta(days=2)).isoformat()
+    cov = [r["coverage"] for r in resp["series"]]
+    assert cov[:4] == ["blind"] * 4 and cov[4:] == ["ok"] * 3
+    assert resp["summary"]["blind_days"] == 4
+
+    # Never a tanker in the window: every day blind.
+    db.execute.side_effect = [_MockResult(rows=[]), _MockResult(rows=[]), _MockResult(rows=[]), _MockResult(scalar=None)]
+    resp = await get_port_volumes(port_id=30, days=7, db=db)
+    assert resp["tracked_since"] is None and resp["summary"]["blind_days"] == 7

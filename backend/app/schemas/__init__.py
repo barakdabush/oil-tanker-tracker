@@ -13,7 +13,7 @@ from app.schemas.vessel import (  # noqa: F401
     VesselReplayTrack,
     VesselReplayResponse,
 )
-from app.schemas.port import PortResponse, PortListResponse  # noqa: F401
+from app.schemas.port import PortResponse, PortListResponse, PortOverviewResponse  # noqa: F401
 from app.schemas.cargo import CargoEventResponse  # noqa: F401
 from app.schemas.alert import (  # noqa: F401
     AISGapResponse,
@@ -62,6 +62,7 @@ __all__ = [
     "VesselReplayResponse",
     "PortResponse",
     "PortListResponse",
+    "PortOverviewResponse",
     "CargoEventResponse",
     "AISGapResponse",
     "STSEventResponse",

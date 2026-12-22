@@ -4,6 +4,7 @@ import uuid
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     DateTime,
     Enum,
@@ -80,4 +81,33 @@ class PortCall(Base):
     __table_args__ = (
         UniqueConstraint("mmsi", "port_id", "arrival_time", name="uq_port_calls_visit"),
         Index("idx_port_calls_port_departure", "port_id", "departure_time"),
+    )
+
+
+class PortBerthing(Base):
+    """The first berth of a tanker port call and the wait from arrival to it.
+
+    One row per call, written as soon as the ship berths (no need to wait for the
+    departure), so each ship's wait counts once, on the UTC day it berthed. Calls where
+    the ship berthed straight away are kept with a zero wait.
+    """
+
+    __tablename__ = "port_berthings"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    mmsi = Column(BigInteger, ForeignKey("vessels.mmsi", ondelete="CASCADE"), nullable=False)
+    port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), nullable=False)
+    arrival_time = Column(DateTime(timezone=True), nullable=False)
+    berth_start = Column(DateTime(timezone=True), nullable=False)
+    wait_hours = Column(Float, nullable=False)
+    # False: the ship appeared in the port area after an AIS silence, so wait_hours is a lower bound.
+    arrival_known = Column(Boolean, nullable=False)
+    # history: from the live state classifier's interval log; replay: rebuilt from stored
+    # positions for days before that log existed (see app.services.port_berthing_replay).
+    source = Column(String(16), nullable=False, default="history", server_default="history")
+    created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+    __table_args__ = (
+        UniqueConstraint("mmsi", "port_id", "berth_start", name="uq_port_berthings_berth"),
+        Index("idx_port_berthings_port_berth", "port_id", "berth_start"),
     )

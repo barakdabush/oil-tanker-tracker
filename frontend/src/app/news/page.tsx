@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import ForecastReplayChart from "@/components/ForecastReplayChart";
 import CalcInfoBadge from "@/components/CalcInfoBadge";
+import { groupNearDuplicateStories } from "@/lib/newsGrouping";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
@@ -261,11 +262,14 @@ function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; l
   );
 }
 
+const NEWS_PREVIEW_CARDS = 10;
+
 export default function NewsIntelligencePage() {
   const [summary, setSummary] = useState<NewsSummaryResponse | null>(null);
   const [forecast, setForecast] = useState<BottomLineForecastResponse | null>(null);
   const [matrix, setMatrix] = useState<ImpactMatrixResponse | null>(null);
   const [events, setEvents] = useState<NewsEventResponse[]>([]);
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const [briefing, setBriefing] = useState<AIMarketBriefingResponse | null>(null);
   const [symbol, setSymbol] = useState<"BZ=F" | "CL=F">("BZ=F");
   const [days, setDays] = useState<7 | 14 | 30 | 90>(14);
@@ -412,6 +416,9 @@ export default function NewsIntelligencePage() {
   const hiddenBriefCount = briefing
     ? Math.max(0, briefing.key_points.length - 3) + Math.max(0, briefing.watch_items.length - 3)
     : 0;
+
+  // Near-duplicate headlines fold into one story card (see lib/newsGrouping.ts)
+  const stories = useMemo(() => groupNearDuplicateStories(events), [events]);
 
   const trackRecord = useMemo(() => {
     let graded = 0;
@@ -1156,7 +1163,7 @@ export default function NewsIntelligencePage() {
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
-                🔥 Top Market-Moving News ({events.length})
+                🔥 Top Market-Moving News ({stories.length})
               </h2>
               <CalcInfoBadge
                 size="md"
@@ -1303,7 +1310,7 @@ export default function NewsIntelligencePage() {
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {events.map((ev) => {
+            {(showAllEvents ? stories : stories.slice(0, NEWS_PREVIEW_CARDS)).map(({ lead: ev, duplicates }) => {
               const dir = directionBadge(ev.effective_direction);
               const tier = impactTier(ev.prior_rank_score);
               const isOpen = expandedId === ev.id;
@@ -1404,6 +1411,16 @@ export default function NewsIntelligencePage() {
                   >
                     {ev.headline}
                   </div>
+                  {duplicates.length > 0 && (
+                    <div
+                      data-testid="story-duplicates"
+                      title={duplicates.map((d) => d.headline).join("\n")}
+                      style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: -4, marginBottom: 8 }}
+                    >
+                      Also reported as: “{duplicates[0].headline}”
+                      {duplicates.length > 1 ? ` and ${duplicates.length - 1} more` : ""}
+                    </div>
+                  )}
 
                   {/* Predicted Oil Impact Strip (Live Forecast vs. Retroactive Check) */}
                   {ev.prediction ? (() => {
@@ -1856,6 +1873,26 @@ export default function NewsIntelligencePage() {
                 </div>
               );
             })}
+            {stories.length > NEWS_PREVIEW_CARDS && (
+              <button
+                type="button"
+                data-testid="news-events-toggle"
+                onClick={() => setShowAllEvents((v) => !v)}
+                style={{
+                  alignSelf: "center",
+                  padding: "6px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "var(--accent-cyan)",
+                }}
+              >
+                {showAllEvents ? `Show top ${NEWS_PREVIEW_CARDS} ▲` : `Show all ${stories.length} stories ▼`}
+              </button>
+            )}
           </div>
         )}
       </div>

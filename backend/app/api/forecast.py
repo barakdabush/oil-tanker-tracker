@@ -183,6 +183,14 @@ async def get_deep_model_scorecard(
     return await get_deep_scorecard(db, symbol=symbol, days=days)
 
 
+@router.get("/spike-outlook")
+async def get_spike_outlook(db: AsyncSession = Depends(get_db)):
+    """Chance of a big Brent move next session (base rate + adjustments), with backtest and live Brier scorecards."""
+    from app.services.spike_forecaster import build_spike_outlook
+
+    return await build_spike_outlook(db)
+
+
 @router.get("/futures-curve")
 async def get_live_futures_curve(
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),

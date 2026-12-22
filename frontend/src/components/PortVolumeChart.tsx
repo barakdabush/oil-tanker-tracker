@@ -220,7 +220,19 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
               sub={`${s.loading_events + s.discharge_events} with a cargo change`}
             />
             <Kpi label="Port role (ours)" value={ROLE_LABEL[s.role]} />
-            {s.blind_days > 0 && <Kpi label="Blind days" value={`${s.blind_days}`} sub="our zeros there mean not seen" />}
+            {s.blind_days > 0 && (
+              <Kpi
+                label="Blind days"
+                value={`${s.blind_days}`}
+                sub={
+                  data?.tracked_since === null
+                    ? "no tanker tracked at this port in this range"
+                    : data?.tracked_since && data.tracked_since > (data.series[0]?.date ?? "")
+                      ? `first tanker tracked here ${data.tracked_since}; earlier zeros mean not seen`
+                      : "our zeros there mean not seen"
+                }
+              />
+            )}
           </div>
 
           {showTable ? (

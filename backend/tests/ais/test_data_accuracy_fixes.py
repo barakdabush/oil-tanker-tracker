@@ -83,6 +83,9 @@ class _FakeResult:
     def scalar_one_or_none(self):
         return self._value
 
+    def all(self):  # ports / schedules / track queries made while judging long silences
+        return self._value if isinstance(self._value, list) else []
+
 
 class _FakeSession:
     def __init__(self, vessels, gap):
@@ -95,8 +98,8 @@ class _FakeSession:
     async def __aexit__(self, *exc):
         return False
 
-    async def execute(self, _query):
-        return _FakeResult(self._results.pop(0))
+    async def execute(self, _query, _params=None):
+        return _FakeResult(self._results.pop(0) if self._results else [])
 
     def add(self, obj):
         self.added.append(obj)
@@ -106,18 +109,32 @@ class _FakeSession:
 
 
 def _vessel(last_seen):
-    return SimpleNamespace(mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0)
+    return SimpleNamespace(
+        mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0, last_speed=None, last_course=None
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_coverage_grid(monkeypatch):
+    """These tests cover gap escalation; with no coverage grid every long silence stays dark."""
+    from app.utils.ais_coverage_grid import CoverageGrid
+
+    async def _empty_grid(self, session, force=False):
+        return CoverageGrid(frozenset())
+
+    monkeypatch.setattr(dfd.DarkFleetDetector, "refresh_coverage", _empty_grid)
 
 
 @pytest.mark.asyncio
 async def test_open_gap_keeps_escalating_after_restart(monkeypatch):
     start = datetime.now(timezone.utc) - timedelta(minutes=5)
-    gap = SimpleNamespace(status="monitoring")
+    gap = SimpleNamespace(status="monitoring", motion_source=None)
     session = _FakeSession([_vessel(start - timedelta(hours=30))], gap)
     monkeypatch.setattr(dfd, "APP_START_TIME", start)
     monkeypatch.setattr(dfd, "async_session", lambda: session)
     await dfd.DarkFleetDetector().detect()
     assert gap.status == "extended_dark"
+    assert gap.silence_reason == "coverage_unknown" and gap.motion_source == "none"
 
 
 @pytest.mark.asyncio

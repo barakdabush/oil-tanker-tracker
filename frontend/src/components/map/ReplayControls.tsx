@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { VesselReplayResponse } from "@/lib/types";
 import type { ReplayClockBridge } from "./ReplayLayer";
 import {
@@ -33,6 +33,8 @@ export interface ReplayControlsProps {
   onToggleWakeTails: () => void;
   hideSpoofed: boolean;
   onToggleHideSpoofed: () => void;
+  focusMmsi: number | null;
+  onChangeFocusMmsi: (mmsi: number | null) => void;
   onLoadViewport: () => void;
   onClose: () => void;
 }
@@ -62,6 +64,8 @@ export function ReplayControls({
   onToggleWakeTails,
   hideSpoofed,
   onToggleHideSpoofed,
+  focusMmsi,
+  onChangeFocusMmsi,
   onLoadViewport,
   onClose,
 }: ReplayControlsProps) {
@@ -70,6 +74,11 @@ export function ReplayControls({
   const [hoursDraft, setHoursDraft] = useState(String(hours));
   const [configOpen, setConfigOpen] = useState(true);
 
+  const focusedName = useMemo(() => {
+    if (focusMmsi == null) return "";
+    const t = replayData?.vessels.find((v) => v.mmsi === focusMmsi);
+    return t?.name || `MMSI ${focusMmsi}`;
+  }, [replayData, focusMmsi]);
   const todayUtc = toUtcDateInputValue(new Date());
   const hasTimeline = Boolean(replayData && replayData.vessel_count > 0 && endSec > startSec);
 
@@ -322,9 +331,27 @@ export function ReplayControls({
                 {formatReplayUtc(displaySec)}
               </span>
               <span className="replay-vessel-count" data-testid="replay-vessel-count">
-                {activeVesselCount} / {replayData.vessel_count} vessels
+                {activeVesselCount} / {focusMmsi != null ? 1 : replayData.vessel_count} vessels
               </span>
             </div>
+          </div>
+
+          <div className="replay-input-group">
+            {focusMmsi != null ? (
+              <button
+                type="button"
+                data-testid="replay-focus-clear"
+                onClick={() => onChangeFocusMmsi(null)}
+                className="replay-chip active"
+                title="Show all vessels again"
+              >
+                {focusedName} ✕
+              </button>
+            ) : (
+              <span className="replay-label" data-testid="replay-focus-hint">
+                Tap a vessel to focus
+              </span>
+            )}
           </div>
 
           <div className="replay-speed-group">

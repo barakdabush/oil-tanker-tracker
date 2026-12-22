@@ -62,36 +62,6 @@ jobs:
         run: |
           echo "REPO=${GITHUB_REPOSITORY,,}" >> ${GITHUB_ENV}
 
-      # Hebrew sentiment model for statements (ml/export_sentiment.py), baked into the
-      # backend image. Built once and cached until the export script changes. If the
-      # build fails the deploy goes on and sentiment falls back to the word lists.
-      - name: Restore sentiment model
-        id: sentiment-cache
-        uses: actions/cache@v4
-        with:
-          path: backend/models/sentiment-he
-          key: sentiment-he-${{ hashFiles('ml/export_sentiment.py') }}
-
-      - name: Set up Python for the sentiment model
-        if: steps.sentiment-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Build sentiment model
-        if: steps.sentiment-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          if ! (
-            set -e
-            pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-            pip install transformers==5.27.1 onnx==1.23.2 onnxscript==0.7.2 onnxruntime==1.20.1
-            python ml/export_sentiment.py --out backend/models/sentiment-he
-          ); then
-            rm -rf backend/models/sentiment-he  # never cache a half-built folder
-            exit 1
-          fi
-
       - name: Build and push Backend
         uses: docker/build-push-action@v5
         with:

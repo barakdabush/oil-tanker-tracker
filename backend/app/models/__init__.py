@@ -5,10 +5,10 @@ All models are re-exported here so existing imports like
 """
 
 from app.models.vessel import Vessel, VesselPosition, VesselStateHistory  # noqa: F401
-from app.models.port import Port, PortDailyStat, PortWatchPortDaily  # noqa: F401
+from app.models.port import Port, PortDailyStat, PortInboundDaily, PortWatchPortDaily  # noqa: F401
 from app.models.data_coverage import DataCoverageDaily  # noqa: F401
-from app.models.cargo import CargoEvent, PortCall, VoyageLeg  # noqa: F401
-from app.models.alert import AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
+from app.models.cargo import CargoEvent, PortBerthing, PortCall, VoyageLeg  # noqa: F401
+from app.models.alert import AISCoverageCell, AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
 from app.models.chokepoint import Chokepoint, ChokepointTransit, PortWatchChokepointDaily  # noqa: F401
 from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
 from app.models.sanctions import OfacSanctionedVessel  # noqa: F401
@@ -27,6 +27,7 @@ from app.models.schedule import UnlocodePort, VesselSchedule, VesselScheduleHist
 from app.models.ml_artifact import MLModelArtifact  # noqa: F401
 from app.models.market_bars import MarketBarDaily  # noqa: F401
 from app.models.deep_forecast_snapshot import DeepForecastSnapshot  # noqa: F401
+from app.models.spike_forecast import SpikeForecast  # noqa: F401
 from app.models.statements import Actor, ActorCandidate, ActorCandidateMention, Statement, StatementArticle, StatementChannel, StatementGdeltFile  # noqa: F401
 
 __all__ = [
@@ -35,9 +36,11 @@ __all__ = [
     "VesselStateHistory",
     "Port",
     "PortDailyStat",
+    "PortInboundDaily",
     "DataCoverageDaily",
     "CargoEvent",
     "PortCall",
+    "PortBerthing",
     "VoyageLeg",
     "AISGap",
     "STSEvent",
@@ -75,3 +78,4 @@ __all__ = [
     "ActorCandidateMention",
 ]
 
+from app.models.oil_on_water import OilFlowEstimate, OilOnWaterSnapshot  # noqa: F401

@@ -24,7 +24,6 @@ Oil accounts for roughly 60% of global maritime trade. Disruptions at key chokep
 | 📦 **Cargo Status Detection** | Infers whether a tanker is laden or ballast based on draft and speed data |
 | 💹 **Oil Price Tracking** | Fetches live Brent & WTI oil prices from the EIA API and correlates with vessel activity |
 | 🧠 **Analytics Engine** | Builds global oil feature snapshots for trend analysis and historical correlation |
-| 🗣️ **Statements (who said what)** | Extracts "X said Y about Z" (speaker, target, time, verbatim quote, topic, tone) from configurable news channels (RSS, Google News, the News Intel feeds) in English and Hebrew, grouped into domains such as *Oil & geopolitics* and *Israeli politics*, and flags anomalies: stance flips, new targets, bursts. Separate **Statements** tab; API under `/api/statements`. Add channels or domains in config only: see `backend/app/statements/README.md` |
 
 ---
 
@@ -174,6 +173,10 @@ cp .env.example .env
 # Edit .env and set:
 #   AIS_API_KEY=your_aisstream_key
 #   EIA_API_KEY=your_eia_key
+# Optional, free: Norwegian open AIS (register at barentswatch.no, create an API client on My Page)
+#   BARENTSWATCH_CLIENT_ID=...
+#   BARENTSWATCH_CLIENT_SECRET=...
+# The Finnish Digitraffic AIS feed needs no key (DIGITRAFFIC_ENABLED=true by default).
 
 # 3. Start all services
 docker compose up --build

@@ -21,6 +21,10 @@ class AISGapResponse(BaseModel):
     status: str
     spoofing_suspected: bool = False
     near_port_on_reappear: Optional[str] = None
+    silence_reason: Optional[str] = None
+    motion_source: Optional[str] = None
+    motion_speed_kn: Optional[float] = None
+    motion_course: Optional[float] = None
 
     class Config:
         from_attributes = True

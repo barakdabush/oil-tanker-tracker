@@ -1,5 +1,7 @@
 """Application configuration via environment variables."""
 
+from datetime import date
+
 from pydantic_settings import BaseSettings
 
 
@@ -37,6 +39,16 @@ class Settings(BaseSettings):
     HORMUZ_NOW_ENABLED: bool = True
     HORMUZ_NOW_SNAPSHOT_URL: str = "https://hormuz.now/api/snapshot?format=compact"
     HORMUZ_NOW_POLL_SECONDS: int = 60
+    # Finnish coastal AIS network (Gulf of Finland / northern Baltic), open data, no key
+    DIGITRAFFIC_ENABLED: bool = True
+    DIGITRAFFIC_BASE_URL: str = "https://meri.digitraffic.fi"
+    DIGITRAFFIC_POLL_SECONDS: int = 60
+    # Norwegian Coastal Administration open AIS via BarentsWatch (free account + API client, scope "ais");
+    # runs only when both are set
+    BARENTSWATCH_CLIENT_ID: str = ""
+    BARENTSWATCH_CLIENT_SECRET: str = ""
+    BARENTSWATCH_LIVE_URL: str = "https://live.ais.barentswatch.no"
+    BARENTSWATCH_POLL_SECONDS: int = 60
     AIS_TANKER_TYPES: list[int] = list(range(80, 90))  # AIS ship types 80-89
     MIN_TANKER_LENGTH_M: float = 60.0  # Exclude harbor launches/slop boats/small barges (<60m)
     MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad
@@ -69,8 +81,17 @@ class Settings(BaseSettings):
     DARK_FLEET_SUSPICIOUS_MIN: int = 240
     DARK_FLEET_DARK_HOURS: int = 6
     DARK_FLEET_EXTENDED_HOURS: int = 24
+    # Empirical AIS coverage grid (app/utils/ais_coverage_grid.py): a 1-degree cell is covered
+    # when tanker positions arrived in >= this share of the hours in the window.
+    AIS_COVERAGE_WINDOW_HOURS: int = 168
+    AIS_COVERAGE_MIN_ACTIVE_SHARE: float = 0.5
+    AIS_COVERAGE_REFRESH_MINUTES: int = 60
     STS_PROXIMITY_M: float = 50.0  # Hull-to-hull: AIS GPS error is ~10 m, so >50 m apart is not a transfer
     STS_MAX_POSITION_AGE_S: int = 300  # Both AIS fixes must be fresh and near-simultaneous
+    # First day STS counts are comparable with today's: on 2026-12-06 the detector moved from
+    # 250 m to 50 m proximity, and stored events keep no separation to re-test old ones against.
+    # Forecast features ignore STS counts before this date.
+    STS_SERIES_CONSISTENT_SINCE: date = date(2026, 12, 6)
     STS_MIN_DURATION_MIN: int = 30
     STS_PORT_DISTANCE_KM: float = 20.0
     STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port
@@ -96,7 +117,8 @@ class Settings(BaseSettings):
     GITHUB_INCIDENT_TOKEN: str = ""  # fine-grained PAT, this repo only, Issues: read & write
     GITHUB_REPO: str = "barakdabush/oil-tanker-tracker"
     INCIDENT_MIN_OCCURRENCES: int = 3  # log errors needed before opening an issue
-    INCIDENT_MIN_WARNING_OCCURRENCES: int = 5  # repeated warnings needed before opening an issue
+    # Unused since warnings stopped opening incidents; kept so an existing .env entry still loads.
+    INCIDENT_MIN_WARNING_OCCURRENCES: int = 5
     INCIDENT_MIN_ANOMALY_RUNS: int = 2  # consecutive detector runs an anomaly must persist
     INCIDENT_MAX_ISSUES_PER_DAY: int = 5
     INCIDENT_COMMENT_INTERVAL_HOURS: int = 6
@@ -118,19 +140,13 @@ class Settings(BaseSettings):
     NEWS_EMBEDDING_MODEL: str = ""        # defaults to text-embedding-3-small (openai) or gemini-embedding-001 (gemini)
     NEWS_EMBEDDING_BASE_URL: str = ""     # defaults to NEWS_LLM_BASE_URL or https://api.openai.com/v1
     NEWS_EMBEDDING_DIM: int = 512         # compact L2-normalized vector size for fast Postgres JSONB storage
-    # Who-said-what statements: channels in app/statements/config/channels.toml (LLM pass optional)
-    STATEMENTS_ENABLED: bool = True
-    STATEMENTS_LLM_ENABLED: bool = False  # also needs NEWS_LLM_API_KEY; uses NEWS_LLM_PROVIDER/MODEL
-    STATEMENTS_LLM_MAX_ARTICLES_PER_DAY: int = 60
-    # Optional local sentiment model (ONNX + tokenizer.json + sense.json), see app/statements/sense.py.
-    # Empty or missing folder: sentiment comes from the word lists.
-    STATEMENTS_SENTIMENT_MODEL_DIR: str = ""
-    STATEMENTS_SENTIMENT_MIN_FREE_MB: int = 600  # run the model only with this much RAM free (it peaks ~400 MB)
     AGENT_BRIEFING_TOKEN: str = ""  # optional bearer token for POST /api/agent-intel/briefings
     ADMIN_DEBUG_TOKEN: str = ""     # required bearer token to enable /api/debug/* diagnostic endpoints
 
     class Config:
         env_file = ".env"
+        # Tolerate retired keys (e.g. the removed STATEMENTS_* settings) left in a server's .env
+        extra = "ignore"
 
 
 settings = Settings()
