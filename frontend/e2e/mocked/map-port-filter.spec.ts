@@ -41,14 +41,14 @@ test('Clicking a port shows only its vessels and figures against the median', as
   // The port sits at the default map centre
   await page.locator('.leaflet-container').click();
 
-  const panel = page.getByTestId('port-detail-panel');
-  await expect(panel).toContainText('Fujairah');
-  await expect(page.getByTestId('port-stat-inside')).toContainText('1(25% of median)');
-  await expect(page.getByTestId('port-stat-avg-wait-time')).toContainText('25h(50% of median)');
+  const card = page.getByTestId('port-card');
+  await expect(card).toContainText('Fujairah');
+  await expect(page.getByTestId('port-stat-inside')).toContainText('125%4');
+  await expect(page.getByTestId('port-stat-avg-wait-time')).toContainText('25h50%50h');
   await expect(page.getByTestId('port-stat-in-transit')).toContainText('1');
   await expect(legendButton).toContainText('3');
 
-  await panel.getByRole('button', { name: 'Close port details' }).click();
-  await expect(panel).toHaveCount(0);
+  await card.getByRole('button', { name: 'Close port details' }).click();
+  await expect(card).toHaveCount(0);
   await expect(legendButton).toContainText('1');
 });

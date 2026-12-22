@@ -19,7 +19,7 @@ import { CoverageLayer } from "./map/CoverageLayer";
 import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
-import { PortDetailPanel } from "./map/PortDetailPanel";
+import { PortCard } from "./map/PortCard";
 import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
@@ -1036,9 +1036,8 @@ export default function MapView() {
   );
 
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
-  const showPortDock = !showVesselDock && selectedPort !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
-  const hasBottomPanel = showVesselDock || showPortDock || showStsDock;
+  const hasBottomPanel = showVesselDock || showStsDock;
 
   return (
     <div className="map-view-root">
@@ -1158,7 +1157,16 @@ export default function MapView() {
               showPorts={showPorts}
               measureEnabled={measureEnabled}
               onSelectPort={handleSelectPort}
+              selectedPortId={selectedPort?.id ?? null}
             />
+            {selectedPort && (
+              <PortCard
+                port={selectedPort}
+                overview={portOverview}
+                failed={portOverviewFailed}
+                onClose={() => setSelectedPort(null)}
+              />
+            )}
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
               <AnimatedTrail
@@ -1334,15 +1342,6 @@ export default function MapView() {
               loadingTrail={loadingTrail}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
-              dockSize={dockSize}
-              onCycleDockSize={cycleDockSize}
-            />
-          ) : showPortDock && selectedPort ? (
-            <PortDetailPanel
-              port={selectedPort}
-              overview={portOverview}
-              failed={portOverviewFailed}
-              onClose={() => setSelectedPort(null)}
               dockSize={dockSize}
               onCycleDockSize={cycleDockSize}
             />

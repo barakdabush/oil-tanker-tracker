@@ -1,5 +1,5 @@
 /* Map utility functions and constants */
-import type { Vessel } from "@/lib/types";
+import type { Vessel, Port } from "@/lib/types";
 
 export const timeLabelMap: Record<number, string> = {
   0: "All",
@@ -655,3 +655,11 @@ export function formatTrailUtcRange(prevMs: number, nextMs: number): string {
 }
 
 
+
+/** Top-middle of the port's berth square (the port point where no square is mapped). */
+export function portLabelPosition(port: Port): [number, number] {
+  const points = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson).flat();
+  if (points.length === 0) return [port.latitude, port.longitude];
+  const lons = points.map(([, lon]) => lon);
+  return [Math.max(...points.map(([lat]) => lat)), (Math.min(...lons) + Math.max(...lons)) / 2];
+}

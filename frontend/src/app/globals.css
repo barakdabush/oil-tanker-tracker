@@ -1773,3 +1773,63 @@ html, body {
   }
 }
 
+
+.port-card-popup .leaflet-popup-content-wrapper,
+.port-card-popup .leaflet-popup-tip {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+
+.port-card-popup .leaflet-popup-content {
+  margin: 8px 10px;
+  font-size: 12px;
+}
+
+.port-card-popup table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.port-card-popup th,
+.port-card-popup td {
+  padding: 2px 0 2px 8px;
+  text-align: right;
+}
+
+.port-card-popup th {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.port-card-popup tbody th {
+  padding-left: 0;
+  text-align: left;
+}
+
+.port-card-popup a {
+  color: #38bdf8;
+}
+
+.port-card-header,
+.port-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.port-card-footer {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.port-card-value {
+  font-weight: 700;
+}
+
+.port-card-muted {
+  color: var(--text-muted);
+}
