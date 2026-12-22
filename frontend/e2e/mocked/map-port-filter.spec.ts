@@ -17,13 +17,14 @@ test('Clicking a port shows only its vessels and figures against the median', as
       name: 'Fujairah',
       inside: { value: 1, median: 4, pct_of_median: 25 },
       waiting: { value: 1, median: null, pct_of_median: null },
-      inbound_count: 1,
+      inbound: { value: 1, median: 2, pct_of_median: 50 },
       time_in_port_hours: { value: 30, median: 60, pct_of_median: 50, samples: 3 },
       wait_hours: { value: 25, median: 50, pct_of_median: 50, samples: 4 },
       daily: Array.from({ length: 30 }, (_, i) => ({
         date: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10),
         inside: 3 + (i % 3),
         waiting: 1 + (i % 4),
+        inbound: i < 20 ? null : 2 + (i % 3),
         time_in_port_hours: 50 + (i % 5) * 6,
         wait_hours: i % 6 === 0 ? null : 35 + (i % 7) * 4,
       })),
@@ -52,15 +53,18 @@ test('Clicking a port shows only its vessels and figures against the median', as
   await expect(card).toContainText('Fujairah');
   await expect(page.getByTestId('port-stat-inside')).toContainText('125%4');
   await expect(page.getByTestId('port-stat-avg-wait-time')).toContainText('25h50%50h');
-  await expect(page.getByTestId('port-stat-in-transit')).toContainText('1');
+  await expect(page.getByTestId('port-stat-in-transit')).toContainText('150%2');
   await expect(legendButton).toContainText('3');
 
   await card.getByRole('button', { name: 'By day' }).click();
-  const graph = page.getByRole('dialog', { name: 'Port by day' });
-  for (const metric of ['Inside', 'Waiting', 'Avg time in port', 'Avg wait time']) {
+  const graph = page.getByTestId('port-graph-panel');
+  for (const metric of ['Inside', 'Waiting', 'In transit', 'Avg time in port', 'Avg wait time']) {
     await expect(graph).toContainText(metric);
   }
+  // The graph sits under the map, which stays usable
+  await expect(card).toBeVisible();
   await graph.getByRole('button', { name: 'Close graph' }).click();
+  await expect(graph).toHaveCount(0);
 
   await card.getByRole('button', { name: 'Close port details' }).click();
   await expect(card).toHaveCount(0);

@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -11,10 +11,10 @@ from app.models import (
     PortBerthing,
     PortCall,
     PortDailyStat,
-    UnlocodePort,
+    PortInboundDaily,
     Vessel,
-    VesselSchedule,
 )
+from app.services.port_inbound import LIVE_RECENCY
 from app.utils.port_calls import IN_PORT_STATES
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
@@ -24,11 +24,9 @@ from app.utils.port_overview import (
     compare_to_median,
     daily_series,
     median_daily_count,
+    median_recorded_count,
 )
 from app.utils.port_zones import commercial_tanker_filter
-
-LIVE_RECENCY = timedelta(hours=48)
-NOT_INBOUND_STATUSES = ("arrived", "stale_eta", "for_orders", "unmapped")
 
 
 async def vessels_in_port(db: AsyncSession, port_id: int, now: datetime) -> list[Vessel]:
@@ -37,23 +35,6 @@ async def vessels_in_port(db: AsyncSession, port_id: int, now: datetime) -> list
         Vessel.operational_state.in_(IN_PORT_STATES),
         Vessel.last_seen >= now - LIVE_RECENCY,
         commercial_tanker_filter(Vessel),
-    )
-    return list((await db.execute(query)).scalars().all())
-
-
-async def vessels_inbound(db: AsyncSession, port_id: int, now: datetime) -> list[Vessel]:
-    """Ships not in any port whose resolved destination is this port."""
-    query = (
-        select(Vessel)
-        .join(VesselSchedule, VesselSchedule.mmsi == Vessel.mmsi)
-        .join(UnlocodePort, UnlocodePort.locode == VesselSchedule.resolved_locode)
-        .where(
-            UnlocodePort.oil_port_id == port_id,
-            VesselSchedule.schedule_status.notin_(NOT_INBOUND_STATUSES),
-            or_(Vessel.operational_state.is_(None), Vessel.operational_state.notin_(IN_PORT_STATES)),
-            Vessel.last_seen >= now - LIVE_RECENCY,
-            commercial_tanker_filter(Vessel),
-        )
     )
     return list((await db.execute(query)).scalars().all())
 
@@ -104,11 +85,24 @@ async def _wait_samples(db: AsyncSession, port_id: int, since: datetime) -> list
     return [(berth_start, wait_hours) for berth_start, wait_hours in rows]
 
 
-async def port_figures(db: AsyncSession, port_id: int, in_port: list[Vessel], now: datetime) -> dict:
+async def _inbound_by_day(db: AsyncSession, port_id: int, since: date) -> dict[date, int]:
+    rows = (
+        await db.execute(
+            select(PortInboundDaily.stat_date, PortInboundDaily.inbound_count)
+            .where(PortInboundDaily.port_id == port_id, PortInboundDaily.stat_date >= since)
+        )
+    ).all()
+    return {day: count for day, count in rows}
+
+
+async def port_figures(
+    db: AsyncSession, port_id: int, in_port: list[Vessel], inbound_count: int, now: datetime
+) -> dict:
     today = now.astimezone(timezone.utc).date()
     rows, blind_days, tracked_since = await _daily_counts(db, port_id, today)
     berthed = {day: count for day, count, _ in rows}
     waiting = {day: count for day, _, count in rows}
+    inbound = await _inbound_by_day(db, port_id, today - timedelta(days=COUNT_WINDOW_DAYS))
     history_start = now - timedelta(days=PERIOD_DAYS * (HISTORY_PERIODS + 1))
 
     def live_count(state: str) -> int:
@@ -118,13 +112,14 @@ async def port_figures(db: AsyncSession, port_id: int, in_port: list[Vessel], no
     waits = await _wait_samples(db, port_id, history_start)
 
     return {
-        "daily": daily_series(berthed, waiting, blind_days, tracked_since, stays, waits, today),
+        "daily": daily_series(berthed, waiting, inbound, blind_days, tracked_since, stays, waits, today),
         "inside": compare_to_median(
             live_count("at_port"), median_daily_count(berthed, blind_days, tracked_since, today)
         ),
         "waiting": compare_to_median(
             live_count("anchored_waiting"), median_daily_count(waiting, blind_days, tracked_since, today)
         ),
+        "inbound": compare_to_median(inbound_count, median_recorded_count(inbound, blind_days, today)),
         "time_in_port_hours": compare_hours(stays, now),
         "wait_hours": compare_hours(waits, now),
     }

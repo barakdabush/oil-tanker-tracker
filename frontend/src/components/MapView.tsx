@@ -20,6 +20,7 @@ import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
 import { PortCard } from "./map/PortCard";
+import { PortGraphPanel } from "./map/PortGraphPanel";
 import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
@@ -188,6 +189,7 @@ export default function MapView() {
   // Clicking a port narrows the map to the vessels tied to that exact port
   const [selectedPort, setSelectedPort] = useState<Port | null>(null);
   const { overview: portOverview, failed: portOverviewFailed } = usePortOverview(API, selectedPort?.id ?? null);
+  const [showPortGraph, setShowPortGraph] = useState(false);
 
   useEffect(() => {
     portOverview?.vessels.forEach((v) => allVesselsRef.current.set(v.mmsi, v));
@@ -960,6 +962,7 @@ export default function MapView() {
 
   const handleSelectPort = useCallback((port: Port) => {
     setSelectedPort(port);
+    setShowPortGraph(false);
     setSelectedVessel(null);
     setSelectedStsEvent(null);
     setStsHighlightedMmsis(null);
@@ -1037,7 +1040,8 @@ export default function MapView() {
 
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
-  const hasBottomPanel = showVesselDock || showStsDock;
+  const portGraph = !showVesselDock && selectedPort && showPortGraph ? portOverview : null;
+  const hasBottomPanel = showVesselDock || showStsDock || portGraph !== null;
 
   return (
     <div className="map-view-root">
@@ -1165,6 +1169,13 @@ export default function MapView() {
                 overview={portOverview}
                 failed={portOverviewFailed}
                 onClose={() => setSelectedPort(null)}
+                graphOpen={showPortGraph}
+                onToggleGraph={() => {
+                  // The graph takes the dock, so a vessel open there is closed
+                  setSelectedVessel(null);
+                  setActiveDetail(null);
+                  setShowPortGraph((open) => !open || showVesselDock);
+                }}
               />
             )}
 
@@ -1342,6 +1353,13 @@ export default function MapView() {
               loadingTrail={loadingTrail}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
+              dockSize={dockSize}
+              onCycleDockSize={cycleDockSize}
+            />
+          ) : portGraph ? (
+            <PortGraphPanel
+              overview={portGraph}
+              onClose={() => setShowPortGraph(false)}
               dockSize={dockSize}
               onCycleDockSize={cycleDockSize}
             />

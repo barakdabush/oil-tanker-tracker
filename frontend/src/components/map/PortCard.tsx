@@ -1,10 +1,8 @@
-import React, { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useEffect } from "react";
 import Link from "next/link";
 import { Popup, useMap } from "react-leaflet";
 import type { MedianComparison, Port, PortOverview } from "@/lib/types";
 import { portLabelPosition } from "./utils";
-import PortDailyChart from "../PortDailyChart";
 
 const formatHours = (hours: number) => `${hours}h`;
 
@@ -34,18 +32,28 @@ export function PortCard({
   overview,
   failed,
   onClose,
+  graphOpen,
+  onToggleGraph,
 }: {
   port: Port;
   overview: PortOverview | null;
   failed: boolean;
   onClose: () => void;
+  graphOpen: boolean;
+  onToggleGraph: () => void;
 }) {
   const map = useMap();
-  const [showChart, setShowChart] = useState(false);
 
   // Bring the card (which opens upwards from the square) fully into view, once per port
   useEffect(() => {
-    map.panInside(portLabelPosition(port), { paddingTopLeft: [160, 260], paddingBottomRight: [160, 30] });
+    const reveal = () =>
+      map.panInside(portLabelPosition(port), { paddingTopLeft: [160, 260], paddingBottomRight: [160, 30] });
+    reveal();
+    // The map shrinks when the graph opens under it
+    map.on("resize", reveal);
+    return () => {
+      map.off("resize", reveal);
+    };
   }, [map, port]);
 
   return (
@@ -84,28 +92,19 @@ export function PortCard({
             <tbody>
               <FigureRow label="Inside" figure={overview.inside} />
               <FigureRow label="Waiting" figure={overview.waiting} />
-              <FigureRow
-                label="In transit"
-                figure={{ value: overview.inbound_count, median: null, pct_of_median: null }}
-              />
+              <FigureRow label="In transit" figure={overview.inbound} />
               <FigureRow label="Avg time in port" figure={overview.time_in_port_hours} format={formatHours} />
               <FigureRow label="Avg wait time" figure={overview.wait_hours} format={formatHours} />
             </tbody>
           </table>
         )}
         <div className="port-card-footer">
-          <button type="button" className="port-card-chart-btn" onClick={() => setShowChart(true)} disabled={!overview}>
+          <button type="button" className="port-card-chart-btn" onClick={onToggleGraph} disabled={!overview} aria-pressed={graphOpen}>
             📈 By day
           </button>
           <span className="port-card-muted">Times: last 7 days</span>
           <Link href={`/ports?port_id=${port.id}`}>View Port Stats →</Link>
         </div>
-        {showChart &&
-          overview &&
-          createPortal(
-            <PortDailyChart overview={overview} onClose={() => setShowChart(false)} />,
-            document.body,
-          )}
       </div>
     </Popup>
   );

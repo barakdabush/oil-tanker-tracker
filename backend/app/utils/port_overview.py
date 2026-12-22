@@ -44,9 +44,17 @@ def median_daily_count(
     return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
 
 
+def median_recorded_count(counts_by_day: dict[date, int], blind_days: set[date], today: date) -> Optional[float]:
+    """Like `median_daily_count`, for figures recorded as zero too: a day with no row is unknown."""
+    start = today - timedelta(days=COUNT_WINDOW_DAYS)
+    counts = [n for day, n in counts_by_day.items() if start <= day < today and day not in blind_days]
+    return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
+
+
 def daily_series(
     berthed: dict[date, int],
     waiting: dict[date, int],
+    inbound: dict[date, int],
     blind_days: set[date],
     tracked_since: Optional[date],
     stays: Iterable[tuple[datetime, float]],
@@ -71,6 +79,7 @@ def daily_series(
             "date": day,
             "inside": berthed.get(day, 0) if counted else None,
             "waiting": waiting.get(day, 0) if counted else None,
+            "inbound": inbound.get(day) if seen else None,
             "time_in_port_hours": stay_hours.get(day) if seen else None,
             "wait_hours": wait_hours.get(day) if seen else None,
         })

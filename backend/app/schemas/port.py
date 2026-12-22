@@ -51,6 +51,7 @@ class PortDayPoint(BaseModel):
     date: datetime.date
     inside: Optional[int] = None
     waiting: Optional[int] = None
+    inbound: Optional[int] = None
     time_in_port_hours: Optional[float] = None
     wait_hours: Optional[float] = None
 
@@ -60,7 +61,7 @@ class PortOverviewResponse(BaseModel):
     name: str
     inside: MedianComparison
     waiting: MedianComparison
-    inbound_count: int
+    inbound: MedianComparison
     time_in_port_hours: HoursComparison
     wait_hours: HoursComparison
     daily: list[PortDayPoint]

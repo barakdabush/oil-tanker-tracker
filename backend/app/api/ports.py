@@ -12,7 +12,8 @@ from app.database import get_db
 from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
 from app.schemas import PortResponse, PortListResponse, PortOverviewResponse, CargoEventResponse
 from app.api.vessels import serialize_vessels
-from app.services.port_overview import port_figures, vessels_in_port, vessels_inbound
+from app.services.port_inbound import vessels_inbound
+from app.services.port_overview import port_figures, vessels_in_port
 from app.utils.port_status import (
     LONG_STAY_HOURS,
     build_global_ports_summary,
@@ -725,9 +726,8 @@ async def get_port_overview(port_id: int, db: AsyncSession = Depends(get_db)):
     return PortOverviewResponse(
         port_id=port.id,
         name=port.name,
-        inbound_count=len(inbound),
         vessels=await serialize_vessels(db, in_port + inbound),
-        **await port_figures(db, port_id, in_port, now),
+        **await port_figures(db, port_id, in_port, len(inbound), now),
     )
 
 
