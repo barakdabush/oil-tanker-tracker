@@ -54,6 +54,8 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   for (const metric of ['Inside', 'Waiting', 'In transit', 'Avg time in port', 'Avg wait time']) {
     await expect(graph).toContainText(metric);
   }
+  // The last point is today
+  await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
   // No figures card on the map
   await expect(page.locator('.leaflet-popup')).toHaveCount(0);
   await expect(legendButton).toContainText('3');

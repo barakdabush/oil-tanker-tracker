@@ -43,8 +43,10 @@ def test_compare_hours_uses_weekly_averages_before_this_week():
 def test_daily_series_leaves_gaps_for_blind_days_and_averages_hours():
     yesterday, blind = TODAY - timedelta(days=1), TODAY - timedelta(days=2)
     samples = [(NOW - timedelta(days=1), 10), (NOW - timedelta(days=1), 20), (NOW - timedelta(days=2), 99)]
-    points = daily_series({yesterday: 3}, {}, {yesterday: 7}, {blind}, TODAY - timedelta(days=5), samples, [], TODAY)
-    assert len(points) == 30 and points[-1]["date"] == yesterday
+    points = daily_series({yesterday: 3}, {}, {yesterday: 7}, {blind}, TODAY - timedelta(days=5), samples, [], TODAY, {"inside": 8, "waiting": 1, "inbound": 2})
+    assert len(points) == 31
+    assert points[-1] == {"date": TODAY, "inside": 8, "waiting": 1, "inbound": 2, "time_in_port_hours": None, "wait_hours": None}
+    points = points[:-1]
     assert points[-1] == {"date": yesterday, "inside": 3, "waiting": 0, "inbound": 7, "time_in_port_hours": 15, "wait_hours": None}
     assert points[-2]["inside"] is None and points[-2]["time_in_port_hours"] is None
     assert points[-3]["inside"] == 0

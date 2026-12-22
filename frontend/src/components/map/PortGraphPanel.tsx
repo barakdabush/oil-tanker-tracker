@@ -37,12 +37,14 @@ function Chart({ overview }: { overview: PortOverview }) {
     return `${value}${unit}${median ? ` (${Math.round((value / median) * 100)}% of median)` : ""}`;
   };
   const tick = { fill: "#94a3b8", fontSize: 10 };
+  const today = overview.daily.at(-1)?.date;
+  const dayName = (day: string) => (day === today ? "Today" : formatDay(day));
 
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={overview.daily} margin={{ top: 14, right: 0, left: 0, bottom: 0 }}>
         <CartesianGrid stroke="rgba(148,163,184,0.12)" vertical={false} />
-        <XAxis dataKey="date" tickFormatter={formatDay} tick={tick} minTickGap={24} height={18} />
+        <XAxis dataKey="date" tickFormatter={dayName} tick={tick} minTickGap={24} interval="preserveStartEnd" height={18} />
         <YAxis
           yAxisId="ships"
           tick={tick}
@@ -61,7 +63,7 @@ function Chart({ overview }: { overview: PortOverview }) {
         <Tooltip
           contentStyle={{ background: "#0f172a", border: "1px solid var(--border)", borderRadius: 8, fontSize: 11 }}
           itemStyle={{ color: "#e2e8f0", padding: 0 }}
-          labelFormatter={(day) => formatDay(String(day))}
+          labelFormatter={(day) => (day === today ? "Today so far" : formatDay(String(day)))}
           formatter={(value, _name, item) => describe(Number(value), item.dataKey as Metric)}
         />
         {SERIES.map(({ key, label, color, axis }) => (
@@ -114,7 +116,7 @@ export function PortGraphPanel({
         }}
       >
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
-          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>⚓ {port.name} · last 30 days</h3>
+          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>⚓ {port.name} · last 30 days and today</h3>
           <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Solid: ships (left) · dashed: hours (right) · UTC days</span>
           <Link href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, color: "#38bdf8" }}>
             View Port Stats →

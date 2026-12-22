@@ -60,8 +60,12 @@ def daily_series(
     stays: Iterable[tuple[datetime, float]],
     waits: Iterable[tuple[datetime, float]],
     today: date,
+    live_counts: dict[str, int],
 ) -> list[dict]:
-    """One point per finished UTC day. None where the tracker was blind or has nothing to average."""
+    """One point per finished UTC day, then today: live counts and the hours finished so far.
+
+    None where the tracker was blind or has nothing to average.
+    """
 
     def hours_by_day(samples) -> dict[date, float]:
         grouped: dict[date, list[float]] = defaultdict(list)
@@ -71,7 +75,7 @@ def daily_series(
 
     stay_hours, wait_hours = hours_by_day(stays), hours_by_day(waits)
     points = []
-    for age in range(COUNT_WINDOW_DAYS, 0, -1):
+    for age in range(COUNT_WINDOW_DAYS, -1, -1):
         day = today - timedelta(days=age)
         seen = day not in blind_days
         counted = seen and tracked_since is not None and day >= tracked_since
@@ -83,6 +87,7 @@ def daily_series(
             "time_in_port_hours": stay_hours.get(day) if seen else None,
             "wait_hours": wait_hours.get(day) if seen else None,
         })
+    points[-1].update(live_counts)
     return points
 
 
