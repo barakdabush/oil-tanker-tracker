@@ -66,13 +66,19 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
     (lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))),
   );
   expect(Math.max(...widths)).toBeGreaterThan(Math.min(...widths));
-  // Hovering draws bars, with no figures to read
+  // Hovering draws bars; the wait is also given in hours
   const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
   await page.mouse.move(plot.x + plot.width - 12, plot.y + plot.height / 2);
   const hoverBox = graph.locator('.port-graph-hover');
   await expect(hoverBox).toContainText('Today');
   await expect(hoverBox).toContainText('Wait time');
-  await expect(hoverBox).not.toContainText(/[0-9%]/);
+  // Today has no wait of its own, so the 7-day average stands in and says so
+  await expect(hoverBox).toContainText('Avg wait: 45.0h (7d avg)');
+  // Clicking an earlier day gives that day's own wait (the second of 30, right of the 46px axis)
+  await page.mouse.click(plot.x + 46 + (plot.width - 54) / 29, plot.y + plot.height / 2);
+  await expect(hoverBox).toContainText('02 Nov');
+  await expect(hoverBox).toContainText('Avg wait: 39.0h');
+  await expect(hoverBox).not.toContainText('7d avg');
   // No figures card on the map
   await expect(page.locator('.leaflet-popup')).toHaveCount(0);
   await expect(legendButton).toContainText('3');
