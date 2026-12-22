@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { CircleMarker, Marker, Pane, Polygon, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import type { Port } from "@/lib/types";
-import { geojsonMultiPolygonToLeaflet, portLabelPosition } from "./utils";
+import { geojsonMultiPolygonToLeaflet } from "./utils";
 
 const PORT_BADGE_MIN_ZOOM = 6;
 const PORT_ZONES_MIN_ZOOM = 8;
@@ -46,13 +46,11 @@ export const PortLayer = React.memo(function PortLayer({
   showPorts,
   measureEnabled,
   onSelectPort,
-  selectedPortId,
 }: {
   ports: Port[];
   showPorts: boolean;
   measureEnabled: boolean;
   onSelectPort: (port: Port) => void;
-  selectedPortId: number | null;
 }) {
   const map = useMap();
   const [showBadges, setShowBadges] = useState<boolean>(() => map.getZoom() >= PORT_BADGE_MIN_ZOOM);
@@ -121,7 +119,23 @@ export const PortLayer = React.memo(function PortLayer({
           : usage === "normal"
           ? "#38bdf8"
           : "#94a3b8";
-      const badgePos = portLabelPosition(port);
+      // Place the berth counter pill cleanly on the top edge of the blue berth square
+      let badgePos: [number, number] = [port.latitude, port.longitude];
+      if (berthPolys.length > 0) {
+        let maxLat = -90;
+        let minLon = 180;
+        let maxLon = -180;
+        for (const ring of berthPolys) {
+          for (const [lat, lon] of ring) {
+            if (lat > maxLat) maxLat = lat;
+            if (lon < minLon) minLon = lon;
+            if (lon > maxLon) maxLon = lon;
+          }
+        }
+        if (maxLat > -90 && minLon < 180) {
+          badgePos = [maxLat, (minLon + maxLon) / 2];
+        }
+      }
 
       const showCounterBadge = berthPolys.length > 0 || inside > 0;
       const countText = cap ? `${inside}/${cap}` : `${inside}`;
@@ -186,7 +200,7 @@ export const PortLayer = React.memo(function PortLayer({
               interactive={false}
               pathOptions={dotPathOptions}
             />
-            {showBadges && item.badgeIcon && item.port.id !== selectedPortId && (
+            {showBadges && item.badgeIcon && (
               <Marker
                 position={item.badgePos}
                 icon={item.badgeIcon}

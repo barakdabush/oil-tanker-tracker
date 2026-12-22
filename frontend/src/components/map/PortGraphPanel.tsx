@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import {
   CartesianGrid,
   Line,
@@ -10,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { PortDayPoint, PortOverview } from "@/lib/types";
+import type { Port, PortDayPoint, PortOverview } from "@/lib/types";
 import type { DockSize } from "./VesselDetailPanel";
 
 type Metric = Exclude<keyof PortDayPoint, "date">;
@@ -83,12 +84,16 @@ function Chart({ overview }: { overview: PortOverview }) {
 
 /** The selected port's last 30 days, docked under the map. */
 export function PortGraphPanel({
+  port,
   overview,
+  failed,
   onClose,
   dockSize = "compact",
   onCycleDockSize,
 }: {
-  overview: PortOverview;
+  port: Port;
+  overview: PortOverview | null;
+  failed: boolean;
   onClose: () => void;
   dockSize?: DockSize;
   onCycleDockSize?: () => void;
@@ -109,8 +114,11 @@ export function PortGraphPanel({
         }}
       >
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
-          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>⚓ {overview.name} · last 30 days</h3>
+          <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>⚓ {port.name} · last 30 days</h3>
           <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Solid: ships (left) · dashed: hours (right) · UTC days</span>
+          <Link href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, color: "#38bdf8" }}>
+            View Port Stats →
+          </Link>
         </div>
         <div className="detail-panel-actions">
           {onCycleDockSize && (
@@ -118,23 +126,31 @@ export function PortGraphPanel({
               {dockSize === "expanded" ? "▼" : "▲"}
             </button>
           )}
-          <button type="button" className="dock-close-btn" onClick={onClose} aria-label="Close graph">
+          <button type="button" className="dock-close-btn" onClick={onClose} aria-label="Close port">
             ✕
           </button>
         </div>
       </div>
       <div className="detail-panel-body port-graph-body">
-        <div className="port-graph-legend">
-          {SERIES.map(({ key, label, color, axis }) => (
-            <span key={key}>
-              <i style={{ borderTop: `2px ${axis === "hours" ? "dashed" : "solid"} ${color}` }} />
-              {label}
-            </span>
-          ))}
-        </div>
-        <div style={{ flex: 1, minHeight: 0 }}>
-          <Chart overview={overview} />
-        </div>
+        {!overview ? (
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            {failed ? "Could not load this port. Retrying every minute." : "Loading port…"}
+          </div>
+        ) : (
+          <>
+            <div className="port-graph-legend">
+              {SERIES.map(({ key, label, color, axis }) => (
+                <span key={key}>
+                  <i style={{ borderTop: `2px ${axis === "hours" ? "dashed" : "solid"} ${color}` }} />
+                  {label}
+                </span>
+              ))}
+            </div>
+            <div style={{ flex: 1, minHeight: 0 }}>
+              <Chart overview={overview} />
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

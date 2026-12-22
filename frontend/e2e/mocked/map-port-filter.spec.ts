@@ -5,7 +5,7 @@ const vessel = (mmsi: number, name: string, state: string, lat: number, lon: num
   last_speed: 0, last_seen: new Date().toISOString(),
 });
 
-test('Clicking a port shows only its vessels and figures against the median', async ({ page }) => {
+test('Clicking a port shows only its vessels and its graph', async ({ page }) => {
   await page.route('**/api/vessels*', (route) =>
     route.fulfill({ json: { vessels: [vessel(1, 'ELSEWHERE', 'in_transit', 20, 40)] } }));
   await page.route('**/api/ports*', (route) => route.fulfill({
@@ -49,24 +49,16 @@ test('Clicking a port shows only its vessels and figures against the median', as
   // The port sits at the default map centre
   await page.locator('.leaflet-container').click();
 
-  const card = page.getByTestId('port-card');
-  await expect(card).toContainText('Fujairah');
-  await expect(page.getByTestId('port-stat-inside')).toContainText('125%4');
-  await expect(page.getByTestId('port-stat-avg-wait-time')).toContainText('25h50%50h');
-  await expect(page.getByTestId('port-stat-in-transit')).toContainText('150%2');
-  await expect(legendButton).toContainText('3');
-
-  await card.getByRole('button', { name: 'By day' }).click();
   const graph = page.getByTestId('port-graph-panel');
+  await expect(graph).toContainText('Fujairah');
   for (const metric of ['Inside', 'Waiting', 'In transit', 'Avg time in port', 'Avg wait time']) {
     await expect(graph).toContainText(metric);
   }
-  // The graph sits under the map, which stays usable
-  await expect(card).toBeVisible();
-  await graph.getByRole('button', { name: 'Close graph' }).click();
-  await expect(graph).toHaveCount(0);
+  // No figures card on the map
+  await expect(page.locator('.leaflet-popup')).toHaveCount(0);
+  await expect(legendButton).toContainText('3');
 
-  await card.getByRole('button', { name: 'Close port details' }).click();
-  await expect(card).toHaveCount(0);
+  await graph.getByRole('button', { name: 'Close port' }).click();
+  await expect(graph).toHaveCount(0);
   await expect(legendButton).toContainText('1');
 });
