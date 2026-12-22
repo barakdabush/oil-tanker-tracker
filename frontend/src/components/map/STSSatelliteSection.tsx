@@ -71,6 +71,7 @@ const UNAVAILABLE_TEXT: Record<string, string> = {
   not_configured:
     "Image rendering needs Copernicus credentials (CDSE_CLIENT_ID / CDSE_CLIENT_SECRET) on the server.",
   upstream_unavailable: "Copernicus imagery service is temporarily unavailable. Try again in a minute.",
+  quota_exceeded: "Copernicus processing quota is exhausted, so new images cannot be rendered until it resets.",
 };
 
 export function STSSatelliteSection({ event }: { event: STSEvent }) {
