@@ -45,9 +45,11 @@ def test_daily_series_leaves_gaps_for_blind_days_and_averages_hours():
     samples = [(NOW - timedelta(days=1), 10), (NOW - timedelta(days=1), 20), (NOW - timedelta(days=2), 99)]
     points = daily_series({yesterday: 3}, {}, {yesterday: 7}, {blind}, TODAY - timedelta(days=5), samples, [], TODAY, {"inside": 8, "waiting": 1, "inbound": 2})
     assert len(points) == 31
-    assert points[-1] == {"date": TODAY, "inside": 8, "waiting": 1, "inbound": 2, "time_in_port_hours": None, "wait_hours": None}
+    assert points[-1] == {"date": TODAY, "inside": 8, "waiting": 1, "inbound": 2, "time_in_port_hours": None, "wait_hours": None,
+                          "time_in_port_hours_7d": 15, "wait_hours_7d": None}
     points = points[:-1]
-    assert points[-1] == {"date": yesterday, "inside": 3, "waiting": 0, "inbound": 7, "time_in_port_hours": 15, "wait_hours": None}
+    assert points[-1] == {"date": yesterday, "inside": 3, "waiting": 0, "inbound": 7, "time_in_port_hours": 15, "wait_hours": None,
+                          "time_in_port_hours_7d": 15, "wait_hours_7d": None}
     assert points[-2]["inside"] is None and points[-2]["time_in_port_hours"] is None
     assert points[-3]["inside"] == 0
     assert points[0]["inside"] is None  # before the port was tracked
@@ -58,3 +60,9 @@ def test_median_recorded_count_ignores_unrecorded_blind_and_current_days():
     counts = {day: n for n, day in enumerate(days, start=1)} | {TODAY: 99}
     assert median_recorded_count(counts, {days[-1]}, TODAY) == 4
     assert median_recorded_count({day: 1 for day in days[:6]}, set(), TODAY) is None
+
+
+def test_seven_day_average_weighs_calls_not_days():
+    samples = [(NOW - timedelta(days=1), 10)] * 3 + [(NOW - timedelta(days=3), 50), (NOW - timedelta(days=8), 900)]
+    points = daily_series({}, {}, {}, set(), None, [], samples, TODAY, {})
+    assert points[-1]["wait_hours"] is None and points[-1]["wait_hours_7d"] == 20

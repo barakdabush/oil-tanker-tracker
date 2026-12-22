@@ -73,6 +73,18 @@ def daily_series(
             grouped[finished_at.astimezone(timezone.utc).date()].append(hours)
         return {day: round(mean(values), 1) for day, values in grouped.items()}
 
+    def trailing_average(samples, last_day: date) -> Optional[float]:
+        """Average over every call of the 7 days ending on `last_day`, blind days left out."""
+        first_day = last_day - timedelta(days=PERIOD_DAYS - 1)
+        values = [
+            hours
+            for finished_at, hours in samples
+            if first_day <= (day := finished_at.astimezone(timezone.utc).date()) <= last_day
+            and day not in blind_days
+        ]
+        return round(mean(values), 1) if values else None
+
+    stays, waits = list(stays), list(waits)
     stay_hours, wait_hours = hours_by_day(stays), hours_by_day(waits)
     points = []
     for age in range(COUNT_WINDOW_DAYS, -1, -1):
@@ -86,6 +98,8 @@ def daily_series(
             "inbound": inbound.get(day) if seen else None,
             "time_in_port_hours": stay_hours.get(day) if seen else None,
             "wait_hours": wait_hours.get(day) if seen else None,
+            "time_in_port_hours_7d": trailing_average(stays, day),
+            "wait_hours_7d": trailing_average(waits, day),
         })
     points[-1].update(live_counts)
     return points

@@ -54,6 +54,8 @@ class PortDayPoint(BaseModel):
     inbound: Optional[int] = None
     time_in_port_hours: Optional[float] = None
     wait_hours: Optional[float] = None
+    time_in_port_hours_7d: Optional[float] = None
+    wait_hours_7d: Optional[float] = None
 
 
 class PortOverviewResponse(BaseModel):

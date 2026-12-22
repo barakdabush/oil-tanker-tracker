@@ -14,7 +14,7 @@ import {
 import type { Port, PortDayPoint, PortOverview } from "@/lib/types";
 import type { DockSize } from "./VesselDetailPanel";
 
-type Metric = Exclude<keyof PortDayPoint, "date">;
+type Metric = "inside" | "waiting" | "inbound" | "time_in_port_hours" | "wait_hours";
 
 // Fixed colour per metric, checked for colour-blind separation on the dark panel.
 // Ships read off the left axis as solid lines, hours off the right axis as dashed lines.
@@ -30,11 +30,19 @@ const formatDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
 function Chart({ overview }: { overview: PortOverview }) {
-  // A day's value with its share of the port's median, where there is one
-  const describe = (value: number, key: Metric) => {
-    const unit = SERIES.find((s) => s.key === key)?.axis === "hours" ? "h" : "";
+  const percentOfMedian = (value: number | null, key: Metric) => {
     const median = overview[key].median;
-    return `${value}${unit}${median ? ` (${Math.round((value / median) * 100)}% of median)` : ""}`;
+    return value != null && median ? ` (${Math.round((value / median) * 100)}% of median)` : "";
+  };
+  // Ship counts compare the day itself. Hours compare the 7 days ending on it, which is
+  // what their median is made of (weekly averages).
+  const describe = (value: number | null, key: Metric, day: PortDayPoint) => {
+    if (key === "time_in_port_hours" || key === "wait_hours") {
+      const week = day[`${key}_7d`];
+      const daily = value == null ? "—" : `${value}h`;
+      return week == null ? daily : `${daily} · 7-day ${week}h${percentOfMedian(week, key)}`;
+    }
+    return value == null ? "—" : `${value}${percentOfMedian(value, key)}`;
   };
   const tick = { fill: "#94a3b8", fontSize: 10 };
   const today = overview.daily.at(-1)?.date;
@@ -64,7 +72,11 @@ function Chart({ overview }: { overview: PortOverview }) {
           contentStyle={{ background: "#0f172a", border: "1px solid var(--border)", borderRadius: 8, fontSize: 11 }}
           itemStyle={{ color: "#e2e8f0", padding: 0 }}
           labelFormatter={(day) => (day === today ? "Today so far" : formatDay(String(day)))}
-          formatter={(value, _name, item) => describe(Number(value), item.dataKey as Metric)}
+          // Keep a row on days with no call of their own: the 7-day figure still applies
+          filterNull={false}
+          formatter={(value, _name, item) =>
+            describe(typeof value === "number" ? value : null, item.dataKey as Metric, item.payload as PortDayPoint)
+          }
         />
         {SERIES.map(({ key, label, color, axis }) => (
           <Line

@@ -26,7 +26,9 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
         waiting: 1 + (i % 4),
         inbound: i < 20 ? null : 2 + (i % 3),
         time_in_port_hours: 50 + (i % 5) * 6,
-        wait_hours: i % 6 === 0 ? null : 35 + (i % 7) * 4,
+        wait_hours: i % 6 === 0 || i === 29 ? null : 35 + (i % 7) * 4,
+        time_in_port_hours_7d: 66,
+        wait_hours_7d: 45,
       })),
       vessels: [
         vessel(2, 'BERTHED', 'at_port', 25.1, 45.1),
@@ -56,6 +58,12 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   }
   // The last point is today
   await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
+  // Hovering the last day shows the 7-day figures, also where the day itself has none
+  const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
+  await page.mouse.move(plot.x + plot.width - 42, plot.y + plot.height / 2);
+  const hoverBox = graph.locator('.recharts-tooltip-wrapper');
+  await expect(hoverBox).toContainText('· 7-day 66h (110% of median)');
+  await expect(hoverBox).toContainText('— · 7-day 45h (90% of median)');
   // No figures card on the map
   await expect(page.locator('.leaflet-popup')).toHaveCount(0);
   await expect(legendButton).toContainText('3');

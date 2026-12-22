@@ -271,6 +271,8 @@ export interface PortDayPoint {
   inbound: number | null;
   time_in_port_hours: number | null;
   wait_hours: number | null;
+  time_in_port_hours_7d: number | null;
+  wait_hours_7d: number | null;
 }
 
 export interface PortOverview {
