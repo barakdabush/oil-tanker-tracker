@@ -258,6 +258,23 @@ export interface PortListResponse {
   total: number;
 }
 
+export interface MedianComparison {
+  value: number | null;
+  median: number | null;
+  pct_of_median: number | null;
+}
+
+export interface PortOverview {
+  port_id: number;
+  name: string;
+  inside: MedianComparison;
+  waiting: MedianComparison;
+  inbound_count: number;
+  time_in_port_hours: MedianComparison & { samples: number };
+  wait_hours: MedianComparison & { samples: number };
+  vessels: Vessel[];
+}
+
 // ─── Cargo Event Types ──────────────────────────────────────────────────────
 
 export interface CargoEvent {

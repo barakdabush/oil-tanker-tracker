@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
-from app.schemas import PortResponse, PortListResponse, CargoEventResponse
+from app.schemas import PortResponse, PortListResponse, PortOverviewResponse, CargoEventResponse
+from app.api.vessels import serialize_vessels
+from app.services.port_overview import port_figures, vessels_in_port, vessels_inbound
 from app.utils.port_status import (
     LONG_STAY_HOURS,
     build_global_ports_summary,
@@ -708,6 +710,25 @@ async def get_port(port_id: int, db: AsyncSession = Depends(get_db)):
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Port not found")
     return _serialize_port(row[0], row[1], row[2])
+
+
+@router.get("/{port_id}/overview", response_model=PortOverviewResponse)
+async def get_port_overview(port_id: int, db: AsyncSession = Depends(get_db)):
+    """Ships inside, waiting at and heading to this port, with each figure against its median."""
+    port = await db.get(Port, port_id)
+    if port is None:
+        raise HTTPException(status_code=404, detail="Port not found")
+
+    now = datetime.now(timezone.utc)
+    in_port = await vessels_in_port(db, port_id, now)
+    inbound = await vessels_inbound(db, port_id, now)
+    return PortOverviewResponse(
+        port_id=port.id,
+        name=port.name,
+        inbound_count=len(inbound),
+        vessels=await serialize_vessels(db, in_port + inbound),
+        **await port_figures(db, port_id, in_port, now),
+    )
 
 
 @router.get("/{port_id}/history")

@@ -4,6 +4,8 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from app.schemas.vessel import VesselResponse
+
 
 class PortResponse(BaseModel):
     id: int
@@ -32,3 +34,24 @@ class PortResponse(BaseModel):
 class PortListResponse(BaseModel):
     ports: list[PortResponse]
     total: int
+
+
+class MedianComparison(BaseModel):
+    value: Optional[float] = None
+    median: Optional[float] = None
+    pct_of_median: Optional[int] = None
+
+
+class HoursComparison(MedianComparison):
+    samples: int = 0  # calls finished in the last 7 days
+
+
+class PortOverviewResponse(BaseModel):
+    port_id: int
+    name: str
+    inside: MedianComparison
+    waiting: MedianComparison
+    inbound_count: int
+    time_in_port_hours: HoursComparison
+    wait_hours: HoursComparison
+    vessels: list[VesselResponse]

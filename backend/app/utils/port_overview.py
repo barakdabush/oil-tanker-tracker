@@ -1,0 +1,57 @@
+"""Current port figures compared with the port's own median."""
+
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from statistics import mean, median
+from typing import Iterable, Optional
+
+COUNT_WINDOW_DAYS = 30
+MIN_COUNT_DAYS = 7
+PERIOD_DAYS = 7
+HISTORY_PERIODS = 12
+MIN_HISTORY_PERIODS = 3
+
+
+def percent_of_median(value: Optional[float], baseline: Optional[float]) -> Optional[int]:
+    if value is None or not baseline:
+        return None
+    return round(value / baseline * 100)
+
+
+def compare_to_median(value: Optional[float], baseline: Optional[float]) -> dict:
+    return {
+        "value": None if value is None else round(value, 1),
+        "median": None if baseline is None else round(baseline, 1),
+        "pct_of_median": percent_of_median(value, baseline),
+    }
+
+
+def median_daily_count(
+    counts_by_day: dict[date, int],
+    blind_days: set[date],
+    tracked_since: Optional[date],
+    today: date,
+) -> Optional[float]:
+    """Median of the finished days in the window. A tracked day with no row means an empty port."""
+    if tracked_since is None:
+        return None
+    day = max(tracked_since, today - timedelta(days=COUNT_WINDOW_DAYS))
+    counts = []
+    while day < today:
+        if day not in blind_days:
+            counts.append(counts_by_day.get(day, 0))
+        day += timedelta(days=1)
+    return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
+
+
+def compare_hours(samples: Iterable[tuple[datetime, float]], now: datetime) -> dict:
+    """Average of the last 7 days against the median of the 7-day averages before them."""
+    periods: dict[int, list[float]] = defaultdict(list)
+    for finished_at, hours in samples:
+        age = int((now - finished_at) / timedelta(days=PERIOD_DAYS))
+        if 0 <= age <= HISTORY_PERIODS:
+            periods[age].append(hours)
+    current = periods.pop(0, [])
+    averages = [mean(values) for values in periods.values()]
+    baseline = median(averages) if len(averages) >= MIN_HISTORY_PERIODS else None
+    return {**compare_to_median(mean(current) if current else None, baseline), "samples": len(current)}

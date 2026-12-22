@@ -19,6 +19,8 @@ import { CoverageLayer } from "./map/CoverageLayer";
 import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
+import { PortDetailPanel } from "./map/PortDetailPanel";
+import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
@@ -182,6 +184,21 @@ export default function MapView() {
   
   const API = getApiUrl();
   const WS_API = getWsUrl();
+
+  // Clicking a port narrows the map to the vessels tied to that exact port
+  const [selectedPort, setSelectedPort] = useState<Port | null>(null);
+  const { overview: portOverview, failed: portOverviewFailed } = usePortOverview(API, selectedPort?.id ?? null);
+
+  useEffect(() => {
+    portOverview?.vessels.forEach((v) => allVesselsRef.current.set(v.mmsi, v));
+  }, [portOverview]);
+
+  const shownVessels = useMemo(() => {
+    if (!selectedPort) return vessels;
+    const portVessels = portOverview?.vessels ?? [];
+    if (!selectedVessel || portVessels.some((v) => v.mmsi === selectedVessel.mmsi)) return portVessels;
+    return [...portVessels, selectedVessel];
+  }, [selectedPort, portOverview, vessels, selectedVessel]);
 
   const selectedVesselRef = useRef(selectedVessel);
   const stsHighlightedMmsisRef = useRef(stsHighlightedMmsis);
@@ -753,6 +770,7 @@ export default function MapView() {
       if (enabled) {
         setReplayMode(true);
         setMeasureEnabled(false);
+        setSelectedPort(null);
         setSelectedStsEvent(null);
         setStsHighlightedMmsis(null);
         setReplayError(null);
@@ -790,6 +808,7 @@ export default function MapView() {
       setReplayStartTime(tStr);
       setReplayHours(clampedHours);
       setMeasureEnabled(false);
+      setSelectedPort(null);
       setSelectedStsEvent(null);
       setStsHighlightedMmsis(null);
       setReplayError(null);
@@ -931,11 +950,22 @@ export default function MapView() {
   const handleSelectSts = useCallback((event: STSEvent | null) => {
     setSelectedStsEvent(event);
     if (event) {
+      setSelectedPort(null);
       setSelectedVessel(null);
       setActiveDetail("sts");
       setDockSize("compact");
       setMobileLegendOpen(false);
     }
+  }, []);
+
+  const handleSelectPort = useCallback((port: Port) => {
+    setSelectedPort(port);
+    setSelectedVessel(null);
+    setSelectedStsEvent(null);
+    setStsHighlightedMmsis(null);
+    setActiveDetail(null);
+    setDockSize("compact");
+    setMobileLegendOpen(false);
   }, []);
 
   useEffect(() => {
@@ -978,12 +1008,12 @@ export default function MapView() {
 
   const vesselStateCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const v of vessels) {
+    for (const v of shownVessels) {
       const key = getVesselStateKey(v);
       counts[key] = (counts[key] || 0) + 1;
     }
     return counts;
-  }, [vessels]);
+  }, [shownVessels]);
 
   const satelliteMatchedCount = useMemo(
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
@@ -1006,8 +1036,9 @@ export default function MapView() {
   );
 
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
+  const showPortDock = !showVesselDock && selectedPort !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
-  const hasBottomPanel = showVesselDock || showStsDock;
+  const hasBottomPanel = showVesselDock || showPortDock || showStsDock;
 
   return (
     <div className="map-view-root">
@@ -1122,7 +1153,12 @@ export default function MapView() {
             {showPaths && (
               <PathsLayer data={paths} apiBase={API} days={pathsDays} onView={setPathsView} />
             )}
-            <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
+            <PortLayer
+              ports={ports}
+              showPorts={showPorts}
+              measureEnabled={measureEnabled}
+              onSelectPort={handleSelectPort}
+            />
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
               <AnimatedTrail
@@ -1165,7 +1201,7 @@ export default function MapView() {
             )}
             {!replayMode && (
               <VesselLayer
-                vessels={vessels}
+                vessels={shownVessels}
                 selectedVessel={selectedVessel}
                 highlightedMmsis={stsHighlightedMmsis}
                 handleVesselClick={handleVesselClick}
@@ -1298,6 +1334,15 @@ export default function MapView() {
               loadingTrail={loadingTrail}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
+              dockSize={dockSize}
+              onCycleDockSize={cycleDockSize}
+            />
+          ) : showPortDock && selectedPort ? (
+            <PortDetailPanel
+              port={selectedPort}
+              overview={portOverview}
+              failed={portOverviewFailed}
+              onClose={() => setSelectedPort(null)}
               dockSize={dockSize}
               onCycleDockSize={cycleDockSize}
             />
