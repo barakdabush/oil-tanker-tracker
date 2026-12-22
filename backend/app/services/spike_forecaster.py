@@ -2,9 +2,9 @@
 
 Three forecasts are made for every session, each a probability:
 
-* ``climatology``: how often a big move happened over the past year. A "big move" is
-  a close-to-close change at least as large as the 80th percentile of the last
-  ``THRESHOLD_LOOKBACK`` sessions, so this sits near 20% by construction.
+* ``climatology`` (the usual rate): a "big move" is a close-to-close change at least as
+  large as the 80th percentile of the last ``THRESHOLD_LOOKBACK`` sessions, so a big
+  move happened on 1 session in 5 over that window: the usual rate is that share, 20%.
 * ``stage1`` (the base rate): a logistic regression on recent realised swings
   (the last session, the last 5 and the last 20). Big moves cluster, so a jumpy week
   raises the chance of another big move.
@@ -18,13 +18,15 @@ Every forecast is scored with the Brier score, two ways:
 
 * backtest: walk-forward over history. Each forecast is fitted only on sessions whose
   outcome was known before that forecast was made.
-* live record: one forecast per session, written to ``spike_forecasts`` from
-  ``LIVE_LOG_AFTER_HOUR_UTC`` on the target day (before that session settles) and
-  scored once the session's close is in.
+* live record: one forecast per session, written to ``spike_forecasts`` in the
+  ``LOG_WINDOW`` just after midnight London time on the session's day, after the
+  previous session has ended (23:00 London) and before ICE Brent opens (01:00 London).
+  A session whose window is missed gets no live forecast. Rows are never rewritten
+  except to add the outcome once the session's close is in.
 
-Everything a forecast for session ``T`` uses is known before ``T`` trades: closes up
-to the previous session, option volatility at that close, and the AIS / news snapshot
-of the calendar day before ``T``.
+Everything a forecast for session ``T`` uses is known before ``T`` opens: closes up to
+the previous session, option volatility at that close, and the AIS / news snapshot of
+the UTC day two days before ``T`` (the last one complete when the forecast is logged).
 """
 
 from __future__ import annotations
@@ -33,8 +35,9 @@ import asyncio
 import bisect
 import logging
 import math
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 import numpy as np
@@ -66,8 +69,12 @@ SURPRISE_LOOKBACK_DAYS = 7
 Z_CLIP = 5.0
 STAGE1_C = 1.0
 STAGE2_C = 0.5
-LIVE_LOG_AFTER_HOUR_UTC = 2
-RUN_INTERVAL_SECONDS = 30 * 60
+LONDON = ZoneInfo("Europe/London")
+# ICE Brent trades 01:00-23:00 London time. Live forecasts are logged in between, once
+# the market-bars fetcher (hourly) has run after the previous session ended.
+LOG_WINDOW = (time(0, 5), time(0, 55))
+SIGNAL_LAG_DAYS = 2  # AIS / news day used: the last UTC day complete at log time
+RUN_INTERVAL_SECONDS = 10 * 60
 HISTORY_DAYS = 365 * 8
 
 MODELS = ("climatology", "stage1", "stage2")
@@ -131,6 +138,7 @@ class SpikeRows:
     target: list[date]
     close: np.ndarray
     threshold: np.ndarray  # percent
+    usual: np.ndarray  # share of the threshold window that was a big move (about 0.2)
     move: np.ndarray  # abs % change of the next session, nan when unknown
     y: np.ndarray  # 1.0 / 0.0, nan when unknown
     base: np.ndarray  # (n, len(STAGE1_FEATURES))
@@ -186,6 +194,7 @@ def build_rows(
     rows_target: list[date] = []
     rows_close: list[float] = []
     thr_l: list[float] = []
+    usual_l: list[float] = []
     move_l: list[float] = []
     y_l: list[float] = []
     base_l: list[list[float]] = []
@@ -214,7 +223,7 @@ def build_rows(
             target = next_weekday(dates[i])
             move = float("nan")
             y = float("nan")
-        signal_day = target - timedelta(days=1)
+        signal_day = target - timedelta(days=SIGNAL_LAG_DAYS)
 
         cand: dict[str, Optional[float]] = {
             "eia_report_day": 1.0 if target.weekday() == 2 else 0.0,
@@ -248,6 +257,7 @@ def build_rows(
         rows_target.append(target)
         rows_close.append(float(px[i]))
         thr_l.append(thr)
+        usual_l.append(float(np.mean(window >= thr)))
         move_l.append(move)
         y_l.append(y)
         base_l.append(base)
@@ -265,6 +275,7 @@ def build_rows(
         target=rows_target,
         close=np.array(rows_close, dtype=float),
         threshold=np.array(thr_l, dtype=float),
+        usual=np.array(usual_l, dtype=float),
         move=np.array(move_l, dtype=float),
         y=np.array(y_l, dtype=float),
         base=np.array(base_l, dtype=float).reshape(-1, len(STAGE1_FEATURES)),
@@ -430,7 +441,6 @@ def select_adjustments(rows: SpikeRows, train_idx: np.ndarray) -> list[str]:
 
 @dataclass
 class FittedSet:
-    climatology: float
     stage1: Optional[LogitModel]
     stage2: Optional[LogitModel]
 
@@ -441,7 +451,6 @@ def fit_all(rows: SpikeRows, upto: int) -> Optional[FittedSet]:
     idx = idx[~np.isnan(rows.y[idx])]
     if len(idx) < MIN_TRAIN_ROWS:
         return None
-    clim = float(np.mean(rows.y[idx[-THRESHOLD_LOOKBACK:]]))
     s1 = _fit_logit(_design(rows, idx, STAGE1_FEATURES), rows.y[idx], list(STAGE1_FEATURES), STAGE1_C)
     chosen = select_adjustments(rows, idx)
     if chosen:
@@ -449,12 +458,12 @@ def fit_all(rows: SpikeRows, upto: int) -> Optional[FittedSet]:
         s2 = _fit_logit(_design(rows, idx, feats2), rows.y[idx], feats2, STAGE2_C)
     else:
         s2 = s1  # nothing earned a place: stage 2 is the base rate
-    return FittedSet(climatology=clim, stage1=s1, stage2=s2)
+    return FittedSet(stage1=s1, stage2=s2)
 
 
 def _predict_row(fitted: FittedSet, rows: SpikeRows, t: int) -> dict[str, float]:
     one = np.array([t])
-    out = {"climatology": fitted.climatology}
+    out = {"climatology": float(rows.usual[t])}
     if fitted.stage1 is not None:
         out["stage1"] = float(fitted.stage1.predict(_design(rows, one, fitted.stage1.features))[0])
     if fitted.stage2 is not None:
@@ -548,6 +557,31 @@ def calibration_bins(probs: Sequence[float], outcomes: Sequence[bool]) -> list[d
     return out
 
 
+def auc(probs: Sequence[float], outcomes: Sequence[bool]) -> Optional[float]:
+    """Chance a random big-move session got a higher forecast than a random calm one (ties count half)."""
+    pos = [p for p, o in zip(probs, outcomes) if o]
+    neg = [p for p, o in zip(probs, outcomes) if not o]
+    if not pos or not neg:
+        return None
+    neg_sorted = np.sort(np.array(neg))
+    wins = 0.0
+    for p in pos:
+        lo = np.searchsorted(neg_sorted, p, side="left")
+        hi = np.searchsorted(neg_sorted, p, side="right")
+        wins += lo + 0.5 * (hi - lo)
+    return float(wins / (len(pos) * len(neg)))
+
+
+def skill_z(probs: Sequence[float], ref: Sequence[float], outcomes: Sequence[bool]) -> Optional[float]:
+    """Paired z-score of the Brier improvement over ``ref``; about 2 or more means it is unlikely to be luck."""
+    y = np.array([1.0 if o else 0.0 for o in outcomes])
+    d = (np.array(ref) - y) ** 2 - (np.array(probs) - y) ** 2
+    if len(d) < 3:
+        return None
+    se = float(d.std(ddof=1)) / math.sqrt(len(d))
+    return float(d.mean() / se) if se > 0 else None
+
+
 def score_records(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Brier score per model, skill vs climatology, and calibration. ``records`` carry probs + outcome."""
     common = [r for r in records if all(m in r["probs"] for m in MODELS) and r.get("outcome") is not None]
@@ -568,7 +602,16 @@ def score_records(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "brier": {m: (round(v, 4) if v is not None else None) for m, v in scores.items()},
         "skill_pct": skill,
         "calibration": {m: calibration_bins([r["probs"][m] for r in common], outcomes) for m in ("stage1", "stage2")},
+        "auc": {m: _round(auc([r["probs"][m] for r in common], outcomes), 3) for m in ("stage1", "stage2")},
+        "skill_z": {
+            m: _round(skill_z([r["probs"][m] for r in common], [r["probs"]["climatology"] for r in common], outcomes), 2)
+            for m in ("stage1", "stage2")
+        },
     }
+
+
+def _round(v: Optional[float], nd: int) -> Optional[float]:
+    return None if v is None else round(v, nd)
 
 
 def pick_headline(backtest_score: dict[str, Any]) -> str:
@@ -588,8 +631,11 @@ def pick_headline(backtest_score: dict[str, Any]) -> str:
 
 
 async def load_inputs(
-    db: AsyncSession, today_utc: date
+    db: AsyncSession, now_utc: datetime
 ) -> tuple[list[tuple[date, float]], dict[str, dict[date, float]], dict[str, dict[date, float]]]:
+    """Settled sessions are those before today's London date: ICE Brent's day ends 23:00 London."""
+    session_day = now_utc.astimezone(LONDON).date()
+    today_utc = now_utc.astimezone(timezone.utc).date()
     since = today_utc - timedelta(days=HISTORY_DAYS)
     bar_rows = (
         await db.execute(
@@ -597,7 +643,7 @@ async def load_inputs(
             .where(
                 MarketBarDaily.symbol.in_((SYMBOL, "^OVX", "^VIX")),
                 MarketBarDaily.bar_date >= since,
-                MarketBarDaily.bar_date < today_utc,  # settled sessions only
+                MarketBarDaily.bar_date < session_day,  # settled sessions only
             )
             .order_by(MarketBarDaily.bar_date.asc())
         )
@@ -680,14 +726,11 @@ async def store_backtest(db: AsyncSession, records: list[dict[str, Any]]) -> int
 
 
 def live_log_due(as_of: date, now_utc: datetime) -> bool:
-    """A forecast for the session after ``as_of`` is logged on that session's day, after the
-    previous day's AIS snapshot is final, and never once that session has settled."""
+    """True only inside LOG_WINDOW (London time) on the morning of the session after ``as_of``:
+    the previous session has ended, the next one has not opened."""
     target = next_weekday(as_of)
-    if now_utc.date() < target:
-        return False
-    if now_utc.date() == target and now_utc.hour < LIVE_LOG_AFTER_HOUR_UTC:
-        return False
-    return True
+    london = now_utc.astimezone(LONDON)
+    return london.date() == target and LOG_WINDOW[0] <= london.time() < LOG_WINDOW[1]
 
 
 async def log_live_forecast(
@@ -704,12 +747,13 @@ async def log_live_forecast(
         "inputs": rows.raw[t],
         "adjustments": explain_stage2(fitted, rows, t),
         "logged_at": now_utc.isoformat(),
+        "logged_before_open": True,
     }
     written = 0
     for m, p in probs.items():
         stmt = pg_insert(SpikeForecast).values(
             _row_values(rows.as_of[t], m, "live", rows.target[t], float(rows.threshold[t]), p, float(rows.close[t]),
-                        details=details if m == "stage2" else ({"headline": headline} if m == "stage1" else None))
+                        details=details if m == "stage2" else {"headline": headline, "logged_before_open": True})
         ).on_conflict_do_nothing(index_elements=["as_of_date", "model", "source"])
         res = await db.execute(stmt)
         written += res.rowcount or 0
@@ -746,7 +790,7 @@ _RUN_LOCK = asyncio.Lock()
 async def run_once(db: AsyncSession, now_utc: Optional[datetime] = None, *, rebuild_backtest: bool = True) -> dict[str, Any]:
     now_utc = now_utc or datetime.now(timezone.utc)
     async with _RUN_LOCK:
-        closes, daily, market = await load_inputs(db, now_utc.date())
+        closes, daily, market = await load_inputs(db, now_utc)
         if len(closes) < THRESHOLD_LOOKBACK + MIN_TRAIN_ROWS + 5:
             return {"status": "not_enough_history", "sessions": len(closes)}
         rows = await asyncio.to_thread(build_rows, closes, daily, market)
@@ -758,9 +802,10 @@ async def run_once(db: AsyncSession, now_utc: Optional[datetime] = None, *, rebu
             headline = pick_headline(score_records(records))
         else:
             headline = await current_headline(db)
-        fitted = await asyncio.to_thread(fit_all, rows, len(rows) - 1 if np.isnan(rows.y[-1]) else len(rows))
-        if fitted is not None:
-            stats["live_logged"] = await log_live_forecast(db, rows, fitted, headline, now_utc)
+        if np.isnan(rows.y[-1]) and live_log_due(rows.as_of[-1], now_utc):
+            fitted = await asyncio.to_thread(fit_all, rows, len(rows) - 1)
+            if fitted is not None:
+                stats["live_logged"] = await log_live_forecast(db, rows, fitted, headline, now_utc)
         stats["headline"] = headline
         await db.commit()
         return stats
@@ -800,7 +845,11 @@ async def current_headline(db: AsyncSession) -> str:
 async def build_spike_outlook(db: AsyncSession) -> dict[str, Any]:
     """Everything the Market page shows: latest live forecast, backtest and live scorecards."""
     backtest = await _backtest_records_from_db(db)
-    live = await _records_from_db(db, "live")
+    # Only forecasts logged before their session opened count in the live record.
+    live = [
+        r for r in await _records_from_db(db, "live")
+        if any((d or {}).get("logged_before_open") for d in r["details"].values())
+    ]
     bt_score = score_records(backtest)
     headline = pick_headline(bt_score)
 
@@ -850,7 +899,7 @@ async def build_spike_outlook(db: AsyncSession) -> dict[str, Any]:
         "latest": latest,
         "backtest": {**bt_score, "feature_usage": feature_usage},
         "live": {**score_records(live), "recent": recent_live, "pending": sum(1 for r in live if r["outcome"] is None)},
-        "next_log_hour_utc": LIVE_LOG_AFTER_HOUR_UTC,
+        "log_window_london": f"{LOG_WINDOW[0].strftime('%H:%M')}–{LOG_WINDOW[1].strftime('%H:%M')}",
     }
 
 

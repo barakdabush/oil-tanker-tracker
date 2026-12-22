@@ -7,6 +7,8 @@ const backtest = {
   big_move_rate_pct: 21.4,
   brier: { climatology: 0.168, stage1: 0.152, stage2: 0.149 },
   skill_pct: { stage1: 9.5, stage2: 11.3 },
+  auc: { stage1: 0.64, stage2: 0.66 },
+  skill_z: { stage1: 2.4, stage2: 2.9 },
   calibration: {
     stage1: [
       { bin: '0–10%', n: 40, mean_forecast_pct: 8.1, observed_pct: 9.0 },
@@ -43,7 +45,7 @@ const outlook = {
   },
   backtest,
   live: { n: 0, recent: [], pending: 1 },
-  next_log_hour_utc: 2,
+  log_window_london: '00:05–00:55',
 };
 
 async function mockMarket(page: Page, body: unknown) {
@@ -80,6 +82,12 @@ test.describe('Big-move outlook on the Market page', () => {
     await expect(card.getByTestId('spike-calibration-chart').locator('.recharts-surface')).toBeVisible();
     await expect(card.getByTestId('spike-live-record')).toContainText('scored after Mon, Dec 21 closes');
     await expect(card.getByTestId('spike-signal-usage')).toContainText('Monday (weekend news gap) (64% of sessions)');
+    await expect(card.getByTestId('spike-signal-usage')).toContainText('Jan 2, 2025 to Dec 18, 2026');
+    await expect(card.getByTestId('spike-quality')).toContainText('above a calm one 66% of the time');
+    await expect(card.getByTestId('spike-quality')).toContainText('unlikely to be luck');
+    await expect(card).toContainText('logged before Brent opens');
+    // A signal was used, so both bars show.
+    await expect(card.getByTestId('spike-skill-chart').locator('.recharts-bar-rectangle')).toHaveCount(2);
   });
 
   test('says plainly when no signal earned a place, and shows a settled result', async ({ page }) => {
@@ -94,7 +102,7 @@ test.describe('Big-move outlook on the Market page', () => {
         realized_move_pct: 3.4,
         outcome: true,
       },
-      backtest: { ...backtest, feature_usage: [] },
+      backtest: { ...backtest, feature_usage: [], skill_z: { stage1: 1.1, stage2: 1.1 } },
       live: {
         n: 12, start: '2026-12-03', end: '2026-12-18', big_move_rate_pct: 25,
         brier: { climatology: 0.19, stage1: 0.18, stage2: 0.18 }, skill_pct: { stage1: 5.3, stage2: 5.3 },
@@ -109,11 +117,14 @@ test.describe('Big-move outlook on the Market page', () => {
     await expect(card.getByTestId('spike-result')).toContainText('moved 3.4%: a big move.');
     await expect(card.getByTestId('spike-live-record')).toContainText('12 forecasts scored since Thu, Dec 3, +5.3% vs the usual rate');
     await expect(card.getByTestId('spike-signal-usage')).toContainText('No AIS, news or calendar signal earned a place');
+    await expect(card.getByTestId('spike-quality')).toContainText('could still be luck');
+    // No signal was ever used: stage 2 is stage 1, so only one bar.
+    await expect(card.getByTestId('spike-skill-chart').locator('.recharts-bar-rectangle')).toHaveCount(1);
   });
 
   test('explains when the first forecast will appear', async ({ page }) => {
     await mockMarket(page, { ...outlook, latest: null, backtest: { n: 0, feature_usage: [] }, live: { n: 0, recent: [], pending: 0 } });
     await page.goto('/market');
-    await expect(page.getByTestId('spike-warming')).toContainText('02:00 UTC on the next trading day');
+    await expect(page.getByTestId('spike-warming')).toContainText('00:05–00:55 London time, before Brent opens at 01:00');
   });
 });

@@ -37,6 +37,8 @@ interface Scorecard {
   big_move_rate_pct?: number;
   brier?: Record<ModelKey, number | null>;
   skill_pct?: { stage1: number | null; stage2: number | null };
+  auc?: { stage1: number | null; stage2: number | null };
+  skill_z?: { stage1: number | null; stage2: number | null };
   calibration?: { stage1: CalibrationBin[]; stage2: CalibrationBin[] };
 }
 
@@ -67,7 +69,7 @@ export interface SpikeOutlook {
     pending: number;
     recent: { target_date: string | null; probability_pct: number; realized_move_pct: number | null; threshold_pct: number; outcome: boolean | null }[];
   };
-  next_log_hour_utc: number;
+  log_window_london: string;
 }
 
 const MODEL_NAMES: Record<ModelKey, string> = {
@@ -80,6 +82,12 @@ function formatDay(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(`${iso}T00:00:00Z`);
   return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function formatDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(`${iso}T00:00:00Z`);
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
 function signed(pp: number): string {
@@ -98,8 +106,10 @@ function Step({ label, value, note, testId }: { label: string; value: string; no
   );
 }
 
-function SkillChart({ score }: { score: Scorecard }) {
-  const data = (["stage1", "stage2"] as const).map((m) => ({
+function SkillChart({ score, withSignals }: { score: Scorecard; withSignals: boolean }) {
+  // With no signal ever selected, stage 2 is stage 1: show one bar, not a duplicate.
+  const stages = withSignals ? (["stage1", "stage2"] as const) : (["stage1"] as const);
+  const data = stages.map((m) => ({
     name: m === "stage1" ? "Recent swings" : "+ signals",
     skill: score.skill_pct?.[m] ?? 0,
     brier: score.brier?.[m] ?? null,
@@ -177,7 +187,7 @@ export default function SpikeOutlookCard() {
       <div>
         <h3 style={{ margin: 0 }}>⚡ Big-move outlook · next Brent session</h3>
         <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-          A probability, kept honest: every forecast is logged before the session and scored after it.
+          A probability, kept honest: every forecast is logged before Brent opens and scored after the close.
         </span>
       </div>
     </div>
@@ -201,14 +211,15 @@ export default function SpikeOutlookCard() {
   const prob = latest?.probabilities_pct[headline] ?? null;
   const thr = latest?.threshold_pct;
   const settled = latest?.outcome != null;
-  const bins = bt.calibration?.[data.headline_model === "stage2" ? "stage2" : "stage1"] ?? [];
+  const hk: "stage1" | "stage2" = data.headline_model === "stage2" ? "stage2" : "stage1";
+  const bins = bt.calibration?.[hk] ?? [];
 
   return (
     <div className="panel animate-in" data-testid="spike-outlook" style={{ marginBottom: 24 }}>
       {header}
       {!latest ? (
         <div style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }} data-testid="spike-warming">
-          The first forecast is logged at {String(data.next_log_hour_utc).padStart(2, "0")}:00 UTC on the next trading day.
+          The next forecast is logged at {data.log_window_london} London time, before Brent opens at 01:00.
         </div>
       ) : (
         <div style={{ padding: "12px 16px 4px", display: "grid", gridTemplateColumns: "minmax(220px, 1fr) minmax(260px, 1.4fr)", gap: 24 }}>
@@ -232,7 +243,7 @@ export default function SpikeOutlookCard() {
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 2 }}>How we got there</div>
             <Step
               label="1. Usual rate"
-              note="How often a big move happened in the past year"
+              note="A big move is one of the biggest 1 in 5 moves of the past year"
               value={latest.probabilities_pct.climatology != null ? `${Math.round(latest.probabilities_pct.climatology)}%` : "—"}
             />
             <Step
@@ -258,7 +269,7 @@ export default function SpikeOutlookCard() {
             <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>Better than the usual rate?</div>
             <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Brier score improvement over {bt.n} past sessions. Above 0% means better.</div>
             <div style={{ height: 150 }}>
-              <SkillChart score={bt} />
+              <SkillChart score={bt} withSignals={bt.feature_usage.length > 0} />
             </div>
           </div>
           <div data-testid="spike-calibration-chart">
@@ -281,12 +292,20 @@ export default function SpikeOutlookCard() {
               }. It needs about 100 sessions before it means much.`
             : `Live record: starts with the forecast above. It is scored after ${formatDay(latest?.target_date)} closes.`}
         </div>
+        {bt.n > 0 && bt.auc?.[hk] != null && (
+          <div data-testid="spike-quality">
+            {`It ranks a big-move day above a calm one ${Math.round((bt.auc[hk] ?? 0) * 100)}% of the time (50% = guessing). `}
+            {bt.skill_z?.[hk] != null && bt.skill_z[hk]! >= 2
+              ? "Its edge over the usual rate is unlikely to be luck."
+              : "Its edge over the usual rate could still be luck."}
+          </div>
+        )}
         {bt.n > 0 && (
           <div data-testid="spike-signal-usage">
             {bt.feature_usage.length > 0
               ? `Signals that earned a place in the backtest: ${bt.feature_usage.slice(0, 3).map((f) => `${f.label} (${Math.round(f.share_pct)}% of sessions)`).join(", ")}.`
               : "No AIS, news or calendar signal earned a place in the backtest. Each must beat the base rate on unseen days."}
-            {` Backtest: ${formatDay(bt.start)} to ${formatDay(bt.end)}, refitted monthly on past data only.`}
+            {` Backtest: ${formatDate(bt.start)} to ${formatDate(bt.end)}, refitted monthly on past data only.`}
           </div>
         )}
       </div>
