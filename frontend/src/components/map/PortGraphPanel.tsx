@@ -11,22 +11,27 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  useXAxisScale,
+  useYAxisScale,
 } from "recharts";
 import type { Port, PortOverview } from "@/lib/types";
 import type { DockSize } from "./VesselDetailPanel";
 
-type Metric = "inside" | "waiting" | "inbound" | "time_in_port_hours" | "wait_hours";
+type CountMetric = "inside" | "waiting" | "inbound";
+type TimeMetric = "time_in_port_hours" | "wait_hours";
 
-// Fixed colour per metric, checked for colour-blind separation on the dark panel.
-// The hour metrics draw their 7-day average as the line and each day as a faint dot.
-const SERIES: { key: Metric; label: string; color: string; hours?: boolean }[] = [
-  { key: "inside", label: "Inside", color: "#338ced" },
-  { key: "waiting", label: "Waiting", color: "#e76624" },
+// Fixed colour per line, checked for colour-blind separation on the dark panel.
+// A line's height is how many ships; its thickness is how long they take.
+const SERIES: { key: CountMetric; label: string; color: string; time?: { key: TimeMetric; label: string } }[] = [
+  { key: "inside", label: "Inside", color: "#338ced", time: { key: "time_in_port_hours", label: "Time in port" } },
+  { key: "waiting", label: "Waiting", color: "#e76624", time: { key: "wait_hours", label: "Wait time" } },
   { key: "inbound", label: "Coming", color: "#9887ef" },
-  { key: "time_in_port_hours", label: "Time in port", color: "#00a888", hours: true },
-  { key: "wait_hours", label: "Wait time", color: "#d28e05", hours: true },
 ];
 
+// Thickness of a line whose time is normal, and its limits
+const NORMAL_WIDTH = 5;
+const MIN_WIDTH = 1.5;
+const MAX_WIDTH = 16;
 // Everything is drawn against the port's own median ("normal" = 100), so ships and hours share one scale
 const NORMAL = 100;
 const TOP = 300;
@@ -40,31 +45,66 @@ interface Row {
 function toRows(overview: PortOverview): Row[] {
   return overview.daily.map((day) => {
     const row: Row = { date: day.date };
-    for (const { key } of SERIES) {
-      const median = overview[key].median;
-      // Anything beyond the top of the chart is drawn at the top
-      const scale = (value: number | null) =>
-        value != null && median ? Math.min(TOP, (value / median) * NORMAL) : null;
-      if (key === "time_in_port_hours" || key === "wait_hours") {
-        row[key] = scale(day[`${key}_7d`]);
-        row[`${key}_day`] = scale(day[key]);
-      } else {
-        row[key] = scale(day[key]);
-      }
+    // Anything beyond the top of the chart is drawn at the top
+    const scale = (value: number | null, median: number | null) =>
+      value != null && median ? Math.min(TOP, (value / median) * NORMAL) : null;
+    for (const { key, time } of SERIES) {
+      row[key] = scale(day[key], overview[key].median);
+      // A day with no departure or berthing of its own takes the 7-day average
+      if (time) row[time.key] = scale(day[time.key] ?? day[`${time.key}_7d`], overview[time.key].median);
     }
     return row;
   });
 }
 
+const lineWidth = (time: Row[string]) =>
+  typeof time === "number"
+    ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, (time / NORMAL) * NORMAL_WIDTH))
+    : NORMAL_WIDTH;
+
+/** A line whose thickness changes by day. Each day owns the stretch halfway to its neighbours. */
+function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[number] }) {
+  const xScale = useXAxisScale();
+  const yScale = useYAxisScale();
+  if (!xScale || !yScale) return null;
+
+  const points = rows.map((row) => {
+    const value = row[series.key];
+    return typeof value === "number" ? { x: Number(xScale(row.date)), y: Number(yScale(value)) } : null;
+  });
+
+  return (
+    <g data-testid={`port-line-${series.key}`} stroke={series.color} fill="none" strokeOpacity={0.85}>
+      {points.map((point, i) => {
+        if (!point) return null;
+        const halfway = (other: (typeof points)[number] | undefined) =>
+          other ? `${(point.x + other.x) / 2},${(point.y + other.y) / 2}` : `${point.x},${point.y}`;
+        return (
+          <polyline
+            key={rows[i].date}
+            points={`${halfway(points[i - 1])} ${point.x},${point.y} ${halfway(points[i + 1])}`}
+            strokeWidth={series.time ? lineWidth(rows[i][series.time.key]) : 2.5}
+            strokeLinejoin="round"
+          />
+        );
+      })}
+    </g>
+  );
+}
+
 const formatDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
-/** One bar per metric for the hovered day, with a mark where normal is. */
+/** One bar per figure for the hovered day, with a mark where normal is. */
 function DayBars({ row, title }: { row: Row; title: string }) {
+  const bars = SERIES.flatMap(({ key, label, color, time }) => [
+    { key: key as string, label, color },
+    ...(time ? [{ key: time.key as string, label: time.label, color }] : []),
+  ]);
   return (
     <div className="port-graph-hover">
       <strong>{title}</strong>
-      {SERIES.map(({ key, label, color }) => {
+      {bars.map(({ key, label, color }) => {
         const value = row[key];
         return (
           <div key={key}>
@@ -105,18 +145,19 @@ function Chart({ overview }: { overview: PortOverview }) {
             return row ? <DayBars row={row} title={dayName(row.date)} /> : null;
           }}
         />
-        {SERIES.filter((s) => s.hours).map(({ key, color }) => (
+        {SERIES.map((series) => (
+          <ThickLine key={series.key} rows={rows} series={series} />
+        ))}
+        {/* Invisible: gives the hover its points */}
+        {SERIES.map(({ key, color }) => (
           <Line
-            key={`${key}_day`}
-            dataKey={`${key}_day`}
-            stroke="none"
-            dot={{ r: 2.5, fill: color, fillOpacity: 0.4, strokeWidth: 0 }}
-            activeDot={false}
+            key={key}
+            dataKey={key}
+            stroke="transparent"
+            activeDot={{ r: 4, fill: color }}
+            dot={false}
             isAnimationActive={false}
           />
-        ))}
-        {SERIES.map(({ key, color }) => (
-          <Line key={key} dataKey={key} stroke={color} strokeWidth={2.5} dot={false} isAnimationActive={false} />
         ))}
       </LineChart>
     </ResponsiveContainer>
@@ -179,13 +220,21 @@ export function PortGraphPanel({
         ) : (
           <>
             <div className="port-graph-legend">
-              {SERIES.map(({ key, label, color }) => (
+              {SERIES.map(({ key, label, color, time }) => (
                 // Faded: not enough history yet to know what is normal, so there is no line
                 <span key={key} style={{ opacity: overview[key].median ? 1 : 0.35 }}>
                   <i style={{ borderTop: `3px solid ${color}` }} />
                   {label}
+                  {time && <span className="visually-hidden">, thicker is longer {time.label.toLowerCase()}</span>}
                 </span>
               ))}
+              {/* A wedge growing from thin to thick: thicker line, longer time */}
+              <span>
+                <svg width="28" height="10" aria-hidden="true">
+                  <polygon points="0,4.5 28,0 28,10 0,5.5" fill="currentColor" />
+                </svg>
+                &nbsp;⏱
+              </span>
             </div>
             <div style={{ flex: 1, minHeight: 0 }}>
               <Chart overview={overview} />
