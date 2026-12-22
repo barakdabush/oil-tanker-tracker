@@ -57,10 +57,7 @@ function toRows(overview: PortOverview): Row[] {
   });
 }
 
-const lineWidth = (time: Row[string]) =>
-  typeof time === "number"
-    ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, (time / NORMAL) * NORMAL_WIDTH))
-    : NORMAL_WIDTH;
+const lineWidth = (time: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, (time / NORMAL) * NORMAL_WIDTH));
 
 /** A line whose thickness changes by day. Each day owns the stretch halfway to its neighbours. */
 function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[number] }) {
@@ -79,11 +76,15 @@ function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[numb
         if (!point) return null;
         const halfway = (other: (typeof points)[number] | undefined) =>
           other ? `${(point.x + other.x) / 2},${(point.y + other.y) / 2}` : `${point.x},${point.y}`;
+        // Dotted: how long ships took is unknown that day, so it must not look normal
+        const time = series.time ? rows[i][series.time.key] : null;
+        const unknownTime = series.time !== undefined && typeof time !== "number";
         return (
           <polyline
             key={rows[i].date}
             points={`${halfway(points[i - 1])} ${point.x},${point.y} ${halfway(points[i + 1])}`}
-            strokeWidth={series.time ? lineWidth(rows[i][series.time.key]) : 2.5}
+            strokeWidth={typeof time === "number" ? lineWidth(time) : 2.5}
+            strokeDasharray={unknownTime ? "2 4" : undefined}
             strokeLinejoin="round"
           />
         );
@@ -235,6 +236,10 @@ export function PortGraphPanel({
                 </svg>
                 &nbsp;⏱
               </span>
+            </div>
+            <div className="port-graph-note">
+              <span>⏱ Average that day (none: last 7 days)</span>
+              <span>Normal: median of last 30 days</span>
             </div>
             <div style={{ flex: 1, minHeight: 0 }}>
               <Chart overview={overview} />

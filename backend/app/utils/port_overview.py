@@ -8,8 +8,6 @@ from typing import Iterable, Optional
 COUNT_WINDOW_DAYS = 30
 MIN_COUNT_DAYS = 7
 PERIOD_DAYS = 7
-HISTORY_PERIODS = 12
-MIN_HISTORY_PERIODS = 3
 
 
 def percent_of_median(value: Optional[float], baseline: Optional[float]) -> Optional[int]:
@@ -105,14 +103,22 @@ def daily_series(
     return points
 
 
-def compare_hours(samples: Iterable[tuple[datetime, float]], now: datetime) -> dict:
-    """Average of the last 7 days against the median of the 7-day averages before them."""
-    periods: dict[int, list[float]] = defaultdict(list)
+def compare_hours(
+    samples: Iterable[tuple[datetime, float]], blind_days: set[date], now: datetime
+) -> dict:
+    """Average of the last 7 days against a typical day of the 30-day window.
+
+    Normal is the median of the daily averages, the same days the graph draws. Days with
+    no call have no average and are left out.
+    """
+    today = now.astimezone(timezone.utc).date()
+    current, days = [], defaultdict(list)
     for finished_at, hours in samples:
-        age = int((now - finished_at) / timedelta(days=PERIOD_DAYS))
-        if 0 <= age <= HISTORY_PERIODS:
-            periods[age].append(hours)
-    current = periods.pop(0, [])
-    averages = [mean(values) for values in periods.values()]
-    baseline = median(averages) if len(averages) >= MIN_HISTORY_PERIODS else None
+        if now - finished_at < timedelta(days=PERIOD_DAYS):
+            current.append(hours)
+        day = finished_at.astimezone(timezone.utc).date()
+        if today - timedelta(days=COUNT_WINDOW_DAYS) <= day < today and day not in blind_days:
+            days[day].append(hours)
+    averages = [mean(values) for values in days.values()]
+    baseline = median(averages) if len(averages) >= MIN_COUNT_DAYS else None
     return {**compare_to_median(mean(current) if current else None, baseline), "samples": len(current)}
