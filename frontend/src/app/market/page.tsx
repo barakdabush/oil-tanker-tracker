@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { getApiUrl } from "@/lib/config";
 import type { MarketSnapshotResponse } from "@/lib/types";
 import BottomLineCard from "@/components/BottomLineCard";
+import SpikeOutlookCard from "@/components/SpikeOutlookCard";
 
 // Dynamically import Recharts (prevents SSR hydration errors)
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
@@ -462,6 +463,9 @@ export default function MarketIntelligencePage() {
 
           </div>
         )}
+
+        {/* Next-session big-move probability: base rate + earned adjustments, Brier-scored */}
+        <SpikeOutlookCard />
 
         {/* The Dual-Axis ML Correlation Chart */}
         <div className="panel animate-in" style={{ animationDelay: "0.1s", marginBottom: 24 }}>
