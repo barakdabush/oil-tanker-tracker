@@ -189,6 +189,15 @@ def _to_vessel_response(
     return resp
 
 
+async def serialize_vessels(db: AsyncSession, vessels: list[Vessel]) -> list[VesselResponse]:
+    """Vessel responses with sanctions, schedule, port name and inferred cargo attached."""
+    by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
+    sched_map = await _get_schedule_summary_map(db, vessels)
+    port_name_map = await _get_port_name_map(db, vessels)
+    cargo_inf_map = await _get_cargo_inference_map(db, vessels)
+    return [_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels]
+
+
 def _resolve_seen_within_hours(
     seen_within_hours: Optional[float],
     search: Optional[str],
@@ -278,15 +287,7 @@ async def list_vessels(
     query = query.order_by(desc(Vessel.last_seen)).limit(limit).offset(offset)
     result = await db.execute(query)
     vessels = list(result.scalars().all())
-    by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
-    sched_map = await _get_schedule_summary_map(db, vessels)
-    port_name_map = await _get_port_name_map(db, vessels)
-    cargo_inf_map = await _get_cargo_inference_map(db, vessels)
-
-    return VesselListResponse(
-        vessels=[_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels],
-        total=total,
-    )
+    return VesselListResponse(vessels=await serialize_vessels(db, vessels), total=total)
 
 
 @router.post("/cleanup-positions")
@@ -448,11 +449,7 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     vessel = result.scalar_one_or_none()
     if not vessel:
         raise HTTPException(status_code=404, detail="Vessel not found")
-    by_imo, by_mmsi = await _get_sanction_maps(db, [vessel])
-    sched_map = await _get_schedule_summary_map(db, [vessel])
-    port_name_map = await _get_port_name_map(db, [vessel])
-    cargo_inf_map = await _get_cargo_inference_map(db, [vessel])
-    return _to_vessel_response(vessel, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map)
+    return (await serialize_vessels(db, [vessel]))[0]
 
 
 @router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)
