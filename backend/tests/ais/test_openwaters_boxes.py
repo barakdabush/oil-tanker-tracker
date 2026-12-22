@@ -1,4 +1,4 @@
-from app.services.ais_ingestion import _fit_openwaters_boxes
+from app.services.ais_ingestion import fit_openwaters_boxes
 from app.services.openwaters_boxes import CHOKEPOINTS, TANKER_AREAS
 
 PERSONAL_TOKEN_AREA = 400
@@ -13,7 +13,7 @@ def area(boxes) -> float:
 
 
 def test_everything_fits_a_personal_token():
-    boxes = _fit_openwaters_boxes(PERSONAL_TOKEN_AREA)
+    boxes = fit_openwaters_boxes(PERSONAL_TOKEN_AREA)
 
     assert boxes[: len(CHOKEPOINTS)] == [list(b) for b in CHOKEPOINTS]
     assert all(covered(boxes, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in TANKER_AREAS)
@@ -23,7 +23,7 @@ def test_everything_fits_a_personal_token():
 
 
 def test_small_limit_keeps_the_chokepoints_first():
-    boxes = _fit_openwaters_boxes(100)
+    boxes = fit_openwaters_boxes(100)
 
     assert list(CHOKEPOINTS[0]) in boxes
     assert area(boxes) <= 100

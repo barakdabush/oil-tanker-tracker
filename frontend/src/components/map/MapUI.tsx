@@ -20,6 +20,8 @@ interface MapUIProps {
   showCoverage?: boolean;
   setShowCoverage?: (s: boolean) => void;
   coverageBlindShare?: number;
+  showOpenWaters?: boolean;
+  setShowOpenWaters?: (s: boolean) => void;
   vesselStateCounts?: Record<string, number>;
   portsCount?: number;
   satelliteCount?: number;
@@ -399,6 +401,8 @@ export function MapLayerControls({
   showCoverage = false,
   setShowCoverage,
   coverageBlindShare,
+  showOpenWaters = false,
+  setShowOpenWaters,
   satelliteCount = 0,
   satelliteDarkCount = 0,
   measureEnabled,
@@ -426,6 +430,8 @@ export function MapLayerControls({
   | "showCoverage"
   | "setShowCoverage"
   | "coverageBlindShare"
+  | "showOpenWaters"
+  | "setShowOpenWaters"
   | "satelliteCount"
   | "satelliteDarkCount"
   | "measureEnabled"
@@ -502,6 +508,20 @@ export function MapLayerControls({
               ? ` (${Math.round(coverageBlindShare * 100)}% silent)`
               : ""}
           </span>
+        </button>
+      )}
+      {setShowOpenWaters && (
+        <button
+          type="button"
+          data-testid="openwaters-toggle-btn"
+          onClick={() => setShowOpenWaters(!showOpenWaters)}
+          className={`map-layer-btn${showOpenWaters ? " active-teal" : ""}`}
+          title="Where we ask Open Waters for ship positions"
+          aria-label="Toggle Open Waters areas layer"
+          aria-pressed={showOpenWaters}
+        >
+          <span>🌊</span>
+          <span className="label-desktop">Open Waters</span>
         </button>
       )}
       {setShowPaths && (
