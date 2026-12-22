@@ -27,7 +27,8 @@ from app.utils.mmsi_mid import (
     is_valid_imo,
     normalize_flag_code,
 )
-from app.utils.port_zones import is_small_barge_or_harbor_craft
+from app.utils.port_zones import is_small_barge_or_harbor_craft, port_zone_boxes
+from app.services import openwaters_boxes
 from app.services.ais_coverage import (
     AISCoverageController,
     read_host_available_mb,
@@ -57,8 +58,8 @@ CHOKEPOINT_BBOXES = [
 ]
 
 # Additional coastal oil-corridor & major hub bounding boxes subscribed on
-# aisstream.io (Open Waters stays on the 8 core CHOKEPOINT_BBOXES due to its
-# area limit). Bridges key blind spots between chokepoints without global noise.
+# aisstream.io (Open Waters has an area limit and gets its own boxes, see
+# app/services/openwaters_boxes.py). Bridges key blind spots between chokepoints without global noise.
 CORRIDOR_BBOXES = [
     (5.0, 66.0, 23.5, 82.0),      # West India & Sri Lanka (Jamnagar, Mumbai, Colombo — Hormuz <-> Malacca)
     (30.5, 22.0, 38.0, 36.5),     # Eastern Mediterranean & Aegean (Suez <-> Bosporus + Laconian Gulf STS)
@@ -847,9 +848,9 @@ def _normalize_openwaters_event(event: dict) -> Optional[dict]:
     }
 
 
-def _fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
+def _fit_chokepoint_boxes(area_limit: Optional[float]) -> list[list[float]]:
     """Select chokepoint bounding boxes that fit within Open Waters' area limit (sq degrees)."""
-    all_boxes = [[min_lat, min_lon, max_lat, max_lon] for (min_lat, min_lon, max_lat, max_lon) in CHOKEPOINT_BBOXES]
+    all_boxes = [[min_lat, min_lon, max_lat, max_lon] for (min_lat, min_lon, max_lat, max_lon) in openwaters_boxes.CHOKEPOINTS]
     if area_limit is None or area_limit <= 0:
         return all_boxes
 
@@ -871,6 +872,29 @@ def _fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
             side = max(0.5, (area_limit * 0.9) ** 0.5)
             selected.append([26.2 - side / 2, 56.5 - side / 2, 26.2 + side / 2, 56.5 + side / 2])
 
+    return selected
+
+
+# Room around a port's zones, so ships are still heard as they arrive and leave
+OPENWATERS_PORT_MARGIN_DEG = 0.1
+
+
+def _box_area(box) -> float:
+    return abs(box[2] - box[0]) * abs(box[3] - box[1])
+
+
+def _inside(box, outer) -> bool:
+    return outer[0] <= box[0] and outer[1] <= box[1] and box[2] <= outer[2] and box[3] <= outer[3]
+
+
+def fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
+    """Chokepoints, then ports, then other places tankers are heard, as far as the area limit allows."""
+    selected = _fit_chokepoint_boxes(area_limit)
+    room = float("inf") if area_limit is None or area_limit <= 0 else area_limit - sum(map(_box_area, selected))
+    for box in [*port_zone_boxes(OPENWATERS_PORT_MARGIN_DEG), *openwaters_boxes.TANKER_AREAS]:
+        if _box_area(box) <= room and not any(_inside(box, chosen) for chosen in selected):
+            selected.append(list(box))
+            room -= _box_area(box)
     return selected
 
 
@@ -896,11 +920,12 @@ async def _connect_and_consume_openwaters():
         except Exception as e:
             logger.debug(f"Open Waters initial welcome check skipped: {e}")
 
-        boxes = _fit_openwaters_boxes(area_limit)
-        if len(boxes) < len(CHOKEPOINT_BBOXES):
+        boxes = fit_openwaters_boxes(area_limit)
+        wanted = fit_openwaters_boxes(None)
+        if len(boxes) < len(wanted):
             logger.warning(
-                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(CHOKEPOINT_BBOXES)} "
-                f"boxes (Hormuz prioritized). Set OPENWATERS_API_KEY for full 8-chokepoint coverage."
+                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(wanted)} "
+                f"boxes (chokepoints first). A higher OPENWATERS_API_KEY tier covers every port."
             )
 
         subscribe_msg = {

@@ -1773,3 +1773,104 @@ html, body {
   }
 }
 
+
+.bottom-detail-dock:has(.port-graph-body) {
+  min-height: 250px;
+}
+
+.port-graph-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 12px;
+  overflow: hidden;
+}
+
+.port-graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 14px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.port-graph-legend i {
+  display: inline-block;
+  width: 16px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.port-graph-hover {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.port-graph-hover > div {
+  display: grid;
+  grid-template-columns: 70px 120px;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The hours, on their own line under the wait bar */
+.port-graph-hover em {
+  grid-column: 1 / -1;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.port-graph-track {
+  position: relative;
+  height: 8px;
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 4px;
+}
+
+.port-graph-track b {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+}
+
+.port-graph-track i {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: #e2e8f0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A tap on the chart must not box it in; keyboard focus keeps its outline */
+.port-graph-body .recharts-wrapper {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.port-graph-body .recharts-wrapper :focus:not(:focus-visible) {
+  outline: none;
+}
+
+.port-graph-note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 14px;
+  font-size: 10px;
+  color: var(--text-muted);
+}

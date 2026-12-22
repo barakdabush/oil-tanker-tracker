@@ -1,0 +1,136 @@
+import { test, expect } from '@playwright/test';
+
+const vessel = (mmsi: number, name: string, state: string, lat: number, lon: number) => ({
+  mmsi, name, operational_state: state, last_lat: lat, last_lon: lon,
+  last_speed: 0, last_seen: new Date().toISOString(),
+});
+
+test('Clicking a port shows only its vessels and its graph', async ({ page }) => {
+  await page.route('**/api/vessels*', (route) =>
+    route.fulfill({ json: { vessels: [vessel(1, 'ELSEWHERE', 'in_transit', 20, 40)] } }));
+  await page.route('**/api/ports*', (route) => route.fulfill({
+    json: { ports: [{ id: 42, name: 'Fujairah', country: 'UAE', region: 'Middle East', latitude: 25, longitude: 45 }] },
+  }));
+  await page.route('**/api/ports/42/overview', (route) => route.fulfill({
+    json: {
+      port_id: 42,
+      name: 'Fujairah',
+      inside: { value: 1, median: 4, pct_of_median: 25 },
+      waiting: { value: 1, median: 2, pct_of_median: 50 },
+      inbound: { value: 1, median: 2, pct_of_median: 50 },
+      time_in_port_hours: { value: 30, median: 60, pct_of_median: 50, samples: 3 },
+      wait_hours: { value: 25, median: 50, pct_of_median: 50, samples: 4 },
+      daily: Array.from({ length: 30 }, (_, i) => ({
+        date: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10),
+        inside: 3 + (i % 3),
+        waiting: 1 + (i % 4),
+        inbound: i < 20 ? null : 2 + (i % 3),
+        time_in_port_hours: 50 + (i % 5) * 6,
+        wait_hours: i % 6 === 0 || i === 29 ? null : 35 + (i % 7) * 4,
+        time_in_port_hours_7d: 66,
+        wait_hours_7d: 45,
+      })),
+      vessels: [
+        vessel(2, 'BERTHED', 'at_port', 25.1, 45.1),
+        vessel(3, 'QUEUED', 'anchored_waiting', 25.2, 45.2),
+        vessel(4, 'INBOUND', 'in_transit', 22, 50),
+      ],
+    },
+  }));
+  await page.route('**/api/chokepoints*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/alerts/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/satellite*', (route) => route.fulfill({ json: { detections: [] } }));
+  await page.goto('/map');
+
+  const legendButton = page.getByTestId('mobile-legend-btn');
+  await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+  // Zoom so the viewport fetch runs (and keeps the port at the centre)
+  await page.keyboard.press('+');
+  await expect(legendButton).toContainText('1');
+
+  // The port sits at the default map centre
+  await page.locator('.leaflet-container').click();
+
+  const graph = page.getByTestId('port-graph-panel');
+  await expect(graph).toContainText('Fujairah');
+  for (const metric of ['Inside', 'Waiting', 'Coming']) {
+    await expect(graph).toContainText(metric);
+  }
+  // Everything is read against one "Normal" line, today last
+  await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
+  await expect(graph.locator('svg text', { hasText: 'Normal' })).toBeVisible();
+  await expect(graph).toContainText('Normal: median of last 30 days');
+  await expect(graph).toContainText('Average that day (none: last 7 days)');
+  // The waiting line is thicker on a long-wait day than on a short one
+  const widths = await graph.getByTestId('port-line-waiting').locator('polyline').evaluateAll(
+    (lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))),
+  );
+  expect(Math.max(...widths)).toBeGreaterThan(Math.min(...widths));
+  // Hovering draws bars; the wait is also given in hours
+  const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
+  await page.mouse.move(plot.x + plot.width - 12, plot.y + plot.height / 2);
+  const hoverBox = graph.locator('.port-graph-hover');
+  await expect(hoverBox).toContainText('Today');
+  await expect(hoverBox).toContainText('Wait time');
+  // Today has no wait of its own, so the 7-day average stands in and says so
+  await expect(hoverBox).toContainText('Avg wait: 45.0h (7d avg)');
+  // Clicking an earlier day gives that day's own wait (the second of 30, right of the 46px axis)
+  await page.mouse.click(plot.x + 46 + (plot.width - 54) / 29, plot.y + plot.height / 2);
+  await expect(hoverBox).toContainText('02 Nov');
+  await expect(hoverBox).toContainText('Avg wait: 39.0h');
+  await expect(hoverBox).not.toContainText('7d avg');
+  // No figures card on the map
+  await expect(page.locator('.leaflet-popup')).toHaveCount(0);
+  await expect(legendButton).toContainText('3');
+
+  await graph.getByRole('button', { name: 'Close port' }).click();
+  await expect(graph).toHaveCount(0);
+  await expect(legendButton).toContainText('1');
+});
+
+test('A port in its first week shows plain ship numbers', async ({ page }) => {
+  const none = { value: 2, median: null, pct_of_median: null };
+  await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
+  await page.route('**/api/ports*', (route) => route.fulfill({
+    json: { ports: [{ id: 28, name: 'Augusta', country: 'Italy', region: 'Mediterranean', latitude: 25, longitude: 45 }] },
+  }));
+  await page.route('**/api/ports/28/overview', (route) => route.fulfill({
+    json: {
+      port_id: 28,
+      name: 'Augusta',
+      inside: none,
+      waiting: none,
+      inbound: none,
+      time_in_port_hours: { ...none, samples: 4 },
+      wait_hours: { ...none, samples: 4 },
+      daily: Array.from({ length: 31 }, (_, i) => {
+        const tracked = i >= 26;
+        return {
+          date: new Date(Date.UTC(2026, 10, 22 + i)).toISOString().slice(0, 10),
+          inside: tracked ? 8 + (i % 3) : null,
+          waiting: tracked ? i % 3 : null,
+          inbound: i === 30 ? 9 : null,
+          time_in_port_hours: tracked ? 10 + (i % 4) * 8 : null,
+          wait_hours: tracked ? 0.5 : null,
+          time_in_port_hours_7d: tracked ? 17 : null,
+          wait_hours_7d: tracked ? 0.5 : null,
+        };
+      }),
+      vessels: [],
+    },
+  }));
+  await page.route('**/api/chokepoints*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/alerts/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/satellite*', (route) => route.fulfill({ json: { detections: [] } }));
+  await page.goto('/map');
+  await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(1500);
+  await page.locator('.leaflet-container').click();
+
+  const graph = page.getByTestId('port-graph-panel');
+  await expect(graph).toContainText('Normal: after 7 days of data');
+  await expect(graph.getByTestId('port-line-inside').locator('polyline')).toHaveCount(5);
+  // Coming has a single day so far: drawn as a dot
+  await expect(graph.getByTestId('port-line-inbound').locator('circle')).toHaveCount(1);
+  await expect(graph.locator('svg text', { hasText: 'Normal' })).toHaveCount(0);
+});

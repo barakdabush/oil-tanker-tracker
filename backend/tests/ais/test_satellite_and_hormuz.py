@@ -1279,8 +1279,15 @@ async def test_cdse_oauth_503_backs_off_and_png_error_retrieves_future():
             patch.object(s1.Sentinel1SARDetector, "_get_cdse_token", new=AsyncMock(return_value="tok")),
             patch.object(s1.httpx, "AsyncClient", _ForbiddenPngClient),
         ):
-            with pytest.raises(httpx.HTTPStatusError):
-                await s1.fetch_sar_chip_png("S1C_FORBIDDEN_TEST", acq, lat=26.25, lon=56.28)
+            # A 403 means quota exhausted: no raise, no retry, and imagery reports quota_exceeded.
+            assert await s1.fetch_sar_chip_png("S1C_FORBIDDEN_TEST", acq, lat=26.25, lon=56.28) is None
+            with (
+                patch.object(s1.settings, "SENTINEL1_ENABLED", True),
+                patch.object(s1.settings, "CDSE_CLIENT_ID", "cid-quota"),
+                patch.object(s1.settings, "CDSE_CLIENT_SECRET", "csec-quota"),
+            ):
+                assert s1.get_cdse_imagery_status() == {"available": False, "reason": "quota_exceeded"}
+        s1._set_process_backoff(0.0, "upstream_unavailable")
         gc.collect()
         await asyncio.sleep(0)
     finally:

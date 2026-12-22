@@ -31,6 +31,17 @@ DEFAULT_DEADLOCK_BASE_DELAY_S = 0.05
 DEFAULT_DEADLOCK_MAX_DELAY_S = 0.25
 
 
+# PostgreSQL's driver refuses a statement with more bound values than this
+MAX_QUERY_ARGUMENTS = 32767
+
+
+def _statement_sized(rows: list[dict], model) -> Iterable[list[dict]]:
+    """Split ``rows`` so that one INSERT of ``model`` stays within MAX_QUERY_ARGUMENTS."""
+    size = MAX_QUERY_ARGUMENTS // len(model.__table__.columns)
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
+
+
 def is_deadlock_error(exc: BaseException) -> bool:
     """Return True if *exc* (or a wrapped DBAPI/asyncpg cause) is a PG deadlock."""
     seen: set[int] = set()
@@ -111,6 +122,34 @@ def _sort_position_rows(positions: Iterable[dict]) -> list[dict]:
     )
 
 
+def _vessel_upsert(rows: list[dict], all_keys: set[str]):
+    """INSERT of ``rows`` that updates known vessels with newer, non-null values."""
+    v_stmt = pg_insert(Vessel).values(rows)
+
+    set_clause = {}
+    for col_name in sorted(all_keys):
+        if col_name in ("mmsi", "created_at"):
+            continue
+        if col_name == "updated_at":
+            set_clause[col_name] = v_stmt.excluded[col_name]
+        else:
+            # Only update if the incoming value is not NULL
+            set_clause[col_name] = func.coalesce(
+                v_stmt.excluded[col_name], getattr(Vessel, col_name)
+            )
+
+    return v_stmt.on_conflict_do_update(
+        index_elements=["mmsi"],
+        set_=set_clause,
+        # Only update if the incoming data is newer or existing has no last_seen
+        where=(
+            (v_stmt.excluded.last_seen == None)  # noqa: E711
+            | (Vessel.last_seen == None)  # noqa: E711
+            | (v_stmt.excluded.last_seen >= Vessel.last_seen)
+        ),
+    )
+
+
 async def upsert_vessels_and_positions(
     session: AsyncSession,
     vessels: Iterable[dict],
@@ -123,37 +162,11 @@ async def upsert_vessels_and_positions(
     vessel_list, all_keys = _normalize_vessel_rows(vessels, now=ts)
     position_list = _sort_position_rows(positions)
 
-    if vessel_list:
-        v_stmt = pg_insert(Vessel).values(vessel_list)
+    for rows in _statement_sized(vessel_list, Vessel):
+        await session.execute(_vessel_upsert(rows, all_keys))
 
-        set_clause = {}
-        for col_name in sorted(all_keys):
-            if col_name in ("mmsi", "created_at"):
-                continue
-            if col_name == "updated_at":
-                set_clause[col_name] = v_stmt.excluded[col_name]
-            else:
-                # Only update if the incoming value is not NULL
-                set_clause[col_name] = func.coalesce(
-                    v_stmt.excluded[col_name], getattr(Vessel, col_name)
-                )
-
-        upsert_stmt = v_stmt.on_conflict_do_update(
-            index_elements=["mmsi"],
-            set_=set_clause,
-            # Only update if the incoming data is newer or existing has no last_seen
-            where=(
-                (v_stmt.excluded.last_seen == None)  # noqa: E711
-                | (Vessel.last_seen == None)  # noqa: E711
-                | (v_stmt.excluded.last_seen >= Vessel.last_seen)
-            ),
-        )
-        await session.execute(upsert_stmt)
-
-    if position_list:
-        p_stmt = pg_insert(VesselPosition).values(position_list)
-        p_upsert_stmt = p_stmt.on_conflict_do_nothing()
-        await session.execute(p_upsert_stmt)
+    for rows in _statement_sized(position_list, VesselPosition):
+        await session.execute(pg_insert(VesselPosition).values(rows).on_conflict_do_nothing())
 
     return len(vessel_list), len(position_list)
 
