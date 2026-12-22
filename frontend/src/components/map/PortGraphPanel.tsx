@@ -3,10 +3,8 @@
 import React from "react";
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -16,67 +14,70 @@ import type { PortDayPoint, PortOverview } from "@/lib/types";
 import type { DockSize } from "./VesselDetailPanel";
 
 type Metric = Exclude<keyof PortDayPoint, "date">;
-interface Series {
-  key: Metric;
-  label: string;
-  color: string;
-}
 
-// Fixed colour per metric, checked for colour-blind separation on the dark panel
-const COUNT_SERIES: Series[] = [
-  { key: "inside", label: "Inside", color: "#338ced" },
-  { key: "waiting", label: "Waiting", color: "#e76624" },
-  { key: "inbound", label: "In transit", color: "#9887ef" },
-];
-const HOUR_SERIES: Series[] = [
-  { key: "time_in_port_hours", label: "Avg time in port", color: "#00a888" },
-  { key: "wait_hours", label: "Avg wait time", color: "#d28e05" },
+// Fixed colour per metric, checked for colour-blind separation on the dark panel.
+// Ships read off the left axis as solid lines, hours off the right axis as dashed lines.
+const SERIES: { key: Metric; label: string; color: string; axis: "ships" | "hours" }[] = [
+  { key: "inside", label: "Inside", color: "#338ced", axis: "ships" },
+  { key: "waiting", label: "Waiting", color: "#e76624", axis: "ships" },
+  { key: "inbound", label: "In transit", color: "#9887ef", axis: "ships" },
+  { key: "time_in_port_hours", label: "Avg time in port", color: "#00a888", axis: "hours" },
+  { key: "wait_hours", label: "Avg wait time", color: "#d28e05", axis: "hours" },
 ];
 
 const formatDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
-function Chart({ title, unit, series, overview }: { title: string; unit: string; series: Series[]; overview: PortOverview }) {
+function Chart({ overview }: { overview: PortOverview }) {
+  // A day's value with its share of the port's median, where there is one
+  const describe = (value: number, key: Metric) => {
+    const unit = SERIES.find((s) => s.key === key)?.axis === "hours" ? "h" : "";
+    const median = overview[key].median;
+    return `${value}${unit}${median ? ` (${Math.round((value / median) * 100)}% of median)` : ""}`;
+  };
+  const tick = { fill: "#94a3b8", fontSize: 10 };
+
   return (
-    <div className="port-graph-chart">
-      <div style={{ fontSize: 11, fontWeight: 700, paddingLeft: 4 }}>{title}</div>
-      <div style={{ flex: 1, minHeight: 0 }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={overview.daily} syncId="port-daily" margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-            <CartesianGrid stroke="rgba(148,163,184,0.12)" vertical={false} />
-            <XAxis dataKey="date" tickFormatter={formatDay} tick={{ fill: "#94a3b8", fontSize: 10 }} minTickGap={24} height={18} />
-            <YAxis tick={{ fill: "#94a3b8", fontSize: 10 }} unit={unit} width={38} allowDecimals={false} />
-            <Tooltip
-              contentStyle={{ background: "#0f172a", border: "1px solid var(--border)", borderRadius: 8, fontSize: 11 }}
-              itemStyle={{ color: "#e2e8f0", padding: 0 }}
-              labelFormatter={(day) => formatDay(String(day))}
-              formatter={(value) => `${value}${unit}`}
-            />
-            <Legend
-              wrapperStyle={{ fontSize: 11 }}
-              formatter={(label) => <span style={{ color: "var(--text-secondary)" }}>{label}</span>}
-            />
-            {series.map(({ key, color }) => {
-              const median = overview[key].median;
-              return median == null ? null : (
-                <ReferenceLine key={`median-${key}`} y={median} stroke={color} strokeDasharray="5 4" strokeOpacity={0.7} />
-              );
-            })}
-            {series.map(({ key, label, color }) => (
-              <Line
-                key={key}
-                dataKey={key}
-                name={label}
-                stroke={color}
-                strokeWidth={2}
-                dot={{ r: 2.5, fill: color, strokeWidth: 0 }}
-                isAnimationActive={false}
-              />
-            ))}
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
-    </div>
+    <ResponsiveContainer width="100%" height="100%">
+      <LineChart data={overview.daily} margin={{ top: 14, right: 0, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke="rgba(148,163,184,0.12)" vertical={false} />
+        <XAxis dataKey="date" tickFormatter={formatDay} tick={tick} minTickGap={24} height={18} />
+        <YAxis
+          yAxisId="ships"
+          tick={tick}
+          width={34}
+          allowDecimals={false}
+          label={{ value: "Ships", position: "top", offset: 4, fill: "#94a3b8", fontSize: 10 }}
+        />
+        <YAxis
+          yAxisId="hours"
+          orientation="right"
+          tick={tick}
+          unit="h"
+          width={40}
+          label={{ value: "Hours", position: "top", offset: 4, fill: "#94a3b8", fontSize: 10 }}
+        />
+        <Tooltip
+          contentStyle={{ background: "#0f172a", border: "1px solid var(--border)", borderRadius: 8, fontSize: 11 }}
+          itemStyle={{ color: "#e2e8f0", padding: 0 }}
+          labelFormatter={(day) => formatDay(String(day))}
+          formatter={(value, _name, item) => describe(Number(value), item.dataKey as Metric)}
+        />
+        {SERIES.map(({ key, label, color, axis }) => (
+          <Line
+            key={key}
+            yAxisId={axis}
+            dataKey={key}
+            name={label}
+            stroke={color}
+            strokeWidth={2}
+            strokeDasharray={axis === "hours" ? "6 3" : undefined}
+            dot={{ r: 2.5, fill: color, strokeWidth: 0 }}
+            isAnimationActive={false}
+          />
+        ))}
+      </LineChart>
+    </ResponsiveContainer>
   );
 }
 
@@ -109,7 +110,7 @@ export function PortGraphPanel({
       >
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", minWidth: 0 }}>
           <h3 style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>⚓ {overview.name} · last 30 days</h3>
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Dashed lines are the medians · UTC days</span>
+          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Solid: ships (left) · dashed: hours (right) · UTC days</span>
         </div>
         <div className="detail-panel-actions">
           {onCycleDockSize && (
@@ -123,8 +124,17 @@ export function PortGraphPanel({
         </div>
       </div>
       <div className="detail-panel-body port-graph-body">
-        <Chart title="Ships" unit="" series={COUNT_SERIES} overview={overview} />
-        <Chart title="Hours" unit="h" series={HOUR_SERIES} overview={overview} />
+        <div className="port-graph-legend">
+          {SERIES.map(({ key, label, color, axis }) => (
+            <span key={key}>
+              <i style={{ borderTop: `2px ${axis === "hours" ? "dashed" : "solid"} ${color}` }} />
+              {label}
+            </span>
+          ))}
+        </div>
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <Chart overview={overview} />
+        </div>
       </div>
     </div>
   );
