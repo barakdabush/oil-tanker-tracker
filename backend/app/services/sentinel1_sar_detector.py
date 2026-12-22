@@ -1071,7 +1071,38 @@ class Sentinel1SARDetector:
                 await asyncio.sleep(wait_s)
                 continue
             if resp.status_code == 403:
-                _note_process_forbidden(resp)
+                # Try once with Retry-After header, then fall back to quota backoff
+                raw_retry = resp.headers.get("Retry-After")
+                if raw_retry is not None:
+                    try:
+                        retry_val = float(raw_retry)
+                    except (TypeError, ValueError):
+                        retry_val = 60.0
+                    wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
+                    wait_s = min(max(wait_s, 4.0), 60.0) + 1.5
+                    logger.info(
+                        f"CDSE 403 with Retry-After {wait_s:.1f}s; retrying once"
+                    )
+                    await asyncio.sleep(wait_s)
+                    resp = await client.post(
+                        CDSE_PROCESS_URL,
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Content-Type": "application/json",
+                            "Accept": "image/tiff",
+                        },
+                        json=payload,
+                    )
+                    if resp.status_code == 403:
+                        _note_process_forbidden(resp)
+                    elif resp.status_code in (429, 502, 503, 504):
+                        _note_process_forbidden(resp)
+                    else:
+                        resp.raise_for_status()
+                    arr = tifffile.imread(io.BytesIO(resp.content))
+                    return False, arr
+                else:
+                    _note_process_forbidden(resp)
             resp.raise_for_status()
             arr = tifffile.imread(io.BytesIO(resp.content))
             return False, arr
@@ -1575,9 +1606,43 @@ async def _fetch_sar_png(
                             token = fresh
                             continue
                     if resp.status_code == 403:
-                        _note_process_forbidden(resp)
-                        fut.set_result(None)
-                        return None
+                        # Try once with Retry-After header, then fall back to quota backoff
+                        raw_retry = resp.headers.get("Retry-After")
+                        if raw_retry is not None:
+                            try:
+                                retry_val = float(raw_retry)
+                            except (TypeError, ValueError):
+                                retry_val = 60.0
+                            wait_s = (retry_val / 1000.0) if retry_val > 120.0 else retry_val
+                            wait_s = min(max(wait_s, 4.0), 60.0) + 1.5
+                            logger.info(
+                                f"CDSE 403 with Retry-After {wait_s:.1f}s; retrying once"
+                            )
+                            await asyncio.sleep(wait_s)
+                            resp = await client.post(
+                                CDSE_PROCESS_URL,
+                                headers={
+                                    "Authorization": f"Bearer {token}",
+                                    "Content-Type": "application/json",
+                                    "Accept": "image/png",
+                                },
+                                json=payload,
+                            )
+                            if resp.status_code == 403:
+                                _note_process_forbidden(resp)
+                                fut.set_result(None)
+                                return None
+                            elif resp.status_code in (429, 502, 503, 504):
+                                _note_process_forbidden(resp)
+                                fut.set_result(None)
+                                return None
+                            else:
+                                resp.raise_for_status()
+                            png_bytes = resp.content
+                        else:
+                            _note_process_forbidden(resp)
+                            fut.set_result(None)
+                            return None
                     if resp.status_code in (429, 502, 503, 504):
                         if attempt < 2:
                             raw_retry = resp.headers.get("Retry-After", "1500")
