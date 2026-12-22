@@ -14,7 +14,7 @@ import {
   useXAxisScale,
   useYAxisScale,
 } from "recharts";
-import type { Port, PortOverview } from "@/lib/types";
+import type { Port, PortDayPoint, PortOverview } from "@/lib/types";
 import type { DockSize } from "./VesselDetailPanel";
 
 type CountMetric = "inside" | "waiting" | "inbound";
@@ -42,16 +42,33 @@ interface Row {
   [series: string]: number | string | null;
 }
 
+/** A port in its first week has no normal yet: its lines then show plain numbers of ships. */
+const isLearning = (overview: PortOverview) => !overview.inside.median && !overview.waiting.median;
+
+const middle = (values: (number | null)[]) => {
+  const sorted = values.filter((value) => value != null).sort((a, b) => a - b);
+  return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+};
+
 function toRows(overview: PortOverview): Row[] {
-  return overview.daily.map((day) => {
+  const learning = isLearning(overview);
+  // A day with no departure or berthing of its own takes the 7-day average
+  const hours = (day: PortDayPoint, key: TimeMetric) => day[key] ?? day[`${key}_7d`];
+  // With no normal yet, a line is thicker than usual against the days there are
+  const normalHours = (key: TimeMetric) =>
+    learning ? middle(overview.daily.map((day) => hours(day, key))) : overview[key].median;
+  // Anything beyond the top of the chart is drawn at the top
+  const scale = (value: number | null, normal: number | null) =>
+    value != null && normal ? Math.min(TOP, (value / normal) * NORMAL) : null;
+
+  // A new port's graph starts at its first day with data, not with an empty month
+  const firstDay = learning ? Math.max(0, overview.daily.findIndex((day) => day.inside != null)) : 0;
+
+  return overview.daily.slice(firstDay).map((day) => {
     const row: Row = { date: day.date };
-    // Anything beyond the top of the chart is drawn at the top
-    const scale = (value: number | null, median: number | null) =>
-      value != null && median ? Math.min(TOP, (value / median) * NORMAL) : null;
     for (const { key, time } of SERIES) {
-      row[key] = scale(day[key], overview[key].median);
-      // A day with no departure or berthing of its own takes the 7-day average
-      if (time) row[time.key] = scale(day[time.key] ?? day[`${time.key}_7d`], overview[time.key].median);
+      row[key] = learning ? day[key] : scale(day[key], overview[key].median);
+      if (time) row[time.key] = scale(hours(day, time.key), normalHours(time.key));
     }
     return row;
   });
@@ -79,6 +96,9 @@ function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[numb
         // Dotted: how long ships took is unknown that day, so it must not look normal
         const time = series.time ? rows[i][series.time.key] : null;
         const unknownTime = series.time !== undefined && typeof time !== "number";
+        if (!points[i - 1] && !points[i + 1]) {
+          return <circle key={rows[i].date} cx={point.x} cy={point.y} r={3} fill={series.color} />;
+        }
         return (
           <polyline
             key={rows[i].date}
@@ -96,23 +116,23 @@ function ThickLine({ rows, series }: { rows: Row[]; series: (typeof SERIES)[numb
 const formatDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
 
-/** One bar per figure for the hovered day, with a mark where normal is. */
-function DayBars({ row, title }: { row: Row; title: string }) {
+/** One bar per figure for the hovered day, with a mark where normal is (once there is one). */
+function DayBars({ row, title, mostShips }: { row: Row; title: string; mostShips: number | null }) {
   const bars = SERIES.flatMap(({ key, label, color, time }) => [
-    { key: key as string, label, color },
-    ...(time ? [{ key: time.key as string, label: time.label, color }] : []),
+    { key: key as string, label, color, top: mostShips ?? TOP },
+    ...(time ? [{ key: time.key as string, label: time.label, color, top: TOP }] : []),
   ]);
   return (
     <div className="port-graph-hover">
       <strong>{title}</strong>
-      {bars.map(({ key, label, color }) => {
+      {bars.map(({ key, label, color, top }) => {
         const value = row[key];
         return (
           <div key={key}>
             <span>{label}</span>
             <span className="port-graph-track">
-              {typeof value === "number" && <b style={{ width: `${(value / TOP) * 100}%`, background: color }} />}
-              <i style={{ left: `${(NORMAL / TOP) * 100}%` }} />
+              {typeof value === "number" && <b style={{ width: `${(value / top) * 100}%`, background: color }} />}
+              {mostShips === null && <i style={{ left: `${(NORMAL / TOP) * 100}%` }} />}
             </span>
           </div>
         );
@@ -123,6 +143,10 @@ function DayBars({ row, title }: { row: Row; title: string }) {
 
 function Chart({ overview }: { overview: PortOverview }) {
   const rows = toRows(overview);
+  const learning = isLearning(overview);
+  const mostShips = learning
+    ? Math.max(1, ...rows.flatMap((row) => SERIES.map(({ key }) => Number(row[key] ?? 0))))
+    : null;
   const today = rows.at(-1)?.date;
   const dayName = (day: string) => (day === today ? "Today" : formatDay(day));
   const tick = { fill: "#94a3b8", fontSize: 10 };
@@ -130,20 +154,21 @@ function Chart({ overview }: { overview: PortOverview }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={rows} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
-        <ReferenceArea y1={NORMAL} y2={TOP} fill="#f87171" fillOpacity={0.07} />
+        {!learning && <ReferenceArea y1={NORMAL} y2={TOP} fill="#f87171" fillOpacity={0.07} />}
         <XAxis dataKey="date" tickFormatter={dayName} tick={tick} minTickGap={24} height={18} interval="preserveStartEnd" />
         <YAxis
-          domain={[0, TOP]}
-          ticks={Object.keys(Y_NAMES).map(Number)}
-          tickFormatter={(value) => Y_NAMES[value]}
+          domain={[0, mostShips ?? TOP]}
+          ticks={learning ? undefined : Object.keys(Y_NAMES).map(Number)}
+          tickFormatter={learning ? undefined : (value) => Y_NAMES[value]}
+          allowDecimals={false}
           tick={tick}
           width={46}
         />
-        <ReferenceLine y={NORMAL} stroke="#e2e8f0" strokeWidth={1.5} strokeDasharray="6 4" />
+        {!learning && <ReferenceLine y={NORMAL} stroke="#e2e8f0" strokeWidth={1.5} strokeDasharray="6 4" />}
         <Tooltip
           content={({ active, label }) => {
             const row = active ? rows.find((r) => r.date === label) : undefined;
-            return row ? <DayBars row={row} title={dayName(row.date)} /> : null;
+            return row ? <DayBars row={row} title={dayName(row.date)} mostShips={mostShips} /> : null;
           }}
         />
         {SERIES.map((series) => (
@@ -223,7 +248,7 @@ export function PortGraphPanel({
             <div className="port-graph-legend">
               {SERIES.map(({ key, label, color, time }) => (
                 // Faded: not enough history yet to know what is normal, so there is no line
-                <span key={key} style={{ opacity: overview[key].median ? 1 : 0.35 }}>
+                <span key={key} style={{ opacity: isLearning(overview) || overview[key].median ? 1 : 0.35 }}>
                   <i style={{ borderTop: `3px solid ${color}` }} />
                   {label}
                   {time && <span className="visually-hidden">, thicker is longer {time.label.toLowerCase()}</span>}
@@ -239,7 +264,7 @@ export function PortGraphPanel({
             </div>
             <div className="port-graph-note">
               <span>⏱ Average that day (none: last 7 days)</span>
-              <span>Normal: median of last 30 days</span>
+              <span>{isLearning(overview) ? "Ships. Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
             </div>
             <div style={{ flex: 1, minHeight: 0 }}>
               <Chart overview={overview} />
