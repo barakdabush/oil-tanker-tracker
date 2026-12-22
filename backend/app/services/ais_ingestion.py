@@ -887,7 +887,7 @@ def _inside(box, outer) -> bool:
     return outer[0] <= box[0] and outer[1] <= box[1] and box[2] <= outer[2] and box[3] <= outer[3]
 
 
-def _fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
+def fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
     """Chokepoints, then ports, then other places tankers are heard, as far as the area limit allows."""
     selected = _fit_chokepoint_boxes(area_limit)
     room = float("inf") if area_limit is None or area_limit <= 0 else area_limit - sum(map(_box_area, selected))
@@ -920,8 +920,8 @@ async def _connect_and_consume_openwaters():
         except Exception as e:
             logger.debug(f"Open Waters initial welcome check skipped: {e}")
 
-        boxes = _fit_openwaters_boxes(area_limit)
-        wanted = _fit_openwaters_boxes(None)
+        boxes = fit_openwaters_boxes(area_limit)
+        wanted = fit_openwaters_boxes(None)
         if len(boxes) < len(wanted):
             logger.warning(
                 f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(wanted)} "

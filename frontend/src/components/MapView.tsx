@@ -16,6 +16,7 @@ import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
 import { CoverageLayer } from "./map/CoverageLayer";
+import { OpenWatersLayer } from "./map/OpenWatersLayer";
 import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
@@ -101,6 +102,7 @@ export default function MapView() {
   const [showCoverage, setShowCoverage] = useState(false);
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [showPaths, setShowPaths] = useState(false);
+  const [showOpenWaters, setShowOpenWaters] = useState(false);
   const [pathsDays, setPathsDays] = useState(14);
   // One grid per window, kept so flipping back to a window already seen is instant.
   const [pathsByDays, setPathsByDays] = useState<Record<number, TrafficLanesResponse>>({});
@@ -1122,6 +1124,8 @@ export default function MapView() {
             spoofingCount={spoofingEvents.length}
             showPaths={showPaths}
             setShowPaths={setShowPaths}
+            showOpenWaters={showOpenWaters}
+            setShowOpenWaters={setShowOpenWaters}
             pathsStatus={pathsStatus}
             pathsDays={pathsDays}
           />
@@ -1151,6 +1155,7 @@ export default function MapView() {
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
+            {showOpenWaters && <OpenWatersLayer apiBase={API} />}
             {showPaths && (
               <PathsLayer data={paths} apiBase={API} days={pathsDays} onView={setPathsView} />
             )}
