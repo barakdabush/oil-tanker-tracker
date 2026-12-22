@@ -1815,21 +1815,14 @@ html, body {
 
 .port-graph-hover > div {
   display: grid;
-  grid-template-columns: 70px 120px;
+  grid-template-columns: 70px 150px;
   align-items: center;
   gap: 8px;
 }
 
-/* The hours, on their own line under the wait bar */
-.port-graph-hover em {
-  grid-column: 1 / -1;
-  font-style: normal;
-  font-weight: 600;
-}
-
 .port-graph-track {
   position: relative;
-  height: 8px;
+  height: 16px;
   background: rgba(148, 163, 184, 0.15);
   border-radius: 4px;
 }
@@ -1846,6 +1839,18 @@ html, body {
   bottom: -2px;
   width: 2px;
   background: #e2e8f0;
+}
+
+/* The figure, written on the bar; the shadow keeps it readable over the fill and the normal mark */
+.port-graph-track em {
+  position: absolute;
+  inset: 0 auto 0 6px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  color: #fff;
+  text-shadow: 0 0 2px #000, 0 0 3px #000;
 }
 
 .visually-hidden {
