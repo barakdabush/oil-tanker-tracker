@@ -1,8 +1,10 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { Popup, useMap } from "react-leaflet";
 import type { MedianComparison, Port, PortOverview } from "@/lib/types";
 import { portLabelPosition } from "./utils";
+import PortDailyChart from "../PortDailyChart";
 
 const formatHours = (hours: number) => `${hours}h`;
 
@@ -39,6 +41,7 @@ export function PortCard({
   onClose: () => void;
 }) {
   const map = useMap();
+  const [showChart, setShowChart] = useState(false);
 
   // Bring the card (which opens upwards from the square) fully into view, once per port
   useEffect(() => {
@@ -91,9 +94,18 @@ export function PortCard({
           </table>
         )}
         <div className="port-card-footer">
+          <button type="button" className="port-card-chart-btn" onClick={() => setShowChart(true)} disabled={!overview}>
+            📈 By day
+          </button>
           <span className="port-card-muted">Times: last 7 days</span>
           <Link href={`/ports?port_id=${port.id}`}>View Port Stats →</Link>
         </div>
+        {showChart &&
+          overview &&
+          createPortal(
+            <PortDailyChart overview={overview} onClose={() => setShowChart(false)} />,
+            document.body,
+          )}
       </div>
     </Popup>
   );

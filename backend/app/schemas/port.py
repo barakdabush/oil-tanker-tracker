@@ -1,5 +1,6 @@
 """Port-related Pydantic schemas."""
 
+import datetime
 from typing import Optional
 
 from pydantic import BaseModel
@@ -46,6 +47,14 @@ class HoursComparison(MedianComparison):
     samples: int = 0  # calls finished in the last 7 days
 
 
+class PortDayPoint(BaseModel):
+    date: datetime.date
+    inside: Optional[int] = None
+    waiting: Optional[int] = None
+    time_in_port_hours: Optional[float] = None
+    wait_hours: Optional[float] = None
+
+
 class PortOverviewResponse(BaseModel):
     port_id: int
     name: str
@@ -54,4 +63,5 @@ class PortOverviewResponse(BaseModel):
     inbound_count: int
     time_in_port_hours: HoursComparison
     wait_hours: HoursComparison
+    daily: list[PortDayPoint]
     vessels: list[VesselResponse]

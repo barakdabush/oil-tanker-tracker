@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
-from app.utils.port_overview import compare_hours, compare_to_median, median_daily_count
+from app.utils.port_overview import compare_hours, compare_to_median, daily_series, median_daily_count
 
 NOW = datetime(2026, 12, 22, 12, tzinfo=timezone.utc)
 TODAY = NOW.date()
@@ -32,3 +32,14 @@ def test_compare_hours_uses_weekly_averages_before_this_week():
     assert compare_hours(samples, NOW) == {"value": 25, "median": 50, "pct_of_median": 50, "samples": 2}
     assert compare_hours(samples[:3], NOW)["median"] is None
     assert compare_hours([], NOW)["value"] is None
+
+
+def test_daily_series_leaves_gaps_for_blind_days_and_averages_hours():
+    yesterday, blind = TODAY - timedelta(days=1), TODAY - timedelta(days=2)
+    samples = [(NOW - timedelta(days=1), 10), (NOW - timedelta(days=1), 20), (NOW - timedelta(days=2), 99)]
+    points = daily_series({yesterday: 3}, {}, {blind}, TODAY - timedelta(days=5), samples, [], TODAY)
+    assert len(points) == 30 and points[-1]["date"] == yesterday
+    assert points[-1] == {"date": yesterday, "inside": 3, "waiting": 0, "time_in_port_hours": 15, "wait_hours": None}
+    assert points[-2]["inside"] is None and points[-2]["time_in_port_hours"] is None
+    assert points[-3]["inside"] == 0
+    assert points[0]["inside"] is None  # before the port was tracked

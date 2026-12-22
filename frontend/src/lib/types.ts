@@ -264,6 +264,14 @@ export interface MedianComparison {
   pct_of_median: number | null;
 }
 
+export interface PortDayPoint {
+  date: string;
+  inside: number | null;
+  waiting: number | null;
+  time_in_port_hours: number | null;
+  wait_hours: number | null;
+}
+
 export interface PortOverview {
   port_id: number;
   name: string;
@@ -272,6 +280,7 @@ export interface PortOverview {
   inbound_count: number;
   time_in_port_hours: MedianComparison & { samples: number };
   wait_hours: MedianComparison & { samples: number };
+  daily: PortDayPoint[];
   vessels: Vessel[];
 }
 

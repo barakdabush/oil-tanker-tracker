@@ -20,6 +20,13 @@ test('Clicking a port shows only its vessels and figures against the median', as
       inbound_count: 1,
       time_in_port_hours: { value: 30, median: 60, pct_of_median: 50, samples: 3 },
       wait_hours: { value: 25, median: 50, pct_of_median: 50, samples: 4 },
+      daily: Array.from({ length: 30 }, (_, i) => ({
+        date: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10),
+        inside: 3 + (i % 3),
+        waiting: 1 + (i % 4),
+        time_in_port_hours: 50 + (i % 5) * 6,
+        wait_hours: i % 6 === 0 ? null : 35 + (i % 7) * 4,
+      })),
       vessels: [
         vessel(2, 'BERTHED', 'at_port', 25.1, 45.1),
         vessel(3, 'QUEUED', 'anchored_waiting', 25.2, 45.2),
@@ -47,6 +54,13 @@ test('Clicking a port shows only its vessels and figures against the median', as
   await expect(page.getByTestId('port-stat-avg-wait-time')).toContainText('25h50%50h');
   await expect(page.getByTestId('port-stat-in-transit')).toContainText('1');
   await expect(legendButton).toContainText('3');
+
+  await card.getByRole('button', { name: 'By day' }).click();
+  const graph = page.getByRole('dialog', { name: 'Port by day' });
+  for (const metric of ['Inside', 'Waiting', 'Avg time in port', 'Avg wait time']) {
+    await expect(graph).toContainText(metric);
+  }
+  await graph.getByRole('button', { name: 'Close graph' }).click();
 
   await card.getByRole('button', { name: 'Close port details' }).click();
   await expect(card).toHaveCount(0);

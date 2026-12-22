@@ -1,7 +1,7 @@
 """Current port figures compared with the port's own median."""
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from statistics import mean, median
 from typing import Iterable, Optional
 
@@ -42,6 +42,39 @@ def median_daily_count(
             counts.append(counts_by_day.get(day, 0))
         day += timedelta(days=1)
     return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
+
+
+def daily_series(
+    berthed: dict[date, int],
+    waiting: dict[date, int],
+    blind_days: set[date],
+    tracked_since: Optional[date],
+    stays: Iterable[tuple[datetime, float]],
+    waits: Iterable[tuple[datetime, float]],
+    today: date,
+) -> list[dict]:
+    """One point per finished UTC day. None where the tracker was blind or has nothing to average."""
+
+    def hours_by_day(samples) -> dict[date, float]:
+        grouped: dict[date, list[float]] = defaultdict(list)
+        for finished_at, hours in samples:
+            grouped[finished_at.astimezone(timezone.utc).date()].append(hours)
+        return {day: round(mean(values), 1) for day, values in grouped.items()}
+
+    stay_hours, wait_hours = hours_by_day(stays), hours_by_day(waits)
+    points = []
+    for age in range(COUNT_WINDOW_DAYS, 0, -1):
+        day = today - timedelta(days=age)
+        seen = day not in blind_days
+        counted = seen and tracked_since is not None and day >= tracked_since
+        points.append({
+            "date": day,
+            "inside": berthed.get(day, 0) if counted else None,
+            "waiting": waiting.get(day, 0) if counted else None,
+            "time_in_port_hours": stay_hours.get(day) if seen else None,
+            "wait_hours": wait_hours.get(day) if seen else None,
+        })
+    return points
 
 
 def compare_hours(samples: Iterable[tuple[datetime, float]], now: datetime) -> dict:

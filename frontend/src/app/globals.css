@@ -1833,3 +1833,12 @@ html, body {
 .port-card-muted {
   color: var(--text-muted);
 }
+
+.port-card-chart-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}

@@ -22,6 +22,7 @@ from app.utils.port_overview import (
     PERIOD_DAYS,
     compare_hours,
     compare_to_median,
+    daily_series,
     median_daily_count,
 )
 from app.utils.port_zones import commercial_tanker_filter
@@ -113,13 +114,17 @@ async def port_figures(db: AsyncSession, port_id: int, in_port: list[Vessel], no
     def live_count(state: str) -> int:
         return sum(1 for vessel in in_port if vessel.operational_state == state)
 
+    stays = await _stay_samples(db, port_id, history_start)
+    waits = await _wait_samples(db, port_id, history_start)
+
     return {
+        "daily": daily_series(berthed, waiting, blind_days, tracked_since, stays, waits, today),
         "inside": compare_to_median(
             live_count("at_port"), median_daily_count(berthed, blind_days, tracked_since, today)
         ),
         "waiting": compare_to_median(
             live_count("anchored_waiting"), median_daily_count(waiting, blind_days, tracked_since, today)
         ),
-        "time_in_port_hours": compare_hours(await _stay_samples(db, port_id, history_start), now),
-        "wait_hours": compare_hours(await _wait_samples(db, port_id, history_start), now),
+        "time_in_port_hours": compare_hours(stays, now),
+        "wait_hours": compare_hours(waits, now),
     }
