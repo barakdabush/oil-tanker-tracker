@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     OPENWATERS_ENABLED: bool = True
     OPENWATERS_WS_URL: str = "wss://ais.openwaters.io/v1/stream"
     OPENWATERS_API_KEY: str = ""
+    OPENWATERS_VESSELS_URL: str = "https://ais.openwaters.io/v1/vessels"
+    OPENWATERS_LIST_INTERVAL_SECONDS: int = 120
     HORMUZ_NOW_ENABLED: bool = True
     HORMUZ_NOW_SNAPSHOT_URL: str = "https://hormuz.now/api/snapshot?format=compact"
     HORMUZ_NOW_POLL_SECONDS: int = 60

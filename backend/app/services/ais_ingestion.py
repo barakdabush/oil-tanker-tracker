@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from functools import partial
 from typing import Optional
 
+import httpx
 import websockets
 from sqlalchemy import select
 
@@ -29,7 +30,7 @@ from app.utils.mmsi_mid import (
     normalize_flag_code,
 )
 from app.utils.port_zones import is_small_barge_or_harbor_craft, port_zone_boxes
-from app.services import openwaters_boxes
+from app.services import openwaters_boxes, openwaters_list
 from app.services.ais_coverage import (
     AISCoverageController,
     read_host_available_mb,
@@ -38,6 +39,8 @@ from app.services.ais_coverage import (
 from app.ws_manager import manager
 
 logger = logging.getLogger(__name__)
+# httpx logs every request URL; the Open Waters tanker list's carries hundreds of boxes
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 from app.types.ais import AISPositionReport, AISShipDimension, AISEta, AISShipStaticData, AISMetaData, AISMessage
@@ -649,6 +652,8 @@ async def start_ais_ingestion():
             tasks.append(
                 _run_stream_loop(f"openwaters.io {side}", partial(_connect_and_consume_openwaters, side == "east"))
             )
+        if settings.OPENWATERS_API_KEY:  # without a token the list takes only 100 sq°
+            tasks.append(_run_stream_loop("openwaters.io tanker list", _poll_openwaters_tanker_list))
 
     if settings.HORMUZ_NOW_ENABLED:
         tasks.append(_run_stream_loop("hormuz.now", _poll_and_consume_hormuz_now))
@@ -806,6 +811,56 @@ async def _connect_and_consume_aisstream():
                 logger.warning("Invalid JSON from aisstream.io")
             except Exception as e:
                 logger.error(f"Error processing aisstream.io message: {e}")
+
+
+OPENWATERS_PERSONAL_AREA = 400.0
+# Static data last applied from the tanker list, so unchanged details are not processed again
+_listed_static: dict[int, dict] = {}
+
+
+async def _apply_tanker_list(features: list[dict]) -> tuple[int, int]:
+    """Feed listed tankers through the stream's handlers.
+
+    Returns how many were newer than what we had, and how many of those we did not know.
+    """
+    newer = unknown = 0
+    for index, feature in enumerate(features):
+        if index % 200 == 0:
+            await asyncio.sleep(0)  # let the streams be read while working through the list
+        position = openwaters_list.position_message(feature)
+        mmsi = position["MetaData"]["MMSI"]
+        seen = _parse_ais_timestamp(position["MetaData"]["time_utc"], datetime.now(timezone.utc))
+        last_seen = _last_seen_timestamps.get(mmsi)
+        is_newer = last_seen is None or seen > last_seen
+        was_known = mmsi in _known_tankers
+        if is_newer:
+            await _process_message(position)
+        static = openwaters_list.static_message(feature)
+        if _listed_static.get(mmsi) != static["Message"]:
+            _listed_static[mmsi] = static["Message"]
+            await _process_message(static)
+        if is_newer and mmsi in _known_tankers:  # skipped craft are not counted
+            newer += 1
+            unknown += not was_known
+    return newer, unknown
+
+
+async def _poll_openwaters_tanker_list():
+    """Ask Open Waters for all tankers in our boxes, then wait for the next round."""
+    features: list[dict] = []
+    async with httpx.AsyncClient(timeout=60) as client:
+        for east in (False, True):  # two requests keep each URL short
+            features += await openwaters_list.fetch_tankers(
+                client,
+                settings.OPENWATERS_VESSELS_URL,
+                settings.OPENWATERS_API_KEY,
+                openwaters_connection_boxes(OPENWATERS_PERSONAL_AREA, east),
+            )
+    newer, unknown = await _apply_tanker_list(features)
+    logger.info(
+        f"Open Waters tanker list: {len(features)} tankers, {newer} newer than we had, {unknown} not known before"
+    )
+    await asyncio.sleep(settings.OPENWATERS_LIST_INTERVAL_SECONDS)
 
 
 def _normalize_openwaters_event(event: dict) -> Optional[dict]:
