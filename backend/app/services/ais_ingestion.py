@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 
 import websockets
@@ -644,7 +645,10 @@ async def start_ais_ingestion():
         logger.warning("AIS_API_KEY is not configured; skipping aisstream.io connection.")
 
     if settings.OPENWATERS_ENABLED:
-        tasks.append(_run_stream_loop("openwaters.io", _connect_and_consume_openwaters))
+        for side in ("west", "east"):
+            tasks.append(
+                _run_stream_loop(f"openwaters.io {side}", partial(_connect_and_consume_openwaters, side == "east"))
+            )
 
     if settings.HORMUZ_NOW_ENABLED:
         tasks.append(_run_stream_loop("hormuz.now", _poll_and_consume_hormuz_now))
@@ -898,8 +902,22 @@ def fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
     return selected
 
 
-async def _connect_and_consume_openwaters():
-    """Connect to Open Waters AIS /v1/stream WebSocket and consume messages."""
+# Each connection has its own message limit, so the boxes are shared between two.
+# West and east of this longitude carry about the same traffic.
+OPENWATERS_SPLIT_LONGITUDE = 7.0
+
+
+def openwaters_connection_boxes(area_limit: Optional[float], east: bool) -> list[list[float]]:
+    """The boxes of one of the two connections; together they are fit_openwaters_boxes."""
+    return [
+        box
+        for box in fit_openwaters_boxes(area_limit)
+        if ((box[1] + box[3]) / 2 >= OPENWATERS_SPLIT_LONGITUDE) == east
+    ]
+
+
+async def _connect_and_consume_openwaters(east: bool):
+    """Connect to Open Waters AIS /v1/stream WebSocket and consume one half of the boxes."""
     ws_url = settings.OPENWATERS_WS_URL
     if settings.OPENWATERS_API_KEY:
         sep = "&" if "?" in ws_url else "?"
@@ -920,13 +938,18 @@ async def _connect_and_consume_openwaters():
         except Exception as e:
             logger.debug(f"Open Waters initial welcome check skipped: {e}")
 
-        boxes = fit_openwaters_boxes(area_limit)
+        fitted = fit_openwaters_boxes(area_limit)
         wanted = fit_openwaters_boxes(None)
-        if len(boxes) < len(wanted):
+        if len(fitted) < len(wanted):
             logger.warning(
-                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(wanted)} "
+                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(fitted)}/{len(wanted)} "
                 f"boxes (chokepoints first). A higher OPENWATERS_API_KEY tier covers every port."
             )
+
+        boxes = openwaters_connection_boxes(area_limit, east)
+        if not boxes:  # a very small area limit leaves one side with nothing to ask for
+            await asyncio.sleep(3600)
+            return
 
         subscribe_msg = {
             "type": "subscribe",

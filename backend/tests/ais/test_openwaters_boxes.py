@@ -1,4 +1,4 @@
-from app.services.ais_ingestion import fit_openwaters_boxes
+from app.services.ais_ingestion import fit_openwaters_boxes, openwaters_connection_boxes
 from app.services.openwaters_boxes import CHOKEPOINTS, TANKER_AREAS
 
 PERSONAL_TOKEN_AREA = 400
@@ -27,3 +27,11 @@ def test_small_limit_keeps_the_chokepoints_first():
 
     assert list(CHOKEPOINTS[0]) in boxes
     assert area(boxes) <= 100
+
+
+def test_two_connections_share_the_boxes():
+    west = openwaters_connection_boxes(PERSONAL_TOKEN_AREA, east=False)
+    east = openwaters_connection_boxes(PERSONAL_TOKEN_AREA, east=True)
+
+    assert west and east
+    assert sorted(west + east) == sorted(fit_openwaters_boxes(PERSONAL_TOKEN_AREA))
