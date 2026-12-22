@@ -81,3 +81,50 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   await expect(graph).toHaveCount(0);
   await expect(legendButton).toContainText('1');
 });
+
+test('A port in its first week shows plain ship numbers', async ({ page }) => {
+  const none = { value: 2, median: null, pct_of_median: null };
+  await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
+  await page.route('**/api/ports*', (route) => route.fulfill({
+    json: { ports: [{ id: 28, name: 'Augusta', country: 'Italy', region: 'Mediterranean', latitude: 25, longitude: 45 }] },
+  }));
+  await page.route('**/api/ports/28/overview', (route) => route.fulfill({
+    json: {
+      port_id: 28,
+      name: 'Augusta',
+      inside: none,
+      waiting: none,
+      inbound: none,
+      time_in_port_hours: { ...none, samples: 4 },
+      wait_hours: { ...none, samples: 4 },
+      daily: Array.from({ length: 31 }, (_, i) => {
+        const tracked = i >= 26;
+        return {
+          date: new Date(Date.UTC(2026, 10, 22 + i)).toISOString().slice(0, 10),
+          inside: tracked ? 8 + (i % 3) : null,
+          waiting: tracked ? i % 3 : null,
+          inbound: i === 30 ? 9 : null,
+          time_in_port_hours: tracked ? 10 + (i % 4) * 8 : null,
+          wait_hours: tracked ? 0.5 : null,
+          time_in_port_hours_7d: tracked ? 17 : null,
+          wait_hours_7d: tracked ? 0.5 : null,
+        };
+      }),
+      vessels: [],
+    },
+  }));
+  await page.route('**/api/chokepoints*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/alerts/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/satellite*', (route) => route.fulfill({ json: { detections: [] } }));
+  await page.goto('/map');
+  await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(1500);
+  await page.locator('.leaflet-container').click();
+
+  const graph = page.getByTestId('port-graph-panel');
+  await expect(graph).toContainText('Normal: after 7 days of data');
+  await expect(graph.getByTestId('port-line-inside').locator('polyline')).toHaveCount(5);
+  // Coming has a single day so far: drawn as a dot
+  await expect(graph.getByTestId('port-line-inbound').locator('circle')).toHaveCount(1);
+  await expect(graph.locator('svg text', { hasText: 'Normal' })).toHaveCount(0);
+});
