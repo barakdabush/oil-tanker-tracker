@@ -16,7 +16,7 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
       port_id: 42,
       name: 'Fujairah',
       inside: { value: 1, median: 4, pct_of_median: 25 },
-      waiting: { value: 1, median: null, pct_of_median: null },
+      waiting: { value: 1, median: 2, pct_of_median: 50 },
       inbound: { value: 1, median: 2, pct_of_median: 50 },
       time_in_port_hours: { value: 30, median: 60, pct_of_median: 50, samples: 3 },
       wait_hours: { value: 25, median: 50, pct_of_median: 50, samples: 4 },
@@ -26,7 +26,9 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
         waiting: 1 + (i % 4),
         inbound: i < 20 ? null : 2 + (i % 3),
         time_in_port_hours: 50 + (i % 5) * 6,
-        wait_hours: i % 6 === 0 ? null : 35 + (i % 7) * 4,
+        wait_hours: i % 6 === 0 || i === 29 ? null : 35 + (i % 7) * 4,
+        time_in_port_hours_7d: 66,
+        wait_hours_7d: 45,
       })),
       vessels: [
         vessel(2, 'BERTHED', 'at_port', 25.1, 45.1),
@@ -51,11 +53,24 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
 
   const graph = page.getByTestId('port-graph-panel');
   await expect(graph).toContainText('Fujairah');
-  for (const metric of ['Inside', 'Waiting', 'In transit', 'Avg time in port', 'Avg wait time']) {
+  for (const metric of ['Inside', 'Waiting', 'Coming']) {
     await expect(graph).toContainText(metric);
   }
-  // The last point is today
+  // Everything is read against one "Normal" line, today last
   await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
+  await expect(graph.locator('svg text', { hasText: 'Normal' })).toBeVisible();
+  // The waiting line is thicker on a long-wait day than on a short one
+  const widths = await graph.getByTestId('port-line-waiting').locator('polyline').evaluateAll(
+    (lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))),
+  );
+  expect(Math.max(...widths)).toBeGreaterThan(Math.min(...widths));
+  // Hovering draws bars, with no figures to read
+  const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
+  await page.mouse.move(plot.x + plot.width - 12, plot.y + plot.height / 2);
+  const hoverBox = graph.locator('.port-graph-hover');
+  await expect(hoverBox).toContainText('Today');
+  await expect(hoverBox).toContainText('Wait time');
+  await expect(hoverBox).not.toContainText(/[0-9%]/);
   // No figures card on the map
   await expect(page.locator('.leaflet-popup')).toHaveCount(0);
   await expect(legendButton).toContainText('3');

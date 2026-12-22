@@ -55,6 +55,7 @@
 - **Git Hygiene**: Never commit `__pycache__`, `.env` files, `node_modules`, or binary artifacts. Always check `git status` before finishing a task.
 - **Clean Up**: After refactoring, always remove empty folders, stale `__init__.py` files, and orphaned `__pycache__` directories.
 - **Modern UI**: All UI components must look premium — vibrant colors, dark mode, smooth transitions, fully responsive.
+- **Visual first**: People can't take in many words and numbers. Show values and comparisons in the graph itself (lines, height, colour, a "normal" mark), not as text, percentages or explanations.
 - **DRY**: Extract common logic into `utils` or shared hooks. Don't duplicate code across files.
 - **Self-Documentation**: Write clear docstrings and maintain READMEs for non-obvious modules.
 
