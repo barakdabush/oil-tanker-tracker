@@ -61,6 +61,17 @@ class PortDailyStat(Base):
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
 
+class PortInboundDaily(Base):
+    """Ships heading to a port, last recorded count of each UTC day."""
+
+    __tablename__ = "port_inbound_daily"
+
+    port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), primary_key=True)
+    stat_date = Column(Date, primary_key=True)
+    inbound_count = Column(Integer, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
+
+
 class PortWatchPortDaily(Base):
     """IMF PortWatch daily tanker port calls and cargo volumes (metric tonnes) for one port.
 
