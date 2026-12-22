@@ -30,14 +30,16 @@ def test_median_daily_count_needs_a_week_of_history():
     assert median_daily_count({}, set(), date(2026, 12, 20), TODAY) is None
 
 
-def test_compare_hours_uses_weekly_averages_before_this_week():
-    def week(age: int, hours: float):
-        return (NOW - timedelta(days=7 * age + 1), hours)
+def test_compare_hours_takes_a_typical_day_as_normal():
+    def days_ago(n: int, hours: float):
+        return (NOW - timedelta(days=n), hours)
 
-    samples = [week(0, 20), week(0, 30), week(1, 40), week(2, 50), week(3, 90), week(13, 1000)]
-    assert compare_hours(samples, NOW) == {"value": 25, "median": 50, "pct_of_median": 50, "samples": 2}
-    assert compare_hours(samples[:3], NOW)["median"] is None
-    assert compare_hours([], NOW)["value"] is None
+    # 7 days with calls: one average each, whatever the number of calls that day
+    samples = [days_ago(n, 50) for n in (1, 2, 3, 8, 9, 10)] + [days_ago(11, 40), days_ago(11, 60)]
+    figures = compare_hours(samples + [days_ago(31, 1000)], set(), NOW)
+    assert figures == {"value": 50, "median": 50, "pct_of_median": 100, "samples": 3}
+    assert compare_hours(samples, {(NOW - timedelta(days=11)).date()}, NOW)["median"] is None
+    assert compare_hours([], set(), NOW)["value"] is None
 
 
 def test_daily_series_leaves_gaps_for_blind_days_and_averages_hours():

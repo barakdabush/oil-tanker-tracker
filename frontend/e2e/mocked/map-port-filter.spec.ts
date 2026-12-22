@@ -59,6 +59,8 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   // Everything is read against one "Normal" line, today last
   await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
   await expect(graph.locator('svg text', { hasText: 'Normal' })).toBeVisible();
+  await expect(graph).toContainText('Normal: median of last 30 days');
+  await expect(graph).toContainText('Average that day (none: last 7 days)');
   // The waiting line is thicker on a long-wait day than on a short one
   const widths = await graph.getByTestId('port-line-waiting').locator('polyline').evaluateAll(
     (lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))),

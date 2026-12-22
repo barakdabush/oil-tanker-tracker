@@ -1849,3 +1849,21 @@ html, body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* A tap on the chart must not box it in; keyboard focus keeps its outline */
+.port-graph-body .recharts-wrapper {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.port-graph-body .recharts-wrapper :focus:not(:focus-visible) {
+  outline: none;
+}
+
+.port-graph-note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 14px;
+  font-size: 10px;
+  color: var(--text-muted);
+}

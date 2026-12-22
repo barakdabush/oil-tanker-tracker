@@ -18,7 +18,6 @@ from app.services.port_inbound import LIVE_RECENCY
 from app.utils.port_calls import IN_PORT_STATES
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
-    HISTORY_PERIODS,
     PERIOD_DAYS,
     compare_hours,
     compare_to_median,
@@ -103,7 +102,8 @@ async def port_figures(
     berthed = {day: count for day, count, _ in rows}
     waiting = {day: count for day, _, count in rows}
     inbound = await _inbound_by_day(db, port_id, today - timedelta(days=COUNT_WINDOW_DAYS))
-    history_start = now - timedelta(days=PERIOD_DAYS * (HISTORY_PERIODS + 1))
+    # Far enough back for the 7-day average of the graph's first day
+    history_start = now - timedelta(days=COUNT_WINDOW_DAYS + PERIOD_DAYS)
 
     def live_count(state: str) -> int:
         return sum(1 for vessel in in_port if vessel.operational_state == state)
@@ -118,6 +118,6 @@ async def port_figures(
         "inside": compare_to_median(live["inside"], median_daily_count(berthed, blind_days, tracked_since, today)),
         "waiting": compare_to_median(live["waiting"], median_daily_count(waiting, blind_days, tracked_since, today)),
         "inbound": compare_to_median(inbound_count, median_recorded_count(inbound, blind_days, today)),
-        "time_in_port_hours": compare_hours(stays, now),
-        "wait_hours": compare_hours(waits, now),
+        "time_in_port_hours": compare_hours(stays, blind_days, now),
+        "wait_hours": compare_hours(waits, blind_days, now),
     }
