@@ -30,3 +30,21 @@ jobs:
               "SELECT name, pg_size_pretty(pg_size_bytes(current_setting(name))) FROM pg_settings WHERE name IN ('shared_buffers','work_mem','maintenance_work_mem','effective_cache_size') ORDER BY name"
             docker compose -f docker-compose.prod.yml exec -T db psql -U admin -d oil_monitor -At -c \
               "SELECT 'connections = ' || count(*) FROM pg_stat_activity WHERE datname = 'oil_monitor'"
+            echo "== Is swap active now? (si/so = KB a second read back / written) =="
+            vmstat -w 1 6
+            echo "== Container memory by kind, and swapped out (MB) =="
+            for c in $(docker compose -f docker-compose.prod.yml ps -q); do
+              name=$(docker inspect -f '{{.Name}}' "$c" | tr -d /)
+              docker exec "$c" sh -c 'cat /sys/fs/cgroup/memory.stat; echo swap $(cat /sys/fs/cgroup/memory.swap.current)' 2>/dev/null |
+                awk -v n="$name" '{v[$1]=$2/1048576} END {printf "%s: own %d, shared %d, file cache %d, kernel %d, swapped %d\n", n, v["anon"], v["shmem"], v["file"]-v["shmem"], v["kernel"], v["swap"]}'
+            done
+            echo "== Database processes: own / shared / swapped MB, and what they are =="
+            docker compose -f docker-compose.prod.yml exec -T db sh -c 'for p in /proc/[0-9]*; do
+              grep -q "^Name:.postgres" $p/status 2>/dev/null || continue
+              mem=$(awk "/^RssAnon/ {a=\$2} /^RssShmem/ {s=\$2} /^VmSwap/ {w=\$2} END {printf \"%d %d %d\", a/1024, s/1024, w/1024}" $p/status)
+              echo "$mem $(tr "\0" " " < $p/cmdline | cut -c1-90)"
+            done' | sort -k1 -nr
+            echo "== Database sessions by state =="
+            docker compose -f docker-compose.prod.yml exec -T db psql -U admin -d oil_monitor -At -F ' | ' -c \
+              "SELECT coalesce(state, backend_type), count(*), 'oldest connection ' || coalesce(date_trunc('minute', max(now() - backend_start))::text, '-') FROM pg_stat_activity GROUP BY 1 ORDER BY 2 DESC" -c \
+              "SELECT 'database size = ' || pg_size_pretty(pg_database_size('oil_monitor'))"
