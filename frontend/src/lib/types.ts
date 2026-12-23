@@ -325,6 +325,43 @@ export interface AISGap {
 
 // ─── STS Event Types ────────────────────────────────────────────────────────
 
+export interface JourneyEncounter {
+  partner_mmsi: number;
+  partner_name: string | null;
+  partner_dwt: number | null;
+  partner_sanctioned: boolean;
+  start_time: string;
+  end_time: string;
+  verdict: "transfer" | "possible" | "supply" | "moored";
+  cargo_from_mmsi: number | null;
+  estimated_volume_barrels: number | null;
+  draft_change: number | null;
+  partner_draft_change: number | null;
+  confidence: number;
+}
+
+export interface JourneyStep {
+  kind: "stop" | "sail";
+  start_time: string;
+  end_time: string;
+  load: "loaded" | "empty" | "unknown";
+  place: string | null;
+  draft_in: number | null;
+  draft_out: number | null;
+  encounters: JourneyEncounter[];
+  distance_nm: number | null;
+  silent_hours: number | null;
+}
+
+export interface VesselJourney {
+  mmsi: number;
+  name: string | null;
+  destination: string | null;
+  sanctioned: boolean;
+  days: number;
+  steps: JourneyStep[];
+}
+
 export interface STSEvent {
   id: string;
   vessel_a_mmsi: number;
@@ -341,6 +378,10 @@ export interface STSEvent {
   estimated_volume_barrels: number | null;
   status: "detected" | "ongoing" | "confirmed" | "dismissed";
   confidence: number | null;
+  detection_rule?: "contact" | "alongside" | "anchorage" | null;
+  cargo_transfer?: "confirmed" | "possible" | "unlikely" | "unknown" | null;
+  cargo_from_mmsi?: number | null;
+  sanctioned_vessel?: boolean | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────

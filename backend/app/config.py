@@ -98,6 +98,25 @@ class Settings(BaseSettings):
     # Forecast features ignore STS counts before this date.
     STS_SERIES_CONSISTENT_SINCE: date = date(2026, 12, 6)
     STS_MIN_DURATION_MIN: int = 30
+    # Hull-size-aware "alongside" rule, used when both tankers report a heading.
+    STS_MAX_HEADING_DIFF_DEG: float = 15.0
+    STS_ALONGSIDE_GAP_M: float = 30.0  # Added to half the two beams (sideways)
+    STS_ALONGSIDE_OFFSET_M: float = 20.0  # Added to half the longer hull (fore and aft)
+    STS_HEADING_MAX_AGE_MIN: int = 35  # Positions are stored about every 30 minutes
+    # Port areas: only large pairs that swing at anchor (jetty neighbours cannot swing).
+    STS_ANCHORAGE_MIN_DWT: float = 60000.0
+    STS_MIN_SWING_DEG: float = 20.0
+    STS_MIN_SWING_SAMPLES: int = 4
+    STS_JETTY_MAX_SWING_DEG: float = 5.0  # This little swing means tied to a jetty
+    # Large or hull-alongside pairs survive this long without matching (swing, missed reports).
+    STS_ENCOUNTER_GRACE_MIN: int = 60
+    # Oil-transfer estimate
+    STS_MIN_DRAFT_CHANGE_M: float = 1.0
+    STS_SUPPLY_CRAFT_MAX_DWT: float = 12000.0  # Partners this small are usually bunker barges
+    STS_DRAFT_LOOKBACK_HOURS: int = 72
+    STS_DRAFT_FOLLOWUP_HOURS: int = 48
+    STS_DRAFT_CONFIDENCE: float = 0.3
+    STS_SANCTION_CONFIDENCE: float = 0.2
     STS_PORT_DISTANCE_KM: float = 20.0
     STS_UNLOCODE_PORT_DISTANCE_KM: float = 10.0  # Exclude harbor/pier encounters near any global UN/LOCODE port
     STS_SPOOFING_SINK_RADIUS_M: float = 100.0  # Co-location radius for concurrent GNSS spoofing-sink detection

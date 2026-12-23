@@ -19,7 +19,21 @@ from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition, STSEvent, Port, AISGap
 from app.services.hormuz_now_ingestion import is_self_sts_pair
+from app.services.sts_evidence import (
+    any_sanctioned,
+    assess_event,
+    headings_between,
+    latest_headings,
+    reassess_recent_events,
+)
+from app.types.sts import HullFix
 from app.utils.geo import haversine_km
+from app.utils.sts_geometry import (
+    distance_m,
+    heading_swing_deg,
+    is_alongside,
+    max_alongside_distance_m,
+)
 from app.utils.mmsi_mid import is_mmsi_flag_compatible
 from app.utils.port_zones import (
     ParsedZone,
@@ -158,6 +172,83 @@ def is_sts_proximity(dist_m: float) -> bool:
     return dist_m < settings.STS_PROXIMITY_M
 
 
+def _hull(vessel, heading: Optional[float] = None) -> HullFix:
+    return HullFix(vessel.last_lat, vessel.last_lon, heading, vessel.length, vessel.beam)
+
+
+def _large_pair(va, vb) -> bool:
+    return all((getattr(v, "dwt", None) or 0) >= settings.STS_ANCHORAGE_MIN_DWT for v in (va, vb))
+
+
+def match_encounter(va, vb, *, near_port: bool, headings: dict[int, float], active_rule: Optional[str]) -> Optional[str]:
+    """The rule under which two slow tankers count as an encounter right now, or None.
+
+    ``contact``: antennas almost touching, offshore (the original rule).
+    ``alongside``: offshore, parallel and side by side for their size.
+    ``anchorage``: inside a port area, large tankers only, parallel and side by side.
+    An open encounter that is alongside, in an anchorage or between two large tankers
+    survives a heading mismatch, because stored headings lag while the pair swings.
+    """
+    a, b = _hull(va, headings.get(va.mmsi)), _hull(vb, headings.get(vb.mmsi))
+    dist_m = distance_m(a, b)
+    if not near_port and is_sts_proximity(dist_m):
+        return "contact"
+    if near_port and not _large_pair(va, vb):
+        return None
+    held = active_rule in ("alongside", "anchorage") or (active_rule == "contact" and _large_pair(va, vb))
+    if held and dist_m <= max_alongside_distance_m(a, b):
+        return active_rule
+    if is_alongside(a, b):
+        return "anchorage" if near_port else "alongside"
+    return None
+
+
+def merged_rule(previous: Optional[str], current: str, is_new: bool) -> str:
+    """A pair that ever met the original contact rule stays in the comparable series."""
+    if current == "contact" or (not is_new and previous in (None, "contact")):
+        return "contact"
+    return current
+
+
+def pairs_that_ended(found_pairs: set, now: datetime) -> set:
+    """Open encounters that are over. Held ones get a grace period for swing and missed reports."""
+    grace = timedelta(minutes=settings.STS_ENCOUNTER_GRACE_MIN)
+    return {
+        key
+        for key, encounter in _active_encounters.items()
+        if key not in found_pairs
+        and not (encounter.get("held") and now - encounter["last_together"] <= grace)
+    }
+
+
+def track_contact(encounter: dict, touching: bool, now: datetime) -> None:
+    """Remember whether the original rule (touching for the minimum duration) was ever met."""
+    if not touching:
+        encounter["contact_since"] = None
+        return
+    encounter["contact_since"] = encounter.get("contact_since") or now
+    if now - encounter["contact_since"] >= timedelta(minutes=settings.STS_MIN_DURATION_MIN):
+        encounter["comparable"] = True
+
+
+def stored_rule(encounter: dict) -> str:
+    """``contact`` only when the original rule was met, so the forecast series keeps its meaning."""
+    rule = encounter.get("rule", "contact")
+    if encounter.get("comparable", rule == "contact"):
+        return "contact"
+    return "alongside" if rule == "contact" else rule
+
+
+async def _is_floating(session, encounter: dict, end: datetime) -> bool:
+    """True when either tanker swung enough to rule out two neighbouring jetty berths."""
+    for mmsi in (encounter["vessel_a_mmsi"], encounter["vessel_b_mmsi"]):
+        headings = await headings_between(session, mmsi, encounter["start_time"], end)
+        swing = heading_swing_deg(headings)
+        if swing is not None and swing > settings.STS_MIN_SWING_DEG:
+            return True
+    return False
+
+
 class STSDetector:
     """Detects ship-to-ship transfer events between tankers."""
 
@@ -171,6 +262,59 @@ class STSDetector:
             except Exception as e:
                 logger.error(f"STS detection error: {e}")
             await asyncio.sleep(600)  # 10 minutes
+
+    async def _record_encounters(self, session, candidate_pairs, *, oil_ports, port_zones, stats) -> set:
+        """Open or refresh the encounters among nearby pairs; return the keys still together."""
+        now = datetime.now(timezone.utc)
+        judged, heading_mmsis = [], set()
+        for va, vb in candidate_pairs:
+            mid_lat = (va.last_lat + vb.last_lat) / 2
+            mid_lon = (va.last_lon + vb.last_lon) / 2
+            near_port, port_km = is_in_or_near_port(mid_lat, mid_lon, oil_ports=oil_ports, port_zones=port_zones)
+            needs_heading = (
+                _large_pair(va, vb) if near_port else not is_sts_proximity(distance_m(_hull(va), _hull(vb)))
+            )
+            if needs_heading:
+                heading_mmsis.update((va.mmsi, vb.mmsi))
+            judged.append((va, vb, mid_lat, mid_lon, near_port, port_km))
+        headings = await latest_headings(session, sorted(heading_mmsis), now)
+
+        together = set()
+        for va, vb, mid_lat, mid_lon, near_port, port_km in judged:
+            pair_key = frozenset({va.mmsi, vb.mmsi})
+            active = _active_encounters.get(pair_key)
+            rule = match_encounter(
+                va, vb, near_port=near_port, headings=headings,
+                active_rule=active.get("rule") if active else None,
+            )
+            if rule is None:
+                continue
+            together.add(pair_key)
+            touching = not near_port and is_sts_proximity(distance_m(_hull(va), _hull(vb)))
+            if active:
+                if rule == "contact":
+                    active["rule"] = rule
+                active["last_together"] = now
+                track_contact(active, touching, now)
+                continue
+            _active_encounters[pair_key] = {
+                "vessel_a_mmsi": min(va.mmsi, vb.mmsi),
+                "vessel_b_mmsi": max(va.mmsi, vb.mmsi),
+                "start_time": now,
+                "lat": mid_lat,
+                "lon": mid_lon,
+                "distance_from_port_km": port_km,
+                "va_initial_draft": va.draft,
+                "vb_initial_draft": vb.draft,
+                "rule": rule,
+                "held": rule != "contact" or _large_pair(va, vb),
+                "last_together": now,
+                "comparable": False,
+                "contact_since": now if touching else None,
+            }
+            stats["encounters"] += 1
+            logger.debug(f"STS {rule}: {va.name} + {vb.name}, {port_km:.0f}km from port")
+        return together
 
     async def detect(self):
         """Find tanker pairs in close proximity far from ports."""
@@ -330,6 +474,7 @@ class STSDetector:
             )
 
             found_pairs = set()
+            candidate_pairs: list[tuple] = []
 
             # --- O(N) Spatial Grid Optimization ---
             # Group vessels into ~1.1km integer buckets (1/100th of a degree)
@@ -375,58 +520,27 @@ class STSDetector:
                                     if abs((va.last_seen - vb.last_seen).total_seconds()) > settings.STS_MAX_POSITION_AGE_S:
                                         continue  # Positions too far apart in time
 
-                                dist_km = haversine_km(
-                                    va.last_lat, va.last_lon,
-                                    vb.last_lat, vb.last_lon,
-                                )
-                                dist_m = dist_km * 1000
-
-                                if is_sts_proximity(dist_m):
+                                hull_a, hull_b = _hull(va), _hull(vb)
+                                reach_m = max(settings.STS_PROXIMITY_M, max_alongside_distance_m(hull_a, hull_b))
+                                if distance_m(hull_a, hull_b) <= reach_m:
                                     pair_key = frozenset({va.mmsi, vb.mmsi})
-                                    if pair_key in found_pairs:
-                                        continue
-                                    
-                                    found_pairs.add(pair_key)
+                                    if pair_key not in found_pairs:
+                                        found_pairs.add(pair_key)
+                                        candidate_pairs.append((va, vb))
 
-                                    mid_lat = (va.last_lat + vb.last_lat) / 2
-                                    mid_lon = (va.last_lon + vb.last_lon) / 2
-
-                                    # Exclude encounters inside berth/anchorage polygons or near any global port
-                                    near_port, min_port_dist = is_in_or_near_port(
-                                        mid_lat,
-                                        mid_lon,
-                                        oil_ports=oil_ports,
-                                        port_zones=port_zones,
-                                    )
-                                    if near_port:
-                                        continue  # Inside/near port, skip
-
-                                    if pair_key not in _active_encounters:
-                                        # New potential STS event
-                                        _active_encounters[pair_key] = {
-                                            "vessel_a_mmsi": min(va.mmsi, vb.mmsi),
-                                            "vessel_b_mmsi": max(va.mmsi, vb.mmsi),
-                                            "start_time": datetime.now(timezone.utc),
-                                            "lat": mid_lat,
-                                            "lon": mid_lon,
-                                            "distance_from_port_km": min_port_dist,
-                                            "va_initial_draft": va.draft,
-                                            "vb_initial_draft": vb.draft,
-                                        }
-                                        stats["encounters"] += 1
-                                        logger.debug(
-                                            f"STS encounter detected: {va.name} + {vb.name}, "
-                                            f"{dist_m:.0f}m apart, {min_port_dist:.0f}km from port"
-                                        )
+            found_pairs = await self._record_encounters(
+                session, candidate_pairs, oil_ports=oil_ports, port_zones=port_zones, stats=stats
+            )
 
             # Check for encounters that ended (vessels separated)
-            ended_pairs = set(_active_encounters.keys()) - found_pairs
             now_utc = datetime.now(timezone.utc)
+            ended_pairs = pairs_that_ended(found_pairs, now_utc)
             ended_candidates: list[tuple[object, dict, float]] = []
 
             for pair_key in ended_pairs:
                 encounter = _active_encounters.pop(pair_key)
-                duration = (now_utc - encounter["start_time"]).total_seconds() / 60
+                encounter["end_time"] = encounter["last_together"] if encounter.get("held") else now_utc
+                duration = (encounter["end_time"] - encounter["start_time"]).total_seconds() / 60
 
                 if duration < settings.STS_MIN_DURATION_MIN:
                     continue  # Too brief
@@ -573,6 +687,8 @@ class STSDetector:
 
                 verified_candidates: list[tuple[object, dict, float]] = []
                 for sentinel_id, encounter, duration in ended_candidates:
+                    if encounter.get("rule") == "anchorage" and not await _is_floating(session, encounter, encounter["end_time"]):
+                        continue
                     stub = SimpleNamespace(
                         lat=encounter["lat"],
                         lon=encounter["lon"],
@@ -606,14 +722,10 @@ class STSDetector:
                 if duration > 120:  # > 2 hours
                     confidence += 0.2
 
-                # Check draft changes (need to get current vessel data)
                 mmsi_a = encounter["vessel_a_mmsi"]
                 mmsi_b = encounter["vessel_b_mmsi"]
-
-                va_result = await session.execute(select(Vessel).where(Vessel.mmsi == mmsi_a))
-                vb_result = await session.execute(select(Vessel).where(Vessel.mmsi == mmsi_b))
-                va = va_result.scalar_one_or_none()
-                vb = vb_result.scalar_one_or_none()
+                va = (await session.execute(select(Vessel).where(Vessel.mmsi == mmsi_a))).scalar_one_or_none()
+                vb = (await session.execute(select(Vessel).where(Vessel.mmsi == mmsi_b))).scalar_one_or_none()
 
                 va_draft_change = None
                 vb_draft_change = None
@@ -624,10 +736,11 @@ class STSDetector:
                     vb_draft_change = vb.draft - encounter["vb_initial_draft"]
 
                 # Inverse correlation = one loaded, one unloaded
-                if va_draft_change and vb_draft_change:
-                    if (va_draft_change > 0 and vb_draft_change < 0) or \
-                       (va_draft_change < 0 and vb_draft_change > 0):
-                        confidence += 0.3
+                opposite_drafts = bool(
+                    va_draft_change and vb_draft_change and va_draft_change * vb_draft_change < 0
+                )
+                if opposite_drafts:
+                    confidence += settings.STS_DRAFT_CONFIDENCE
 
                 # Check if either vessel has dark fleet history
                 for mmsi in [mmsi_a, mmsi_b]:
@@ -636,11 +749,6 @@ class STSDetector:
                     if gap_result.scalar_one_or_none():
                         confidence += 0.2
                         break
-
-                confidence = min(confidence, 1.0)
-
-                if confidence > 0.6:
-                    stats["confirmed"] += 1
 
                 # Merge with any recent STS event for the same pair (within 6h) to avoid duplicates
                 dedup_cutoff = encounter["start_time"] - timedelta(hours=6)
@@ -663,32 +771,44 @@ class STSDetector:
                 )
                 existing_sts = (await session.execute(existing_q)).scalar_one_or_none()
 
-                if existing_sts:
-                    total_duration = (now_utc - existing_sts.start_time).total_seconds() / 60
-                    if duration <= 120 < total_duration:
-                        confidence = min(confidence + 0.2, 1.0)
-                    existing_sts.end_time = now_utc
-                    existing_sts.confidence = round(max(existing_sts.confidence or 0.0, confidence), 2)
-                    if confidence > 0.6 and existing_sts.status != "dismissed":
-                        existing_sts.status = "confirmed"
-                    if va_draft_change is not None:
-                        existing_sts.vessel_a_draft_change = va_draft_change
-                    if vb_draft_change is not None:
-                        existing_sts.vessel_b_draft_change = vb_draft_change
-                else:
-                    sts_event = STSEvent(
-                        vessel_a_mmsi=mmsi_a,
-                        vessel_b_mmsi=mmsi_b,
-                        start_time=encounter["start_time"],
-                        end_time=now_utc,
-                        lat=encounter["lat"],
-                        lon=encounter["lon"],
-                        distance_from_port_km=encounter["distance_from_port_km"],
-                        vessel_a_draft_change=va_draft_change,
-                        vessel_b_draft_change=vb_draft_change,
-                        status="confirmed" if confidence > 0.6 else "detected",
-                        confidence=round(confidence, 2),
-                    )
+                sts_event = existing_sts or STSEvent(
+                    vessel_a_mmsi=mmsi_a,
+                    vessel_b_mmsi=mmsi_b,
+                    start_time=encounter["start_time"],
+                    lat=encounter["lat"],
+                    lon=encounter["lon"],
+                    distance_from_port_km=encounter["distance_from_port_km"],
+                    status="detected",
+                )
+                if existing_sts and duration <= 120 < (now_utc - existing_sts.start_time).total_seconds() / 60:
+                    confidence += 0.2
+                sts_event.end_time = encounter["end_time"]
+                sts_event.detection_rule = merged_rule(
+                    sts_event.detection_rule, stored_rule(encounter), existing_sts is None
+                )
+
+                if va_draft_change is not None:
+                    sts_event.vessel_a_draft_change = va_draft_change
+                if vb_draft_change is not None:
+                    sts_event.vessel_b_draft_change = vb_draft_change
+
+                sanctioned = False
+                if va and vb:
+                    await assess_event(session, sts_event, va, vb)
+                    sanctioned = await any_sanctioned(session, (va, vb))
+                    if sts_event.cargo_transfer == "confirmed" and not opposite_drafts:
+                        confidence += settings.STS_DRAFT_CONFIDENCE
+
+                # A sanction raises confidence but never confirms a transfer on its own.
+                confirmed = confidence > 0.6
+                if sanctioned:
+                    confidence += settings.STS_SANCTION_CONFIDENCE
+                sts_event.sanctioned_vessel = sanctioned
+                sts_event.confidence = round(max(sts_event.confidence or 0.0, min(confidence, 1.0)), 2)
+                if confirmed and sts_event.status != "dismissed":
+                    sts_event.status = "confirmed"
+                    stats["confirmed"] += 1
+                if existing_sts is None:
                     session.add(sts_event)
 
                 logger.debug(
@@ -696,6 +816,7 @@ class STSDetector:
                     f"duration={duration:.0f}min, confidence={confidence:.2f}"
                 )
 
+            stats["confirmed"] += await reassess_recent_events(session)
             await session.commit()
 
         duration = time.time() - start_time

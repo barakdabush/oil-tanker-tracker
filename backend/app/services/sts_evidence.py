@@ -1,0 +1,128 @@
+"""Database evidence for an STS encounter: headings, drafts and sanctions."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
+from app.utils.cargo import is_draft_physically_valid
+from app.utils.sts_cargo import assess_cargo
+
+
+async def latest_headings(session: AsyncSession, mmsis: Sequence[int], now: datetime) -> dict[int, float]:
+    """Newest recent true heading per vessel."""
+    if not mmsis:
+        return {}
+    rows = (
+        await session.execute(
+            select(VesselPosition.mmsi, VesselPosition.heading)
+            .where(
+                VesselPosition.mmsi.in_(mmsis),
+                VesselPosition.time >= now - timedelta(minutes=settings.STS_HEADING_MAX_AGE_MIN),
+                VesselPosition.heading.isnot(None),
+                VesselPosition.heading < 360,
+            )
+            .order_by(VesselPosition.time.asc())
+        )
+    ).all()
+    return {int(r.mmsi): float(r.heading) for r in rows}
+
+
+async def headings_between(session: AsyncSession, mmsi: int, start: datetime, end: datetime) -> list[float]:
+    rows = (
+        await session.execute(
+            select(VesselPosition.heading).where(
+                VesselPosition.mmsi == mmsi,
+                VesselPosition.time.between(start, end),
+                VesselPosition.heading.isnot(None),
+            )
+        )
+    ).all()
+    return [float(r.heading) for r in rows]
+
+
+async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, end: datetime) -> Optional[float]:
+    """Draft reported after the encounter minus draft reported before it."""
+    lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
+    lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    edge = timedelta(hours=1)
+    rows = (
+        await session.execute(
+            select(VesselPosition.time, VesselPosition.draft)
+            .where(
+                VesselPosition.mmsi == vessel.mmsi,
+                VesselPosition.time.between(start - lead, end + lag),
+                VesselPosition.draft.isnot(None),
+            )
+            .order_by(VesselPosition.time.asc())
+        )
+    ).all()
+    valid = [r for r in rows if is_draft_physically_valid(r.draft, vessel.length)]
+    before = [r.draft for r in valid if r.time <= start + edge]
+    after = [r.draft for r in valid if r.time >= end - edge]
+    if not before or not after:
+        return None
+    return round(after[-1] - before[-1], 2)
+
+
+async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
+    """True when either tanker is on the OFAC list, by IMO or MMSI."""
+    conditions = [OfacSanctionedVessel.mmsi.in_([v.mmsi for v in vessels])]
+    imos = [v.imo for v in vessels if v.imo]
+    if imos:
+        conditions.append(OfacSanctionedVessel.imo.in_(imos))
+    found = await session.execute(select(OfacSanctionedVessel.uid).where(or_(*conditions)).limit(1))
+    return found.first() is not None
+
+
+async def assess_event(session: AsyncSession, event: STSEvent, vessel_a: Vessel, vessel_b: Vessel) -> None:
+    """Fill the draft changes and oil-transfer estimate on ``event``."""
+    end = event.end_time or datetime.now(timezone.utc)
+    change_a = await draft_change(session, vessel_a, event.start_time, end)
+    change_b = await draft_change(session, vessel_b, event.start_time, end)
+    # Keep what the live scan measured when the stored positions say nothing.
+    change_a = event.vessel_a_draft_change if change_a is None else change_a
+    change_b = event.vessel_b_draft_change if change_b is None else change_b
+    cargo = assess_cargo(vessel_a, vessel_b, change_a, change_b)
+    event.vessel_a_draft_change = change_a
+    event.vessel_b_draft_change = change_b
+    event.cargo_transfer = cargo.transfer
+    event.cargo_from_mmsi = cargo.from_mmsi
+    event.estimated_volume_barrels = cargo.barrels
+
+
+async def reassess_recent_events(session: AsyncSession) -> int:
+    """Crews often update draft after leaving, so re-check events that ended recently.
+
+    Returns how many became confirmed transfers.
+    """
+    since = datetime.now(timezone.utc) - timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    events = (
+        await session.execute(
+            select(STSEvent).where(
+                STSEvent.end_time >= since,
+                STSEvent.status != "dismissed",
+                or_(STSEvent.cargo_transfer.is_(None), STSEvent.cargo_transfer != "confirmed"),
+            )
+        )
+    ).scalars().all()
+    newly_confirmed = 0
+    for event in events:
+        vessel_a = await session.get(Vessel, event.vessel_a_mmsi)
+        vessel_b = await session.get(Vessel, event.vessel_b_mmsi)
+        if vessel_a is None or vessel_b is None:
+            continue
+        already_counted = (event.vessel_a_draft_change or 0) * (event.vessel_b_draft_change or 0) < 0
+        await assess_event(session, event, vessel_a, vessel_b)
+        if event.cargo_transfer == "confirmed" and not already_counted:
+            event.confidence = round(min((event.confidence or 0.0) + settings.STS_DRAFT_CONFIDENCE, 1.0), 2)
+            if event.confidence > 0.6:
+                event.status = "confirmed"
+            newly_confirmed += 1
+    return newly_confirmed

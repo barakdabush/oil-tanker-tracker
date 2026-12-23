@@ -51,7 +51,8 @@ async def count_valid_sts_for_day(
     """``(events, confirmed)`` STS transfers that started on ``target_date`` (UTC).
 
     Uses :func:`load_valid_sts_events`, so stored encounters the detector no longer accepts
-    (in port, self-pairs, spoofing bursts, repeats of one pair) are not counted.
+    (in port, self-pairs, spoofing bursts, repeats of one pair) are not counted. Only the
+    original contact rule is counted, so the forecast series keeps one meaning.
     """
     day_start = datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc)
     events = await load_valid_sts_events(
@@ -59,6 +60,7 @@ async def count_valid_sts_for_day(
         start=day_start - STS_COUNT_PAD,
         end=day_start + timedelta(days=1) + STS_COUNT_PAD,
         port_context=port_context,
+        comparable_only=True,
     )
     return count_sts_by_day(events, target_date, target_date)[target_date]
 
