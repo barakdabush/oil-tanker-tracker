@@ -86,6 +86,10 @@ class STSEvent(Base):
         default="detected",
     )
     confidence = Column(Float, nullable=True)
+    detection_rule = Column(String(16), nullable=True)  # contact (NULL on old rows), alongside, anchorage
+    cargo_transfer = Column(String(16), nullable=True)  # confirmed, possible, unlikely, unknown
+    cargo_from_mmsi = Column(BigInteger, nullable=True)
+    sanctioned_vessel = Column(Boolean, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
 

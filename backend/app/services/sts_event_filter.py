@@ -5,7 +5,8 @@ time (Dec 4: no more in-port / short-vessel encounters). Old rows are never rewr
 every reader must apply the same read-time filters:
 
 1. commercial tankers on both sides,
-2. offshore only (not inside a berth/anchorage polygon or near an oil terminal / UN/LOCODE port),
+2. offshore (not inside a berth/anchorage polygon or near an oil terminal / UN/LOCODE port),
+   except large pairs the detector saw swinging at anchor (``detection_rule="anchorage"``),
 3. no self-pairs (two MMSIs on one hull) or retired synthetic IDs,
 4. no GNSS spoofing-sink bursts,
 5. one event per vessel pair per 24h (optional).
@@ -68,11 +69,13 @@ async def load_valid_sts_events(
     limit: Optional[int] = None,
     fetch_limit: Optional[int] = None,
     port_context: Optional[PortContext] = None,
+    comparable_only: bool = False,
 ) -> list[STSEventResponse]:
     """STS events starting in ``(start, end)`` that pass every read-time filter, newest first.
 
     ``fetch_limit`` caps the raw rows read (the API uses it to bound latency); leave it unset
     when counting. ``port_context`` lets a caller that runs many windows load ports once.
+    ``comparable_only`` keeps only the original contact rule, so a time series stays consistent.
     """
     from sqlalchemy.orm import aliased
 
@@ -132,12 +135,15 @@ async def load_valid_sts_events(
                 oil_ports=oil_ports,
                 port_zones=port_zones,
             )
-            if near_port:
+            # Anchorage events were already checked to be large tankers swinging at anchor.
+            if near_port and getattr(e, "detection_rule", None) != "anchorage":
                 continue
             if min_dist < float("inf"):
                 true_dist = round(min_dist, 2)
 
         resp = STSEventResponse.model_validate(e)
+        if comparable_only and resp.detection_rule not in (None, "contact"):
+            continue
         if true_dist is not None and (
             resp.distance_from_port_km is None or true_dist < resp.distance_from_port_km
         ):

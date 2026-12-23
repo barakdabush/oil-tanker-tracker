@@ -39,6 +39,33 @@ function confidenceColor(c: number): string {
   return "#94a3b8";
 }
 
+const CARGO_LABELS = {
+  confirmed: "Oil moved",
+  possible: "Possibly moved",
+  unlikely: "Unlikely (supply visit)",
+  unknown: "No draft evidence",
+} as const;
+
+function OilTransferStat({ event }: { event: STSEvent }) {
+  if (!event.cargo_transfer) return null;
+  const giver =
+    event.cargo_from_mmsi === event.vessel_a_mmsi
+      ? event.vessel_a_name || "Vessel A"
+      : event.cargo_from_mmsi === event.vessel_b_mmsi
+      ? event.vessel_b_name || "Vessel B"
+      : null;
+  return (
+    <div data-testid="sts-oil-transfer">
+      <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Oil Transfer (from draft)</div>
+      <div style={{ fontWeight: 700 }}>{CARGO_LABELS[event.cargo_transfer]}</div>
+      {giver && <div style={{ fontSize: 11 }}>from {giver}</div>}
+      {event.estimated_volume_barrels != null && (
+        <div style={{ fontSize: 11 }}>≈ {Math.round(event.estimated_volume_barrels / 1000).toLocaleString()}k bbl</div>
+      )}
+    </div>
+  );
+}
+
 import type { DockSize } from "./VesselDetailPanel";
 
 function SanctionBadge({ vessel }: { vessel?: Vessel | null }) {
@@ -309,8 +336,13 @@ export function STSDetailPanel({
             <div style={{ fontWeight: 700, color: confidenceColor(event.confidence) }}>
               {(event.confidence * 100).toFixed(0)}%
             </div>
+            {event.sanctioned_vessel && (
+              <div style={{ fontSize: 11, color: "#f87171" }}>includes sanctioned-vessel boost</div>
+            )}
           </div>
         )}
+
+        <OilTransferStat event={event} />
 
         <STSSatelliteSection event={event} />
       </div>

@@ -341,6 +341,10 @@ export interface STSEvent {
   estimated_volume_barrels: number | null;
   status: "detected" | "ongoing" | "confirmed" | "dismissed";
   confidence: number | null;
+  detection_rule?: "contact" | "alongside" | "anchorage" | null;
+  cargo_transfer?: "confirmed" | "possible" | "unlikely" | "unknown" | null;
+  cargo_from_mmsi?: number | null;
+  sanctioned_vessel?: boolean | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────

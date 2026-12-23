@@ -102,7 +102,7 @@ async def list_sts_events(
     deduplicate: bool = Query(True, description="Collapse repeated encounters between the same vessel pair within 24h"),
     db: AsyncSession = Depends(get_db),
 ):
-    """List recent ship-to-ship transfer events (commercial tankers offshore only)."""
+    """List recent ship-to-ship transfer events (commercial tankers; in port areas only large pairs at anchor)."""
     from app.services.sts_event_filter import load_valid_sts_events
 
     statuses = [s.strip() for s in status.split(",") if s.strip()] if status else None
