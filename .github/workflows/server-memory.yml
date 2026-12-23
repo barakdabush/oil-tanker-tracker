@@ -32,12 +32,10 @@ jobs:
               "SELECT 'connections = ' || count(*) FROM pg_stat_activity WHERE datname = 'oil_monitor'"
             echo "== Is swap active now? (si/so = KB a second read back / written) =="
             vmstat -w 1 6
-            echo "== Container memory by kind, and swapped out (MB) =="
-            for c in $(docker compose -f docker-compose.prod.yml ps -q); do
-              name=$(docker inspect -f '{{.Name}}' "$c" | tr -d /)
-              docker exec "$c" sh -c 'cat /sys/fs/cgroup/memory.stat; echo swap $(cat /sys/fs/cgroup/memory.swap.current)' 2>/dev/null |
-                awk -v n="$name" '{v[$1]=$2/1048576} END {printf "%s: own %d, shared %d, file cache %d, kernel %d, swapped %d\n", n, v["anon"], v["shmem"], v["file"]-v["shmem"], v["kernel"], v["swap"]}'
-            done
+            echo "== Swapped out by program (MB) =="
+            awk '/^Name:/ {n=$2} /^VmSwap:/ {s[n]+=$2} END {for (n in s) if (s[n]>5120) printf "%6d  %s\n", s[n]/1024, n}' /proc/[0-9]*/status 2>/dev/null | sort -rn
+            echo "== Container addresses (to name the database connections) =="
+            docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $(docker compose -f docker-compose.prod.yml ps -q) | tr -d /
             echo "== Database processes: own / shared / swapped MB, and what they are =="
             docker compose -f docker-compose.prod.yml exec -T db sh -c 'for p in /proc/[0-9]*; do
               grep -q "^Name:.postgres" $p/status 2>/dev/null || continue
