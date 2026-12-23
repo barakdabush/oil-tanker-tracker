@@ -22,6 +22,7 @@ import math
 import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 from weakref import WeakKeyDictionary
 
@@ -37,6 +38,12 @@ from app.config import settings
 from app.database import async_session
 from app.models.satellite import SatelliteDetection, SatelliteScene
 from app.models.vessel import Vessel, VesselPosition
+from app.services.sar_static_baseline import (
+    SarBaselineStore,
+    baseline_cache_key,
+    baseline_window_end,
+    build_baseline_payload,
+)
 from app.utils.geo import haversine_km
 
 logger = logging.getLogger(__name__)
@@ -128,47 +135,6 @@ def _orbit_direction_for_hormuz(acquired_at: datetime) -> str:
     return "DESCENDING" if utc.hour < 10 else "ASCENDING"
 
 
-def _build_multitemporal_evalscript(target_date_str: str) -> str:
-    """Build Sentinel Hub ORBIT-mosaicked evalscript returning current VV/VH + 2nd-highest prior-pass baseline."""
-    safe_date = target_date_str[:10]
-    return f"""//VERSION=3
-function setup() {{
-  return {{
-    input: [{{ bands: ["VV", "VH", "dataMask"] }}],
-    output: {{ bands: 5, sampleType: "FLOAT32" }},
-    mosaicking: "ORBIT"
-  }};
-}}
-function secondHighest(arr) {{
-  if (arr.length < 2) return 0;
-  arr.sort(function(a, b) {{ return a - b; }});
-  return arr[arr.length - 2];
-}}
-function evaluatePixel(samples, scenes) {{
-  var orbits = (scenes && scenes.orbits) ? scenes.orbits : (Array.isArray(scenes) ? scenes : []);
-  var curVV = 0, curVH = 0, curMask = 0;
-  var priorVV = [], priorVH = [];
-  for (var i = 0; i < samples.length; i++) {{
-    var s = samples[i];
-    if (!s || s.dataMask === 0) continue;
-    var o = orbits[i];
-    var dStr = o ? String(o.dateFrom || o.date || "").slice(0, 10) : "";
-    if (dStr === "{safe_date}") {{
-      if (curMask === 0) {{
-        curVV = s.VV;
-        curVH = s.VH;
-        curMask = 1;
-      }}
-    }} else if (dStr !== "") {{
-      priorVV.push(s.VV);
-      priorVH.push(s.VH);
-    }}
-  }}
-  if (curMask === 0) return [0, 0, 0, 0, 0];
-  return [curVV, curVH, 1, secondHighest(priorVV), secondHighest(priorVH)];
-}}
-"""
-
 SENTINEL1_OVERLAY_EVALSCRIPT = """//VERSION=3
 function setup() {
   return {
@@ -199,7 +165,6 @@ function evaluatePixel(sample) {
 
 AIS_MATCH_RADIUS_KM = 5.0
 AIS_MATCH_WINDOW_MINUTES = 60
-MULTITEMPORAL_LOOKBACK_DAYS = 90
 PERSISTENT_CLUTTER_RADIUS_KM = 0.25
 PERSISTENT_CLUTTER_MIN_PRIOR_SCENES = 2
 PERSISTENT_CLUTTER_LOOKBACK_DAYS = 60
@@ -730,6 +695,9 @@ class Sentinel1SARDetector:
 
     def __init__(self) -> None:
         self._logged_missing_creds = False
+        self.baseline_store = SarBaselineStore(
+            Path(settings.SAR_CACHE_DIR) / "baselines", settings.SENTINEL1_BASELINE_MAX_AGE_DAYS
+        )
 
     async def run_periodic(self) -> None:
         """Catalog & process Sentinel-1 SAR passes on startup and periodically."""
@@ -1005,63 +973,15 @@ class Sentinel1SARDetector:
         width: int = 1600,
         height: int = 1000,
     ) -> Optional[np.ndarray]:
-        """Fetch a float32 GeoTIFF (5-band multi-temporal baseline, falling back to 3-band single-scene)."""
+        """Fetch the pass's float32 VV/VH/mask tile, plus the stored static baseline as bands 4-5 when available."""
         acq_utc = (
             acquired_at.astimezone(timezone.utc)
             if acquired_at.tzinfo
             else acquired_at.replace(tzinfo=timezone.utc)
         )
-        t_from_mt = (acq_utc - timedelta(days=MULTITEMPORAL_LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        t_to_mt = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        orbit_dir = _orbit_direction_for_hormuz(acq_utc)
-
-        mt_payload = {
-            "input": {
-                "bounds": {
-                    "bbox": list(bbox),
-                    "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/4326"},
-                },
-                "data": [
-                    {
-                        "type": "sentinel-1-grd",
-                        "dataFilter": {
-                            "timeRange": {"from": t_from_mt, "to": t_to_mt},
-                            "mosaickingOrder": "mostRecent",
-                            "acquisitionMode": "IW",
-                            "polarization": "DV",
-                            "orbitDirection": orbit_dir,
-                        },
-                        "processing": {
-                            "backCoeff": "SIGMA0_ELLIPSOID",
-                            "orthorectify": True,
-                            "demInstance": "COPERNICUS_30",
-                        },
-                    }
-                ],
-            },
-            "output": {
-                "width": width,
-                "height": height,
-                "responses": [
-                    {"identifier": "default", "format": {"type": "image/tiff"}}
-                ],
-            },
-            "evalscript": _build_multitemporal_evalscript(acq_utc.strftime("%Y-%m-%d")),
-        }
-
-        try:
-            rate_limited, arr = await self._post_process_tiff(client, token, mt_payload)
-            if rate_limited:
-                return None
-            if arr is not None and arr.ndim == 3 and arr.shape[2] >= 5:
-                return arr
-            logger.warning("Multi-temporal Sentinel-1 response missing 5 bands; falling back to single-scene.")
-        except Exception as exc:
-            logger.warning(f"Multi-temporal Sentinel-1 fetch failed ({exc}); falling back to 3-band single-scene.")
-
         t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
         t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        fallback_payload = {
+        scene_payload = {
             "input": {
                 "bounds": {
                     "bbox": list(bbox),
@@ -1093,10 +1013,53 @@ class Sentinel1SARDetector:
             "evalscript": SENTINEL1_EVALSCRIPT,
         }
 
-        rate_limited, arr = await self._post_process_tiff(client, token, fallback_payload)
-        if rate_limited:
+        rate_limited, arr = await self._post_process_tiff(client, token, scene_payload)
+        if rate_limited or arr is None or arr.ndim != 3 or arr.shape[2] < 3:
+            return None if rate_limited else arr
+
+        baseline = await self._get_static_baseline(client, token, bbox, acq_utc, width, height)
+        if baseline is None:
+            return arr
+        static_vv, static_vh = baseline
+        if static_vv.shape != arr.shape[:2] or static_vh.shape != arr.shape[:2]:
+            logger.warning(f"SAR baseline shape {static_vv.shape} != tile {arr.shape[:2]}; skipping static mask.")
+            return arr
+        return np.dstack([arr[:, :, :3], static_vv, static_vh]).astype(np.float32)
+
+    async def _get_static_baseline(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        bbox: tuple[float, float, float, float],
+        acquired_at: datetime,
+        width: int,
+        height: int,
+    ) -> Optional[tuple[np.ndarray, np.ndarray]]:
+        """Return the stored 90-day clutter baseline for this tile, building and storing it only when missing."""
+        orbit_dir = _orbit_direction_for_hormuz(acquired_at)
+        key = baseline_cache_key(orbit_dir, bbox, width, height)
+        stored = self.baseline_store.find(key, acquired_at)
+        if stored is not None:
+            return stored
+
+        window_end = baseline_window_end(acquired_at)
+        payload = build_baseline_payload(bbox, orbit_dir, window_end, width, height)
+        try:
+            rate_limited, arr = await self._post_process_tiff(client, token, payload)
+        except Exception as exc:
+            logger.warning(f"SAR static baseline fetch failed ({exc}); detecting without static mask.")
             return None
-        return arr
+        if rate_limited or arr is None or arr.ndim != 3 or arr.shape[2] < 2:
+            return None
+
+        static_vv = np.ascontiguousarray(arr[:, :, 0], dtype=np.float32)
+        static_vh = np.ascontiguousarray(arr[:, :, 1], dtype=np.float32)
+        # An all-zero mosaic means no prior passes were found: use nothing, store nothing.
+        if not (np.any(static_vv > 1e-6) or np.any(static_vh > 1e-6)):
+            return None
+        self.baseline_store.save(key, window_end, static_vv, static_vh)
+        logger.info(f"Built and stored SAR static baseline {key} (window end {window_end:%Y-%m-%d}).")
+        return static_vv, static_vh
 
     async def _process_scene(self, scene: SatelliteScene, token: str) -> int:
         """Tile the Hormuz AOI (2x2 with interior seam overlap), run CFAR target detection, and fuse with AIS."""

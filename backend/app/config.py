@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     CDSE_CLIENT_SECRET: str = ""  # Free Copernicus Data Space Ecosystem OAuth client secret
     SENTINEL1_LOOKBACK_DAYS: int = 14
     SENTINEL1_RUN_INTERVAL_HOURS: int = 6
+    # Stored 90-day static-clutter baseline: rebuilt (one costly Copernicus request per tile) only when older
+    SENTINEL1_BASELINE_MAX_AGE_DAYS: int = 30
+    SAR_CACHE_DIR: str = "/app/sar_cache"  # Docker volume ``sar_cache``; ~200 MB max for baselines
     GFW_SAR_ENABLED: bool = True
     GFW_API_TOKEN: str = ""  # Free Global Fishing Watch v3 API token
     GFW_SAR_LOOKBACK_DAYS: int = 14

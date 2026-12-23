@@ -63,6 +63,8 @@ services:
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
     ports:
       - "8000:8000"
+    volumes:
+      - sar_cache:/app/sar_cache
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
@@ -100,6 +102,8 @@ services:
       NEWS_EMBEDDING_MODEL: ${NEWS_EMBEDDING_MODEL:-}
       NEWS_EMBEDDING_BASE_URL: ${NEWS_EMBEDDING_BASE_URL:-}
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
+    volumes:
+      - sar_cache:/app/sar_cache
     command: python worker.py
 
   incident-monitor:
@@ -177,3 +181,4 @@ volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  sar_cache:
