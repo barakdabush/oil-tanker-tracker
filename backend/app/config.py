@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     # Stored 90-day static-clutter baseline: rebuilt (one costly Copernicus request per tile) only when older
     SENTINEL1_BASELINE_MAX_AGE_DAYS: int = 30
     SAR_CACHE_DIR: str = "/app/sar_cache"  # Docker volume ``sar_cache``; ~200 MB max for baselines
+    SAR_PNG_CACHE_MAX_MB: int = 2048  # Rendered map tiles/overlays/chips kept on disk (LRU past this size)
     GFW_SAR_ENABLED: bool = True
     GFW_API_TOKEN: str = ""  # Free Global Fishing Watch v3 API token
     GFW_SAR_LOOKBACK_DAYS: int = 14
