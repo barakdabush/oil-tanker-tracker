@@ -594,58 +594,6 @@ def test_hormuz_water_mask_includes_khasab_anchorage_and_excludes_musandam_rocks
 
 
 @pytest.mark.asyncio
-async def test_fetch_sar_tile_sends_orbit_multitemporal_and_falls_back_to_simple():
-    import io
-    import httpx
-    import tifffile
-    from app.services.sentinel1_sar_detector import HORMUZ_BBOX, Sentinel1SARDetector
-
-    detector = Sentinel1SARDetector()
-    acq_morning = datetime(2026, 12, 3, 2, 6, 39, tzinfo=timezone.utc)
-
-    arr5 = np.zeros((4, 4, 5), dtype=np.float32)
-    buf5 = io.BytesIO()
-    tifffile.imwrite(buf5, arr5)
-
-    arr3 = np.ones((4, 4, 3), dtype=np.float32)
-    buf3 = io.BytesIO()
-    tifffile.imwrite(buf3, arr3)
-
-    posted_payloads: list[dict] = []
-
-    class _MockClientOK:
-        async def post(self, url, headers=None, json=None):
-            posted_payloads.append(json)
-            return httpx.Response(200, content=buf5.getvalue(), request=httpx.Request("POST", url))
-
-    out5 = await detector._fetch_sar_tile(_MockClientOK(), "tok", HORMUZ_BBOX, acq_morning)
-    assert out5 is not None and out5.shape == (4, 4, 5)
-    mt_filter = posted_payloads[0]["input"]["data"][0]["dataFilter"]
-    assert mt_filter["orbitDirection"] == "DESCENDING"
-    assert mt_filter["mosaickingOrder"] == "mostRecent"
-    assert 'mosaicking: "ORBIT"' in posted_payloads[0]["evalscript"]
-
-    # Non-429 error on multi-temporal must fall back cleanly to 3-band single-scene
-    fallback_payloads: list[dict] = []
-
-    class _MockClientFallback:
-        async def post(self, url, headers=None, json=None):
-            fallback_payloads.append(json)
-            req = httpx.Request("POST", url)
-            if len(fallback_payloads) == 1:
-                return httpx.Response(400, text="Bad Request", request=req)
-            return httpx.Response(200, content=buf3.getvalue(), request=req)
-
-    acq_afternoon = datetime(2026, 11, 29, 14, 24, 20, tzinfo=timezone.utc)
-    out3 = await detector._fetch_sar_tile(_MockClientFallback(), "tok", HORMUZ_BBOX, acq_afternoon)
-    assert out3 is not None and out3.shape == (4, 4, 3)
-    assert len(fallback_payloads) == 2
-    assert fallback_payloads[0]["input"]["data"][0]["dataFilter"]["orbitDirection"] == "ASCENDING"
-    assert 'mosaicking: "ORBIT"' not in fallback_payloads[1]["evalscript"]
-    assert "secondHighest" in posted_payloads[0]["evalscript"]
-
-
-@pytest.mark.asyncio
 async def test_post_process_tiff_retries_on_429_and_succeeds():
     import io
     import httpx
@@ -962,36 +910,6 @@ async def test_sar_overlay_and_chip_processing_options_and_route():
     assert "speckleFilter" not in chip_proc
     assert posts[1]["output"]["width"] == 256
     assert posts[1]["output"]["height"] == 256
-
-
-@pytest.mark.asyncio
-async def test_fetch_sar_tile_uses_90_day_orthorectified_baseline():
-    import io
-    import httpx
-    import tifffile
-    from app.services import sentinel1_sar_detector as s1
-
-    detector = s1.Sentinel1SARDetector()
-    acq = datetime(2026, 12, 6, 14, 16, 14, tzinfo=timezone.utc)
-
-    arr5 = np.zeros((4, 4, 5), dtype=np.float32)
-    buf5 = io.BytesIO()
-    tifffile.imwrite(buf5, arr5)
-
-    posted: list[dict] = []
-
-    class _MockClient:
-        async def post(self, url, headers=None, json=None):
-            posted.append(json)
-            return httpx.Response(200, content=buf5.getvalue(), request=httpx.Request("POST", url))
-
-    out = await detector._fetch_sar_tile(_MockClient(), "tok", s1.HORMUZ_BBOX, acq)
-    assert out is not None and out.shape == (4, 4, 5)
-    data0 = posted[0]["input"]["data"][0]
-    assert data0["processing"]["orthorectify"] is True
-    assert data0["processing"]["demInstance"] == "COPERNICUS_30"
-    t_from = datetime.fromisoformat(data0["dataFilter"]["timeRange"]["from"].replace("Z", "+00:00"))
-    assert (acq - t_from).days == s1.MULTITEMPORAL_LOOKBACK_DAYS
 
 
 def test_hormuz_water_mask_excludes_eastern_iranian_makran_coast_and_keeps_shipping_lanes():

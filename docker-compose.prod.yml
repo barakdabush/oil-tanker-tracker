@@ -48,6 +48,9 @@ services:
       MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
       CDSE_CLIENT_SECRET: ${CDSE_CLIENT_SECRET:-}
@@ -67,6 +70,8 @@ services:
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
     ports:
       - "8000:8000"
+    volumes:
+      - sar_cache:/app/sar_cache
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
@@ -89,6 +94,9 @@ services:
       MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       EIA_API_KEY: ${EIA_API_KEY}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
@@ -105,6 +113,8 @@ services:
       NEWS_EMBEDDING_MODEL: ${NEWS_EMBEDDING_MODEL:-}
       NEWS_EMBEDDING_BASE_URL: ${NEWS_EMBEDDING_BASE_URL:-}
       NEWS_EMBEDDING_DIM: ${NEWS_EMBEDDING_DIM:-512}
+    volumes:
+      - sar_cache:/app/sar_cache
     command: python worker.py
 
   incident-monitor:
@@ -189,3 +199,4 @@ volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  sar_cache:
