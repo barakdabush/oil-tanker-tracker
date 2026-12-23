@@ -46,6 +46,10 @@ class STSEventResponse(BaseModel):
     estimated_volume_barrels: Optional[float] = None
     status: str
     confidence: Optional[float] = None
+    detection_rule: Optional[str] = None
+    cargo_transfer: Optional[str] = None
+    cargo_from_mmsi: Optional[int] = None
+    sanctioned_vessel: Optional[bool] = None
 
     class Config:
         from_attributes = True

@@ -30,6 +30,8 @@ from app.schemas import (
     CargoEventResponse,
     VesselScheduleDetailResponse,
 )
+from app.schemas.journey import VesselJourneyResponse
+from app.services.journey_analysis import build_journey
 from app.services.destination_resolver import get_destination_resolver
 from app.services.position_cleanup import cleanup_corrupted_positions
 from app.services.vessel_dedup_audit import (
@@ -450,6 +452,19 @@ async def get_vessel(mmsi: int, db: AsyncSession = Depends(get_db)):
     if not vessel:
         raise HTTPException(status_code=404, detail="Vessel not found")
     return (await serialize_vessels(db, [vessel]))[0]
+
+
+@router.get("/{mmsi}/journey", response_model=VesselJourneyResponse)
+async def get_vessel_journey(
+    mmsi: int,
+    days: int = Query(14, ge=1, le=30),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stops, sailing legs and ship-to-ship meetings over the last ``days``, built on demand."""
+    vessel = (await db.execute(select(Vessel).where(Vessel.mmsi == mmsi))).scalar_one_or_none()
+    if not vessel:
+        raise HTTPException(status_code=404, detail="Vessel not found")
+    return await build_journey(db, vessel, days)
 
 
 @router.get("/{mmsi}/schedule", response_model=VesselScheduleDetailResponse)
