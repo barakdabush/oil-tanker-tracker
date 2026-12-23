@@ -66,6 +66,7 @@ function OilTransferStat({ event }: { event: STSEvent }) {
   );
 }
 
+import { JourneyButton } from "../VesselJourneyModal";
 import type { DockSize } from "./VesselDetailPanel";
 
 function SanctionBadge({ vessel }: { vessel?: Vessel | null }) {
@@ -343,6 +344,11 @@ export function STSDetailPanel({
         )}
 
         <OilTransferStat event={event} />
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <JourneyButton mmsi={event.vessel_a_mmsi} label={`🧭 Journey: ${event.vessel_a_name || "Vessel A"}`} />
+          <JourneyButton mmsi={event.vessel_b_mmsi} label={`🧭 Journey: ${event.vessel_b_name || "Vessel B"}`} />
+        </div>
 
         <STSSatelliteSection event={event} />
       </div>

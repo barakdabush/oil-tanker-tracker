@@ -104,6 +104,7 @@ class Settings(BaseSettings):
     STS_ANCHORAGE_MIN_DWT: float = 60000.0
     STS_MIN_SWING_DEG: float = 20.0
     STS_MIN_SWING_SAMPLES: int = 4
+    STS_JETTY_MAX_SWING_DEG: float = 5.0  # This little swing means tied to a jetty
     # Large or hull-alongside pairs survive this long without matching (swing, missed reports).
     STS_ENCOUNTER_GRACE_MIN: int = 60
     # Oil-transfer estimate
