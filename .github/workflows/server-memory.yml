@@ -45,4 +45,5 @@ jobs:
             echo "== Database sessions by state =="
             docker compose -f docker-compose.prod.yml exec -T db psql -U admin -d oil_monitor -At -F ' | ' -c \
               "SELECT coalesce(state, backend_type), count(*), 'oldest connection ' || coalesce(date_trunc('minute', max(now() - backend_start))::text, '-') FROM pg_stat_activity GROUP BY 1 ORDER BY 2 DESC" -c \
+              "SELECT 'app connection ' || client_addr || ', age in minutes = ' || round(extract(epoch FROM now() - backend_start) / 60) || ', idle for = ' || round(extract(epoch FROM now() - state_change) / 60) FROM pg_stat_activity WHERE client_addr IS NOT NULL ORDER BY client_addr, backend_start" -c \
               "SELECT 'database size = ' || pg_size_pretty(pg_database_size('oil_monitor'))"
