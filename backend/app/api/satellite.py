@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.debug import require_debug_token
 from app.config import settings
 from app.database import get_db
 from app.models.alert import STSEvent
@@ -282,13 +283,17 @@ async def get_satellite_chip(
     )
 
 
-@router.post("/reprocess")
+@router.post("/reprocess", dependencies=[Depends(require_debug_token)])
 async def reprocess_satellite_scenes(
     scene_id: Optional[str] = Query(None, description="Optional specific Sentinel-1 scene_id to reprocess"),
     days: int = Query(14, ge=1, le=60, description="Lookback window when scene_id is omitted"),
     limit: int = Query(6, ge=1, le=20, description="Max scenes to reprocess when scene_id is omitted"),
 ):
-    """Re-run Sentinel-1 SAR detection on an explicit scene or recent Hormuz overpasses."""
+    """Re-run Sentinel-1 SAR detection on an explicit scene or recent Hormuz overpasses.
+
+    Each run spends Copernicus quota, so it needs ADMIN_DEBUG_TOKEN
+    (``Authorization: Bearer <token>`` or ``X-Debug-Token``).
+    """
     if not (settings.SENTINEL1_ENABLED and settings.CDSE_CLIENT_ID and settings.CDSE_CLIENT_SECRET):
         raise HTTPException(status_code=503, detail="Copernicus CDSE credentials not configured")
 
