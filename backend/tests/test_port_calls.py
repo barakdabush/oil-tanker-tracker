@@ -9,6 +9,7 @@ from app.utils.port_calls import (
     UNLOADING,
     StateInterval,
     classify_call_cargo,
+    find_berthings,
     group_port_calls,
 )
 
@@ -92,3 +93,75 @@ def test_cargo_outcome_from_drafts():
     assert classify_call_cargo(12.0, 12.3, 0.5) == NO_CHANGE
     assert classify_call_cargo(None, 12.0, 0.5) == NO_DRAFT
     assert classify_call_cargo(12.0, None, 0.5) == NO_DRAFT
+
+
+# --- Finished waits: one berthing per call, wait = arrival to first berth ---
+
+
+def test_berthing_wait_runs_from_arrival_to_first_berth():
+    [b] = find_berthings(
+        [
+            iv("underway", None, -10, 0),
+            iv("anchored_waiting", 7, 0, 20),
+            iv("at_port", 7, 20, 44),
+            iv("underway", None, 44, None),
+        ]
+    )
+    assert (b.port_id, b.arrival_time, b.berth_start) == (7, T0, T0 + timedelta(hours=20))
+    assert b.wait_hours == 20.0 and b.arrival_known
+
+
+def test_berthing_is_known_before_departure():
+    [b] = find_berthings([iv("underway", None, -5, 0), iv("anchored_waiting", 7, 0, 30), iv("at_port", 7, 30, None)])
+    assert b.wait_hours == 30.0
+
+
+def test_short_breaks_do_not_restart_the_wait_and_shifts_do_not_count_twice():
+    berthings = find_berthings(
+        [
+            iv("underway", None, -5, 0),
+            iv("anchored_waiting", 7, 0, 10),
+            iv("idle_drifting", None, 10, 11),  # speed blip at anchor
+            iv("anchored_waiting", 7, 11, 25),
+            iv("dark", None, 25, 27),  # short AIS gap
+            iv("anchored_waiting", 7, 27, 40),
+            iv("at_port", 7, 40, 50),
+            iv("anchored_waiting", 7, 50, 52),  # shift off the berth and back
+            iv("at_port", 7, 52, 70),
+            iv("underway", None, 70, None),
+        ]
+    )
+    assert len(berthings) == 1
+    assert berthings[0].wait_hours == 40.0
+
+
+def test_long_absence_splits_calls_and_direct_berthing_waits_zero():
+    berthings = find_berthings(
+        [
+            iv("underway", None, -5, 0),
+            iv("anchored_waiting", 7, 0, 6),
+            iv("at_port", 7, 6, 20),
+            iv("underway", None, 20, 40),
+            iv("at_port", 7, 40, 60),
+            iv("underway", None, 60, None),
+        ]
+    )
+    assert [b.wait_hours for b in berthings] == [6.0, 0.0]
+
+
+def test_anchoring_at_one_port_then_berthing_at_another_is_a_new_call():
+    [b] = find_berthings(
+        [iv("underway", None, -5, 0), iv("anchored_waiting", 7, 0, 10), iv("at_port", 9, 10, 20)]
+    )
+    assert (b.port_id, b.wait_hours) == (9, 0.0)
+
+
+def test_ship_that_never_berths_has_no_berthing():
+    assert find_berthings([iv("underway", None, -5, 0), iv("anchored_waiting", 7, 0, 100), iv("underway", None, 100, None)]) == []
+
+
+def test_arrival_after_ais_silence_or_at_start_of_history_is_unknown():
+    after_dark = find_berthings([iv("dark", None, -30, 0), iv("anchored_waiting", 7, 0, 5), iv("at_port", 7, 5, None)])
+    no_history = find_berthings([iv("anchored_waiting", 7, 0, 5), iv("at_port", 7, 5, None)])
+    assert not after_dark[0].arrival_known
+    assert not no_history[0].arrival_known

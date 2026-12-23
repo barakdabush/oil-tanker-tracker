@@ -354,7 +354,7 @@ async def cleanup_synthetic_duplicates(
             update(AISGap)
             .where(
                 AISGap.mmsi.in_(retired_mmsis),
-                AISGap.status.in_(("monitoring", "dark", "extended_dark")),
+                AISGap.status.in_(("monitoring", "dark", "extended_dark", "out_of_coverage")),
             )
             .values(status="resolved", gap_end=now_utc)
         )

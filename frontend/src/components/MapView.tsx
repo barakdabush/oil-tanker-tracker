@@ -16,9 +16,13 @@ import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
 import { CoverageLayer } from "./map/CoverageLayer";
+import { OpenWatersLayer } from "./map/OpenWatersLayer";
 import { PathsLayer, type PathsView } from "./map/PathsLayer";
 import { VesselDetailPanel, type DockSize } from "./map/VesselDetailPanel";
 import { STSDetailPanel } from "./map/STSDetailPanel";
+import { PortFocus } from "./map/PortFocus";
+import { PortGraphPanel } from "./map/PortGraphPanel";
+import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
@@ -98,6 +102,7 @@ export default function MapView() {
   const [showCoverage, setShowCoverage] = useState(false);
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [showPaths, setShowPaths] = useState(false);
+  const [showOpenWaters, setShowOpenWaters] = useState(false);
   const [pathsDays, setPathsDays] = useState(14);
   // One grid per window, kept so flipping back to a window already seen is instant.
   const [pathsByDays, setPathsByDays] = useState<Record<number, TrafficLanesResponse>>({});
@@ -160,6 +165,7 @@ export default function MapView() {
   const [replayLoop, setReplayLoop] = useState(true);
   const [replayShowTails, setReplayShowTails] = useState(true);
   const [replayHideSpoofed, setReplayHideSpoofed] = useState(false);
+  const [replayFocusMmsi, setReplayFocusMmsi] = useState<number | null>(null);
 
   // Regional GNSS Spoofing / EW overlay state
   const [showSpoofing, setShowSpoofing] = useState(true);
@@ -181,6 +187,21 @@ export default function MapView() {
   
   const API = getApiUrl();
   const WS_API = getWsUrl();
+
+  // Clicking a port narrows the map to the vessels tied to that exact port
+  const [selectedPort, setSelectedPort] = useState<Port | null>(null);
+  const { overview: portOverview, failed: portOverviewFailed } = usePortOverview(API, selectedPort?.id ?? null);
+
+  useEffect(() => {
+    portOverview?.vessels.forEach((v) => allVesselsRef.current.set(v.mmsi, v));
+  }, [portOverview]);
+
+  const shownVessels = useMemo(() => {
+    if (!selectedPort) return vessels;
+    const portVessels = portOverview?.vessels ?? [];
+    if (!selectedVessel || portVessels.some((v) => v.mmsi === selectedVessel.mmsi)) return portVessels;
+    return [...portVessels, selectedVessel];
+  }, [selectedPort, portOverview, vessels, selectedVessel]);
 
   const selectedVesselRef = useRef(selectedVessel);
   const stsHighlightedMmsisRef = useRef(stsHighlightedMmsis);
@@ -436,6 +457,12 @@ export default function MapView() {
     };
   }, [API, showSatellite]);
 
+  // Time of the last client-side imagery load failure. The status poll must not
+  // clear an error-derived "unavailable" flag right away, or the overlay would
+  // reload, fail and flip the Radar button in an endless loop.
+  const sarImageryErrorAtRef = useRef<number>(0);
+  const SAR_IMAGERY_RETRY_MS = 5 * 60 * 1000;
+
   useEffect(() => {
     if (!showSatellite) return;
     let cancelled = false;
@@ -446,22 +473,28 @@ export default function MapView() {
         if (!res.ok || cancelled) return;
         const payload = await res.json();
         if (cancelled || typeof payload?.imagery_available !== "boolean") return;
-        setSarImageryUnavailable(!payload.imagery_available);
-        setSarImageryReason(payload.imagery_unavailable_reason ?? null);
+        const unavailable = !payload.imagery_available;
+        if (
+          !unavailable &&
+          Date.now() - sarImageryErrorAtRef.current < SAR_IMAGERY_RETRY_MS
+        ) {
+          return;
+        }
+        setSarImageryUnavailable(unavailable);
+        setSarImageryReason(unavailable ? payload.imagery_unavailable_reason ?? null : null);
       } catch (_) {}
     };
 
     checkImageryStatus();
-    if (!sarImageryUnavailable) return () => { cancelled = true; };
-
     const intervalId = setInterval(checkImageryStatus, 60 * 1000);
     return () => {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [API, showSatellite, sarImageryUnavailable]);
+  }, [API, showSatellite]);
 
   const handleSarImageryError = useCallback(() => {
+    sarImageryErrorAtRef.current = Date.now();
     setSarImageryUnavailable(true);
     setSarImageryReason((prev) => prev ?? "upstream_unavailable");
   }, []);
@@ -524,7 +557,7 @@ export default function MapView() {
           const existing = allVesselsRef.current.get(data.mmsi);
           let updated: Vessel | undefined;
           if (existing) {
-            const clearedState = existing.operational_state === "dark" ? null : existing.operational_state;
+            const clearedState = existing.operational_state === "dark" || existing.operational_state === "out_of_range" ? null : existing.operational_state;
             updated = {
               ...existing,
               operational_state: clearedState,
@@ -591,7 +624,7 @@ export default function MapView() {
             prev && prev.mmsi === selectedUpdate.mmsi
               ? {
                   ...prev,
-                  operational_state: prev.operational_state === "dark" ? null : prev.operational_state,
+                  operational_state: prev.operational_state === "dark" || prev.operational_state === "out_of_range" ? null : prev.operational_state,
                   last_lat: selectedUpdate.lat,
                   last_lon: selectedUpdate.lon,
                   last_speed: selectedUpdate.speed,
@@ -714,6 +747,7 @@ export default function MapView() {
         const startEpoch = Math.floor(Date.parse(data.start_time) / 1000);
         replayClockRef.current.currentSec = startEpoch;
         setReplayData(data);
+        setReplayFocusMmsi((prev) => (prev != null && data.vessels.some((v) => v.mmsi === prev) ? prev : null));
         setReplayPlaying(data.vessel_count > 0);
       } catch (err: any) {
         if (err?.name !== "AbortError") {
@@ -739,6 +773,7 @@ export default function MapView() {
       if (enabled) {
         setReplayMode(true);
         setMeasureEnabled(false);
+        setSelectedPort(null);
         setSelectedStsEvent(null);
         setStsHighlightedMmsis(null);
         setReplayError(null);
@@ -748,6 +783,7 @@ export default function MapView() {
         setReplayPlaying(false);
         setReplayMode(false);
         setReplayData(null);
+        setReplayFocusMmsi(null);
         setReplayError(null);
         replayClockRef.current.currentSec = 0;
         replayClockRef.current.activeCount = 0;
@@ -775,6 +811,7 @@ export default function MapView() {
       setReplayStartTime(tStr);
       setReplayHours(clampedHours);
       setMeasureEnabled(false);
+      setSelectedPort(null);
       setSelectedStsEvent(null);
       setStsHighlightedMmsis(null);
       setReplayError(null);
@@ -873,6 +910,7 @@ export default function MapView() {
 
   const handleSelectReplayVessel = useCallback(
     async (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => {
+      setReplayFocusMmsi(track.mmsi);
       const cached = allVesselsRef.current.get(track.mmsi);
       if (cached) {
         handleVesselClick(cached);
@@ -915,11 +953,22 @@ export default function MapView() {
   const handleSelectSts = useCallback((event: STSEvent | null) => {
     setSelectedStsEvent(event);
     if (event) {
+      setSelectedPort(null);
       setSelectedVessel(null);
       setActiveDetail("sts");
       setDockSize("compact");
       setMobileLegendOpen(false);
     }
+  }, []);
+
+  const handleSelectPort = useCallback((port: Port) => {
+    setSelectedPort(port);
+    setSelectedVessel(null);
+    setSelectedStsEvent(null);
+    setStsHighlightedMmsis(null);
+    setActiveDetail(null);
+    setDockSize("compact");
+    setMobileLegendOpen(false);
   }, []);
 
   useEffect(() => {
@@ -962,12 +1011,12 @@ export default function MapView() {
 
   const vesselStateCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const v of vessels) {
+    for (const v of shownVessels) {
       const key = getVesselStateKey(v);
       counts[key] = (counts[key] || 0) + 1;
     }
     return counts;
-  }, [vessels]);
+  }, [shownVessels]);
 
   const satelliteMatchedCount = useMemo(
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
@@ -991,7 +1040,8 @@ export default function MapView() {
 
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
-  const hasBottomPanel = showVesselDock || showStsDock;
+  const showPortDock = !showVesselDock && selectedPort !== null;
+  const hasBottomPanel = showVesselDock || showPortDock || showStsDock;
 
   return (
     <div className="map-view-root">
@@ -1074,6 +1124,8 @@ export default function MapView() {
             spoofingCount={spoofingEvents.length}
             showPaths={showPaths}
             setShowPaths={setShowPaths}
+            showOpenWaters={showOpenWaters}
+            setShowOpenWaters={setShowOpenWaters}
             pathsStatus={pathsStatus}
             pathsDays={pathsDays}
           />
@@ -1103,10 +1155,17 @@ export default function MapView() {
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
+            {showOpenWaters && <OpenWatersLayer apiBase={API} />}
             {showPaths && (
               <PathsLayer data={paths} apiBase={API} days={pathsDays} onView={setPathsView} />
             )}
-            <PortLayer ports={ports} showPorts={showPorts} measureEnabled={measureEnabled} />
+            <PortLayer
+              ports={ports}
+              showPorts={showPorts}
+              measureEnabled={measureEnabled}
+              onSelectPort={handleSelectPort}
+            />
+            {selectedPort && <PortFocus port={selectedPort} />}
 
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
               <AnimatedTrail
@@ -1149,7 +1208,7 @@ export default function MapView() {
             )}
             {!replayMode && (
               <VesselLayer
-                vessels={vessels}
+                vessels={shownVessels}
                 selectedVessel={selectedVessel}
                 highlightedMmsis={stsHighlightedMmsis}
                 handleVesselClick={handleVesselClick}
@@ -1166,6 +1225,7 @@ export default function MapView() {
                 loop={replayLoop}
                 showWakeTails={replayShowTails}
                 selectedMmsi={selectedVessel?.mmsi ?? null}
+                focusMmsi={replayFocusMmsi}
                 onSelectVessel={handleSelectReplayVessel}
                 onPlaybackEnd={handleReplayPlaybackEnd}
               />
@@ -1245,6 +1305,8 @@ export default function MapView() {
               showWakeTails={replayShowTails}
               onToggleWakeTails={() => setReplayShowTails((t) => !t)}
               hideSpoofed={replayHideSpoofed}
+              focusMmsi={replayFocusMmsi}
+              onChangeFocusMmsi={setReplayFocusMmsi}
               onToggleHideSpoofed={handleToggleHideSpoofed}
               onLoadViewport={() => loadReplayForViewport()}
               onClose={() => handleToggleReplayMode(false)}
@@ -1279,6 +1341,15 @@ export default function MapView() {
               loadingTrail={loadingTrail}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
+              dockSize={dockSize}
+              onCycleDockSize={cycleDockSize}
+            />
+          ) : showPortDock && selectedPort ? (
+            <PortGraphPanel
+              port={selectedPort}
+              overview={portOverview}
+              failed={portOverviewFailed}
+              onClose={() => setSelectedPort(null)}
               dockSize={dockSize}
               onCycleDockSize={cycleDockSize}
             />

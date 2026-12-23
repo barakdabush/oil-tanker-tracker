@@ -277,7 +277,7 @@ async def test_classify_all_ignores_stale_dark_gap_for_fresh_vessel(monkeypatch)
     execute_results = [
         make_result([]),
         make_result([vessel]),
-        make_result([987654321]),
+        make_result([SimpleNamespace(mmsi=987654321, status="dark")]),
         make_result([]),
         make_result([]),
         make_result([]),

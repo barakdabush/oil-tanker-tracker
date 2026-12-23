@@ -39,6 +39,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       ADMIN_DEBUG_TOKEN: ${ADMIN_DEBUG_TOKEN:-}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
@@ -79,6 +82,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       EIA_API_KEY: ${EIA_API_KEY:-your_eia_api_key_here}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
@@ -130,6 +136,9 @@ services:
       AIS_API_KEY: ${AIS_API_KEY}
       OPENWATERS_API_KEY: ${OPENWATERS_API_KEY:-}
       HORMUZ_NOW_ENABLED: ${HORMUZ_NOW_ENABLED:-true}
+      DIGITRAFFIC_ENABLED: ${DIGITRAFFIC_ENABLED:-true}
+      BARENTSWATCH_CLIENT_ID: ${BARENTSWATCH_CLIENT_ID:-}
+      BARENTSWATCH_CLIENT_SECRET: ${BARENTSWATCH_CLIENT_SECRET:-}
     ports:
       - "8001:8001"
     volumes:

@@ -72,6 +72,7 @@ interface ReplayLayerProps {
   showWakeTails: boolean;
   wakeTailHours?: number;
   selectedMmsi: number | null;
+  focusMmsi?: number | null;
   onSelectVessel: (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => void;
   onPlaybackEnd: () => void;
 }
@@ -94,6 +95,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   showWakeTails,
   wakeTailHours = 3,
   selectedMmsi,
+  focusMmsi = null,
   onSelectVessel,
   onPlaybackEnd,
 }: ReplayLayerProps) {
@@ -111,6 +113,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   const wakeTailHoursRef = useRef(wakeTailHours);
   const selectedMmsiRef = useRef(selectedMmsi);
   const replayDataRef = useRef(replayData);
+  const focusMmsiRef = useRef(focusMmsi);
 
   useEffect(() => {
     onSelectRef.current = onSelectVessel;
@@ -131,6 +134,10 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   useEffect(() => {
     selectedMmsiRef.current = selectedMmsi;
   }, [selectedMmsi]);
+
+  useEffect(() => {
+    focusMmsiRef.current = focusMmsi;
+  }, [focusMmsi]);
 
   useEffect(() => {
     replayDataRef.current = replayData;
@@ -162,7 +169,9 @@ export const ReplayLayer = React.memo(function ReplayLayer({
       const tailSeconds = showWakeTailsRef.current ? wakeTailHoursRef.current * 3600 : 0;
       const selMmsi = selectedMmsiRef.current;
 
+      const focus = focusMmsiRef.current;
       for (const track of data.vessels) {
+        if (focus != null && track.mmsi !== focus) continue;
         const state = interpolateTrackAt(track, targetSec);
         if (!state) continue;
 
@@ -350,7 +359,17 @@ export const ReplayLayer = React.memo(function ReplayLayer({
     if (!replayData) return;
     const active = renderFrame(clockBridge.currentSec);
     notifyListeners(clockBridge.currentSec, active);
-  }, [replayData, showWakeTails, wakeTailHours, selectedMmsi, clockBridge, renderFrame, notifyListeners]);
+  }, [replayData, showWakeTails, wakeTailHours, selectedMmsi, focusMmsi, clockBridge, renderFrame, notifyListeners]);
+
+  // Zoom to the focused vessel's whole track when focus changes
+  useEffect(() => {
+    if (focusMmsi == null || !replayData) return;
+    const track = replayData.vessels.find((t) => t.mmsi === focusMmsi);
+    if (!track) return;
+    const pts: [number, number][] = track.points.map((p) => [p[1], p[2]]);
+    if (pts.length > 0) map.fitBounds(L.latLngBounds(pts), { padding: [60, 60], maxZoom: 10, animate: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMmsi, map]);
 
   // Self-contained 60 FPS RAF playback loop (zero MapView React re-renders)
   useEffect(() => {

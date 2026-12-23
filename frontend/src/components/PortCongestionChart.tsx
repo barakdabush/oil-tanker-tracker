@@ -115,6 +115,15 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
           {formatWaitHours(p.avg_wait_hours)}
         </span>
 
+        {!!p.finished_berthings_7d && (
+          <>
+            <span style={{ color: "#a3e635" }}>Finished Wait (7d avg)</span>
+            <span style={{ fontWeight: 700, color: "#a3e635", fontVariantNumeric: "tabular-nums" }}>
+              {formatWaitHours(p.finished_avg_wait_hours_7d)} ({p.finished_berthings_7d} berthed)
+            </span>
+          </>
+        )}
+
         {p.max_wait_hours != null && (
           <>
             <span style={{ color: "#f87171" }}>Max Wait Time</span>

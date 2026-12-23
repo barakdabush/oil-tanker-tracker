@@ -8,6 +8,9 @@ services:
   db:
     image: timescale/timescaledb-ha:pg16
     logging: *default-logging
+    # The image sizes these from the whole server (955 MB of shared buffers), but the
+    # server is shared with the app, so give the database less of it.
+    command: postgres -c shared_buffers=512MB -c effective_cache_size=1536MB -c maintenance_work_mem=128MB
     environment:
       POSTGRES_DB: oil_monitor
       POSTGRES_USER: admin
@@ -42,8 +45,12 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
       CDSE_CLIENT_SECRET: ${CDSE_CLIENT_SECRET:-}
@@ -84,8 +91,12 @@ services:
       backend:
         condition: service_healthy
     environment:
+      MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
+      # Rendered SAR PNGs on the sar_cache volume, so deploys never re-buy them from Copernicus
+      SAR_DISK_CACHE_DIR: /app/sar_cache/png
+      SAR_DISK_CACHE_MAX_MB: ${SAR_DISK_CACHE_MAX_MB:-2048}
       AIS_API_KEY: ${AIS_API_KEY}
       EIA_API_KEY: ${EIA_API_KEY}
       CDSE_CLIENT_ID: ${CDSE_CLIENT_ID:-}
@@ -114,6 +125,7 @@ services:
       db:
         condition: service_healthy
     environment:
+      MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
       GITHUB_INCIDENT_TOKEN: ${GITHUB_INCIDENT_TOKEN:-}
@@ -134,11 +146,17 @@ services:
       backend:
         condition: service_healthy
     environment:
+      MALLOC_ARENA_MAX: "2"
       DATABASE_URL: postgresql+asyncpg://admin:secret@db:5432/oil_monitor
       DATABASE_URL_SYNC: postgresql://admin:secret@db:5432/oil_monitor
       AIS_API_KEY: ${AIS_API_KEY}
       OPENWATERS_API_KEY: ${OPENWATERS_API_KEY:-}
       HORMUZ_NOW_ENABLED: ${HORMUZ_NOW_ENABLED:-true}
+      DIGITRAFFIC_ENABLED: ${DIGITRAFFIC_ENABLED:-true}
+      BARENTSWATCH_CLIENT_ID: ${BARENTSWATCH_CLIENT_ID:-}
+      BARENTSWATCH_CLIENT_SECRET: ${BARENTSWATCH_CLIENT_SECRET:-}
+      # zones | global | global_trial (worldwide for 60 min after start, then zones; guarded)
+      AIS_COVERAGE_MODE: ${AIS_COVERAGE_MODE:-global}
     ports:
       - "8001:8001"
     command: uvicorn websocket_app:app --host 0.0.0.0 --port 8001

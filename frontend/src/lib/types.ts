@@ -258,6 +258,35 @@ export interface PortListResponse {
   total: number;
 }
 
+export interface MedianComparison {
+  value: number | null;
+  median: number | null;
+  pct_of_median: number | null;
+}
+
+export interface PortDayPoint {
+  date: string;
+  inside: number | null;
+  waiting: number | null;
+  inbound: number | null;
+  time_in_port_hours: number | null;
+  wait_hours: number | null;
+  time_in_port_hours_7d: number | null;
+  wait_hours_7d: number | null;
+}
+
+export interface PortOverview {
+  port_id: number;
+  name: string;
+  inside: MedianComparison;
+  waiting: MedianComparison;
+  inbound: MedianComparison;
+  time_in_port_hours: MedianComparison & { samples: number };
+  wait_hours: MedianComparison & { samples: number };
+  daily: PortDayPoint[];
+  vessels: Vessel[];
+}
+
 // ─── Cargo Event Types ──────────────────────────────────────────────────────
 
 export interface CargoEvent {
@@ -424,6 +453,7 @@ export interface FleetStatus {
   in_transit: number;
   at_port: number;
   currently_dark: number;
+  out_of_range?: number;
   loaded: number;
   ballast: number;
 }
@@ -555,6 +585,12 @@ export interface PortCongestionItem {
   prev_7d_median_waiting?: number | null;
   prev_7d_median_berthed?: number | null;
   prev_7d_median_wait_hours?: number | null;
+  /** Finished waits (arrival to first berth, once per call) of calls berthed in the last 7 days. */
+  finished_berthings_7d?: number;
+  finished_waited_7d?: number;
+  finished_avg_wait_hours_7d?: number | null;
+  finished_median_wait_hours_7d?: number | null;
+  finished_p90_wait_hours_7d?: number | null;
   queue_delta_vs_7d?: number | null;
   queue_delta_pct_vs_7d?: number | null;
   status?: PortStatusLevel;
@@ -629,6 +665,13 @@ export interface PortHistoryPoint {
   avg_wait_hours: number | null;
   median_wait_hours?: number | null;
   utilization_pct: number | null;
+  /** Calls that berthed this UTC day, and their finished waits (arrival to first berth). */
+  berthings?: number;
+  waited_berthings?: number;
+  unknown_arrival_berthings?: number;
+  finished_avg_wait_hours?: number | null;
+  finished_median_wait_hours?: number | null;
+  finished_p90_wait_hours?: number | null;
 }
 
 export interface PortHistoryResponse {
@@ -1153,138 +1196,6 @@ export interface SatelliteSummary {
   imagery_unavailable_reason?: string | null;
 }
 
-// ─── Statements (who said what about whom) ─────────────────────────────────
-
-export interface ActorRef {
-  slug: string;
-  name: string;
-  actor_type: "person" | "state" | "org" | string;
-}
-
-export interface ActorItem extends ActorRef {
-  country: string | null;
-  role: string | null;
-  domains: string[];
-  statements_made: number;
-  statements_about: number;
-  last_statement_at: string | null;
-}
-
-export interface StatementItem {
-  id: number;
-  speaker: ActorRef;
-  target: ActorRef | null;
-  said_at: string;
-  quote: string;
-  context: string | null;
-  language: string;
-  is_direct_quote: boolean;
-  verb: string | null;
-  topic: string;
-  stance: number;
-  confidence: number;
-  extraction_method: string;
-  sentiment: number | null;
-  sentiment_label: "negative" | "neutral" | "positive" | null;
-  sense_method: string | null;
-  narrative: string;
-  domains: string[];
-  channel_key: string | null;
-  source_name: string | null;
-  source_url: string | null;
-  mention_count: number;
-}
-
-export interface StatementListResponse {
-  total: number;
-  items: StatementItem[];
-}
-
-export interface StatementCountRow {
-  actor: ActorRef;
-  count: number;
-  avg_stance: number;
-}
-
-export interface StatementPairRow {
-  speaker: ActorRef;
-  target: ActorRef;
-  count: number;
-  avg_stance: number;
-}
-
-export interface StatementSummaryResponse {
-  domain: string | null;
-  days: number;
-  total: number;
-  last_24h: number;
-  pending_articles: number;
-  anomalies: number;
-  top_speakers: StatementCountRow[];
-  top_targets: StatementCountRow[];
-  top_pairs: StatementPairRow[];
-  topics: { topic: string; count: number }[];
-  narratives?: { narrative: string; label: string; count: number; avg_sentiment: number }[];
-  sentiments?: { label: string; count: number }[];
-}
-
-export interface StatementAnomaly {
-  kind: "stance_flip" | "new_target" | "burst" | string;
-  speaker: ActorRef | null;
-  target: ActorRef | null;
-  detected_at: string;
-  severity: number;
-  description: string;
-  topic: string | null;
-  stance_delta: number | null;
-  before: StatementItem | null;
-  after: StatementItem | null;
-  statement_count: number;
-}
-
-export interface StatementDomain {
-  key: string;
-  name: string;
-  description: string;
-  actor_count: number;
-  topics: string[];
-  narratives?: { key: string; label: string }[];
-  statement_count: number;
-  channel_count: number;
-}
-
-export interface StatementChannel {
-  key: string;
-  name: string;
-  kind: string;
-  language: string;
-  domains: string[];
-  enabled: boolean;
-  in_config: boolean;
-  last_fetched_at: string | null;
-  last_status: "ok" | "error" | null;
-  last_error: string | null;
-  last_item_count: number | null;
-  items_total: number;
-  statement_count: number;
-}
-
-export interface StatementCandidate {
-  id: number;
-  domain: string;
-  name: string;
-  surname: string;
-  name_variants: Record<string, number>;
-  titles: Record<string, number>;
-  sightings: number;
-  status: "pending" | "approved" | "declined";
-  first_seen_at: string | null;
-  last_seen_at: string | null;
-  decided_at: string | null;
-  actor: ActorRef | null;
-  examples: { title: string; url: string; source_name: string | null; published_at: string }[];
-}
-
 // ─── Port barrel volumes (loaded / discharged per day) ─────────────────────
 
 export interface PortVolumeDay {
@@ -1331,6 +1242,8 @@ export interface PortVolumesResponse {
   country: string | null;
   days: number;
   method: "draft_change";
+  // First day in the window a tanker was recorded at this port; earlier days are blind. null: never in the window.
+  tracked_since?: string | null;
   summary: {
     loaded_bbl: number;
     discharged_bbl: number;
@@ -1384,4 +1297,110 @@ export interface STSSatelliteResponse {
   imagery_available: boolean;
   imagery_unavailable_reason: string | null;
   catalog_error: string | null;
+}
+
+// ─── Global oil on water (own-AIS estimate) ────────────────────────────────
+
+export interface OilOnWaterBucket {
+  ships: number;
+  bbl: number;
+}
+
+export interface OilOnWaterCurrent {
+  total_bbl: number;
+  low_bbl: number;
+  high_bbl: number;
+  ships_counted: number;
+  ships_live: number;
+  ships_carried: number;
+  ships_expired: number;
+  ships_laden: number;
+  ships_ballast: number;
+  ships_unknown: number;
+  random_sigma_bbl: number;
+  systematic_bbl: number;
+  by_group: Record<string, OilOnWaterBucket>;
+  by_basis: Record<string, OilOnWaterBucket>;
+  laden_share_by_class: Record<string, number>;
+  untracked_extrapolated_bbl: number;
+}
+
+export interface OilOnWaterPoint {
+  time: string;
+  total_bbl: number;
+  low_bbl: number;
+  high_bbl: number;
+  ships_live: number;
+  ships_carried: number;
+}
+
+export interface OilOnWaterResponse {
+  as_of: string;
+  method: string;
+  current: OilOnWaterCurrent;
+  history: OilOnWaterPoint[];
+}
+
+export interface OilFlowDay {
+  date: string;
+  loads_bbl: number;
+  loads: number;
+  discharges_bbl: number;
+  discharges: number;
+  ships_observed: number;
+}
+
+export interface OilFlowBand {
+  well_observed_ships: number;
+  turnover_per_day: number | null;
+  turnover_low: number | null;
+  turnover_high: number | null;
+  turnover_source: "own" | "pooled";
+  stock_share: number | null;
+}
+
+export interface OilFlowCurrent {
+  window_start: string;
+  window_end: string;
+  window_days: number;
+  drafts_reliable_since: string;
+  stock_as_of: string | null;
+  weighting: "by_band" | "pooled" | "none";
+  bands: Partial<Record<"crude" | "product", OilFlowBand>>;
+  reversals_dropped: number;
+  flow_bbl_d: number | null;
+  flow_low_bbl_d: number | null;
+  flow_high_bbl_d: number | null;
+  stock_bbl: number | null;
+  stock_low_bbl: number | null;
+  stock_high_bbl: number | null;
+  turnover_per_day: number | null;
+  days_aboard: number | null;
+  pooled_turnover_per_day: number | null;
+  pooled_turnover_low: number | null;
+  pooled_turnover_high: number | null;
+  discharge_turnover_per_day: number | null;
+  well_observed_ships: number;
+  observed_loads_bbl_d: number;
+  observed_discharges_bbl_d: number;
+  observed_loads: number;
+  observed_discharges: number;
+  days: OilFlowDay[];
+}
+
+export interface OilFlowPoint {
+  time: string;
+  flow_bbl_d: number | null;
+  flow_low_bbl_d: number | null;
+  flow_high_bbl_d: number | null;
+  turnover_per_day: number | null;
+  well_observed_ships: number;
+  observed_loads_bbl_d: number | null;
+}
+
+export interface OilFlowResponse {
+  as_of: string | null;
+  method: string;
+  current: OilFlowCurrent | null;
+  history: OilFlowPoint[];
 }

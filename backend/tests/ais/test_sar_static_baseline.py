@@ -157,3 +157,94 @@ def test_store_survives_unwritable_cache_dir(tmp_path):
     plane = np.zeros((2, 2), dtype=np.float32)
     assert store.save("k", datetime(2026, 11, 1, tzinfo=timezone.utc), plane, plane) is None
     assert store.find("k", datetime(2026, 11, 2, tzinfo=timezone.utc)) is None
+
+
+@pytest.mark.asyncio
+async def test_baseline_with_wrong_raster_size_is_not_stored(detector, tmp_path):
+    cdse = _RecordingCdse(baseline_response=(200, _tiff_bytes(np.full((3, 5, 2), 0.05, dtype=np.float32))))
+    tile = await detector._fetch_sar_tile(cdse, "tok", s1.HORMUZ_BBOX, MORNING_PASS, width=4, height=4)
+    assert tile is not None and tile.shape == (4, 4, 3)
+    assert not list(tmp_path.glob("*.npz"))
+
+
+# ── Quota blocks must not lose passes ──────────────────────────────────────────
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _FakeSession:
+    """Just enough of AsyncSession for run_once: pending passes, processed times, get, commit."""
+
+    def __init__(self, scenes):
+        self.scenes = {s.scene_id: s for s in scenes}
+        self._results = [list(scenes), []]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def execute(self, _query):
+        return _Rows(self._results.pop(0) if self._results else [])
+
+    async def get(self, _model, scene_id):
+        return self.scenes.get(scene_id)
+
+    async def commit(self):
+        pass
+
+
+def _pending_pass(scene_id: str, acquired_at: datetime):
+    return s1.SatelliteScene(scene_id=scene_id, acquired_at=acquired_at, status="cataloged")
+
+
+@pytest.fixture
+def quota_reset():
+    s1._set_process_backoff(0.0, "upstream_unavailable")
+    yield
+    s1._set_process_backoff(0.0, "upstream_unavailable")
+
+
+@pytest.mark.asyncio
+async def test_quota_403_leaves_pass_cataloged_and_stops_the_cycle(detector, monkeypatch, quota_reset):
+    passes = [
+        _pending_pass("S1_NEWEST", MORNING_PASS + timedelta(days=6)),
+        _pending_pass("S1_OLDER", MORNING_PASS),
+    ]
+    session = _FakeSession(passes)
+    monkeypatch.setattr(s1, "async_session", lambda: session)
+    monkeypatch.setattr(s1.settings, "CDSE_CLIENT_ID", "id")
+    monkeypatch.setattr(s1.settings, "CDSE_CLIENT_SECRET", "secret")
+    detector._catalog_hormuz_scenes = AsyncMock(return_value=[])
+    detector._get_cdse_token = AsyncMock(return_value="tok")
+
+    async def quota_refused(scene, token):
+        s1._set_process_backoff(3600.0, "quota_exceeded")  # what a Process API 403 does
+        raise httpx.HTTPStatusError(
+            "403", request=httpx.Request("POST", s1.CDSE_PROCESS_URL), response=httpx.Response(403)
+        )
+
+    detector._process_scene = AsyncMock(side_effect=quota_refused)
+    result = await detector.run_once()
+
+    assert result["processed"] == 0
+    assert detector._process_scene.await_count == 1  # stopped: no more billed attempts this cycle
+    assert [p.status for p in passes] == ["cataloged", "cataloged"]  # both retried next cycle
+
+
+@pytest.mark.asyncio
+async def test_pass_with_no_usable_tile_is_retryable_not_final(detector, monkeypatch, quota_reset):
+    monkeypatch.setattr(s1.asyncio, "sleep", AsyncMock())  # skip the 2.5 s spacing between tiles
+    detector._fetch_sar_tile = AsyncMock(return_value=None)  # every tile rate-limited
+    with pytest.raises(s1.SarImageryUnavailable):
+        await detector._process_scene(_pending_pass("S1_RATE_LIMITED", MORNING_PASS), "tok")

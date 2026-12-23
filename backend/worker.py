@@ -23,17 +23,21 @@ from app.services.macro_market_fetcher import MacroMarketFetcher
 from app.services.oil_fundamentals_fetcher import OilFundamentalsFetcher
 from app.services.portwatch_fetcher import PortWatchFetcher
 from app.services.portwatch_port_fetcher import PortWatchPortFetcher
+from app.services.oil_flow_estimator import OilFlowEstimator
+from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.services.market_bars_fetcher import MarketBarsFetcher
 from app.services.deep_forecast_tracker import DeepForecastTracker
+from app.services.spike_forecaster import SpikeForecaster
 from app.services.ofac_fetcher import OfacSanctionsFetcher
 from app.services.vessel_state_classifier import VesselStateClassifier
+from app.services.port_wait_tracker import PortWaitTracker
+from app.services.port_inbound import PortInboundRecorder
 from app.services.data_coverage import DataCoverageTracker
 from app.services.strait_risk_fetcher import StraitRiskFetcher
 from app.services.news_fetcher import NewsFetcher
 from app.services.news_embedder import NewsEmbedder
 from app.services.news_llm_enricher import NewsLLMEnricher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer
-from app.statements.ingestor import StatementIngestor
 from app.services.sentinel1_sar_detector import Sentinel1SARDetector
 from app.services.gfw_sar_fetcher import GfwSarFetcher
 from app.services.schedule_evaluator import ScheduleEvaluator
@@ -60,17 +64,21 @@ async def run_workers():
     oil_fundamentals_fetcher = OilFundamentalsFetcher()
     portwatch_fetcher = PortWatchFetcher()
     portwatch_port_fetcher = PortWatchPortFetcher()
+    oil_on_water_estimator = OilOnWaterEstimator()
+    oil_flow_estimator = OilFlowEstimator()
     market_bars_fetcher = MarketBarsFetcher()
     deep_forecast_tracker = DeepForecastTracker()
+    spike_forecaster = SpikeForecaster()
     ofac_fetcher = OfacSanctionsFetcher()
     vessel_state_classifier = VesselStateClassifier()
+    port_wait_tracker = PortWaitTracker()
+    port_inbound_recorder = PortInboundRecorder()
     data_coverage_tracker = DataCoverageTracker()
     strait_risk_fetcher = StraitRiskFetcher()
     news_fetcher = NewsFetcher()
     news_embedder = NewsEmbedder()
     news_llm_enricher = NewsLLMEnricher()
     news_impact_analyzer = NewsImpactAnalyzer()
-    statement_ingestor = StatementIngestor()
     sentinel1_sar_detector = Sentinel1SARDetector()
     gfw_sar_fetcher = GfwSarFetcher()
     schedule_evaluator = ScheduleEvaluator()
@@ -89,17 +97,21 @@ async def run_workers():
     fundamentals_task = asyncio.create_task(oil_fundamentals_fetcher.run_periodic())
     portwatch_task = asyncio.create_task(portwatch_fetcher.run_periodic())
     portwatch_port_task = asyncio.create_task(portwatch_port_fetcher.run_periodic())
+    oil_on_water_task = asyncio.create_task(oil_on_water_estimator.run_periodic())
+    oil_flow_task = asyncio.create_task(oil_flow_estimator.run_periodic())
     market_bars_task = asyncio.create_task(market_bars_fetcher.run_periodic())
     deep_forecast_task = asyncio.create_task(deep_forecast_tracker.run_periodic())
+    spike_forecast_task = asyncio.create_task(spike_forecaster.run_periodic())
     ofac_task = asyncio.create_task(ofac_fetcher.run_periodic())
     state_task = asyncio.create_task(vessel_state_classifier.run_periodic())
+    port_wait_task = asyncio.create_task(port_wait_tracker.run_periodic())
+    port_inbound_task = asyncio.create_task(port_inbound_recorder.run_periodic())
     coverage_task = asyncio.create_task(data_coverage_tracker.run_periodic())
     strait_risk_task = asyncio.create_task(strait_risk_fetcher.run_periodic())
     news_fetch_task = asyncio.create_task(news_fetcher.run_periodic())
     news_embed_task = asyncio.create_task(news_embedder.run_periodic())
     news_llm_task = asyncio.create_task(news_llm_enricher.run_periodic())
     news_impact_task = asyncio.create_task(news_impact_analyzer.run_periodic())
-    statement_task = asyncio.create_task(statement_ingestor.run_periodic())
     sentinel1_task = asyncio.create_task(sentinel1_sar_detector.run_periodic())
     gfw_sar_task = asyncio.create_task(gfw_sar_fetcher.run_periodic())
     schedule_task = asyncio.create_task(schedule_evaluator.run_periodic())
@@ -113,10 +125,10 @@ async def run_workers():
         # Wait for all tasks to complete (they loop forever)
         await asyncio.gather(
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
-            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, ofac_task, log_flush_task,
-            state_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task, statement_task,
+            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, spike_forecast_task, ofac_task, log_flush_task,
+            state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
-            coverage_task,
+            coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")

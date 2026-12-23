@@ -13,6 +13,7 @@ from sqlalchemy import desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.services.ais_ingestion import fit_openwaters_boxes
 from app.models.system_log import SystemLog
 
 router = APIRouter()
@@ -500,6 +501,12 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
         "services": services,
         "pipelines": pipelines,
     }
+
+
+@router.get("/openwaters-boxes", response_model=list[tuple[float, float, float, float]])
+async def get_openwaters_boxes():
+    """Where Open Waters is asked for positions: (min_lat, min_lon, max_lat, max_lon)."""
+    return fit_openwaters_boxes(None)
 
 
 @router.get("/logs")

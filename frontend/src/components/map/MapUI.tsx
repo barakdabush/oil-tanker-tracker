@@ -20,6 +20,8 @@ interface MapUIProps {
   showCoverage?: boolean;
   setShowCoverage?: (s: boolean) => void;
   coverageBlindShare?: number;
+  showOpenWaters?: boolean;
+  setShowOpenWaters?: (s: boolean) => void;
   vesselStateCounts?: Record<string, number>;
   portsCount?: number;
   satelliteCount?: number;
@@ -120,7 +122,8 @@ const VESSEL_LEGEND_GROUPS: Array<{
   { keys: ["anchored_waiting"], label: "Anchored (Queue Wait)", color: "#f59e0b", badge: "anchor" },
   { keys: ["idle_drifting"], label: "Idle / Drifting", color: "#f59e0b" },
   { keys: ["sts_transfer", "floating_storage"], label: "STS / Floating Storage", color: "#a855f7" },
-  { keys: ["dark"], label: "Dark (AIS off > 6h)", color: "#ef4444" },
+  { keys: ["dark"], label: "Dark (silent inside AIS coverage)", color: "#ef4444" },
+  { keys: ["out_of_range"], label: "Out of AIS Range", color: "#64748b" },
 ];
 
 export function MapLegend({
@@ -398,6 +401,8 @@ export function MapLayerControls({
   showCoverage = false,
   setShowCoverage,
   coverageBlindShare,
+  showOpenWaters = false,
+  setShowOpenWaters,
   satelliteCount = 0,
   satelliteDarkCount = 0,
   measureEnabled,
@@ -425,6 +430,8 @@ export function MapLayerControls({
   | "showCoverage"
   | "setShowCoverage"
   | "coverageBlindShare"
+  | "showOpenWaters"
+  | "setShowOpenWaters"
   | "satelliteCount"
   | "satelliteDarkCount"
   | "measureEnabled"
@@ -501,6 +508,20 @@ export function MapLayerControls({
               ? ` (${Math.round(coverageBlindShare * 100)}% silent)`
               : ""}
           </span>
+        </button>
+      )}
+      {setShowOpenWaters && (
+        <button
+          type="button"
+          data-testid="openwaters-toggle-btn"
+          onClick={() => setShowOpenWaters(!showOpenWaters)}
+          className={`map-layer-btn${showOpenWaters ? " active-teal" : ""}`}
+          title="Where we ask Open Waters for ship positions"
+          aria-label="Toggle Open Waters areas layer"
+          aria-pressed={showOpenWaters}
+        >
+          <span>🌊</span>
+          <span className="label-desktop">Open Waters</span>
         </button>
       )}
       {setShowPaths && (
@@ -621,7 +642,9 @@ export function SarPassBar({
   const radarTitle = imageryUnavailable
     ? imageryUnavailableReason === "not_configured"
       ? "Copernicus Sentinel-1 imagery is not configured — cached vessel markers remain visible"
-      : "Copernicus Sentinel-1 imagery service is temporarily unavailable — cached vessel markers remain visible"
+      : imageryUnavailableReason === "quota_exceeded"
+        ? "Copernicus processing quota is exhausted — cached vessel markers remain visible"
+        : "Copernicus Sentinel-1 imagery service is temporarily unavailable — cached vessel markers remain visible"
     : isAllMode
       ? "Select a specific pass to view raw SAR radar image"
       : "Toggle raw Sentinel-1 SAR radar image";

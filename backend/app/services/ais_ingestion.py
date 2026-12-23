@@ -6,8 +6,10 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 
+import httpx
 import websockets
 from sqlalchemy import select
 
@@ -27,10 +29,18 @@ from app.utils.mmsi_mid import (
     is_valid_imo,
     normalize_flag_code,
 )
-from app.utils.port_zones import is_small_barge_or_harbor_craft
+from app.utils.port_zones import is_small_barge_or_harbor_craft, port_zone_boxes
+from app.services import openwaters_boxes, openwaters_list
+from app.services.ais_coverage import (
+    AISCoverageController,
+    read_host_available_mb,
+    read_process_rss_mb,
+)
 from app.ws_manager import manager
 
 logger = logging.getLogger(__name__)
+# httpx logs every request URL; the Open Waters tanker list's carries hundreds of boxes
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 from app.types.ais import AISPositionReport, AISShipDimension, AISEta, AISShipStaticData, AISMetaData, AISMessage
@@ -52,8 +62,8 @@ CHOKEPOINT_BBOXES = [
 ]
 
 # Additional coastal oil-corridor & major hub bounding boxes subscribed on
-# aisstream.io (Open Waters stays on the 8 core CHOKEPOINT_BBOXES due to its
-# area limit). Bridges key blind spots between chokepoints without global noise.
+# aisstream.io (Open Waters has an area limit and gets its own boxes, see
+# app/services/openwaters_boxes.py). Bridges key blind spots between chokepoints without global noise.
 CORRIDOR_BBOXES = [
     (5.0, 66.0, 23.5, 82.0),      # West India & Sri Lanka (Jamnagar, Mumbai, Colombo — Hormuz <-> Malacca)
     (30.5, 22.0, 38.0, 36.5),     # Eastern Mediterranean & Aegean (Suez <-> Bosporus + Laconian Gulf STS)
@@ -232,6 +242,8 @@ from app.services.hormuz_now_ingestion import (
     poll_hormuz_now_forever,
     synthetic_mmsi_for_hormuz_id,
 )
+from app.services.digitraffic_ingestion import poll_digitraffic_forever
+from app.services.barentswatch_ingestion import BarentsWatchAuthError, poll_barentswatch_forever
 
 # In-memory caches to avoid excessive DB writes and UI updates
 _last_saved_positions = {}
@@ -273,6 +285,59 @@ def _should_log_imo_collision(imo: int, mmsi: int, now_ts: float) -> bool:
             _imo_collision_last_logged.pop(k, None)
     _imo_collision_last_logged[key] = now_ts
     return True
+
+
+# A second MMSI broadcasting the same name from the same spot as an IMO-registered ship is an echo
+# (a misconfigured second transponder or a relay that rewrites the MMSI), not a second hull. The
+# 30-minute dedup audit retires it, but every new message put it straight back on the map.
+TWIN_ECHO_MAX_KM = 1.0
+TWIN_ECHO_MAX_AGE_S = 1800.0
+TWIN_SAME_HULL_MAX_LENGTH_DIFF = 0.25  # same as the audit's SAME_HULL_MAX_LENGTH_DIFF
+_suppressed_twin_positions: dict[int, int] = {}  # echo MMSI -> positions dropped
+_imo_mmsi_cache: tuple[float, set[int]] = (0.0, set())
+
+
+def _mmsis_with_active_imo(now_ts: float) -> set[int]:
+    """MMSIs that own a valid IMO in this process, refreshed at most once a minute."""
+    global _imo_mmsi_cache
+    built_at, mmsis = _imo_mmsi_cache
+    if now_ts - built_at > 60.0:
+        mmsis = set(_imo_to_active_mmsi.values())
+        _imo_mmsi_cache = (now_ts, mmsis)
+    return mmsis
+
+
+def _twin_echo_of(mmsi: int, name: Optional[str], lat: float, lon: float, timestamp: datetime) -> Optional[int]:
+    """The IMO-registered MMSI this position echoes, or None.
+
+    Echo: same name, this MMSI has no IMO, the other has one, it was heard within
+    TWIN_ECHO_MAX_KM and TWIN_ECHO_MAX_AGE_S of this fix, and the hull lengths don't differ by
+    more than the audit's same-hull limit.
+    """
+    if is_synthetic_mmsi(mmsi):
+        return None
+    norm = normalize_vessel_name(name or _real_mmsi_names.get(mmsi))
+    group = _vessel_name_to_mmsi.get(norm) if norm else None
+    if not group or isinstance(group, int) or len(group) < 2:
+        return None
+    with_imo = _mmsis_with_active_imo(timestamp.timestamp())
+    if mmsi in with_imo:
+        return None
+    for other in group:
+        if other == mmsi or other not in with_imo:
+            continue
+        tp = _last_trusted_positions.get(other)
+        if not tp or tp.get("time") is None:
+            continue
+        if abs((timestamp - _ensure_utc(tp["time"])).total_seconds()) > TWIN_ECHO_MAX_AGE_S:
+            continue
+        if haversine_km(tp["lat"], tp["lon"], lat, lon) > TWIN_ECHO_MAX_KM:
+            continue
+        len_a, len_b = _known_lengths.get(mmsi), _known_lengths.get(other)
+        if len_a and len_b and abs(len_a - len_b) > TWIN_SAME_HULL_MAX_LENGTH_DIFF * max(len_a, len_b):
+            continue
+        return other
+    return None
 
 
 def _register_real_vessel_name(name: Optional[str], mmsi: int) -> None:
@@ -367,7 +432,14 @@ _source_stats = {
     "aisstream": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
     "openwaters": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None, "sub_sources": {}},
     "hormuz_now": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "digitraffic": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
+    "barentswatch": {"messages_received": 0, "tanker_positions": 0, "dropped_glitches": 0, "last_message_at": None},
 }
+
+# Worldwide-vs-zones switch for aisstream.io and the live socket it may need to close.
+_coverage = AISCoverageController.from_settings()
+_aisstream_ws = None
+COVERAGE_SAMPLE_SECONDS = 10.0
 
 
 def _parse_ais_timestamp(timestamp_str: Optional[str], fallback: datetime) -> datetime:
@@ -412,9 +484,15 @@ def get_ingestion_stats() -> dict:
             "sub_sources": dict(_source_stats["openwaters"]["sub_sources"]),
         },
         "hormuz_now": dict(_source_stats["hormuz_now"]),
+        "digitraffic": dict(_source_stats["digitraffic"]),
+        "barentswatch": dict(_source_stats["barentswatch"]),
         "known_tankers": len(_known_tankers),
         "known_short_vessels": len(_known_short_vessels),
         "pending_positions": len(_pending_positions),
+        "known_non_tankers": len(_known_non_tankers),
+        "suppressed_twin_mmsis": len(_suppressed_twin_positions),
+        "suppressed_twin_positions": sum(_suppressed_twin_positions.values()),
+        **_coverage.stats(),
     }
 
 
@@ -565,20 +643,71 @@ async def start_ais_ingestion():
     tasks = []
     if settings.AIS_API_KEY and settings.AIS_API_KEY != "your_aisstream_api_key_here":
         tasks.append(_run_stream_loop("aisstream.io", _connect_and_consume_aisstream))
+        tasks.append(_coverage_monitor_loop())
     else:
         logger.warning("AIS_API_KEY is not configured; skipping aisstream.io connection.")
 
     if settings.OPENWATERS_ENABLED:
-        tasks.append(_run_stream_loop("openwaters.io", _connect_and_consume_openwaters))
+        for side in ("west", "east"):
+            tasks.append(
+                _run_stream_loop(f"openwaters.io {side}", partial(_connect_and_consume_openwaters, side == "east"))
+            )
+        if settings.OPENWATERS_API_KEY:  # without a token the list takes only 100 sq°
+            tasks.append(_run_stream_loop("openwaters.io tanker list", _poll_openwaters_tanker_list))
 
     if settings.HORMUZ_NOW_ENABLED:
         tasks.append(_run_stream_loop("hormuz.now", _poll_and_consume_hormuz_now))
+
+    if settings.DIGITRAFFIC_ENABLED:
+        tasks.append(_run_stream_loop("digitraffic", _poll_and_consume_digitraffic))
+
+    if settings.BARENTSWATCH_CLIENT_ID and settings.BARENTSWATCH_CLIENT_SECRET:
+        tasks.append(_run_stream_loop("barentswatch", _poll_and_consume_barentswatch))
+    else:
+        logger.info("BARENTSWATCH_CLIENT_ID/SECRET not set; skipping the Norwegian open AIS feed.")
 
     if not tasks:
         logger.error("No AIS stream sources enabled or configured!")
         return
 
     await asyncio.gather(*tasks)
+
+
+async def _coverage_monitor_loop():
+    """Sample ingest load every few seconds; drop worldwide coverage back to zones when told to."""
+    loop = asyncio.get_event_loop()
+    while True:
+        try:
+            await _coverage_monitor_tick(loop)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # never let telemetry take the AIS feeds down
+            logger.error(f"AIS coverage monitor error: {e}")
+
+
+async def _coverage_monitor_tick(loop) -> None:
+    started = loop.time()
+    await asyncio.sleep(COVERAGE_SAMPLE_SECONDS)
+    lag_ms = max(0.0, (loop.time() - started - COVERAGE_SAMPLE_SECONDS) * 1000.0)
+    stats = _source_stats["aisstream"]
+    reason = _coverage.sample(
+        loop.time(),
+        stats["messages_received"],
+        stats["tanker_positions"],
+        read_process_rss_mb(),
+        read_host_available_mb(),
+        lag_ms,
+    )
+    if reason:
+        logger.warning(
+            f"AIS worldwide coverage switched back to zones ({reason}); load while global: {_coverage.stats()}"
+        )
+        ws = _aisstream_ws
+        if ws is not None:
+            try:
+                await ws.close()  # the stream loop reconnects with the zone boxes
+            except Exception as e:
+                logger.warning(f"Closing aisstream socket after coverage revert failed: {e}")
 
 
 AIS_STREAM_STABLE_SECONDS = 60.0
@@ -645,7 +774,7 @@ async def _connect_and_consume_aisstream():
         "APIKey": settings.AIS_API_KEY,
         "BoundingBoxes": [
             [[max_lat, min_lon], [min_lat, max_lon]]
-            for (min_lat, min_lon, max_lat, max_lon) in AISSTREAM_BBOXES
+            for (min_lat, min_lon, max_lat, max_lon) in _coverage.subscription_boxes(AISSTREAM_BBOXES)
         ],
         "FilterMessageTypes": list(POSITION_MSG_TYPES + STATIC_MSG_TYPES),
     }
@@ -658,12 +787,17 @@ async def _connect_and_consume_aisstream():
         settings.AIS_WS_URL,
         open_timeout=30,
     ) as ws:
+        global _aisstream_ws
+        _aisstream_ws = ws
         await ws.send(json.dumps(subscribe_msg))
-        logger.info(
-            f"✅ Connected to aisstream.io — receiving AIS data across "
-            f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors + "
-            f"{len(TERMINAL_BBOXES)} oil terminals)"
-        )
+        if _coverage.global_active:
+            logger.info(f"✅ Connected to aisstream.io — WORLDWIDE coverage (mode={_coverage.mode})")
+        else:
+            logger.info(
+                f"✅ Connected to aisstream.io — receiving AIS data across "
+                f"{len(AISSTREAM_BBOXES)} zones ({len(CHOKEPOINT_BBOXES)} chokepoints + {len(CORRIDOR_BBOXES)} oil corridors + "
+                f"{len(TERMINAL_BBOXES)} oil terminals)"
+            )
 
         async for raw_msg in ws:
             try:
@@ -677,6 +811,56 @@ async def _connect_and_consume_aisstream():
                 logger.warning("Invalid JSON from aisstream.io")
             except Exception as e:
                 logger.error(f"Error processing aisstream.io message: {e}")
+
+
+OPENWATERS_PERSONAL_AREA = 400.0
+# Static data last applied from the tanker list, so unchanged details are not processed again
+_listed_static: dict[int, dict] = {}
+
+
+async def _apply_tanker_list(features: list[dict]) -> tuple[int, int]:
+    """Feed listed tankers through the stream's handlers.
+
+    Returns how many were newer than what we had, and how many of those we did not know.
+    """
+    newer = unknown = 0
+    for index, feature in enumerate(features):
+        if index % 200 == 0:
+            await asyncio.sleep(0)  # let the streams be read while working through the list
+        position = openwaters_list.position_message(feature)
+        mmsi = position["MetaData"]["MMSI"]
+        seen = _parse_ais_timestamp(position["MetaData"]["time_utc"], datetime.now(timezone.utc))
+        last_seen = _last_seen_timestamps.get(mmsi)
+        is_newer = last_seen is None or seen > last_seen
+        was_known = mmsi in _known_tankers
+        if is_newer:
+            await _process_message(position)
+        static = openwaters_list.static_message(feature)
+        if _listed_static.get(mmsi) != static["Message"]:
+            _listed_static[mmsi] = static["Message"]
+            await _process_message(static)
+        if is_newer and mmsi in _known_tankers:  # skipped craft are not counted
+            newer += 1
+            unknown += not was_known
+    return newer, unknown
+
+
+async def _poll_openwaters_tanker_list():
+    """Ask Open Waters for all tankers in our boxes, then wait for the next round."""
+    features: list[dict] = []
+    async with httpx.AsyncClient(timeout=60) as client:
+        for east in (False, True):  # two requests keep each URL short
+            features += await openwaters_list.fetch_tankers(
+                client,
+                settings.OPENWATERS_VESSELS_URL,
+                settings.OPENWATERS_API_KEY,
+                openwaters_connection_boxes(OPENWATERS_PERSONAL_AREA, east),
+            )
+    newer, unknown = await _apply_tanker_list(features)
+    logger.info(
+        f"Open Waters tanker list: {len(features)} tankers, {newer} newer than we had, {unknown} not known before"
+    )
+    await asyncio.sleep(settings.OPENWATERS_LIST_INTERVAL_SECONDS)
 
 
 def _normalize_openwaters_event(event: dict) -> Optional[dict]:
@@ -723,9 +907,9 @@ def _normalize_openwaters_event(event: dict) -> Optional[dict]:
     }
 
 
-def _fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
+def _fit_chokepoint_boxes(area_limit: Optional[float]) -> list[list[float]]:
     """Select chokepoint bounding boxes that fit within Open Waters' area limit (sq degrees)."""
-    all_boxes = [[min_lat, min_lon, max_lat, max_lon] for (min_lat, min_lon, max_lat, max_lon) in CHOKEPOINT_BBOXES]
+    all_boxes = [[min_lat, min_lon, max_lat, max_lon] for (min_lat, min_lon, max_lat, max_lon) in openwaters_boxes.CHOKEPOINTS]
     if area_limit is None or area_limit <= 0:
         return all_boxes
 
@@ -750,8 +934,45 @@ def _fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
     return selected
 
 
-async def _connect_and_consume_openwaters():
-    """Connect to Open Waters AIS /v1/stream WebSocket and consume messages."""
+# Room around a port's zones, so ships are still heard as they arrive and leave
+OPENWATERS_PORT_MARGIN_DEG = 0.1
+
+
+def _box_area(box) -> float:
+    return abs(box[2] - box[0]) * abs(box[3] - box[1])
+
+
+def _inside(box, outer) -> bool:
+    return outer[0] <= box[0] and outer[1] <= box[1] and box[2] <= outer[2] and box[3] <= outer[3]
+
+
+def fit_openwaters_boxes(area_limit: Optional[float]) -> list[list[float]]:
+    """Chokepoints, then ports, then other places tankers are heard, as far as the area limit allows."""
+    selected = _fit_chokepoint_boxes(area_limit)
+    room = float("inf") if area_limit is None or area_limit <= 0 else area_limit - sum(map(_box_area, selected))
+    for box in [*port_zone_boxes(OPENWATERS_PORT_MARGIN_DEG), *openwaters_boxes.TANKER_AREAS]:
+        if _box_area(box) <= room and not any(_inside(box, chosen) for chosen in selected):
+            selected.append(list(box))
+            room -= _box_area(box)
+    return selected
+
+
+# Each connection has its own message limit, so the boxes are shared between two.
+# West and east of this longitude carry about the same traffic.
+OPENWATERS_SPLIT_LONGITUDE = 7.0
+
+
+def openwaters_connection_boxes(area_limit: Optional[float], east: bool) -> list[list[float]]:
+    """The boxes of one of the two connections; together they are fit_openwaters_boxes."""
+    return [
+        box
+        for box in fit_openwaters_boxes(area_limit)
+        if ((box[1] + box[3]) / 2 >= OPENWATERS_SPLIT_LONGITUDE) == east
+    ]
+
+
+async def _connect_and_consume_openwaters(east: bool):
+    """Connect to Open Waters AIS /v1/stream WebSocket and consume one half of the boxes."""
     ws_url = settings.OPENWATERS_WS_URL
     if settings.OPENWATERS_API_KEY:
         sep = "&" if "?" in ws_url else "?"
@@ -772,12 +993,18 @@ async def _connect_and_consume_openwaters():
         except Exception as e:
             logger.debug(f"Open Waters initial welcome check skipped: {e}")
 
-        boxes = _fit_openwaters_boxes(area_limit)
-        if len(boxes) < len(CHOKEPOINT_BBOXES):
+        fitted = fit_openwaters_boxes(area_limit)
+        wanted = fit_openwaters_boxes(None)
+        if len(fitted) < len(wanted):
             logger.warning(
-                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(boxes)}/{len(CHOKEPOINT_BBOXES)} "
-                f"boxes (Hormuz prioritized). Set OPENWATERS_API_KEY for full 8-chokepoint coverage."
+                f"Open Waters area limit is {area_limit} sq°; subscribing to {len(fitted)}/{len(wanted)} "
+                f"boxes (chokepoints first). A higher OPENWATERS_API_KEY tier covers every port."
             )
+
+        boxes = openwaters_connection_boxes(area_limit, east)
+        if not boxes:  # a very small area limit leaves one side with nothing to ask for
+            await asyncio.sleep(3600)
+            return
 
         subscribe_msg = {
             "type": "subscribe",
@@ -1195,6 +1422,44 @@ async def _poll_and_consume_hormuz_now():
     await poll_hormuz_now_forever(_ingest_hormuz_now_snapshot)
 
 
+def _counting_consumer(source: str):
+    async def consume(msg: AISMessage):
+        stats = _source_stats[source]
+        stats["messages_received"] += 1
+        stats["last_message_at"] = datetime.now(timezone.utc).isoformat()
+        await _process_message(msg)
+
+    return consume
+
+
+_consume_digitraffic = _counting_consumer("digitraffic")
+_consume_barentswatch = _counting_consumer("barentswatch")
+
+
+async def _poll_and_consume_digitraffic():
+    """Poll the Finnish Digitraffic open AIS feed and feed its tankers into the AIS pipeline."""
+    await poll_digitraffic_forever(
+        _consume_digitraffic,
+        settings.DIGITRAFFIC_BASE_URL,
+        float(settings.DIGITRAFFIC_POLL_SECONDS),
+    )
+
+
+async def _poll_and_consume_barentswatch():
+    """Poll the Norwegian open AIS feed (BarentsWatch) and feed its tankers into the AIS pipeline."""
+    try:
+        await poll_barentswatch_forever(
+            _consume_barentswatch,
+            settings.BARENTSWATCH_CLIENT_ID,
+            settings.BARENTSWATCH_CLIENT_SECRET,
+            settings.BARENTSWATCH_LIVE_URL,
+            float(settings.BARENTSWATCH_POLL_SECONDS),
+        )
+    except BarentsWatchAuthError as e:
+        logger.error(f"{e}. Stopping the BarentsWatch feed until the configuration is updated.")
+        await asyncio.Event().wait()  # don't hammer the token endpoint with bad credentials
+
+
 async def _process_message(msg: AISMessage):
     """Process an incoming AIS message."""
     msg_type = msg.get("MessageType")
@@ -1290,6 +1555,8 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         provider = "openwaters"
     elif source == "hormuz_now":
         provider = "hormuz_now"
+    elif source in _source_stats:
+        provider = source
     else:
         provider = "aisstream"
 
@@ -1313,6 +1580,14 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     now = datetime.now(timezone.utc)
     timestamp = _parse_ais_timestamp(meta.get("time_utc", None), now)
+
+    echo_of = _twin_echo_of(mmsi, meta.get("ShipName"), lat, lon, timestamp)
+    if echo_of is not None:
+        first = mmsi not in _suppressed_twin_positions
+        _suppressed_twin_positions[mmsi] = _suppressed_twin_positions.get(mmsi, 0) + 1
+        if first:
+            logger.info(f"Ignoring MMSI {mmsi}: echo of {echo_of} (same name, no IMO, same position)")
+        return
 
     # Drop stale/out-of-order positions (e.g. delayed duplicate from a slower feed)
     last_seen_ts = _last_seen_timestamps.get(mmsi)
@@ -1782,10 +2057,14 @@ async def start_flush_task():
                 ais_s = _source_stats["aisstream"]
                 ow_s = _source_stats["openwaters"]
                 hn_s = _source_stats["hormuz_now"]
+                dt_s = _source_stats["digitraffic"]
+                bw_s = _source_stats["barentswatch"]
                 logger.info(
                     f"📊 AIS sources: aisstream(msgs={ais_s['messages_received']}, tankers={ais_s['tanker_positions']}, glitches={ais_s['dropped_glitches']}) | "
                     f"openwaters(msgs={ow_s['messages_received']}, tankers={ow_s['tanker_positions']}, glitches={ow_s['dropped_glitches']}, sub={ow_s['sub_sources']}) | "
-                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']})"
+                    f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']}) | "
+                    f"digitraffic(msgs={dt_s['messages_received']}, tankers={dt_s['tanker_positions']}, glitches={dt_s['dropped_glitches']}) | "
+                    f"barentswatch(msgs={bw_s['messages_received']}, tankers={bw_s['tanker_positions']}, glitches={bw_s['dropped_glitches']})"
                 )
         except asyncio.CancelledError:
             logger.info("Batch flush task cancelled")

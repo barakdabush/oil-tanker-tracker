@@ -148,6 +148,20 @@ jobs:
               summary = fs.readFileSync(`${process.env.RUNNER_TEMP}/summary.md`, 'utf8');
             } catch (_) {}
 
+            // run_agent.py writes this marker when no AI provider has credit or quota left:
+            // not a failure, so skip quietly (no warning, no needs-human).
+            const unavailable = summary.match(/^AI_UNAVAILABLE:\s*(.*)$/m);
+            if (unavailable) {
+              core.info(`AI triage skipped: ${unavailable[1]}`);
+              fs.writeFileSync(`${process.env.RUNNER_TEMP}/clean_summary.md`, '');
+              core.setOutput('skipped', 'true');
+              core.setOutput('skip_reason', unavailable[1]);
+              core.setOutput('severity', 'P2');
+              core.setOutput('fixable', 'false');
+              return;
+            }
+            core.setOutput('skipped', 'false');
+
             let severity = 'P2';
             let fixable = false;
             const m = summary.match(/TRIAGE_RESULT:\s*(\{[^\n]*\})\s*$/m);
@@ -263,6 +277,15 @@ jobs:
           script: |
             const fs = require('fs');
             const issue_number = Number(process.env.ISSUE_NUMBER);
+            if ('${{ steps.verdict.outputs.skipped }}' === 'true') {
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number,
+                body: '## 🤖 Incident Triage & Fix\n\n⏸️ **Skipped**: no AI provider has credit or quota left, so no triage was run. '
+                  + 'Once credit is added, re-run it from Actions → *Incident Triage & Auto-Fix Agent* → *Run workflow* with this issue number.',
+              });
+              await github.rest.issues.addLabels({ ...context.repo, issue_number, labels: ['triage-skipped'] });
+              return;
+            }
             const severity = '${{ steps.verdict.outputs.severity }}';
             const fixable = '${{ steps.verdict.outputs.fixable }}' === 'true';
             const prUrl = '${{ steps.pr.outputs.url }}';

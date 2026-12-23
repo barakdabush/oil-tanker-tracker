@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import math
+import os
 import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
@@ -38,7 +39,6 @@ from app.config import settings
 from app.database import async_session
 from app.models.satellite import SatelliteDetection, SatelliteScene
 from app.models.vessel import Vessel, VesselPosition
-from app.services.sar_png_disk_cache import get_sar_png_disk_cache, png_cache_key
 from app.services.sar_static_baseline import (
     SarBaselineStore,
     baseline_cache_key,
@@ -190,6 +190,11 @@ _CDSE_TOKEN_CACHE: dict[str, object] = {
 }
 _CDSE_TOKEN_ERROR_BACKOFF_S = 30.0
 _CDSE_PROCESS_BACKOFF_UNTIL: float = 0.0
+_CDSE_PROCESS_BACKOFF_REASON: str = "upstream_unavailable"
+# HTTP 403 from the Process API means the account is out of processing units (or lost access).
+# Retrying only burns requests, so stay quiet for a long time instead of the usual 30 s.
+_CDSE_QUOTA_BACKOFF_S = 3600.0
+_CDSE_RATE_LIMIT_BACKOFF_S = 60.0
 _CDSE_TOKEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _CDSE_PNG_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 _CDSE_IN_FLIGHT: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future]] = WeakKeyDictionary()
@@ -202,9 +207,83 @@ def get_cdse_imagery_status() -> dict[str, object]:
         return {"available": False, "reason": "not_configured"}
     now = time.monotonic()
     token_backoff = float(_CDSE_TOKEN_CACHE.get("backoff_until") or 0.0)
-    if token_backoff > now or _CDSE_PROCESS_BACKOFF_UNTIL > now:
+    if token_backoff > now:
         return {"available": False, "reason": "upstream_unavailable"}
+    if _CDSE_PROCESS_BACKOFF_UNTIL > now:
+        return {"available": False, "reason": _CDSE_PROCESS_BACKOFF_REASON}
     return {"available": True, "reason": None}
+
+
+def _set_process_backoff(seconds: float, reason: str) -> None:
+    """Pause all Process API image rendering for ``seconds`` and remember why (shown in the UI)."""
+    global _CDSE_PROCESS_BACKOFF_UNTIL, _CDSE_PROCESS_BACKOFF_REASON
+    _CDSE_PROCESS_BACKOFF_UNTIL = time.monotonic() + seconds
+    _CDSE_PROCESS_BACKOFF_REASON = reason
+
+
+def _note_process_forbidden(resp: httpx.Response) -> None:
+    """HTTP 403 from the Process API: log Copernicus's own explanation and back off for an hour."""
+    snippet = " ".join(resp.text[:300].split())
+    logger.error(
+        f"CDSE Process API returned 403 (quota exhausted or access denied); pausing imagery "
+        f"for {_CDSE_QUOTA_BACKOFF_S / 60:.0f} min. Response: {snippet}"
+    )
+    _set_process_backoff(_CDSE_QUOTA_BACKOFF_S, "quota_exceeded")
+
+
+# ─── Persistent PNG cache ──────────────────────────────────────────────────────
+# Rendered PNGs are immutable for a given scene and parameters. Keeping them on disk means a
+# restart or LRU eviction never spends Copernicus processing units on the same image twice.
+
+
+def _disk_cache_file(
+    cache_key: str, data_type: str, width: int, height: int, speckle_window: int, evalscript: str
+) -> Optional["Path"]:
+    if not settings.SAR_DISK_CACHE_DIR:
+        return None
+    digest = hashlib.sha256(
+        f"v1|{data_type}|{width}x{height}|{speckle_window}|{cache_key}|{evalscript}".encode()
+    ).hexdigest()
+    return Path(settings.SAR_DISK_CACHE_DIR) / digest[:2] / f"{digest}.png"
+
+
+def _disk_cache_read(path: Optional["Path"]) -> Optional[bytes]:
+    if path is None:
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _disk_cache_write(path: Optional["Path"], data: bytes) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        _disk_cache_prune(Path(settings.SAR_DISK_CACHE_DIR))
+    except OSError as exc:
+        logger.warning(f"SAR disk cache write failed: {exc}")
+
+
+def _disk_cache_prune(root: Path) -> None:
+    """Delete least-recently-written files once the cache exceeds SAR_DISK_CACHE_MAX_MB."""
+    limit = settings.SAR_DISK_CACHE_MAX_MB * 1024 * 1024
+    files = [(f.stat().st_mtime, f.stat().st_size, f) for f in root.glob("*/*.png")]
+    total = sum(size for _, size, _ in files)
+    if total <= limit:
+        return
+    for _, size, f in sorted(files):
+        try:
+            f.unlink()
+        except OSError:
+            continue
+        total -= size
+        if total <= limit:
+            break
 
 _WEB_MERCATOR_HALF_WORLD = 20037508.342789244
 
@@ -691,6 +770,15 @@ def _make_dedup_key(source: str, acquired_at: datetime, lat: float, lon: float) 
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:40]
 
 
+class SarImageryUnavailable(Exception):
+    """Copernicus returned no usable tile for a pass (rate-limited); the pass should be retried later."""
+
+
+def _process_api_paused() -> bool:
+    """True while a 403 quota block or upstream error has paused Process API requests."""
+    return _CDSE_PROCESS_BACKOFF_UNTIL > time.monotonic()
+
+
 class Sentinel1SARDetector:
     """Periodic worker for cataloging and processing Copernicus Sentinel-1 SAR passes over Hormuz."""
 
@@ -769,6 +857,9 @@ class Sentinel1SARDetector:
         for scene in pending_rows:
             if processed >= 3:
                 break
+            if _process_api_paused():
+                logger.info("Copernicus Process API paused (quota or upstream error); leaving passes for the next cycle.")
+                break
 
             # Sentinel-1 splits a single pass into adjacent ~25s slices; our Process API
             # query already mosaics ±15 min around acquired_at, so skip redundant slices.
@@ -790,6 +881,11 @@ class Sentinel1SARDetector:
                 total_detections += count
                 already_processed_times.append(scene.acquired_at)
             except Exception as e:
+                if isinstance(e, SarImageryUnavailable) or _process_api_paused():
+                    # Quota block (403) or rate limit: keep the pass "cataloged" so a later cycle
+                    # processes it, instead of losing it to the never-retried "error" status.
+                    logger.warning(f"Copernicus refused Sentinel-1 scene {scene.scene_id} ({e}); will retry next cycle.")
+                    break
                 logger.error(f"Failed processing Sentinel-1 scene {scene.scene_id}: {e}")
                 async with async_session() as session:
                     db_scene = await session.get(SatelliteScene, scene.scene_id)
@@ -958,6 +1054,8 @@ class Sentinel1SARDetector:
                 )
                 await asyncio.sleep(wait_s)
                 continue
+            if resp.status_code == 403:
+                _note_process_forbidden(resp)
             resp.raise_for_status()
             arr = tifffile.imread(io.BytesIO(resp.content))
             return False, arr
@@ -1052,6 +1150,9 @@ class Sentinel1SARDetector:
             return None
         if rate_limited or arr is None or arr.ndim != 3 or arr.shape[2] < 2:
             return None
+        if arr.shape[:2] != (height, width):
+            logger.warning(f"SAR baseline raster {arr.shape} != requested {height}x{width}; not storing it.")
+            return None
 
         static_vv = np.ascontiguousarray(arr[:, :, 0], dtype=np.float32)
         static_vh = np.ascontiguousarray(arr[:, :, 1], dtype=np.float32)
@@ -1076,6 +1177,7 @@ class Sentinel1SARDetector:
         ]
 
         raw_targets: list[dict] = []
+        usable_tiles = 0
         async with httpx.AsyncClient(timeout=60.0) as client:
             for tile_idx, tile_box in enumerate(sub_boxes):
                 if tile_idx > 0:
@@ -1084,6 +1186,7 @@ class Sentinel1SARDetector:
                 if arr is None or arr.ndim != 3 or arr.shape[2] < 3:
                     logger.warning(f"Skipping empty/rate-limited SAR tile {tile_idx} for {scene.scene_id}")
                     continue
+                usable_tiles += 1
                 vv = arr[:, :, 0]
                 vh = arr[:, :, 1]
                 mask = arr[:, :, 2]
@@ -1092,6 +1195,11 @@ class Sentinel1SARDetector:
                 raw_targets.extend(
                     detect_sar_targets(vv, vh, mask, tile_box, static_vv=static_vv, static_vh=static_vh)
                 )
+
+        if usable_tiles == 0 or _process_api_paused():
+            # Nothing usable, or Copernicus started refusing mid-pass (tiles missing or baseline-less):
+            # retry the whole pass later rather than store a partial result as final.
+            raise SarImageryUnavailable(f"incomplete SAR imagery for {scene.scene_id}")
 
         # Deduplicate targets near tile seams (within 0.4 km)
         deduped_targets: list[dict] = []
@@ -1311,86 +1419,6 @@ class Sentinel1SARDetector:
         return [(str(sid), float(lat), float(lon)) for sid, lat, lon in rows]
 
 
-def _build_png_payload(
-    *,
-    acquired_at: datetime,
-    bbox_3857: list[float],
-    width: int,
-    height: int,
-    speckle_window: int,
-    data_type: str,
-    evalscript: Optional[str],
-) -> dict:
-    """Process API request for one RGBA PNG render (radar backscatter or Sentinel-2 true colour)."""
-    acq_utc = (
-        acquired_at.astimezone(timezone.utc)
-        if acquired_at.tzinfo
-        else acquired_at.replace(tzinfo=timezone.utc)
-    )
-    t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    if data_type == "sentinel-1-grd":
-        processing: dict = {
-            "backCoeff": "SIGMA0_ELLIPSOID",
-            "orthorectify": True,
-            "demInstance": "COPERNICUS_30",
-            "upsampling": "BILINEAR",
-            "downsampling": "BILINEAR",
-        }
-        if speckle_window >= 3:
-            processing["speckleFilter"] = {
-                "type": "LEE",
-                "windowSizeX": speckle_window,
-                "windowSizeY": speckle_window,
-            }
-        data_entry: dict = {
-            "type": "sentinel-1-grd",
-            "dataFilter": {
-                "timeRange": {"from": t_from, "to": t_to},
-                "acquisitionMode": "IW",
-                "polarization": "DV",
-            },
-            "processing": processing,
-        }
-    else:
-        data_entry = {
-            "type": data_type,
-            "dataFilter": {
-                "timeRange": {"from": t_from, "to": t_to},
-                "maxCloudCoverage": 100,
-            },
-            "processing": {"upsampling": "BICUBIC", "downsampling": "BILINEAR"},
-        }
-
-    payload = {
-        "input": {
-            "bounds": {
-                "bbox": bbox_3857,
-                "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
-            },
-            "data": [data_entry],
-        },
-        "output": {
-            "width": width,
-            "height": height,
-            "responses": [
-                {"identifier": "default", "format": {"type": "image/png"}}
-            ],
-        },
-        "evalscript": evalscript or SENTINEL1_OVERLAY_EVALSCRIPT,
-    }
-    return payload
-
-
-def _remember_png(cache: OrderedDict[str, bytes], cache_key: str, cache_max: int, png_bytes: bytes) -> None:
-    """Insert into the in-memory LRU, evicting the oldest entries past ``cache_max``."""
-    cache[cache_key] = png_bytes
-    cache.move_to_end(cache_key)
-    while len(cache) > cache_max:
-        cache.popitem(last=False)
-
-
 async def _fetch_sar_png(
     *,
     cache: OrderedDict[str, bytes],
@@ -1405,7 +1433,7 @@ async def _fetch_sar_png(
     data_type: str = "sentinel-1-grd",
     evalscript: Optional[str] = None,
 ) -> Optional[bytes]:
-    """Fetch a Sentinel-1 (or Sentinel-2) RGBA PNG in EPSG:3857: memory LRU, then disk cache, then Copernicus.
+    """Fetch a Sentinel-1 (or Sentinel-2) RGBA PNG in EPSG:3857 with LRU caching & deduplication.
 
     ``data_type`` selects the Sentinel Hub collection: ``sentinel-1-grd`` (radar, default)
     or ``sentinel-2-l2a`` (optical true colour, used by STS satellite verification).
@@ -1416,28 +1444,29 @@ async def _fetch_sar_png(
         cache.move_to_end(cache_key)
         return cached
 
-    if bbox_3857 is None:
-        if bbox is None:
-            raise ValueError("Either bbox or bbox_3857 must be provided")
-        bbox_3857 = _bbox_4326_to_3857(bbox)
-    payload = _build_png_payload(
-        acquired_at=acquired_at,
-        bbox_3857=bbox_3857,
-        width=width,
-        height=height,
-        speckle_window=speckle_window,
-        data_type=data_type,
-        evalscript=evalscript,
+    disk_path = _disk_cache_file(
+        cache_key,
+        data_type,
+        width,
+        height,
+        speckle_window,
+        evalscript or SENTINEL1_OVERLAY_EVALSCRIPT,
     )
-    disk_cache = get_sar_png_disk_cache()
-    disk_key = png_cache_key(payload)
-    on_disk = disk_cache.get(disk_key)
-    if on_disk is not None:
-        _remember_png(cache, cache_key, cache_max, on_disk)
+    on_disk = await asyncio.to_thread(_disk_cache_read, disk_path)
+    if on_disk:
+        cache[cache_key] = on_disk
+        cache.move_to_end(cache_key)
+        while len(cache) > cache_max:
+            cache.popitem(last=False)
         return on_disk
 
     if _CDSE_PROCESS_BACKOFF_UNTIL > time.monotonic():
         return None
+
+    if bbox_3857 is None:
+        if bbox is None:
+            raise ValueError("Either bbox or bbox_3857 must be provided")
+        bbox_3857 = _bbox_4326_to_3857(bbox)
 
     in_flight = _get_in_flight_map()
     flight_key = f"{id(cache)}:{cache_key}"
@@ -1454,6 +1483,65 @@ async def _fetch_sar_png(
         if not token:
             fut.set_result(None)
             return None
+
+        acq_utc = (
+            acquired_at.astimezone(timezone.utc)
+            if acquired_at.tzinfo
+            else acquired_at.replace(tzinfo=timezone.utc)
+        )
+        t_from = (acq_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_to = (acq_utc + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        if data_type == "sentinel-1-grd":
+            processing: dict = {
+                "backCoeff": "SIGMA0_ELLIPSOID",
+                "orthorectify": True,
+                "demInstance": "COPERNICUS_30",
+                "upsampling": "BILINEAR",
+                "downsampling": "BILINEAR",
+            }
+            if speckle_window >= 3:
+                processing["speckleFilter"] = {
+                    "type": "LEE",
+                    "windowSizeX": speckle_window,
+                    "windowSizeY": speckle_window,
+                }
+            data_entry: dict = {
+                "type": "sentinel-1-grd",
+                "dataFilter": {
+                    "timeRange": {"from": t_from, "to": t_to},
+                    "acquisitionMode": "IW",
+                    "polarization": "DV",
+                },
+                "processing": processing,
+            }
+        else:
+            data_entry = {
+                "type": data_type,
+                "dataFilter": {
+                    "timeRange": {"from": t_from, "to": t_to},
+                    "maxCloudCoverage": 100,
+                },
+                "processing": {"upsampling": "BICUBIC", "downsampling": "BILINEAR"},
+            }
+
+        payload = {
+            "input": {
+                "bounds": {
+                    "bbox": bbox_3857,
+                    "properties": {"crs": "http://www.opengis.net/def/crs/EPSG/0/3857"},
+                },
+                "data": [data_entry],
+            },
+            "output": {
+                "width": width,
+                "height": height,
+                "responses": [
+                    {"identifier": "default", "format": {"type": "image/png"}}
+                ],
+            },
+            "evalscript": evalscript or SENTINEL1_OVERLAY_EVALSCRIPT,
+        }
 
         png_bytes: Optional[bytes] = None
         refreshed_token = False
@@ -1475,6 +1563,10 @@ async def _fetch_sar_png(
                         if fresh:
                             token = fresh
                             continue
+                    if resp.status_code == 403:
+                        _note_process_forbidden(resp)
+                        fut.set_result(None)
+                        return None
                     if resp.status_code in (429, 502, 503, 504):
                         if attempt < 2:
                             raw_retry = resp.headers.get("Retry-After", "1500")
@@ -1491,14 +1583,16 @@ async def _fetch_sar_png(
                             await asyncio.sleep(wait_s)
                             continue
                         if resp.status_code >= 500:
-                            _CDSE_PROCESS_BACKOFF_UNTIL = time.monotonic() + _CDSE_TOKEN_ERROR_BACKOFF_S
+                            _set_process_backoff(_CDSE_TOKEN_ERROR_BACKOFF_S, "upstream_unavailable")
+                        elif resp.status_code == 429:
+                            _set_process_backoff(_CDSE_RATE_LIMIT_BACKOFF_S, "upstream_unavailable")
                         logger.warning(
                             f"CDSE PNG request unavailable (HTTP {resp.status_code}) for {cache_key} after 3 attempts"
                         )
                         fut.set_result(None)
                         return None
                     resp.raise_for_status()
-                    _CDSE_PROCESS_BACKOFF_UNTIL = 0.0
+                    _set_process_backoff(0.0, "upstream_unavailable")
                     png_bytes = resp.content
                     break
 
@@ -1506,8 +1600,11 @@ async def _fetch_sar_png(
             fut.set_result(None)
             return None
 
-        _remember_png(cache, cache_key, cache_max, png_bytes)
-        await asyncio.to_thread(disk_cache.put, disk_key, png_bytes)
+        cache[cache_key] = png_bytes
+        cache.move_to_end(cache_key)
+        while len(cache) > cache_max:
+            cache.popitem(last=False)
+        await asyncio.to_thread(_disk_cache_write, disk_path, png_bytes)
 
         fut.set_result(png_bytes)
         return png_bytes

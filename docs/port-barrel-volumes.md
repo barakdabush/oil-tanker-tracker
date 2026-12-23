@@ -68,7 +68,15 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    `app/services/ais_ingestion.py` subscribes aisstream to a tight box around each one
    (`test_ais_terminal_coverage.py` keeps the two in step). What remains is receiver
    coverage: Ningbo-Zhoushan, Kharg, Mina Al Ahmadi, Muscat and LOOP sit inside subscribed
-   boxes but aisstream gets almost nothing there.
+   boxes but aisstream gets almost nothing there. A worldwide subscription is behind
+   `AIS_COVERAGE_MODE` (`app/services/ais_coverage.py`); `global_trial` runs it for an hour
+   with a memory / lag guard and reports the load in `/api/system/health` telemetry.
+   The Dec 20 trial (66 min over two runs) took about 5,600 msgs/min (peak 10k). Process RSS
+   stayed flat at about 185 MB, loop lag was 2 ms or less, and host free memory never went
+   below 480 MB. Stored positions per hour rose about 3×, almost all of the gain from aisstream.
+   Production now runs `global` (set in `docker-compose.prod.yml`). The same guard still
+   switches back to zones if memory or lag breaches its limits; set `AIS_COVERAGE_MODE=zones`
+   to opt out.
 3. **Stale drafts.** `no_change` calls at oil terminals with long berth stays are likely drafts
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
@@ -76,9 +84,92 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
 5. **Calibrate against official data** (JODI monthly exports, EIA weekly imports) and publish
    a scorecard: the "Beat the Number" feature.
 
+## Global oil on water (own estimator)
+
+A second, global number: barrels aboard the tracked tanker fleet right now. It uses only our
+AIS, never PortWatch/JODI/EIA (those stay a scorecard).
+
+- **Logic:** `app/utils/oil_on_water.py` (pure, tested in `tests/test_oil_on_water.py`).
+  Ocean-going tankers only (≥120 m or ≥10k DWT). Each ship gets a mean and σ:
+  ballast → 0; laden → draft estimate (or 95% of capacity without a draft); ambiguous draft →
+  draft estimate with σ = 20% of capacity; no draft at all → laden share of live ships of the
+  same hull class (prior) × 95% of capacity.
+- **Who counts:** heard within 6 h = live; silent up to 30 days = carried forward with its last
+  state (grouped as out_of_range or dark using the coverage verdicts from #223); silent longer =
+  expired, left out of the total and shown separately as an extrapolation.
+- **Range:** 2 × random σ (cancels across thousands of ships) plus systematic terms: 20% of
+  carried-forward barrels and 10 points of laden share on no-draft ships. On live data
+  (Dec 2026) this gave about 900M bbl, 705M–1,095M; the systematic part dominates.
+- **Plumbing:** `OilOnWaterEstimator` in the worker snapshots every 30 min into
+  `oil_on_water_snapshots`; `GET /api/analytics/oil-on-water?days=30` serves current detail and
+  history; `OilOnWaterCard` sits on the analytics page.
+- **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
+  number (barrels moved per day) from loads/discharges.
+
+## Barrels moved per day (own estimator)
+
+`app/utils/oil_flow.py` (tests in `tests/test_oil_flow.py`), run every 6 h by `OilFlowEstimator`
+into `oil_flow_estimates`, served at `GET /api/analytics/oil-flow`, shown in `BarrelsMovedCard`.
+
+- **Observed loads and discharges.** For each ocean-going tanker, take the last draft it
+  reported on each UTC day. A jump of at least 1 m and a quarter of capacity between two
+  observed days is a load or a discharge. It is sized with the same draft-to-barrels function
+  as the oil-on-water stock. A jump counts only if the ship was heard within 3 days before it.
+  A crude-size hull that jumps and jumps back within 2 days is treated as a typo; small
+  product and bunker tankers really cycle that fast, so theirs are kept. This number is a
+  floor: it misses ships we did not hear before and after.
+- **Global flow (Little's law).** Flow = barrels on water ÷ days a barrel spends aboard.
+  Turnover = loads ÷ barrel-days aboard, measured over the last 30 days on ships heard
+  (with a draft) on at least 40% of days. It is computed separately for crude-size hulls
+  (Aframax and larger) and product-size hulls, then weighted by each band's share of the
+  oil-on-water stock (`by_class` in the snapshot). Without the split, fast-cycling small
+  tankers, which dominate the well-observed sample, would set the rate for a stock that is
+  mostly VLCCs. A band with fewer than 30 such ships borrows the pooled rate (flagged in
+  `bands`). Range = bootstrap over ships × the oil-on-water range.
+- **Data sources and freshness:**
+  - Drafts come from `vessel_positions.draft`, which ingestion stamps with the latest
+    *static* draft it holds for the ship.
+  - **Until 2026-12-03 ~08:00 UTC ingestion divided aisstream drafts by 10** (fixed in
+    `4f585ee`). Stored drafts before then read 0.5–1.5 m and are not metres, so days before
+    `DRAFTS_RELIABLE_SINCE` (2026-12-04) are ignored and the window is clamped to it. Hull
+    validity bounds reject those values anyway; `vessels.draft` and the stock are not
+    affected.
+  - The stock is the latest oil-on-water snapshot. If it is older than 6 h, the flow is
+    withheld rather than scaled by a stale number.
+- **First look (600-ship live sample, Dec 20, 16 usable days):**
+  - 108 well-observed ships; about 23–28 days aboard; about 33–40M bbl/day.
+  - Crude-size ships carry about two thirds of the stock.
+  - Before the review fixes, the 13 unusable days had produced about 27M bbl/day from
+    only 39 qualifying ships.
+- **Known biases:** crews who never update the draft hide loads but still count as barrels
+  aboard. That pushes turnover down and the flow low. The figure covers the tankers we track,
+  not the world. Compare with JODI/EIA in the scorecard before trusting the absolute level.
+
+## Dark vs out of AIS range
+
+`app/utils/ais_coverage_grid.py`, run by `DarkFleetDetector` every 15 min.
+
+- **Coverage:** a 1° cell is covered if tanker positions from any feed arrived in at least
+  50% of the last 168 hours (`ais_coverage_cells`, refreshed hourly).
+- **Rule for a tanker silent 6 h or more:**
+  - Last position uncovered → out of range (`last_position_uncovered`).
+  - Within 25 km of a port, or of its resolved destination → dark, with no projection
+    (`silent_near_port`). Ships near port have most likely arrived.
+  - Moving at 3 kn or more → dead-reckon up to 48 h. Leaving covered cells → out of range
+    (`sailed_out_of_coverage`); otherwise dark (`silent_inside_coverage`).
+  - Stopped → dark (`silent_while_stationary`).
+- **Motion:** comes from the ship's own last 3 h of positions (20 min minimum span), worked out
+  once per gap. AIS-reported speed and course are the fallback; they are often stale near
+  ports. Example: AL SAMHA reported 321° but its track was 218°, into Abu Dhabi.
+- **Storage:** `ais_gaps.silence_reason` and `motion_source` / `motion_speed_kn` /
+  `motion_course` record the verdict and the motion used. The classifier copies the reason
+  into `vessels.state_reason`, so the map panel shows why.
+- **Map panel:** the badge for dark and out-of-range ships counts from *last seen*, not from
+  when the label was applied.
+
 ## Settings and migrations
 
 - Migrations, in order: `recalculate_cargo_event_barrels`, `add_portwatch_port_daily`, `add_port_calls`,
-  `add_oil_terminal_zone_polygons`.
+  `add_oil_terminal_zone_polygons`, `add_ais_coverage`, `add_oil_on_water_snapshots`, `add_oil_flow_estimates`, `add_ais_gap_silence_reason`.
 - `PORT_PROXIMITY_KM`, `STATIONARY_SPEED_KNOTS` and `DEPARTURE_SPEED_KNOTS` in `Settings` are
   no longer read. They are kept so a `.env` that still sets them does not fail validation.

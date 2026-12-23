@@ -59,15 +59,6 @@ interface HealthResponse {
   pipelines: PipelineFreshness[];
 }
 
-interface SystemLogEntry {
-  id: number;
-  created_at: string | null;
-  service: string;
-  level: string;
-  logger_name: string;
-  message: string;
-}
-
 function formatTimeAgo(iso: string | null | undefined): string {
   if (!iso) return "Never";
   const ts = new Date(iso).getTime();
@@ -103,18 +94,6 @@ function statusBadgeClass(status: string): string {
   }
 }
 
-function levelBadgeStyle(level: string): React.CSSProperties {
-  switch (level) {
-    case "ERROR":
-    case "CRITICAL":
-      return { background: "rgba(239, 68, 68, 0.16)", color: "#f87171", border: "1px solid rgba(239, 68, 68, 0.35)" };
-    case "WARNING":
-      return { background: "rgba(245, 158, 11, 0.16)", color: "#fbbf24", border: "1px solid rgba(245, 158, 11, 0.35)" };
-    default:
-      return { background: "rgba(6, 182, 212, 0.14)", color: "#22d3ee", border: "1px solid rgba(6, 182, 212, 0.3)" };
-  }
-}
-
 function serviceAccent(status: string): string {
   switch (status) {
     case "healthy":
@@ -130,59 +109,26 @@ function serviceAccent(status: string): string {
 
 export default function SystemPage() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [logs, setLogs] = useState<SystemLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [serviceFilter, setServiceFilter] = useState("all");
-  const [levelFilter, setLevelFilter] = useState("ALL");
-  const [searchQuery, setSearchQuery] = useState("");
   const [autoRefresh, setAutoRefresh] = useState(true);
 
   const fetchAll = useCallback(async () => {
-    const API = getApiUrl();
-    const params = new URLSearchParams({ limit: "150" });
-    if (serviceFilter !== "all") params.set("service", serviceFilter);
-    if (levelFilter !== "ALL") params.set("level", levelFilter);
-    if (searchQuery.trim()) params.set("search", searchQuery.trim());
-
     try {
-      const [hResult, lResult] = await Promise.allSettled([
-        fetch(`${API}/api/system/health`),
-        fetch(`${API}/api/system/logs?${params.toString()}`),
-      ]);
-
-      const errs: string[] = [];
-
-      if (hResult.status === "fulfilled") {
-        if (hResult.value.ok) {
-          const hData: HealthResponse = await hResult.value.json();
-          setHealth(hData);
-        } else {
-          errs.push(`Health API returned ${hResult.value.status}`);
-        }
+      const res = await fetch(`${getApiUrl()}/api/system/health`);
+      if (res.ok) {
+        setHealth((await res.json()) as HealthResponse);
+        setError(null);
       } else {
-        errs.push(`Health API error: ${hResult.reason}`);
+        setError(`Health API returned ${res.status}`);
       }
-
-      if (lResult.status === "fulfilled") {
-        if (lResult.value.ok) {
-          const lData = await lResult.value.json();
-          setLogs(lData.logs || []);
-        } else {
-          errs.push(`Logs API returned ${lResult.value.status}`);
-        }
-      } else {
-        errs.push(`Logs API error: ${lResult.reason}`);
-      }
-
-      setError(errs.length > 0 ? errs.join(" · ") : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to fetch system status");
     } finally {
       setLoading(false);
     }
-  }, [serviceFilter, levelFilter, searchQuery]);
+  }, []);
 
   useEffect(() => {
     fetchAll();
@@ -198,9 +144,9 @@ export default function SystemPage() {
     <>
       <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap" }}>
         <div>
-          <h2>System Health & Logs</h2>
+          <h2>System Health</h2>
           <p>
-            Container status, data pipeline freshness, and centralized worker logs
+            Container status and data pipeline freshness
             {health?.checked_at ? ` · Checked ${formatTimeAgo(health.checked_at)}` : ""}
           </p>
         </div>
@@ -455,116 +401,6 @@ export default function SystemPage() {
                   <tr>
                     <td colSpan={6} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
                       No pipeline metrics available.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Centralized Logs Viewer */}
-        <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>
-          <div className="panel-header" style={{ flexWrap: "wrap", gap: 12 }}>
-            <h3>📜 Container & Worker Logs</h3>
-
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-              <select
-                value={serviceFilter}
-                onChange={(e) => setServiceFilter(e.target.value)}
-                aria-label="Filter by service"
-                style={{
-                  padding: "6px 10px",
-                  borderRadius: 6,
-                  border: "1px solid var(--border-color)",
-                  background: "var(--bg-secondary, #0f172a)",
-                  color: "var(--text-primary)",
-                  fontSize: 12,
-                }}
-              >
-                <option value="all">All Services</option>
-                <option value="scheduler">scheduler</option>
-                <option value="websocket">websocket</option>
-                <option value="backend">backend</option>
-              </select>
-
-              <select
-                value={levelFilter}
-                onChange={(e) => setLevelFilter(e.target.value)}
-                aria-label="Filter by level"
-                style={{
-                  padding: "6px 10px",
-                  borderRadius: 6,
-                  border: "1px solid var(--border-color)",
-                  background: "var(--bg-secondary, #0f172a)",
-                  color: "var(--text-primary)",
-                  fontSize: 12,
-                }}
-              >
-                <option value="ALL">All Levels</option>
-                <option value="ERROR">ERROR</option>
-                <option value="WARNING">WARNING</option>
-                <option value="INFO">INFO</option>
-              </select>
-
-              <input
-                type="text"
-                placeholder="Search logs..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{
-                  padding: "6px 10px",
-                  borderRadius: 6,
-                  border: "1px solid var(--border-color)",
-                  background: "var(--bg-secondary, #0f172a)",
-                  color: "var(--text-primary)",
-                  fontSize: 12,
-                  minWidth: 180,
-                }}
-              />
-            </div>
-          </div>
-
-          <div style={{ overflowX: "auto" }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 155 }}>Time</th>
-                  <th style={{ width: 95 }}>Service</th>
-                  <th style={{ width: 85 }}>Level</th>
-                  <th style={{ width: 220 }}>Logger</th>
-                  <th>Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map((entry) => (
-                  <tr key={entry.id}>
-                    <td style={{ fontFamily: "monospace", fontSize: 11, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                      {formatTimestamp(entry.created_at)}
-                    </td>
-                    <td style={{ fontFamily: "monospace", fontSize: 12, fontWeight: 600 }}>
-                      {entry.service}
-                    </td>
-                    <td>
-                      <span
-                        className="badge"
-                        style={{ ...levelBadgeStyle(entry.level), fontSize: 10, padding: "2px 7px" }}
-                      >
-                        {entry.level}
-                      </span>
-                    </td>
-                    <td style={{ fontFamily: "monospace", fontSize: 11, color: "var(--text-secondary)" }}>
-                      {entry.logger_name}
-                    </td>
-                    <td style={{ fontFamily: "monospace", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                      {entry.message}
-                    </td>
-                  </tr>
-                ))}
-                {!loading && logs.length === 0 && (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: "center", color: "var(--text-muted)", padding: 24 }}>
-                      No logs matching the current filters.
                     </td>
                   </tr>
                 )}

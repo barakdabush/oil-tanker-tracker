@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import { useMap, Polyline, CircleMarker, Popup } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
@@ -332,6 +332,7 @@ export interface TrailPointItem {
 }
 
 const TRAIL_COLOR_BUCKETS = 48;
+const TRAIL_HIT_RADIUS_PX = 10;
 
 function getTrailAgeColor(t: number): string {
   const clamped = Math.max(0, Math.min(1, t));
@@ -356,22 +357,33 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
     setInspectedPoint(null);
   }, [vesselMmsi, trailPoints, interactive]);
 
-  const handleTrailClick = useCallback(
-    (e: L.LeafletMouseEvent) => {
-      if (!interactive || trailPoints.length === 0) return;
-      L.DomEvent.stopPropagation(e);
-      const projected = trailPoints.map((p) => {
-        const pt = map.latLngToLayerPoint([p.latitude, p.longitude]);
-        return { x: pt.x, y: pt.y };
+  // Listen on the map, not on the trail layer: the full-map vessel and dot canvases
+  // sit above the trail and receive every DOM click, so an SVG hit path never fires.
+  // Vessel marker clicks stop propagation, so they don't reach this handler.
+  useEffect(() => {
+    if (!interactive || trailPoints.length === 0) return;
+    const segments = splitTrailSegments(trailPoints);
+    const isNearTrail = (click: L.Point) =>
+      segments.some((seg) => {
+        const pts = seg.map((p) => map.latLngToLayerPoint([p.latitude, p.longitude]));
+        if (pts.length === 1) return click.distanceTo(pts[0]) <= TRAIL_HIT_RADIUS_PX;
+        return pts.some(
+          (pt, i) => i > 0 && L.LineUtil.pointToSegmentDistance(click, pts[i - 1], pt) <= TRAIL_HIT_RADIUS_PX
+        );
       });
-      const clickPt = map.latLngToLayerPoint(e.latlng);
-      const resolved = resolveTrailClick(trailPoints, projected, { x: clickPt.x, y: clickPt.y }, 10);
+    const handleMapClick = (e: L.LeafletMouseEvent) => {
+      if (!isNearTrail(e.layerPoint)) return;
+      const projected = trailPoints.map((p) => map.latLngToLayerPoint([p.latitude, p.longitude]));
+      const resolved = resolveTrailClick(trailPoints, projected, e.layerPoint, 10);
       if (resolved) {
         setInspectedPoint(resolved);
       }
-    },
-    [interactive, map, trailPoints]
-  );
+    };
+    map.on("click", handleMapClick);
+    return () => {
+      map.off("click", handleMapClick);
+    };
+  }, [interactive, map, trailPoints]);
 
   useEffect(() => {
     if (trailPoints.length === 0) return;
@@ -507,33 +519,6 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
           }}
         />
       ))}
-
-      {interactive &&
-        contiguousSegments.map((seg, segIdx) => (
-          <Polyline
-            key={`trail-hit-${vesselMmsi}-${segIdx}`}
-            positions={seg.map((p) => [p.latitude, p.longitude] as [number, number])}
-            interactive={true}
-            pathOptions={{
-              color: "#000000",
-              weight: 18,
-              opacity: 0,
-            }}
-            eventHandlers={{
-              click: handleTrailClick,
-            }}
-          />
-        ))}
-
-      {interactive && trailPoints.length === 1 && (
-        <CircleMarker
-          center={[trailPoints[0].latitude, trailPoints[0].longitude]}
-          radius={12}
-          interactive={true}
-          pathOptions={{ opacity: 0, fillOpacity: 0 }}
-          eventHandlers={{ click: handleTrailClick }}
-        />
-      )}
 
       {inspectedPoint && (
         <>
