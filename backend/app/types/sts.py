@@ -32,13 +32,15 @@ class ShipMeetings:
     name: str
     dwt: Optional[float]
     partner_dwts: tuple[Optional[float], ...] = ()
+    spot_partner_dwts: tuple[Optional[float], ...] = ()  # those met where this meeting took place
+    days_at_spot: float = 0.0  # between the first and the last meeting there
 
 
 @dataclass(frozen=True)
 class OilFlow:
     """The likely purpose and direction of an STS meeting, with the reasons in plain words."""
 
-    kind: str  # cargo | possible_cargo | fuel_supply | storage | unknown
+    kind: str  # cargo | possible_cargo | small_visit | fuel_supply | storage | unknown
     from_mmsi: Optional[int] = None
-    confidence: Optional[str] = None  # high | medium; None for possible_cargo and unknown
+    confidence: Optional[str] = None  # high | medium; None when the direction has no clues
     reasons: tuple[str, ...] = ()

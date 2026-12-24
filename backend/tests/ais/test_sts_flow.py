@@ -20,7 +20,7 @@ BARGE = _ship(1, "MAYA COSULICH", 9_100.0, [48_000.0] * 9)
 TANKER = _ship(2, "TORM HELGA", 123_800.0, [9_100.0])
 STORAGE = _ship(3, "SA JEWEL", 286_000.0, [5_800.0] * 8)
 ATLAS = _ship(4, "ATLAS", 300_000.0)
-COASTER = _ship(5, "NIMBUS", 10_800.0, [15_000.0, 11_300.0, 9_100.0, 15_200.0])
+COASTER = _ship(5, "NIMBUS", 12_000.0, [15_000.0, 11_300.0, 9_100.0, 15_200.0])
 
 
 def _outcome(ship_a, ship_b, cargo=NO_DRAFT):
@@ -56,7 +56,21 @@ def test_fuel_barge_supplies_the_other_ship():
      (12_001, [48_000] * 9, "possible_cargo")],
 )
 def test_fuel_barge_limits(dwt, partners, kind):
-    assert _outcome(_ship(10, "HULL", dwt, partners), TANKER)[0] == kind
+    assert _outcome(_ship(10, "HULL", dwt, partners), _ship(2, "MEDIUM", 48_000.0))[0] == kind
+
+
+@pytest.mark.parametrize(
+    "visitors, days, kind", [(3, 5.0, "storage"), (2, 5.0, "small_visit"), (3, 4.9, "small_visit")]
+)
+def test_parked_giant_is_storage_with_fewer_visitors(visitors, days, kind):
+    here = (5_800.0,) * visitors
+    giant = ShipMeetings(20, "EM SPLENDOUR", 299_400.0, here, here, days)
+    assert _outcome(giant, _ship(21, "SEA LOYALTY", 11_400.0))[0] == kind
+
+
+@pytest.mark.parametrize("dwt, kind", [(120_000, "small_visit"), (119_999, "unknown")])
+def test_small_visit_needs_ten_times_the_size(dwt, kind):
+    assert _outcome(_ship(22, "GIANT", dwt), COASTER) == (kind, None, None)
 
 
 def test_two_barges_or_a_barge_that_received_are_unknown():
@@ -72,8 +86,8 @@ def test_cargo_needs_a_draft_change():
 
 def test_small_ship_without_a_role_is_cargo_only_when_both_drafts_moved():
     assert _outcome(COASTER, TANKER, _gave(COASTER)) == ("cargo", 5, "high")
-    assert _outcome(COASTER, TANKER, _gave(TANKER, "possible")) == ("unknown", None, None)
-    assert _outcome(COASTER, TANKER) == ("unknown", None, None)
+    assert _outcome(COASTER, TANKER, _gave(TANKER, "possible")) == ("small_visit", None, None)
+    assert _outcome(COASTER, TANKER) == ("small_visit", None, None)
 
 
 def test_unknown_size_is_unknown():

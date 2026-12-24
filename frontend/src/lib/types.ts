@@ -392,7 +392,7 @@ export interface STSJourneyShip {
 }
 
 /** What a ship-to-ship meeting was for. Defined in components/sts/stsTypes.ts. */
-export type STSType = "cargo" | "possible_cargo" | "fuel_supply" | "storage" | "unknown";
+export type STSType = "cargo" | "possible_cargo" | "small_visit" | "fuel_supply" | "storage" | "unknown";
 
 /** What the meeting was probably for, and why we think so. */
 export interface STSFlow {

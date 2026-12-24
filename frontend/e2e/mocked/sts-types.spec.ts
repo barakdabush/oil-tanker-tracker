@@ -59,7 +59,7 @@ test("every type shows its count and exact rule", async ({ page }) => {
   await page.goto("/alerts");
   await page.getByTestId("sts-type-btn").click();
   const dialog = page.getByRole("dialog", { name: "STS event types" });
-  await expect(dialog.getByRole("checkbox")).toHaveCount(5);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(6);
   await expect(dialog.getByRole("checkbox", { name: /Fuel supply \(2\).*at least 3 different tankers/ })).not.toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: /Cargo transfer \(1\).*1 m or more/ })).toBeChecked();
   await expect(dialog).toContainText("12,000 DWT or less");

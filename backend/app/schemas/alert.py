@@ -30,7 +30,7 @@ class AISGapResponse(BaseModel):
         from_attributes = True
 
 
-STSType = Literal["cargo", "possible_cargo", "fuel_supply", "storage", "unknown"]
+STSType = Literal["cargo", "possible_cargo", "small_visit", "fuel_supply", "storage", "unknown"]
 
 
 class STSEventResponse(BaseModel):

@@ -13,9 +13,10 @@ NOW = datetime(2026, 12, 20, tzinfo=timezone.utc)
 BARGE, FIRST_TANKER = 1, 10
 
 
-def _event(partner, days_ago):
+def _event(partner, days_ago, lat=1.3):
     return SimpleNamespace(
-        vessel_a_mmsi=BARGE, vessel_b_mmsi=partner, start_time=NOW - timedelta(days=days_ago), status="detected"
+        vessel_a_mmsi=BARGE, vessel_b_mmsi=partner, start_time=NOW - timedelta(days=days_ago), status="detected",
+        lat=lat, lon=103.5,
     )
 
 
@@ -31,10 +32,22 @@ async def test_old_meetings_do_not_make_a_ship_a_barge(monkeypatch):
 
     unknown = CargoAssessment("unknown")
     flows = await sts_classification.classify_events(MagicMock(), [recent[0], lone], [unknown, unknown])
-    assert [flow.kind for flow in flows] == ["fuel_supply", "unknown"]
+    assert [flow.kind for flow in flows] == ["fuel_supply", "small_visit"]
 
     await sts_classification.classify_events(MagicMock(), [recent[0]], [unknown])
     assert history.await_count == 1  # The history is reused, not read again for each request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_lat, kind", [(1.32, "storage"), (1.4, "small_visit")])
+async def test_parked_storage_counts_only_visits_at_the_same_spot(monkeypatch, last_lat, kind):
+    visits = [_event(10, 0), _event(11, 3), _event(12, 6, lat=last_lat)]
+    ships = {BARGE: ("GIANT", 299_000.0), **{m: (f"T{m}", 6_000.0) for m in (10, 11, 12)}}
+    monkeypatch.setattr(sts_classification, "_history", None)
+    monkeypatch.setattr(sts_classification, "load_valid_sts_events", AsyncMock(return_value=visits))
+    monkeypatch.setattr(sts_classification, "_load_ships", AsyncMock(return_value=ships))
+    [flow] = await sts_classification.classify_events(MagicMock(), visits[:1], [CargoAssessment("unknown")])
+    assert flow.kind == kind
 
 
 @pytest.mark.asyncio
