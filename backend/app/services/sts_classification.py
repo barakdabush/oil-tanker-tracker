@@ -17,11 +17,18 @@ from app.schemas import STSEventResponse
 from app.services.sts_event_filter import load_valid_sts_events
 from app.types.sts import CargoAssessment, OilFlow, ShipMeetings
 from app.utils.cargo import estimate_dwt_from_dimensions
+from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import haversine_km
 from app.utils.sts_flow import assess_flow
 
 _CACHE_SECONDS = 15 * 60  # Reading every event takes about a second
 _WINDOW = timedelta(days=settings.STS_ROLE_WINDOW_DAYS)
+
+
+class _Ship(NamedTuple):
+    name: str
+    dwt: Optional[float]  # estimated from the hull when not reported
+    gas_reason: Optional[str] = None
 
 
 class _Met(NamedTuple):
@@ -63,15 +70,18 @@ async def _load_meetings(session: AsyncSession, since: datetime) -> dict[int, li
     return _history.meetings
 
 
-async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, tuple[str, Optional[float]]]:
-    """Name and size (DWT, estimated from the hull when not reported) of each ship."""
+async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, _Ship]:
     rows = (
         await session.execute(
-            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.length, Vessel.beam).where(Vessel.mmsi.in_(mmsis))
+            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.length, Vessel.beam, Vessel.max_draft).where(Vessel.mmsi.in_(mmsis))
         )
     ).all()
     return {
-        row.mmsi: (row.name or f"MMSI {row.mmsi}", row.dwt or estimate_dwt_from_dimensions(row.length, row.beam))
+        row.mmsi: _Ship(
+            row.name or f"MMSI {row.mmsi}",
+            row.dwt or estimate_dwt_from_dimensions(row.length, row.beam),
+            gas_carrier_reason(row.name, row.length, row.beam, row.max_draft),
+        )
         for row in rows
     }
 
@@ -89,12 +99,12 @@ async def classify_events(session: AsyncSession, events: Sequence, cargoes: Sequ
         return tuple(ships.get(partner, ("", None))[1] for partner in {m.partner for m in met})
 
     def around(mmsi: int, event) -> ShipMeetings:
-        name, dwt = ships.get(mmsi, (f"MMSI {mmsi}", None))
+        ship = _Ship(*ships.get(mmsi, (f"MMSI {mmsi}", None)))
         met = [m for m in meetings.get(mmsi, ()) if abs(m.when - event.start_time) <= _WINDOW]
         here = _at_spot(met, _place(event))
         times = [m.when for m in here]
         days = (max(times) - min(times)) / timedelta(days=1) if times else 0.0
-        return ShipMeetings(mmsi, name, dwt, sizes(met), sizes(here), days)
+        return ShipMeetings(mmsi, ship.name, ship.dwt, sizes(met), sizes(here), days_at_spot=days, gas_reason=ship.gas_reason)
 
     return [
         assess_flow(around(event.vessel_a_mmsi, event), around(event.vessel_b_mmsi, event), cargo)

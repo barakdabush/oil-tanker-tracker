@@ -1,13 +1,14 @@
 """The type of an STS meeting. Every meeting gets exactly one; the first rule that fits wins.
 
-1. storage: a ship of 100,000+ DWT that met 5+ different small tankers, or 3+ within 5 km of
+1. gas: at least one ship is a gas carrier (see app/utils/gas_carriers.py).
+2. storage: a ship of 100,000+ DWT that met 5+ different small tankers, or 3+ within 5 km of
    this place with the first and last at least 5 days apart.
-2. fuel_supply: exactly one of the two is a fuel barge, and no draft change says it received.
-3. cargo: draft changed by 1 m or more, in opposite directions, or on one ship when both are
+3. fuel_supply: exactly one of the two is a fuel barge, and no draft change says it received.
+4. cargo: draft changed by 1 m or more, in opposite directions, or on one ship when both are
    larger than a small tanker.
-4. small_visit: a small tanker beside a ship at least 10 times its size.
-5. possible_cargo: both are larger than a small tanker, but no draft changed.
-6. unknown: everything else, including clues that disagree.
+5. small_visit: a small tanker beside a ship at least 10 times its size.
+6. possible_cargo: both are larger than a small tanker, but no draft changed.
+7. unknown: everything else, including clues that disagree.
 
 A small tanker is 12,000 DWT or less. A fuel barge is a small tanker that met 3+ different
 tankers at least 1.5 times its size, or has "bunker" in its name. Meetings count when they
@@ -136,6 +137,8 @@ def assess_flow(ship_a: ShipMeetings, ship_b: ShipMeetings, cargo: CargoAssessme
     giver: Optional[str] = names.get(cargo.from_mmsi)
     draft = _draft_reason(giver, cargo) if giver else _NO_DRAFT
     pairs = ((ship_a, ship_b), (ship_b, ship_a))
+    if gas := tuple(f"{ship.name} {ship.gas_reason}" for ship in (ship_a, ship_b) if ship.gas_reason):
+        return OilFlow("gas", reasons=gas)
     for ship, other in pairs:
         if reason := _storage_reason(ship):
             return _storage(ship, other, reason, cargo, draft)

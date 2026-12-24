@@ -14,6 +14,7 @@ const EVENTS = [
   event(1, "fuel_supply", { oil_from_mmsi: 101 }),
   event(2, "fuel_supply", { oil_from_mmsi: 102 }),
   event(3, null),
+  event(4, "gas"),
 ];
 
 test.beforeEach(async ({ page }) => {
@@ -37,11 +38,11 @@ async function toggle(page: Page, type: RegExp) {
   await dialog.getByRole("button", { name: "Close event types" }).click();
 }
 
-test("map hides fuel supply at first and remembers the chosen types", async ({ page }) => {
+test("map hides fuel supply and gas ships at first and remembers the chosen types", async ({ page }) => {
   await page.goto("/map");
   const markers = page.locator(".sts-marker-wrapper");
   await expect(markers).toHaveCount(2);
-  await expect(page.getByTestId("sts-type-btn")).toContainText("STS 2/4");
+  await expect(page.getByTestId("sts-type-btn")).toContainText("STS 2/5");
 
   await toggle(page, /Fuel supply/);
   await expect(markers).toHaveCount(4);
@@ -51,7 +52,7 @@ test("map hides fuel supply at first and remembers the chosen types", async ({ p
   await page.reload();
   await expect(markers).toHaveCount(3);
   await page.goto("/alerts");
-  await expect(page.getByTestId("sts-type-btn")).toContainText("STS 3/4");
+  await expect(page.getByTestId("sts-type-btn")).toContainText("STS 3/5");
 });
 
 test("every type shows its count and exact rule", async ({ page }) => {
@@ -59,7 +60,7 @@ test("every type shows its count and exact rule", async ({ page }) => {
   await page.goto("/alerts");
   await page.getByTestId("sts-type-btn").click();
   const dialog = page.getByRole("dialog", { name: "STS event types" });
-  await expect(dialog.getByRole("checkbox")).toHaveCount(6);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(7);
   await expect(dialog.getByRole("checkbox", { name: /Fuel supply \(2\).*at least 3 different tankers/ })).not.toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: /Cargo transfer \(1\).*1 m or more/ })).toBeChecked();
   await expect(dialog).toContainText("12,000 DWT or less");
