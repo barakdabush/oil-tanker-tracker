@@ -10,12 +10,14 @@ types, so they are not used.
 
 | Source | Meaning |
 |---|---|
-| `registry` | the open ship register (see `cargo-weight.md`), if the row fits the ship's AIS size |
+| `registry` | the open ship register (see `cargo-weight.md`), unless its tonnage does not fit the ship's AIS size |
 | `name` | a gas carrier's name; LNG by "LNG", "Gaslog", "Methane" or a hull of 240 m+, else LPG |
 | `hull` | the hull of a large LNG carrier |
 | `hormuz_now` | the text type in the hormuz.now feed |
 | `size` | only probable: Aframax and larger mostly carry crude, but 80–120K t is also the size of LR2 product tankers |
 
+- A register row without any tonnage has no size to check. Its type still counts, because a wrong IMO is rare
+  (the register calls about 1% of the ships it knows something other than a tanker).
 - "Oil tanker" and "Tanker" in the register say nothing about crude or products.
 - Ships certified for both oil products and chemicals count as product tankers.
 - "Gas carrier" is the EU MRV wording for LPG carriers; it lists LNG carriers apart.

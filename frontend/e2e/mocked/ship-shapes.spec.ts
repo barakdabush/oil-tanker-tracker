@@ -193,3 +193,35 @@ test("types and sizes can be hidden, but never the selected ship", async ({ page
   await page.getByTestId("ship-kind-unknown").click();
   await expect.poll(shown).toEqual([1, 2]);
 });
+
+test("a newer live position does not hide a new status from the list", async ({ page }) => {
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/ws\/vessels/, (ws) => void sockets.push(ws));
+  // Silent for 7 hours; the live report is a minute newer than the stored one
+  const stored = Date.now() - 7 * 3600_000;
+  const silent = { last_seen: new Date(stored).toISOString() };
+  const vessels = [
+    ship(1, 0, { ...silent, operational_state: "in_transit_laden" }),
+    ship(2, 100, { ...silent, operational_state: "in_transit_laden" }),
+    ship(3, 200, { operational_state: "in_transit_laden" }),
+  ];
+  await openMap(page, vessels);
+  await expect(async () => {
+    for (const ws of sockets) {
+      for (const mmsi of [1, 2, 3]) {
+        const timestamp = new Date((mmsi === 3 ? Date.now() : stored) + 60_000).toISOString();
+        ws.send(JSON.stringify({ type: "POSITION_UPDATE", mmsi, lat: 25.01, lon: 55, speed: 11, course: 40, heading: 135, timestamp }));
+      }
+    }
+    await expect.poll(async () => (await look(page, 3)).bow, { timeout: 1000 }).toBe(135);
+  }).toPass({ timeout: 15000 });
+
+  Object.assign(vessels[0], { operational_state: "out_of_range" });
+  Object.assign(vessels[1], { operational_state: "dark", is_sanctioned: true, tanker_type: "crude" });
+  Object.assign(vessels[2], { operational_state: "at_port", cargo_fill: 0.5 });
+  await setZoom(page, 9);
+  await expect.poll(async () => (await look(page, 1)).color).toBe("#64748b");
+  expect(await look(page, 2)).toMatchObject({ color: "#ef4444", sanction: "certain", kind: "crude", bow: 135 });
+  expect(await look(page, 3)).toMatchObject({ color: "#38bdf8", badge: "berth", fill: 0.5, bow: 135 });
+  expect(await page.evaluate(() => (window as any).__vesselMarkersMap.get(2).layer.getLatLng().lat)).toBe(25.01);
+});

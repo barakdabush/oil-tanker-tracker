@@ -78,6 +78,26 @@ function tooltipFor(v: Vessel): HTMLElement {
   return root;
 }
 
+const SILENT_AFTER_MS = 6 * 3600_000;
+
+/** The list record, at the position already drawn when a live report made that one newer. */
+function withLivePosition(v: Vessel, drawn: Vessel | undefined): Vessel {
+  if (!drawn || drawn === v || !(Date.parse(drawn.last_seen ?? "") > Date.parse(v.last_seen ?? ""))) return v;
+  // Heard again since the list was made, so it is not out of range any more
+  const isBack = v.operational_state === "out_of_range" && Date.now() - Date.parse(drawn.last_seen!) < SILENT_AFTER_MS;
+  return {
+    ...v,
+    operational_state: isBack ? null : v.operational_state,
+    last_lat: drawn.last_lat,
+    last_lon: drawn.last_lon,
+    last_speed: drawn.last_speed,
+    last_course: drawn.last_course,
+    last_heading: drawn.last_heading,
+    last_seen: drawn.last_seen,
+    last_source: drawn.last_source,
+  };
+}
+
 const NO_HIGHLIGHT: number[] = [];
 
 export const VesselLayer = React.memo(function VesselLayer({
@@ -173,10 +193,7 @@ export const VesselLayer = React.memo(function VesselLayer({
     for (const v of vessels) {
       if (v.last_lat == null || v.last_lon == null) continue;
       shown.add(v.mmsi);
-      // Live positions do not reach the list, so a ship may already be drawn from a newer one
-      const drawn = vesselByMmsi.get(v.mmsi);
-      const isNewer = drawn && drawn !== v && Date.parse(drawn.last_seen ?? "") > Date.parse(v.last_seen ?? "");
-      showShip(isNewer ? drawn : v, true);
+      showShip(withLivePosition(v, vesselByMmsi.get(v.mmsi)), true);
     }
     markers.forEach((entry, mmsi) => {
       if (shown.has(mmsi)) return;
