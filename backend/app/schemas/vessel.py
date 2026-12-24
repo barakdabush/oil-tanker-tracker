@@ -61,6 +61,12 @@ class VesselResponse(VesselBase):
     eta_is_stale: bool = False
     # registry | us_fleet_list | hormuz_now | gross_tonnage (an estimate); None = unknown, and so is dwt
     dwt_source: Optional[str] = None
+    # crude | product | chemical | lng | lpg | special; None = unknown
+    tanker_type: Optional[str] = None
+    tanker_type_source: Optional[str] = None  # registry | name | hull | hormuz_now | size (probable)
+    # VLCC | Suezmax | Aframax | Panamax | MR | Handy | Small: by dwt, or by length when dwt is None
+    size_class: Optional[str] = None
+    last_heading: Optional[float] = None  # where the bow points
     # Estimated oil on board in tonnes, with a range; 0 when empty; None without a sourced dwt or for gas
     cargo_tonnes: Optional[float] = None
     cargo_tonnes_low: Optional[float] = None

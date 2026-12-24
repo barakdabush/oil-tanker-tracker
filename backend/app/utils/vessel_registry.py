@@ -43,6 +43,7 @@ class RegistryMatch:
     dwt: Optional[float]
     dwt_source: Optional[str]
     is_gas_carrier: bool
+    ship_type: str = ""  # the register's wording, read by app.utils.tanker_types
 
 
 def _has_word(ship_type: str, words: tuple[str, ...]) -> bool:
@@ -75,15 +76,16 @@ def match_registry(
         low, high = _PLAUSIBLE_DWT_PER_GT
         fits_tonnage = not gross_tonnage or low <= registered / gross_tonnage <= high
         if fits_tonnage and _fits_hull(registered, length, beam):
-            return RegistryMatch(registered, entry.deadweight_source, is_gas)
+            return RegistryMatch(registered, entry.deadweight_source, is_gas, entry.ship_type)
 
     if entry.ship_type and not _has_word(entry.ship_type, _TANKER_TYPE_WORDS):
         return None
     if not gross_tonnage:
-        return None
+        # A row without any tonnage can only tell the type
+        return None if registered else RegistryMatch(None, None, is_gas, entry.ship_type)
     estimated = _dwt_from_gross_tonnage(gross_tonnage, is_gas)
     if not _fits_hull(estimated, length, beam):
         return None
     if dwt_source not in (None, DWT_SOURCE_GROSS_TONNAGE):
-        return RegistryMatch(None, None, is_gas)
-    return RegistryMatch(estimated, DWT_SOURCE_GROSS_TONNAGE, is_gas)
+        return RegistryMatch(None, None, is_gas, entry.ship_type)
+    return RegistryMatch(estimated, DWT_SOURCE_GROSS_TONNAGE, is_gas, entry.ship_type)
