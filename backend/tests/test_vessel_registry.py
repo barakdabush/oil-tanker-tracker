@@ -1,0 +1,86 @@
+"""Deadweights from the ship register, and the cargo weight built on them."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from app.services.vessel_registry_fetcher import changes_for_vessel, parse_registry_csv
+from app.utils.cargo import estimate_cargo_weight, estimate_dwt_from_dimensions
+from app.utils.vessel_registry import RegistryEntry, match_registry
+
+CSV = """imo,deadweight,gross_tonnage,ship_type,builder
+9000001,300000,160000,Crude Oil Tanker,"Yard
+on two lines"
+9000002,,30000,Oil tanker,
+9000003,50000,30000,Tanker,
+9000004,,,Tanker,
+"""
+
+
+def _ship(**overrides):
+    ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None)
+    return SimpleNamespace(**(ship | overrides))
+
+
+def _match(entry, **overrides):
+    ship = vars(_ship(**overrides))
+    ship.pop("is_gas_carrier")
+    return match_registry(entry, **ship)
+
+
+def test_parser_keeps_only_our_ships_with_a_tonnage():
+    entries = parse_registry_csv(CSV.splitlines(keepends=True), {9000001, 9000002, 9000004})
+    assert set(entries) == {9000001, 9000002}
+    assert entries[9000001].deadweight == 300000
+    assert entries[9000002].deadweight is None
+
+
+def test_registered_deadweight_replaces_any_value():
+    match = _match(RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000), dwt=310_000.0)
+    assert (match.dwt, match.dwt_source, match.is_gas_carrier) == (299_000, "registry", False)
+
+
+def test_gross_tonnage_replaces_our_guess_but_not_a_feed_value():
+    entry = RegistryEntry(1, "Oil tanker", None, 30_000)
+    guess = estimate_dwt_from_dimensions(183.0, 32.0)
+    assert _match(entry, length=183.0, beam=32.0, dwt=guess).dwt == pytest.approx(48_900)
+    assert _match(entry, length=183.0, beam=32.0, dwt=70_000.0).dwt is None
+
+
+def test_pusher_tug_with_its_barge_is_left_alone():
+    assert _match(RegistryEntry(1, "Pusher Tug", 798, 1052), length=209.0, beam=23.0) is None
+
+
+def test_lng_carrier_gets_its_small_deadweight():
+    match = _match(RegistryEntry(1, "LNG Carrier", None, 100_000), name="AL WAKRAH", length=298.0, beam=46.0)
+    assert match.dwt == 80_000 and match.is_gas_carrier
+
+
+def test_ship_already_up_to_date_is_not_written_again():
+    entry = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000)
+    changes = changes_for_vessel(_ship(), entry)
+    assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False}
+    assert changes_for_vessel(_ship(**changes), entry) is None
+
+
+def _weight(draft=21.5, status="laden", **overrides):
+    hull = dict(min_draft=None, max_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0)
+    return estimate_cargo_weight(draft, cargo_status=status, **(hull | overrides))
+
+
+def test_full_vlcc_carries_about_270_thousand_tonnes():
+    weight = _weight(dwt_source="registry")
+    assert weight.tonnes == pytest.approx(270_800, abs=500)
+    assert weight.low < weight.tonnes <= weight.high <= 300_000
+
+
+def test_registered_deadweight_narrows_the_range():
+    known, guessed = _weight(16.0, dwt_source="registry"), _weight(16.0)
+    assert known.tonnes == guessed.tonnes
+    assert known.high - known.low < guessed.high - guessed.low
+
+
+def test_empty_gas_and_unknown_ships():
+    assert _weight(10.0, status="ballast").tonnes == 0
+    assert _weight(is_gas_carrier=True) is None
+    assert _weight(None, status="unknown") is None

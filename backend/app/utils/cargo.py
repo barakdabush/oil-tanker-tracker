@@ -318,3 +318,63 @@ def estimate_cargo_on_board(
         fill_fraction=round(fill, 3),
         basis=basis,
     )
+
+
+DWT_SOURCE_REGISTRY = "registry"
+DWT_SOURCE_GROSS_TONNAGE = "gross_tonnage"
+# Relative ± error of the deadweight itself, by where it came from.
+_DWT_REL_ERROR = {DWT_SOURCE_REGISTRY: 0.02, DWT_SOURCE_GROSS_TONNAGE: 0.10}
+_DWT_GUESS_REL_ERROR = 0.30  # from length × beam
+
+
+@dataclass(frozen=True)
+class CargoWeight:
+    """Tonnes of oil on board one tanker, with a ± range."""
+
+    tonnes: float
+    low: float
+    high: float
+    fill_fraction: float
+
+
+def estimate_cargo_weight(
+    draft_m: Optional[float],
+    *,
+    cargo_status: Optional[str],
+    min_draft: Optional[float],
+    max_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    dwt_source: Optional[str] = None,
+    is_gas_carrier: bool = False,
+) -> Optional[CargoWeight]:
+    """Estimate the weight of the cargo. Empty ships give 0; gas carriers give None.
+
+    Gas is so light that a full gas carrier still sits high, so drafts say little about its cargo.
+    """
+    if is_gas_carrier:
+        return None
+    if cargo_status == "ballast":
+        return CargoWeight(0.0, 0.0, 0.0, 0.0)
+    estimate = estimate_cargo_on_board(
+        draft_m,
+        min_draft=min_draft,
+        max_draft=max_draft,
+        length_m=length_m,
+        beam_m=beam_m,
+        dwt=dwt,
+        assume_laden=cargo_status == "laden",
+    )
+    if estimate is None:
+        return None
+    tonnes = estimate.barrels / CRUDE_BARRELS_PER_TONNE
+    dwt_error = _DWT_REL_ERROR.get(dwt_source or "", _DWT_GUESS_REL_ERROR)
+    error = math.hypot(FILL_BASIS_REL_ERROR[estimate.basis], dwt_error)
+    most_it_can_carry = (tonnes / estimate.fill_fraction if estimate.fill_fraction else 0.0) * (1 + dwt_error)
+    return CargoWeight(
+        tonnes=round(tonnes, -2),
+        low=round(tonnes * (1 - error), -2),
+        high=round(min(most_it_can_carry, tonnes * (1 + error)), -2),
+        fill_fraction=estimate.fill_fraction,
+    )

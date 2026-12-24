@@ -151,6 +151,7 @@ _LOGGER_CADENCE_SECONDS: dict[str, int] = {
     "app.services.portwatch_fetcher": 6 * 3600,
     "app.services.gfw_sar_fetcher": 6 * 3600,
     "app.services.ofac_fetcher": 12 * 3600,
+    "app.services.vessel_registry_fetcher": 24 * 3600,
 }
 
 

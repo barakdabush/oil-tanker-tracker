@@ -46,6 +46,13 @@ class VesselResponse(VesselBase):
     effective_eta: Optional[datetime] = None
     eta_source: Optional[str] = None  # reported | calculated | none
     eta_is_stale: bool = False
+    # registry | gross_tonnage; None = reported by a feed or guessed from length x beam
+    dwt_source: Optional[str] = None
+    # Estimated oil on board in tonnes, with a range; 0 when empty, None when unknown or a gas carrier
+    cargo_tonnes: Optional[float] = None
+    cargo_tonnes_low: Optional[float] = None
+    cargo_tonnes_high: Optional[float] = None
+    cargo_fill: Optional[float] = None  # 0..1 of a full load
     # Low-confidence cargo guess when cargo_status is unknown (never overrides it).
     cargo_inferred: Optional[str] = None
     cargo_inference_basis: Optional[str] = None
