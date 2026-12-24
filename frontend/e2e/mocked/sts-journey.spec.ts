@@ -177,3 +177,33 @@ test("fits a phone screen", async ({ page }) => {
   );
   expect(overflow).toBe(false);
 });
+
+test("marks the distance after a ship fell silent as an estimate", async ({ page }) => {
+  // Side by side until EASTERN GLORY goes silent 30 h ago, then ATLAS PIONEER sails off at 10 kn.
+  const separation = Array.from({ length: 49 }, (_, i) => {
+    const hoursAgo = 54 - i;
+    return { time: isoAgo(hoursAgo), distance_nm: Math.max(0, 30 - hoursAgo) * 10, estimated: hoursAgo < 30 };
+  });
+  let silence = { mmsi: MMSI_B, since: separation[24].time, assumed_until: separation[48].time as string | null };
+  await page.route("**/api/alerts/sts-events/*/journey*", (route) =>
+    route.fulfill({ json: { ...JOURNEY, separation: silence.assumed_until ? separation : separation.slice(0, 25), silence } }),
+  );
+  const dialog = await openJourney(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const note = dialog.getByTestId("sts-silence");
+  await expect(note).toContainText(/EASTERN GLORY went silent .* UTC\. After that the distance is an estimate.*about 240 nm/);
+  await expect(dialog.getByText("farthest: 0 nm")).toBeVisible(); // Only what was measured
+  const graph = dialog.getByTestId("sts-distance-graph");
+  await expect(graph.getByText("No signal")).toBeVisible();
+  await graph.scrollIntoViewIfNeeded();
+  const box = (await graph.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  await expect(graph).toContainText("if EASTERN GLORY stayed in place");
+  await expect(graph).toContainText(/EASTERN GLORY\s*no signal/);
+
+  silence = { ...silence, assumed_until: null };
+  await dialog.getByRole("button", { name: "±7d" }).click();
+  await expect(note).toContainText("the graph stops there");
+  await expect(graph.getByText("No signal")).toBeHidden();
+});
