@@ -54,35 +54,35 @@ async def test_fetch_area_vessel_replay_despikes_trims_and_flags_sanctions():
         SimpleNamespace(
             mmsi=422000102, time=start - timedelta(hours=1),
             latitude=25.50, longitude=56.00, speed=10.0, course=90.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         SimpleNamespace(
             mmsi=422000102, time=start + timedelta(hours=2),
             latitude=25.55, longitude=56.35, speed=11.2, course=88.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         # Teleport spike (600+ km in 10 minutes) — must be stripped by despike_positions
         SimpleNamespace(
             mmsi=422000102, time=start + timedelta(hours=2, minutes=10),
             latitude=31.00, longitude=56.35, speed=11.2, course=88.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         SimpleNamespace(
             mmsi=422000102, time=start + timedelta(hours=5),
             latitude=25.60, longitude=56.80, speed=10.8, course=85.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         # Boundary point 1h after end (hours=6) -> kept as single trailing anchor
         SimpleNamespace(
             mmsi=422000102, time=start + timedelta(hours=7),
             latitude=25.62, longitude=57.00, speed=10.5, course=85.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         # Extra point 1.5h after end -> trimmed out
         SimpleNamespace(
             mmsi=422000102, time=start + timedelta(hours=7, minutes=30),
             latitude=25.64, longitude=57.10, speed=10.5, course=85.0,
-            name="MARIS", imo=9353905, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MARIS", imo=9353905, callsign=None, ship_type=80, flag="IR", dwt=18736.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
     ]
 
@@ -91,7 +91,7 @@ async def test_fetch_area_vessel_replay_despikes_trims_and_flags_sanctions():
         SimpleNamespace(
             mmsi=538001111, time=start - timedelta(minutes=45),
             latitude=25.20, longitude=55.50, speed=0.1, course=0.0,
-            name="ANCHORED OLD", imo=9300001, ship_type=80, flag="MH", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
+            name="ANCHORED OLD", imo=9300001, callsign=None, ship_type=80, flag="MH", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
         ),
     ]
 
@@ -100,7 +100,7 @@ async def test_fetch_area_vessel_replay_despikes_trims_and_flags_sanctions():
         side_effect=[
             _rows_res(v1_rows + v2_rows),
             # Sanctions query matches MARIS by IMO
-            _rows_res([(9353905, None, "MARIS", "IRAN")]),
+            _rows_res([(9353905, None, "MARIS", "IRAN", None)]),
         ]
     )
 
@@ -143,17 +143,17 @@ async def test_fetch_area_vessel_replay_truncates_and_prioritizes_moving_vessels
         SimpleNamespace(
             mmsi=111000001, time=start + timedelta(hours=1),
             latitude=25.10, longitude=55.10, speed=0.0, course=0.0,
-            name="STATIC ONE", imo=None, ship_type=80, flag="PA", dwt=None, dwt_source="registry", operational_state="at_port",
+            name="STATIC ONE", imo=None, callsign=None, ship_type=80, flag="PA", dwt=None, dwt_source="registry", operational_state="at_port",
         ),
         SimpleNamespace(
             mmsi=222000002, time=start + timedelta(hours=1),
             latitude=25.20, longitude=55.20, speed=12.0, course=90.0,
-            name="MOVING TANKER", imo=None, ship_type=80, flag="MH", dwt=100000.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MOVING TANKER", imo=None, callsign=None, ship_type=80, flag="MH", dwt=100000.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
         SimpleNamespace(
             mmsi=222000002, time=start + timedelta(hours=2),
             latitude=25.22, longitude=55.40, speed=12.5, course=90.0,
-            name="MOVING TANKER", imo=None, ship_type=80, flag="MH", dwt=100000.0, dwt_source="registry", operational_state="in_transit_laden",
+            name="MOVING TANKER", imo=None, callsign=None, ship_type=80, flag="MH", dwt=100000.0, dwt_source="registry", operational_state="in_transit_laden",
         ),
     ]
 
@@ -191,12 +191,12 @@ async def test_fetch_area_vessel_replay_appends_live_vessel_position_near_now():
         SimpleNamespace(
             mmsi=352002518, time=now - timedelta(hours=4),
             latitude=40.70, longitude=28.60, speed=8.0, course=180.0,
-            name="MUSA DZHALIL", imo=9766140, ship_type=89, flag="PA", dwt=None, dwt_source="registry", operational_state="in_transit_ballast",
+            name="MUSA DZHALIL", imo=9766140, callsign=None, ship_type=89, flag="PA", dwt=None, dwt_source="registry", operational_state="in_transit_ballast",
         ),
     ]
     live_rows = [
         SimpleNamespace(
-            mmsi=352002518, name="MUSA DZHALIL", imo=9766140, ship_type=89, flag="PA", dwt=None,
+            mmsi=352002518, name="MUSA DZHALIL", imo=9766140, callsign=None, ship_type=89, flag="PA", dwt=None,
             operational_state="in_transit_ballast",
             last_seen=now - timedelta(minutes=5), last_lat=40.74, last_lon=28.67, last_speed=2.1, last_course=190.0,
         ),

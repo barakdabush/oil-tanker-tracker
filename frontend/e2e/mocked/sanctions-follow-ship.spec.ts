@@ -3,9 +3,9 @@ import { test, expect, type Page } from "@playwright/test";
 const OLD = 613442805;
 const NEW = 631010156;
 
-async function openShip(page: Page, certain: boolean) {
+async function openShip(page: Page, certain: boolean, changes = {}) {
   const sanction = {
-    certain, program: "IRAN-EO13902", listed_name: "BAY GLOBAL", matched_on: "imo", matched_number: 9408695, same_ship_mmsi: OLD,
+    certain, program: "IRAN-EO13902", listed_name: "BAY GLOBAL", matched_on: "imo", matched_number: 9408695, same_ship_mmsi: OLD, ...changes,
   };
   const ship = {
     mmsi: NEW, name: "TASSOS", imo: null, ship_type: 80, last_seen: new Date().toISOString(), last_lat: 5.4, last_lon: 97, last_speed: 11,
@@ -52,5 +52,14 @@ test.describe("Sanctions of a ship that changed its MMSI, on a phone", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("TASSOS · possibly sanctioned");
     await expect(dialog.getByTestId("sanction-reason")).toContainText(`Probably the same ship as MMSI ${OLD}`);
+  });
+
+  test("a match by MMSI alone is only possibly sanctioned, and says why", async ({ page }) => {
+    await openShip(page, false, { matched_on: "mmsi", matched_number: NEW, same_ship_mmsi: null, confirmed_by: null });
+    await expect(page.getByTestId("sanction-badge")).toHaveText("Possibly sanctioned");
+    await expect(page.getByTestId("sanction-reason")).toHaveText(
+      `Possibly sanctioned: MMSI ${NEW}, used by this ship, is on the US list as BAY GLOBAL (IRAN-EO13902). ` +
+        "No IMO, name or call sign confirms it, and an MMSI can pass to another ship."
+    );
   });
 });

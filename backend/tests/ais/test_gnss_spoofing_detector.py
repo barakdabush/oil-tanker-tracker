@@ -177,17 +177,17 @@ async def test_replay_hide_spoofed_strips_sink_and_impossible_speed_fixes():
             SimpleNamespace(
                 mmsi=mmsi, time=start + timedelta(minutes=30),
                 latitude=real_lat, longitude=real_lon, speed=1.0, course=90.0,
-                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
+                name=f"TANKER {i}", imo=None, callsign=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
             ),
             SimpleNamespace(
                 mmsi=mmsi, time=start + timedelta(hours=1, minutes=40),
                 latitude=25.142, longitude=56.971, speed=0.2, course=0.0,
-                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
+                name=f"TANKER {i}", imo=None, callsign=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
             ),
             SimpleNamespace(
                 mmsi=mmsi, time=start + timedelta(hours=3, minutes=40),
                 latitude=real_lat + 0.002, longitude=real_lon + 0.002, speed=0.5, course=90.0,
-                name=f"TANKER {i}", imo=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
+                name=f"TANKER {i}", imo=None, callsign=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
             ),
         ])
 
@@ -196,7 +196,7 @@ async def test_replay_hide_spoofed_strips_sink_and_impossible_speed_fixes():
         SimpleNamespace(
             mmsi=352000100, time=start + timedelta(minutes=45),
             latitude=24.57, longitude=56.03, speed=42.5, course=180.0,
-            name="TANKER 0", imo=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
+            name="TANKER 0", imo=None, callsign=None, ship_type=80, flag="PA", dwt=50000.0, dwt_source="registry", operational_state="anchored_waiting",
         )
     )
     rows.sort(key=lambda r: (r.mmsi, r.time))

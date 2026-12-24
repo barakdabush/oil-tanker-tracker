@@ -45,6 +45,7 @@ def test_parse_ofac_sdn_csv_extracts_vessels_and_identifiers():
     assert v["name"] == "SILVER CLOUD"
     assert v["program"] == "IRAN"
     assert v["imo"] == 9569683
+    assert v["callsign"] == "EPBB"
     assert v["mmsi"] == 422012345
     assert v["flag"] == "Iran"
     assert v["vessel_type"] == "Crude Oil Tanker"

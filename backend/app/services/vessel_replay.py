@@ -12,8 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Vessel, VesselPosition
 from app.schemas import VesselReplayResponse, VesselReplayTrack
 from app.services.gnss_spoofing_detector import identify_spoofed_point_keys
-from app.services.sanctions import find_sanctions
-from app.types.hull import ShipId
+from app.services.sanctions import ShipDetails, find_sanctions
 from app.utils.cargo import sourced_dwt
 from app.utils.geo import _ensure_utc, despike_positions, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
@@ -182,6 +181,7 @@ async def fetch_area_vessel_replay(
             VesselPosition.course,
             Vessel.name,
             Vessel.imo,
+            Vessel.callsign,
             Vessel.ship_type,
             Vessel.flag,
             Vessel.dwt,
@@ -212,6 +212,7 @@ async def fetch_area_vessel_replay(
                 "mmsi": mmsi,
                 "name": r.name,
                 "imo": r.imo,
+                "callsign": r.callsign,
                 "ship_type": r.ship_type,
                 "flag": r.flag,
                 "dwt": r.dwt,
@@ -227,6 +228,7 @@ async def fetch_area_vessel_replay(
             Vessel.mmsi,
             Vessel.name,
             Vessel.imo,
+            Vessel.callsign,
             Vessel.ship_type,
             Vessel.flag,
             Vessel.dwt,
@@ -260,6 +262,7 @@ async def fetch_area_vessel_replay(
                     "mmsi": mmsi,
                     "name": v.name,
                     "imo": v.imo,
+                    "callsign": v.callsign,
                     "ship_type": v.ship_type,
                     "flag": v.flag,
                     "dwt": v.dwt,
@@ -309,7 +312,9 @@ async def fetch_area_vessel_replay(
 
     # Sanctions lookup for selected vessels
     selected_metas = [meta_by_mmsi[mmsi] for _, mmsi, _ in selected]
-    sanctions = await find_sanctions(db, [ShipId(m["mmsi"], m.get("imo")) for m in selected_metas])
+    sanctions = await find_sanctions(
+        db, [ShipDetails(m["mmsi"], m["imo"], m["name"], m["callsign"]) for m in selected_metas]
+    )
 
     tracks: list[VesselReplayTrack] = []
     total_points = 0

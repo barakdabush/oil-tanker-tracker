@@ -12,6 +12,7 @@ class OfacSanctionedVessel(Base):
     imo = Column(BigInteger, nullable=True, index=True)
     mmsi = Column(BigInteger, nullable=True, index=True)
     name = Column(String(255), nullable=False, index=True)
+    callsign = Column(String(20), nullable=True)
     sdn_type = Column(String(32), nullable=True)
     program = Column(String(128), nullable=True)
     flag = Column(String(64), nullable=True)

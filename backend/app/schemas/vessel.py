@@ -9,11 +9,12 @@ from pydantic import BaseModel, Field
 class SanctionMatch(BaseModel):
     """Why a ship is, or may be, on the US (OFAC) list."""
 
-    certain: bool  # False: only probably the same ship as the listed one, so never "sanctioned"
+    certain: bool  # False: only possibly the listed ship, so never "sanctioned"
     program: str
     listed_name: str  # the name on the list, which can be an old one
     matched_on: Literal["imo", "mmsi"]
     matched_number: int
+    confirmed_by: Optional[Literal["imo", "name", "callsign"]] = None  # None: the MMSI alone matches
     same_ship_mmsi: Optional[int] = None  # the other MMSI that links this ship to the list
 
 

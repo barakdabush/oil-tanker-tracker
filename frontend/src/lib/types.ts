@@ -5,12 +5,14 @@ export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_ton
 
 /** Why a ship is, or may be, on the US (OFAC) list. */
 export interface SanctionMatch {
-  /** False: only probably the same ship as the listed one, so never shown as sanctioned. */
+  /** False: only possibly the listed ship, so never shown as sanctioned. */
   certain: boolean;
   program: string;
   listed_name: string;
   matched_on: "imo" | "mmsi";
   matched_number: number;
+  /** Null when only the MMSI matches. */
+  confirmed_by?: "imo" | "name" | "callsign" | null;
   /** The other MMSI that links this ship to the list. */
   same_ship_mmsi: number | null;
 }
