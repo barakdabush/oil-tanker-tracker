@@ -4,6 +4,8 @@ import type { SatelliteScene, Vessel } from "@/lib/types";
 import { SAR_DARK_COLOR, SAR_MATCHED_COLOR } from "./SatelliteLayer";
 
 interface MapUIProps {
+  /** Button that chooses which ship-to-ship events are shown. */
+  stsControl?: React.ReactNode;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   searchResults: Vessel[];
@@ -390,6 +392,7 @@ export function MapLegend({
 }
 
 export function MapLayerControls({
+  stsControl,
   showPorts,
   setShowPorts,
   showChokepoints,
@@ -419,6 +422,7 @@ export function MapLayerControls({
   pathsDays,
 }: Pick<
   MapUIProps,
+  | "stsControl"
   | "showPorts"
   | "setShowPorts"
   | "showChokepoints"
@@ -468,6 +472,7 @@ export function MapLayerControls({
         <span className="label-desktop">Chokepoints</span>
         <span className="label-mobile">Zones</span>
       </button>
+      {stsControl}
       <button
         type="button"
         onClick={() => setShowTrails(!showTrails)}

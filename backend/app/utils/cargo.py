@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Optional
 
@@ -113,6 +114,22 @@ def is_draft_physically_valid(
         return False
     lo, hi = get_physical_draft_bounds(length_m)
     return lo <= val <= hi
+
+
+# Until this moment ingestion divided drafts by 10 (fixed in 4f585ee). A ship kept its old
+# value until its next report, for up to two weeks.
+_DRAFT_SCALE_FIXED = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
+_DRAFT_SCALE_LEFTOVERS_END = datetime(2026, 12, 18, tzinfo=timezone.utc)
+_MAX_DIVIDED_DRAFT_M = 2.55
+
+
+def recorded_draft_m(draft_m: Optional[float], when: datetime, length_m: Optional[float]) -> Optional[float]:
+    """A stored draft in metres, with the old scale error undone; None when it cannot be true."""
+    if draft_m is not None and draft_m <= _MAX_DIVIDED_DRAFT_M and when < _DRAFT_SCALE_LEFTOVERS_END:
+        plausible = length_m is not None and is_draft_physically_valid(draft_m, length_m)
+        if when < _DRAFT_SCALE_FIXED or not plausible:
+            draft_m = round(draft_m * 10, 1)
+    return draft_m if is_draft_physically_valid(draft_m, length_m) else None
 
 
 def get_class_laden_ballast_thresholds(length_m: Optional[float]) -> Optional[tuple[float, float]]:

@@ -10,6 +10,8 @@ import type {
   GNSSSpoofingEvent,
 } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
+import { STSTypePicker } from "@/components/sts/STSTypePicker";
+import { useSTSTypeFilter } from "@/components/sts/useSTSTypeFilter";
 import AlertCenter from "@/components/alerts/AlertCenter";
 import AlertTrendCharts, { TREND_DAYS } from "@/components/AlertTrendCharts";
 
@@ -48,6 +50,8 @@ function buildSpoofingReplayHref(ev: GNSSSpoofingEvent): string {
 export default function AlertsPage() {
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
+  const stsFilter = useSTSTypeFilter();
+  const shownStsEvents = stsEvents.filter(stsFilter.isShown);
   const [stsLoaded, setStsLoaded] = useState(false);
   const [chokepoints, setChokepoints] = useState<Chokepoint[]>([]);
   const [spoofingOverview, setSpoofingOverview] = useState<GNSSSpoofingOverviewResponse | null>(null);
@@ -116,8 +120,9 @@ export default function AlertsPage() {
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-purple)" } as React.CSSProperties}>
             <div className="stat-card-label">STS Events</div>
-            <div className="stat-card-value">{stsEvents.filter((e) => e.status !== "dismissed").length}</div>
-            <div className="stat-card-sub">Offshore tanker encounters (30d)</div>
+            <div className="stat-card-value">{shownStsEvents.filter((e) => e.status !== "dismissed").length}</div>
+            <div className="stat-card-sub">Selected types, 30 days</div>
+            <STSTypePicker events={stsEvents} filter={stsFilter} className="map-layer-btn" />
             <div className="stat-card-icon">⚠️</div>
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}>
@@ -272,7 +277,7 @@ export default function AlertsPage() {
         </div>
 
         {/* 30-day trends (replace the long dark-fleet and STS tables) */}
-        <AlertTrendCharts stsEvents={stsEvents} stsLoaded={stsLoaded} />
+        <AlertTrendCharts stsEvents={shownStsEvents} stsLoaded={stsLoaded} />
 
         {/* Chokepoints */}
           <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>

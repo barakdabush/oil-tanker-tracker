@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
-from app.utils.cargo import is_draft_physically_valid
+from app.services.ais_tracks import load_track
+from app.utils.journey import PAIR_SEARCH, drafts_around, full_meeting, valid_drafts
 from app.utils.sts_cargo import assess_cargo
 
 
@@ -63,29 +64,49 @@ async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, e
             .order_by(VesselPosition.time.asc())
         )
     ).all()
-    valid = [r for r in rows if is_draft_physically_valid(r.draft, vessel.length)]
-    before = [r.draft for r in valid if r.time <= start + edge]
-    after = [r.draft for r in valid if r.time >= end - edge]
+    before = valid_drafts([r for r in rows if r.time <= start + edge], vessel.length)
+    after = valid_drafts([r for r in rows if r.time >= end - edge], vessel.length)
     if not before or not after:
         return None
     return round(after[-1] - before[-1], 2)
 
 
-async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
-    """True when either tanker is on the OFAC list, by IMO or MMSI."""
+def _on_ofac_list(vessels: Sequence[Vessel]):
+    """Condition matching any of the vessels by IMO or MMSI."""
     conditions = [OfacSanctionedVessel.mmsi.in_([v.mmsi for v in vessels])]
     imos = [v.imo for v in vessels if v.imo]
     if imos:
         conditions.append(OfacSanctionedVessel.imo.in_(imos))
-    found = await session.execute(select(OfacSanctionedVessel.uid).where(or_(*conditions)).limit(1))
+    return or_(*conditions)
+
+
+async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
+    """True when either tanker is on the OFAC list."""
+    found = await session.execute(select(OfacSanctionedVessel.uid).where(_on_ofac_list(vessels)).limit(1))
     return found.first() is not None
+
+
+async def sanction_program(session: AsyncSession, vessel: Vessel) -> Optional[str]:
+    """The OFAC program a tanker is listed under, or None when it is not on the list."""
+    found = await session.execute(select(OfacSanctionedVessel.program).where(_on_ofac_list([vessel])).limit(1))
+    row = found.first()
+    return (row.program or "SDN") if row else None
+
+
+async def meeting_draft_changes(session: AsyncSession, vessels: Sequence[Vessel], start: datetime, end: datetime) -> list[Optional[float]]:
+    """Each ship's draft change over the whole meeting, which can be longer than the recorded part."""
+    since = start - PAIR_SEARCH - timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
+    until = end + PAIR_SEARCH + timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    tracks = [await load_track(session, vessel.mmsi, since, until) for vessel in vessels]
+    window = full_meeting(start, end, tracks, vessels)
+    drafts = [drafts_around(track, vessel.length, *window) for track, vessel in zip(tracks, vessels)]
+    return [None if None in pair else round(pair[1] - pair[0], 2) for pair in drafts]
 
 
 async def assess_event(session: AsyncSession, event: STSEvent, vessel_a: Vessel, vessel_b: Vessel) -> None:
     """Fill the draft changes and oil-transfer estimate on ``event``."""
     end = event.end_time or datetime.now(timezone.utc)
-    change_a = await draft_change(session, vessel_a, event.start_time, end)
-    change_b = await draft_change(session, vessel_b, event.start_time, end)
+    change_a, change_b = await meeting_draft_changes(session, (vessel_a, vessel_b), event.start_time, end)
     # Keep what the live scan measured when the stored positions say nothing.
     change_a = event.vessel_a_draft_change if change_a is None else change_a
     change_b = event.vessel_b_draft_change if change_b is None else change_b
@@ -126,3 +147,26 @@ async def reassess_recent_events(session: AsyncSession) -> int:
                 event.status = "confirmed"
             newly_confirmed += 1
     return newly_confirmed
+
+
+async def backfill_draft_evidence(session: AsyncSession, limit: int = 25) -> int:
+    """Assess ended events saved before draft evidence existed, a few per scan.
+
+    Only the evidence is filled: status and confidence feed the daily counts, so they stay.
+    """
+    settled = datetime.now(timezone.utc) - timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    events = (
+        await session.execute(
+            select(STSEvent)
+            .where(STSEvent.end_time < settled, STSEvent.status != "dismissed", STSEvent.cargo_transfer.is_(None))
+            .order_by(STSEvent.end_time.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    for event in events:
+        vessels = [await session.get(Vessel, mmsi) for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi)]
+        if None in vessels:
+            event.cargo_transfer = "unknown"  # Otherwise it would be tried again in every scan
+        else:
+            await assess_event(session, event, *vessels)
+    return len(events)

@@ -113,6 +113,15 @@ class Settings(BaseSettings):
     # Oil-transfer estimate
     STS_MIN_DRAFT_CHANGE_M: float = 1.0
     STS_SUPPLY_CRAFT_MAX_DWT: float = 12000.0  # Partners this small are usually bunker barges
+    STS_ROLE_WINDOW_DAYS: int = 90  # Meetings this close in time show what a ship does for a living
+    STS_SUPPLIER_MIN_PARTNERS: int = 3  # Different larger ships met; most tankers meet only one
+    STS_SUPPLIER_SURE_PARTNERS: int = 6
+    STS_STORAGE_MIN_DWT: float = 100000.0
+    STS_STORAGE_SPOT_KM: float = 5.0  # Parked storage is visited at one spot, so fewer visitors are enough
+    STS_STORAGE_SPOT_MIN_PARTNERS: int = 3
+    STS_STORAGE_SPOT_MIN_DAYS: float = 5.0
+    STS_VISIT_MIN_SIZE_RATIO: float = 10.0  # The smaller ship can carry a tenth of the larger at most
+    STS_STORAGE_MIN_PARTNERS: int = 5  # Fewer small partners may just be barges refuelling it
     STS_DRAFT_LOOKBACK_HOURS: int = 72
     STS_DRAFT_FOLLOWUP_HOURS: int = 48
     STS_DRAFT_CONFIDENCE: float = 0.3

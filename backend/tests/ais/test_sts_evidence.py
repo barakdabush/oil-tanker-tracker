@@ -34,6 +34,59 @@ async def test_draft_change_compares_reports_before_and_after():
     assert await sts_evidence.draft_change(session, vessel, start, end) == 9.0
 
 
+@pytest.mark.asyncio
+async def test_draft_change_spans_the_draft_scale_fix():
+    start = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 2, 20, tzinfo=timezone.utc)
+    reports = [
+        SimpleNamespace(time=start - timedelta(hours=5), draft=2.16),  # stored ten times too small
+        SimpleNamespace(time=end + timedelta(hours=35), draft=14.1),
+    ]
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=_rows(reports))
+
+    assert await sts_evidence.draft_change(session, SimpleNamespace(mmsi=1, length=333.0), start, end) == -7.5
+
+
+START = datetime(2026, 12, 20, tzinfo=timezone.utc)
+HULL = {"length": 250.0, "beam": 44.0}
+
+
+def _track(mmsi, phases):
+    """One fix per half hour; each phase is (first hour, last hour, latitude, draft)."""
+    return [
+        SimpleNamespace(
+            mmsi=mmsi, time=START + timedelta(hours=half / 2), latitude=lat, longitude=33.0, speed=0.0,
+            heading=float(half % 360), draft=draft,
+        )
+        for first, last, lat, draft in phases
+        for half in range(first * 2, last * 2)
+    ]
+
+
+async def _changes(monkeypatch, *phases):
+    tracks = {mmsi: _track(mmsi, own) for mmsi, own in enumerate(phases, start=1)}
+    monkeypatch.setattr(sts_evidence, "load_track", AsyncMock(side_effect=lambda _s, mmsi, *_: tracks[mmsi]))
+    vessels = [SimpleNamespace(mmsi=mmsi, **HULL) for mmsi in tracks]
+    recorded = (START + timedelta(hours=10), START + timedelta(hours=11))
+    return await sts_evidence.meeting_draft_changes(MagicMock(), vessels, *recorded)
+
+
+@pytest.mark.asyncio
+async def test_draft_changes_cover_the_whole_meeting(monkeypatch):
+    # Both reported a lower draft before the recorded hour, so neither filled the other
+    changes = await _changes(monkeypatch, [(0, 5, 31.0, 15.0), (5, 14, 31.0, 8.6)], [(0, 4, 31.0, 13.8), (4, 14, 31.0, 11.0)])
+    assert changes == [-6.4, -2.8]
+
+
+@pytest.mark.asyncio
+async def test_draft_after_the_next_stop_is_not_from_the_meeting(monkeypatch):
+    changes = await _changes(
+        monkeypatch, [(0, 14, 31.0, 8.0), (16, 30, 31.3, 14.0)], [(0, 14, 31.0, 12.0), (14, 30, 31.0, 9.0)]
+    )
+    assert changes == [0.0, -3.0]
+
+
 def _detector_session(results):
     session = MagicMock()
     session.execute = AsyncMock(side_effect=results)
@@ -74,6 +127,7 @@ async def _run_scan(monkeypatch, *, rule, sanctioned=False, swing_headings=()):
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
     monkeypatch.setattr(sts_mod, "any_sanctioned", AsyncMock(return_value=sanctioned))
     monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
+    monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
     await sts_mod.STSDetector().detect()
     return [call.args[0] for call in session.add.call_args_list]
 

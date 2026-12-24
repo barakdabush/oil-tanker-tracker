@@ -148,7 +148,7 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
       <ChartPanel
         testId="sts-trend-chart"
         title="⚠️ Ship-to-ship encounters per day"
-        subtitle={`Offshore tanker encounters by start day · last ${TREND_DAYS} days · see them on the Live Map`}
+        subtitle={`Selected types only, by start day · last ${TREND_DAYS} days · see them on the Live Map`}
       >
         {!stsLoaded ? (
           <Empty text="Loading…" />

@@ -37,6 +37,11 @@ from app.utils.sts_spoofing import (
     verify_sts_event_tracks,
 )
 
+@pytest.fixture(autouse=True)
+def _skip_event_types(monkeypatch):
+    """These tests script every database reply of the filter; types have their own tests."""
+    monkeypatch.setattr("app.services.sts_classification.add_event_types", AsyncMock(side_effect=lambda _db, events: events))
+
 
 @pytest.fixture(autouse=True)
 def _reset_active_encounters():
@@ -52,6 +57,7 @@ def _no_sts_evidence_queries(monkeypatch):
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
     monkeypatch.setattr(sts_mod, "any_sanctioned", AsyncMock(return_value=False))
     monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
+    monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
 
 
 def _vessel(

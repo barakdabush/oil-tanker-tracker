@@ -1,7 +1,7 @@
 """Alert-related Pydantic schemas (AIS gaps, STS events)."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -30,6 +30,9 @@ class AISGapResponse(BaseModel):
         from_attributes = True
 
 
+STSType = Literal["cargo", "possible_cargo", "small_visit", "fuel_supply", "storage", "unknown"]
+
+
 class STSEventResponse(BaseModel):
     id: UUID
     vessel_a_mmsi: int
@@ -50,6 +53,8 @@ class STSEventResponse(BaseModel):
     cargo_transfer: Optional[str] = None
     cargo_from_mmsi: Optional[int] = None
     sanctioned_vessel: Optional[bool] = None
+    sts_type: Optional[STSType] = None  # rules in app.utils.sts_flow
+    oil_from_mmsi: Optional[int] = None  # who gave oil according to that type; None when unclear
 
     class Config:
         from_attributes = True

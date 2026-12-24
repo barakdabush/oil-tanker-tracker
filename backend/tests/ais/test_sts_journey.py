@@ -9,6 +9,8 @@ import pytest
 
 from app.schemas.journey import STSJourneyResponse
 from app.services import sts_journey
+from app.types.sts import ShipMeetings
+from app.utils.sts_flow import assess_flow
 
 START = datetime(2026, 12, 15, tzinfo=timezone.utc)
 END = START + timedelta(hours=10)
@@ -50,28 +52,48 @@ def _call(outcome, name, arrival, departure):
     return SimpleNamespace(outcome=outcome, name=name, arrival_time=arrival, departure_time=departure)
 
 
-def _stop(place, start, end):
-    return {"kind": "stop", "place": place, "start_time": start, "end_time": end}
+MELAKA, FAR = (2.16, 102.18), (25.0, 56.0)
+
+
+def _stop(place, start, end, at=FAR):
+    return {"kind": "stop", "place": place, "start_time": start, "end_time": end, "lat": at[0], "lon": at[1]}
 
 
 def _sail(start, end, origin="Open sea"):
     return {"kind": "sail", "from_place": origin, "start_time": start, "end_time": end}
 
 
+def _source(calls, steps, track=()):
+    return sts_journey.find_source(calls, steps, track, MELAKA, "Melaka", START)
+
+
 def test_source_prefers_the_recorded_loading_port():
     loaded = _call("loading", "Ras Tanura", START - timedelta(days=9), START - timedelta(days=8))
     steps = [_stop("Fujairah", START - timedelta(days=6), START - timedelta(days=5)), _sail(START - timedelta(days=5), START)]
-    assert sts_journey.find_source([loaded], steps, START)["place"] == "Ras Tanura"
+    assert _source([loaded], steps)["place"] == "Ras Tanura"
 
     emptied = _call("unloading", "Ningbo", START - timedelta(days=7), START - timedelta(days=6))
-    source = sts_journey.find_source([loaded, emptied], steps, START)
+    source = _source([loaded, emptied], steps)
     assert (source["basis"], source["place"]) == ("departed", "Fujairah")
 
 
-def test_waiting_at_the_meeting_point_is_not_the_source():
-    steps = [_sail(START - timedelta(days=5), START - timedelta(days=1), "Suez"), _stop("Melaka", START - timedelta(days=1), START)]
-    source = sts_journey.find_source([], steps, START)
+def test_source_looks_past_stops_near_the_meeting_point():
+    nearby = _stop("Melaka", START - timedelta(days=1), START, at=(2.3, 102.0))
+    sailed_in = [_sail(START - timedelta(days=5), START - timedelta(days=1), "Suez"), nearby]
+    source = _source([], sailed_in, [_fix(-120, 29.9, 32.5)])
     assert (source["basis"], source["place"]) == ("first_seen", "Suez")
+
+    fujairah = _stop("Fujairah", START - timedelta(days=6), START - timedelta(days=5))
+    assert _source([], [fujairah, nearby, nearby])["place"] == "Fujairah"
+
+    assert _source([], [nearby], [_fix(-24)])["basis"] == "local"
+
+
+def test_empty_ship_did_not_come_with_oil_from_its_last_loading_port():
+    loaded = _call("loading", "Ras Tanura", START - timedelta(days=60), START - timedelta(days=59))
+    steps = [_stop("Fujairah", START - timedelta(days=6), START - timedelta(days=5))]
+    source = sts_journey.find_source([loaded], steps, (), MELAKA, "Melaka", START, "empty")
+    assert (source["basis"], source["place"]) == ("departed", "Fujairah")
 
 
 def _schedule(**extra):
@@ -82,19 +104,47 @@ def _schedule(**extra):
 
 
 def test_destination_ignores_a_stale_eta():
-    destination = sts_journey.find_destination([], [], END, NOW, _ship(1, "A"), _schedule())
+    destination = sts_journey.find_destination([], [], MELAKA, END, NOW, _ship(1, "A"), _schedule())
     assert (destination["basis"], destination["place"]) == ("declared", "Ningbo")
     assert destination["time"] == NOW + timedelta(days=4)
 
 
 def test_destination_prefers_recorded_unloading_and_drops_old_declarations():
     unloaded = _call("unloading", "Zhoushan", END + timedelta(days=2), END + timedelta(days=3))
-    assert sts_journey.find_destination([unloaded], [], END, NOW, _ship(1, "A"), _schedule())["place"] == "Zhoushan"
+    assert sts_journey.find_destination([unloaded], [], MELAKA, END, NOW, _ship(1, "A"), _schedule())["place"] == "Zhoushan"
 
-    steps = [_stop("Melaka", END, END + timedelta(hours=9)), _stop("Singapore", END + timedelta(days=1), END + timedelta(days=2))]
+    steps = [_stop("Melaka", END, END + timedelta(hours=9), at=MELAKA), _stop("Singapore", END + timedelta(days=1), END + timedelta(days=2))]
     much_later = END + timedelta(days=60)
-    destination = sts_journey.find_destination([], steps, END, much_later, _ship(1, "A"), _schedule())
+    destination = sts_journey.find_destination([], steps, MELAKA, END, much_later, _ship(1, "A"), _schedule())
     assert (destination["basis"], destination["place"]) == ("next_stop", "Singapore")
+
+
+def _destination(calls=(), steps=(), now=NOW):
+    return sts_journey.find_destination(calls, steps, MELAKA, END, now, _ship(1, "A"), _schedule(), "Ningbo Anchorage")
+
+
+def test_destination_ignores_later_voyages():
+    months_later = _call("unloading", "Zhoushan", END + timedelta(days=61), END + timedelta(days=62))
+    assert _destination([months_later])["basis"] == "declared"
+
+    steps = [_stop("Singapore", END + timedelta(days=1), END + timedelta(days=2))]
+    assert _destination(steps=steps)["place"] == "Ningbo"
+    assert _destination(steps=steps, now=END + timedelta(days=8))["place"] == "Singapore"
+
+
+def test_destination_is_not_the_port_of_the_meeting():
+    args = ([], [], MELAKA, END, NOW, _ship(1, "A"), _schedule())
+    assert sts_journey.find_destination(*args, "Ningbo") is None
+
+
+def test_destination_text_that_is_no_port_is_not_shown_as_one():
+    def declared(raw):
+        return sts_journey.find_destination([], [], MELAKA, END, NOW, _ship(1, "A", destination=raw), None)
+
+    assert declared("@@@@@@@@@@@@@@@@@@@2") is None
+    assert declared("0MU#6") is None
+    assert declared("FOR ORDERS") == {"basis": "reports", "place": "FOR ORDERS"}
+    assert declared("CEUTA")["basis"] == "declared"
 
 
 @pytest.mark.asyncio
@@ -105,7 +155,11 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     monkeypatch.setattr(sts_journey, "load_port_places", AsyncMock(return_value=[("Melaka", 2.16, 102.18)]))
     monkeypatch.setattr(sts_journey, "_cargo_calls", AsyncMock(return_value=[]))
     monkeypatch.setattr(sts_journey, "_load_schedule", AsyncMock(return_value=None))
-    monkeypatch.setattr(sts_journey, "any_sanctioned", AsyncMock(return_value=False))
+    classify = AsyncMock(side_effect=lambda _s, _events, cargoes: [
+        assess_flow(*(ShipMeetings(mmsi, ship.name, ship.dwt) for mmsi, ship in ships.items()), cargoes[0])
+    ])
+    monkeypatch.setattr(sts_journey, "classify_events", classify)
+    monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, v: "IRAN-EO13902" if v.mmsi == 1 else None))
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])
 
@@ -113,11 +167,10 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
 
     # The one-hour event is widened to the ten hours the ships really lay together.
     assert (journey.meeting.start_time, journey.meeting.end_time) == (START, END)
-    assert (journey.meeting.place, journey.meeting.cargo_transfer) == ("Melaka", "confirmed")
+    assert (journey.meeting.place, journey.meeting.flow.kind, journey.meeting.flow.from_mmsi) == ("Melaka", "cargo", 1)
     giver, receiver = journey.ships
     assert (giver.role, receiver.role) == ("giver", "receiver")
-    assert (giver.draft_before, giver.draft_after, receiver.load_after) == (21.0, 11.0, "loaded")
-    assert giver.fill_before > 0.9 and giver.fill_after < 0.2
-    [inbound], [outbound] = giver.steps_before, giver.steps_after
-    assert (inbound.kind, inbound.to_place, outbound.from_place) == ("sail", "Melaka", "Melaka")
-    assert inbound.end_time <= START and outbound.start_time >= END
+    assert (giver.source.basis, giver.stops) == ("first_seen", [])
+    during = [p.distance_nm for p in journey.separation if START <= p.time <= END]
+    assert during and max(during) == 0
+    assert (giver.sanctions_program, receiver.sanctions_program) == ("IRAN-EO13902", None)

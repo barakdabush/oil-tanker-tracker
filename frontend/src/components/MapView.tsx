@@ -26,6 +26,8 @@ import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
 import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { STSLayer } from "./map/STSLayer";
+import { STSTypePicker } from "./sts/STSTypePicker";
+import { useSTSTypeFilter } from "./sts/useSTSTypeFilter";
 import { SatelliteLayer } from "./map/SatelliteLayer";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
@@ -134,6 +136,8 @@ export default function MapView() {
   const [loadingSchedule, setLoadingSchedule] = useState(false);
   const [showProjectedRoute, setShowProjectedRoute] = useState(true);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
+  const stsFilter = useSTSTypeFilter();
+  const visibleStsEvents = useMemo(() => stsEvents.filter(stsFilter.isShown), [stsEvents, stsFilter.isShown]);
   const [stsHighlightedMmsis, setStsHighlightedMmsis] = useState<number[] | null>(null);
   const [stsContactAnalysis, setStsContactAnalysis] = useState<STSContactAnalysis | null>(null);
   const [loadingTrail, setLoadingTrail] = useState(false);
@@ -414,7 +418,7 @@ export default function MapView() {
   }, [API]);
 
   useEffect(() => {
-    fetch(`${API}/api/alerts/sts-events?status=detected,ongoing,confirmed`)
+    fetch(`${API}/api/alerts/sts-events?status=detected,ongoing,confirmed&limit=200`)
       .then(r => r.json())
       .then(data => { if (data?.length > 0) setStsEvents(data); })
       .catch(() => {});
@@ -1097,6 +1101,7 @@ export default function MapView() {
           </div>
 
           <MapLayerControls
+            stsControl={<STSTypePicker events={stsEvents} filter={stsFilter} className={`map-layer-btn${visibleStsEvents.length > 0 ? " active-blue" : ""}`} />}
             showPorts={showPorts}
             setShowPorts={setShowPorts}
             showChokepoints={showChokepoints}
@@ -1182,7 +1187,7 @@ export default function MapView() {
               />
             )}
             <STSLayer
-              events={stsEvents}
+              events={visibleStsEvents}
               selectedStsEvent={selectedStsEvent}
               onSelectSts={handleSelectSts}
               onLoadingChange={setStsLoading}

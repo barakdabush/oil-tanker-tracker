@@ -3,6 +3,7 @@ import { CircleMarker, Marker, Popup, Tooltip, useMap, Polyline, Pane } from "re
 import L from "leaflet";
 import type { STSEvent, TrailResponse, Vessel } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
+import { stsTypeInfo } from "../sts/stsTypes";
 import {
   STS_COLOR_A,
   STS_COLOR_B,
@@ -370,7 +371,7 @@ export const STSLayer = React.memo(function STSLayer({
             <Tooltip direction="top" offset={[0, -22]}>
               <div style={{ fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
                 <span>⚠️</span>
-                <span>STS Transfer {statusLabel}</span>
+                <span>{event.sts_type ? stsTypeInfo(event.sts_type).label : "STS Transfer"} {statusLabel}</span>
               </div>
             </Tooltip>
           </Marker>

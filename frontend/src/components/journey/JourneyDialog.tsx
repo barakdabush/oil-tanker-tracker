@@ -51,7 +51,7 @@ export function JourneyDialog({ label, title, days, onDays, onClose, maxWidth = 
           <h3 style={{ margin: 0, fontSize: 14, flex: 1 }}>{title}</h3>
           {actions}
           {RANGES.map((range) => (
-            <button key={range} type="button" style={journeyButtonStyle(days === range)} aria-pressed={days === range} onClick={() => onDays(range)}>
+            <button key={range} type="button" style={journeyButtonStyle(days === range)} aria-pressed={days === range} title={rangePrefix ? `${range} days before and after the meeting` : `Last ${range} days`} onClick={() => onDays(range)}>
               {rangePrefix}{range}d
             </button>
           ))}

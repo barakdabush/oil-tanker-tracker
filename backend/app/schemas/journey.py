@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.schemas.alert import STSType
+
 
 class JourneyEncounter(BaseModel):
     partner_mmsi: int
@@ -56,11 +58,29 @@ class JourneyEndpoint(BaseModel):
     """Where a ship's voyage around a transfer began or ends, and how we know."""
 
     # source: loaded (recorded loading call), departed (last stop), first_seen (track start)
+    # source, local: every known stop is near the transfer
     # destination: unloaded (recorded call), next_stop, arrived or declared (AIS destination)
-    basis: Literal["loaded", "departed", "first_seen", "unloaded", "next_stop", "arrived", "declared"]
+    # destination, reports: AIS text that is not a port, such as "FOR ORDERS"
+    basis: Literal[
+        "loaded", "departed", "first_seen", "local", "unloaded", "next_stop", "arrived", "declared", "reports"
+    ]
     place: str
     time: Optional[datetime] = None  # an estimate (ETA) when basis is "declared"
     remaining_nm: Optional[float] = None
+
+
+class JourneyStop(BaseModel):
+    place: str
+    start_time: datetime
+    end_time: datetime
+
+
+class STSSeparation(BaseModel):
+    """Distance between the two ships at one moment."""
+
+    time: datetime
+    distance_nm: float
+    estimated: bool  # a ship was silent for hours around this time
 
 
 class STSJourneyShip(BaseModel):
@@ -68,20 +88,21 @@ class STSJourneyShip(BaseModel):
     name: Optional[str] = None
     flag: Optional[str] = None
     dwt: Optional[float] = None
-    sanctioned: bool = False
+    imo: Optional[int] = None  # without it the sanctions check rests on the MMSI alone
+    sanctions_program: Optional[str] = None  # OFAC program; None when not listed
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None
-    draft_before: Optional[float] = None
-    draft_after: Optional[float] = None
-    fill_before: Optional[float] = None  # 0 empty .. 1 full
-    fill_after: Optional[float] = None
-    barrels_before: Optional[float] = None
-    barrels_after: Optional[float] = None
-    load_before: Literal["loaded", "empty", "unknown"] = "unknown"
-    load_after: Literal["loaded", "empty", "unknown"] = "unknown"
-    steps_before: list[JourneyStep]
-    steps_after: list[JourneyStep]
+    stops: list[JourneyStop] = []  # before and after the transfer, oldest first
+
+
+class STSJourneyFlow(BaseModel):
+    """What the meeting was probably for, and why we think so."""
+
+    kind: STSType
+    from_mmsi: Optional[int] = None
+    confidence: Optional[Literal["high", "medium"]] = None
+    reasons: list[str] = []
 
 
 class STSJourneyMeeting(BaseModel):
@@ -89,7 +110,7 @@ class STSJourneyMeeting(BaseModel):
     end_time: datetime
     ongoing: bool
     place: Optional[str] = None
-    cargo_transfer: Literal["confirmed", "possible", "unlikely", "unknown"]
+    flow: STSJourneyFlow
     estimated_volume_barrels: Optional[float] = None
     confidence: Optional[float] = None
 
@@ -99,3 +120,4 @@ class STSJourneyResponse(BaseModel):
     days: int
     meeting: STSJourneyMeeting
     ships: list[STSJourneyShip]  # vessel A, then vessel B
+    separation: list[STSSeparation] = []  # empty when the tracks share no time

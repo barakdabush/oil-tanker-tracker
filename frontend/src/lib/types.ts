@@ -368,7 +368,7 @@ export interface VesselJourney {
 
 /** Where a voyage around a transfer begins or ends, and how we know. */
 export interface JourneyEndpoint {
-  basis: "loaded" | "departed" | "first_seen" | "unloaded" | "next_stop" | "arrived" | "declared";
+  basis: "loaded" | "departed" | "first_seen" | "local" | "unloaded" | "next_stop" | "arrived" | "declared" | "reports";
   place: string;
   /** An ETA when the basis is "declared". */
   time: string | null;
@@ -380,21 +380,34 @@ export interface STSJourneyShip {
   name: string | null;
   flag: string | null;
   dwt: number | null;
-  sanctioned: boolean;
+  /** Without an IMO number the sanctions check rests on the MMSI alone. */
+  imo: number | null;
+  /** OFAC program; null when the ship is not on the list. */
+  sanctions_program: string | null;
   role: "giver" | "receiver" | null;
   source: JourneyEndpoint | null;
   destination: JourneyEndpoint | null;
-  draft_before: number | null;
-  draft_after: number | null;
-  /** 0 empty .. 1 full */
-  fill_before: number | null;
-  fill_after: number | null;
-  barrels_before: number | null;
-  barrels_after: number | null;
-  load_before: JourneyLoad;
-  load_after: JourneyLoad;
-  steps_before: JourneyStep[];
-  steps_after: JourneyStep[];
+  /** Stops before and after the transfer, oldest first. */
+  stops: { place: string; start_time: string; end_time: string }[];
+}
+
+/** What a ship-to-ship meeting was for. Defined in components/sts/stsTypes.ts. */
+export type STSType = "cargo" | "possible_cargo" | "small_visit" | "fuel_supply" | "storage" | "unknown";
+
+/** What the meeting was probably for, and why we think so. */
+export interface STSFlow {
+  kind: STSType;
+  from_mmsi: number | null;
+  confidence: "high" | "medium" | null;
+  reasons: string[];
+}
+
+/** Distance between the two ships at one moment. */
+export interface STSSeparation {
+  time: string;
+  distance_nm: number;
+  /** A ship was silent for hours around this time, so the distance is a guess. */
+  estimated: boolean;
 }
 
 /** Both ships of one STS event on a shared timeline: vessel A, then vessel B. */
@@ -406,11 +419,12 @@ export interface STSJourney {
     end_time: string;
     ongoing: boolean;
     place: string | null;
-    cargo_transfer: "confirmed" | "possible" | "unlikely" | "unknown";
+    flow: STSFlow;
     estimated_volume_barrels: number | null;
     confidence: number | null;
   };
   ships: STSJourneyShip[];
+  separation: STSSeparation[];
 }
 
 export interface STSEvent {
@@ -433,6 +447,9 @@ export interface STSEvent {
   cargo_transfer?: "confirmed" | "possible" | "unlikely" | "unknown" | null;
   cargo_from_mmsi?: number | null;
   sanctioned_vessel?: boolean | null;
+  sts_type?: STSType | null;
+  /** Who gave oil according to the type; null when unclear. */
+  oil_from_mmsi?: number | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────
