@@ -1,13 +1,14 @@
 """Each ship counts once, under the MMSI heard last."""
 
 from datetime import date, datetime, timedelta, timezone
+from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.models import Vessel
-from app.services import ship_records
+from app.services import hull_identity, ship_records
 from app.services.oil_flow_estimator import OilFlowEstimator
 from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.types.hull import Hull, ShipId
@@ -24,7 +25,12 @@ def _result(rows):
     return MagicMock(all=MagicMock(return_value=rows), scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=rows))))
 
 
-async def _find(monkeypatch, records, hulls):
+def _session(records, untracked=()):
+    tracked = [record.mmsi for record in records if record.mmsi not in untracked]
+    return MagicMock(execute=AsyncMock(side_effect=[_result(records), _result(tracked)]))
+
+
+async def _find(monkeypatch, records, hulls, untracked=()):
     """``hulls`` lists the MMSIs of each ship, and which of them are only probable."""
     by_mmsi = {record.mmsi: record for record in records}
 
@@ -35,7 +41,7 @@ async def _find(monkeypatch, records, hulls):
         return Hull(tuple(ShipId(mmsi, 1) for mmsi in ordered), current, probable=frozenset(probable) - {vessel.mmsi})
 
     monkeypatch.setattr(ship_records, "load_hull", load_hull)
-    return await ship_records.find_replaced_records(MagicMock(execute=AsyncMock(return_value=_result(records))))
+    return await ship_records.find_replaced_records(_session(records, untracked))
 
 
 @pytest.mark.asyncio
@@ -55,18 +61,51 @@ async def test_which_records_are_replaced(monkeypatch, case, old, hulls, expecte
 
 
 @pytest.mark.asyncio
-async def test_a_record_never_leads_to_one_that_is_replaced_itself(monkeypatch):
-    records = [_record(OLD, 9), _record(NEW, 5), _record(THIRD)]
-    current = {record.mmsi: record for record in records}
+async def test_a_new_record_that_is_not_in_the_counts_yet_replaces_nothing(monkeypatch):
+    records, ship = [_record(OLD, 9), _record(NEW, 5), _record(THIRD)], [((OLD, NEW, THIRD), ())]
+    assert await _find(monkeypatch, records, ship) == {OLD: (THIRD, True), NEW: (THIRD, True)}
+    assert await _find(monkeypatch, records, ship, untracked=[THIRD]) == {OLD: (NEW, True)}
 
-    async def load_hull(_session, vessel):  # NEW alone would lead on to THIRD
-        mmsis, latest = ((OLD, NEW), NEW) if vessel.mmsi != THIRD else ((THIRD, NEW), THIRD)
-        return Hull(tuple(ShipId(mmsi, 1) for mmsi in mmsis), current[latest])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours", list(permutations((9, 5, 0))))
+async def test_records_that_do_not_all_match_never_lose_a_ship(monkeypatch, hours):
+    """OLD and THIRD are different ships, and NEW fits both. This runs the real hull matching."""
+    records = [_record(mmsi, h, length=250.0) for mmsi, h in zip((OLD, NEW, THIRD), hours)]
+    identities = [
+        SimpleNamespace(mmsi=r.mmsi, imo=9408695, name="", source="ais", first_seen=r.last_seen, last_seen=r.last_seen)
+        for r in records
+    ]
+
+    async def load_others(_session, mmsis):
+        return [record for record in records if record.mmsi in mmsis]
+
+    async def compare(_session, mmsis):
+        return "different" if set(mmsis) == {OLD, THIRD} else "same"
+
+    monkeypatch.setattr(hull_identity, "_load_identities", AsyncMock(return_value=identities))
+    monkeypatch.setattr(hull_identity, "_load_vessels", load_others)
+    monkeypatch.setattr(hull_identity, "_compare_records", compare)
+    answers = []
+    for rows in permutations(records):
+        answers.append(await ship_records.find_replaced_records(_session(list(rows))))
+    assert all(answer == answers[0] for answer in answers)
+    [replaced] = answers[0].items()  # Only one is left out, so both ships stay counted
+    assert {replaced[0], replaced[1].mmsi} != {OLD, THIRD}
+    assert replaced[1].mmsi not in answers[0]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_answers_never_make_a_chain(monkeypatch):
+    records = [_record(OLD, 9), _record(NEW, 5), _record(THIRD)]
+
+    async def load_hull(_session, vessel):
+        mmsis = (OLD, NEW) if vessel.mmsi == OLD else (THIRD, NEW)
+        return Hull(tuple(ShipId(mmsi, 1) for mmsi in mmsis), current=None)
 
     monkeypatch.setattr(ship_records, "load_hull", load_hull)
-    replaced = await ship_records.find_replaced_records(MagicMock(execute=AsyncMock(return_value=_result(records))))
-    assert replaced == {OLD: (NEW, True)}
-    assert not replaced.keys() & {new.mmsi for new in replaced.values()}
+    for rows in permutations(records):
+        assert await ship_records.find_replaced_records(_session(list(rows))) == {NEW: (THIRD, True)}
 
 
 async def _written(monkeypatch, replaced, marked):
