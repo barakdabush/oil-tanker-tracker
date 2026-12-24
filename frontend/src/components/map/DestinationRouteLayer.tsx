@@ -6,7 +6,7 @@ import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUt
 export { getScheduleStatusColor, getScheduleStatusLabel };
 
 /** Split polyline segments across the antimeridian (±180° longitude) so Leaflet doesn't draw a horizontal bar across the map. */
-function splitAntimeridianSegments(coords: [number, number][]): [number, number][][] {
+export function splitAntimeridianSegments(coords: [number, number][]): [number, number][][] {
   if (coords.length < 2) return [];
   const segments: [number, number][][] = [];
   let current: [number, number][] = [coords[0]];

@@ -5,9 +5,6 @@ import type { Vessel } from "@/lib/types";
 import {
   getVesselColor,
   getVesselStateKey,
-  haversineKm,
-  splitTrailSegments,
-  TRAIL_BREAK_DISTANCE_KM,
   STS_COLOR_A,
   STS_COLOR_B,
   resolveTrailClick,
@@ -16,6 +13,7 @@ import {
   formatTrailUtcRange,
   type TrailClickResolution,
 } from "./utils";
+import { isTrailBreak, splitTrailSegments } from "./trailGaps";
 
 const _stateIconCache = new Map<string, L.DivIcon>();
 
@@ -329,6 +327,7 @@ export interface TrailPointItem {
   latitude: number;
   longitude: number;
   speed?: number | null;
+  mmsi?: number;
 }
 
 const TRAIL_COLOR_BUCKETS = 48;
@@ -441,14 +440,14 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
   };
 
   // Group consecutive segments into color buckets (max ~48 Polylines) for smooth gradient + fast rendering.
-  // Break the polyline across >1,500 km cross-region jumps (e.g. separate voyages months apart).
+  // Break the polyline across silences and >1,500 km cross-region jumps.
   const runs: { positions: [number, number][]; color: string }[] = [];
   let currentBucket = -1;
 
   for (let i = 0; i < trailPoints.length - 1; i++) {
     const p1: [number, number] = [trailPoints[i].latitude, trailPoints[i].longitude];
     const p2: [number, number] = [trailPoints[i + 1].latitude, trailPoints[i + 1].longitude];
-    if (haversineKm(p1[0], p1[1], p2[0], p2[1]) > TRAIL_BREAK_DISTANCE_KM) {
+    if (isTrailBreak(trailPoints[i], trailPoints[i + 1])) {
       currentBucket = -1;
       continue;
     }

@@ -56,9 +56,12 @@ export function SearchBar({
   searchQuery,
   setSearchQuery,
   searchResults,
+  alsoSeenAs,
   isSearching,
   onSelectVessel,
-}: Pick<MapUIProps, "searchQuery" | "setSearchQuery" | "searchResults" | "isSearching" | "onSelectVessel">) {
+}: Pick<MapUIProps, "searchQuery" | "setSearchQuery" | "searchResults" | "isSearching" | "onSelectVessel"> & {
+  alsoSeenAs: Record<string, string>;
+}) {
   return (
     <div className="map-search-bar">
       <div className="map-search-input-wrap">
@@ -99,6 +102,7 @@ export function SearchBar({
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
                 MMSI: {v.mmsi}
+                {alsoSeenAs[v.mmsi] && ` · Also seen as ${alsoSeenAs[v.mmsi]}`}
               </div>
             </div>
           ))}

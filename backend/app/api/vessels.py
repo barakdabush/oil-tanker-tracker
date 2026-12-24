@@ -1,5 +1,6 @@
 """Vessel API endpoints."""
 
+import asyncio
 from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from typing import Optional
@@ -22,6 +23,9 @@ from app.models import (
     AISGap,
 )
 from app.schemas import (
+    EstimatedRoutesRequest,
+    EstimatedRoutesResponse,
+    JoinedMmsi,
     VesselResponse,
     VesselListResponse,
     PositionResponse,
@@ -33,11 +37,14 @@ from app.schemas import (
 from app.schemas.journey import VesselJourneyResponse
 from app.services.journey_analysis import build_journey
 from app.services.destination_resolver import get_destination_resolver
+from app.services.estimated_route import estimate_routes
+from app.services.hull_identity import load_hull
 from app.services.position_cleanup import cleanup_corrupted_positions
 from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
     verify_vessel_uniqueness,
 )
+from app.services.vessel_search import find_past_identities
 from app.services.vessel_replay import (
     DEFAULT_MAX_VESSELS,
     HARD_MAX_VESSELS,
@@ -246,9 +253,13 @@ async def list_vessels(
         recency_cutoff = datetime.now(timezone.utc) - timedelta(hours=effective_seen_hours)
         query = query.where(Vessel.last_seen >= recency_cutoff)
 
+    past_identities: dict[int, str] = {}
     if search_term:
+        past_identities = await find_past_identities(db, search_term)
         query = query.where(
-            Vessel.name.ilike(f"%{search_term}%") | Vessel.mmsi.cast(String).contains(search_term)
+            Vessel.name.ilike(f"%{search_term}%")
+            | Vessel.mmsi.cast(String).contains(search_term)
+            | Vessel.mmsi.in_(past_identities)
         )
 
     if lat_min is not None and lon_min is not None and lat_max is not None and lon_max is not None:
@@ -289,7 +300,22 @@ async def list_vessels(
     query = query.order_by(desc(Vessel.last_seen)).limit(limit).offset(offset)
     result = await db.execute(query)
     vessels = list(result.scalars().all())
-    return VesselListResponse(vessels=await serialize_vessels(db, vessels), total=total)
+    also_seen_as = {
+        v.mmsi: past_identities[v.mmsi]
+        for v in vessels
+        if v.mmsi in past_identities
+        and search_term.lower() not in (v.name or "").lower()
+        and search_term not in str(v.mmsi)
+    }
+    return VesselListResponse(
+        vessels=await serialize_vessels(db, vessels), total=total, also_seen_as=also_seen_as
+    )
+
+
+@router.post("/estimated-routes", response_model=EstimatedRoutesResponse)
+async def get_estimated_routes(request: EstimatedRoutesRequest):
+    """Likely sea routes across silences in a trail. Guesses for drawing, never recorded positions."""
+    return EstimatedRoutesResponse(routes=await asyncio.to_thread(estimate_routes, request.legs))
 
 
 @router.post("/cleanup-positions")
@@ -516,8 +542,6 @@ async def get_vessel_schedule(mmsi: int, db: AsyncSession = Depends(get_db)):
 
     # On-the-fly fallback when the vessel hasn't been evaluated by the worker yet.
     # Run in a worker thread so synchronous searoute / dataset loading never blocks uvicorn's event loop.
-    import asyncio
-
     now = datetime.now(timezone.utc)
 
     def _compute_fallback():
@@ -562,7 +586,10 @@ async def get_vessel_trail(
     max_points: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get historical positions for a vessel with time filtering."""
+    """Recorded positions of a ship, under every MMSI it used, with time filtering."""
+    vessel = (await db.execute(select(Vessel).where(Vessel.mmsi == mmsi))).scalar_one_or_none()
+    hull = await load_hull(db, vessel) if vessel else None
+    mmsis = hull.mmsis if hull else (mmsi,)
     query = select(
         VesselPosition.time,
         VesselPosition.mmsi,
@@ -573,7 +600,7 @@ async def get_vessel_trail(
         VesselPosition.heading,
         VesselPosition.draft,
         VesselPosition.source,
-    ).where(VesselPosition.mmsi == mmsi)
+    ).where(VesselPosition.mmsi.in_(mmsis))
 
     cutoff: Optional[datetime] = None
     if start_time and end_time:
@@ -587,26 +614,33 @@ async def get_vessel_trail(
     result = await db.execute(query)
     rows = list(result.all())
 
-    # Include the vessel's latest position from vessels table (updated every ~60s vs 30m/10km in vessel_positions)
-    vessel_row = (await db.execute(
-        select(
-            Vessel.last_seen, Vessel.last_lat, Vessel.last_lon,
-            Vessel.last_speed, Vessel.last_course, Vessel.draft, Vessel.last_source,
-        ).where(Vessel.mmsi == mmsi)
-    )).one_or_none()
-
-    if vessel_row and vessel_row.last_seen and vessel_row.last_lat is not None and vessel_row.last_lon is not None:
-        v_time = _ensure_utc(vessel_row.last_seen)
+    # Include each record's latest position from vessels table (updated every ~60s vs 30m/10km in vessel_positions)
+    records = (
+        await db.execute(
+            select(
+                Vessel.mmsi, Vessel.name, Vessel.last_seen, Vessel.last_lat, Vessel.last_lon,
+                Vessel.last_speed, Vessel.last_course, Vessel.draft, Vessel.last_source,
+            ).where(Vessel.mmsi.in_(mmsis))
+        )
+    ).all()
+    newest_stored = {row.mmsi: _ensure_utc(row.time) for row in rows}
+    latest = []
+    for record in records:
+        if record.last_seen is None or record.last_lat is None or record.last_lon is None:
+            continue
+        v_time = _ensure_utc(record.last_seen)
         in_window = (
             (_ensure_utc(start_time) <= v_time <= _ensure_utc(end_time)) if (start_time and end_time)
             else (v_time > cutoff if cutoff is not None else True)
         )
-        if in_window and (not rows or v_time > _ensure_utc(rows[-1].time)):
-            rows.append(SimpleNamespace(
-                time=v_time, mmsi=mmsi, latitude=vessel_row.last_lat, longitude=vessel_row.last_lon,
-                speed=vessel_row.last_speed, course=vessel_row.last_course, heading=None,
-                draft=vessel_row.draft, source=vessel_row.last_source,
+        if in_window and (record.mmsi not in newest_stored or v_time > newest_stored[record.mmsi]):
+            latest.append(SimpleNamespace(
+                time=v_time, mmsi=record.mmsi, latitude=record.last_lat, longitude=record.last_lon,
+                speed=record.last_speed, course=record.last_course, heading=None,
+                draft=record.draft, source=record.last_source,
             ))
+    if latest:
+        rows = sorted([*rows, *latest], key=lambda row: _ensure_utc(row.time))
 
     # Filter out invalid coordinates and physically impossible teleport/spoofing spikes
     rows, _ = despike_positions(rows)
@@ -633,6 +667,11 @@ async def get_vessel_trail(
                 source=r.source,
             )
             for r in rows
+        ],
+        joined=[
+            JoinedMmsi(mmsi=record.mmsi, name=record.name, probable=record.mmsi in hull.probable)
+            for record in records
+            if record.mmsi != mmsi
         ],
     )
 

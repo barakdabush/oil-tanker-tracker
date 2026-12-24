@@ -29,6 +29,8 @@ import { STSLayer } from "./map/STSLayer";
 import { STSTypePicker } from "./sts/STSTypePicker";
 import { useSTSTypeFilter } from "./sts/useSTSTypeFilter";
 import { SatelliteLayer } from "./map/SatelliteLayer";
+import { EstimatedRouteLayer } from "./map/EstimatedRouteLayer";
+import { findTrailGaps } from "./map/trailGaps";
 import { DestinationRouteLayer } from "./map/DestinationRouteLayer";
 import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer";
 import { SpoofingLayer } from "./map/SpoofingLayer";
@@ -41,6 +43,7 @@ import {
   type InterpolatedVesselState,
 } from "./map/replayUtils";
 import type {
+  JoinedMmsi,
   STSEvent,
   SatelliteDetection,
   SatelliteScene,
@@ -50,11 +53,14 @@ import type {
   GNSSSpoofingEvent,
 } from "@/lib/types";
 
+const NO_MMSIS: JoinedMmsi[] = [];
+
 interface TrailPoint {
   time: string;
   latitude: number;
   longitude: number;
   speed?: number | null;
+  mmsi?: number;
 }
 
 function MapResizeHandler({ hasBottomPanel, dockSize }: { hasBottomPanel: boolean; dockSize: DockSize }) {
@@ -131,7 +137,9 @@ export default function MapView() {
   const [trailHours, setTrailHours] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Vessel[]>([]);
+  const [alsoSeenAs, setAlsoSeenAs] = useState<Record<string, string>>({});
   const [vesselTrails, setVesselTrails] = useState<Record<number, TrailPoint[]>>({});
+  const [joinedMmsis, setJoinedMmsis] = useState<Record<number, JoinedMmsi[]>>({});
   const [vesselSchedules, setVesselSchedules] = useState<Record<number, VesselScheduleDetail>>({});
   const [loadingSchedule, setLoadingSchedule] = useState(false);
   const [showProjectedRoute, setShowProjectedRoute] = useState(true);
@@ -266,7 +274,9 @@ export default function MapView() {
             latitude: p.latitude,
             longitude: p.longitude,
             speed: p.speed,
+            mmsi: p.mmsi,
           }));
+          setJoinedMmsis((prev) => ({ ...prev, [vessel.mmsi]: data.joined || [] }));
           setVesselTrails((prev) => ({ ...prev, [vessel.mmsi]: pts }));
         }
       }
@@ -648,6 +658,7 @@ export default function MapView() {
                   latitude: selectedUpdate.lat,
                   longitude: selectedUpdate.lon,
                   speed: selectedUpdate.speed,
+                  mmsi: selectedUpdate.mmsi,
                 },
               ],
             }));
@@ -983,7 +994,10 @@ export default function MapView() {
       try {
         const res = await fetch(`${API}/api/vessels?limit=10&seen_within_hours=0&search=${encodeURIComponent(trimmed)}`);
         const data = await res.json();
-        if (data?.vessels) setSearchResults(data.vessels);
+        if (data?.vessels) {
+          setSearchResults(data.vessels);
+          setAlsoSeenAs(data.also_seen_as || {});
+        }
       } catch (_) {} finally { setIsSearching(false); }
     }, 300);
     return () => clearTimeout(timer);
@@ -994,7 +1008,10 @@ export default function MapView() {
     const pts = currentTrail.filter(p => p.latitude != null && p.longitude != null);
     if (selectedVessel?.last_lat != null && selectedVessel?.last_lon != null && pts.length > 0) {
       const last = pts[pts.length - 1];
-      if (last.latitude !== selectedVessel.last_lat || last.longitude !== selectedVessel.last_lon) {
+      const moved = last.latitude !== selectedVessel.last_lat || last.longitude !== selectedVessel.last_lon;
+      // The trail can go on under a newer MMSI after this record was last heard
+      const isNewer = !selectedVessel.last_seen || !(Date.parse(selectedVessel.last_seen) < Date.parse(last.time));
+      if (moved && isNewer) {
         return [
           ...pts,
           {
@@ -1002,12 +1019,15 @@ export default function MapView() {
             latitude: selectedVessel.last_lat,
             longitude: selectedVessel.last_lon,
             speed: selectedVessel.last_speed,
+            mmsi: selectedVessel.mmsi,
           },
         ];
       }
     }
     return pts;
-  }, [currentTrail, selectedVessel?.last_lat, selectedVessel?.last_lon, selectedVessel?.last_seen, selectedVessel?.last_speed]);
+  }, [currentTrail, selectedVessel?.last_lat, selectedVessel?.last_lon, selectedVessel?.last_seen, selectedVessel?.last_speed, selectedVessel?.mmsi]);
+  const selectedJoined = (selectedVessel && joinedMmsis[selectedVessel.mmsi]) || NO_MMSIS;
+  const trailGaps = useMemo(() => findTrailGaps(validTrailPoints, selectedJoined), [validTrailPoints, selectedJoined]);
   const trailLatLngs: [number, number][] = useMemo(
     () => validTrailPoints.map(p => [p.latitude, p.longitude]),
     [validTrailPoints]
@@ -1071,6 +1091,7 @@ export default function MapView() {
               searchQuery={searchQuery}
               setSearchQuery={setSearchQuery}
               searchResults={searchResults}
+              alsoSeenAs={alsoSeenAs}
               isSearching={isSearching}
               onSelectVessel={(v) => {
                 setSelectedStsEvent(null);
@@ -1172,6 +1193,14 @@ export default function MapView() {
             />
             {selectedPort && <PortFocus port={selectedPort} />}
 
+            {showTrails && selectedVessel && trailGaps.length > 0 && (
+              <EstimatedRouteLayer
+                key={`estimated-${selectedVessel.mmsi}`}
+                gaps={trailGaps}
+                apiBase={API}
+                interactive={!measureEnabled}
+              />
+            )}
             {showTrails && selectedVessel && validTrailPoints.length > 0 && (
               <AnimatedTrail
                 trailPoints={validTrailPoints}
@@ -1344,6 +1373,8 @@ export default function MapView() {
               trailHours={trailHours}
               setTrailHours={setTrailHours}
               loadingTrail={loadingTrail}
+              joinedMmsis={selectedJoined}
+              trailGaps={trailGaps}
               trailPointsCount={trailLatLngs.length}
               onFetchTrail={fetchTrail}
               dockSize={dockSize}
