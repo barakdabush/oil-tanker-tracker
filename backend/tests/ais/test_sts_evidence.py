@@ -66,7 +66,7 @@ def _track(mmsi, phases):
 
 async def _changes(monkeypatch, *phases):
     tracks = {mmsi: _track(mmsi, own) for mmsi, own in enumerate(phases, start=1)}
-    monkeypatch.setattr(sts_evidence, "load_track", AsyncMock(side_effect=lambda _s, mmsi, *_: tracks[mmsi]))
+    monkeypatch.setattr(sts_evidence, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
     vessels = [SimpleNamespace(mmsi=mmsi, **HULL) for mmsi in tracks]
     recorded = (START + timedelta(hours=10), START + timedelta(hours=11))
     return await sts_evidence.meeting_draft_changes(MagicMock(), vessels, *recorded)

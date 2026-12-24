@@ -1,4 +1,5 @@
 import type { STSJourneyShip } from "@/lib/types";
+import { OtherIdentities } from "./OtherIdentities";
 import { ShipTag } from "./ShipTag";
 import styles from "./stsJourney.module.css";
 
@@ -18,7 +19,7 @@ export function SanctionCheck({ ships }: { ships: STSJourneyShip[] }) {
   return (
     <ul data-testid="sts-sanctions" className={styles.sanctions} aria-label="US sanctions check (OFAC)">
       {ships.map((ship, index) => (
-        <li key={ship.mmsi}><ShipTag ship={ship} index={index} /> <Result ship={ship} /></li>
+        <li key={ship.mmsi}><ShipTag ship={ship} index={index} /> <Result ship={ship} /><OtherIdentities identities={ship.other_identities} /></li>
       ))}
     </ul>
   );

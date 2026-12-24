@@ -10,6 +10,7 @@ const vessel = (mmsi: number, name: string) => ({
 
 const journey = (mmsi: number, name: string, giver: number, partner: number, partnerName: string) => ({
   mmsi, name, destination: "JP KII", sanctioned: false, days: 14,
+  other_identities: [{ mmsi: 613000003, name: null, flag: null, first_seen: isoAgo(9000), last_seen: isoAgo(1), newer: true }],
   steps: [
     {
       kind: "stop", start_time: isoAgo(80), end_time: isoAgo(18), load: "loaded", place: "Melaka", draft_in: 11, draft_out: 20,
@@ -41,6 +42,7 @@ test("analyzes a vessel journey and follows the transfer partner", async ({ page
 
   const dialog = page.getByRole("dialog", { name: "Vessel journey" });
   await expect(dialog.getByTestId("journey-meeting")).toContainText("received oil from");
+  await expect(dialog.getByTestId("other-identities")).toContainText("Later: no name · MMSI 613000003");
   await expect(dialog.getByTestId("journey-sail")).toContainText("180 nm");
 
   await dialog.getByRole("button", { name: "DHT AMAZON" }).click();

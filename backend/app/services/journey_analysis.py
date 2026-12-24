@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from statistics import median
@@ -15,7 +17,9 @@ from app.models import Port, Vessel, VesselPosition
 from app.services.ais_tracks import TRACK_COLUMNS, load_track
 from app.services.destination_resolver import load_ports_from_file
 from app.services.hormuz_now_ingestion import is_self_sts_pair
+from app.services.hull_identity import load_hull
 from app.services.sts_evidence import any_sanctioned, draft_change
+from app.types.hull import Hull
 from app.utils.geo import haversine_km
 from app.utils.journey import (
     find_stops,
@@ -53,7 +57,7 @@ def place_name(lat: float, lon: float, ports: list[tuple[str, float, float]]) ->
     return f"Open sea ({lat:.2f}, {lon:.2f})"
 
 
-async def _nearby_tracks(session: AsyncSession, mmsi: int, lat: float, lon: float, start, end) -> dict[int, list]:
+async def _nearby_tracks(session: AsyncSession, own: Sequence[int], lat: float, lon: float, start, end) -> dict[int, list]:
     lon_span = _NEARBY_DEG / max(math.cos(math.radians(lat)), 0.2)
     rows = (
         await session.execute(
@@ -62,7 +66,7 @@ async def _nearby_tracks(session: AsyncSession, mmsi: int, lat: float, lon: floa
                 VesselPosition.time.between(start, end),
                 VesselPosition.latitude.between(lat - _NEARBY_DEG, lat + _NEARBY_DEG),
                 VesselPosition.longitude.between(lon - lon_span, lon + lon_span),
-                VesselPosition.mmsi != mmsi,
+                VesselPosition.mmsi.not_in(own),
             )
             .order_by(VesselPosition.time.asc())
             .limit(_MAX_NEARBY_FIXES)
@@ -74,9 +78,9 @@ async def _nearby_tracks(session: AsyncSession, mmsi: int, lat: float, lon: floa
     return tracks
 
 
-async def _describe_meeting(session, vessel: Vessel, track: list, partner: Vessel, other: list, window) -> dict:
+async def _describe_meeting(session, vessel: Vessel, hull: Hull, track: list, partner: Vessel, other: list, window) -> dict:
     start, end = window
-    change = await draft_change(session, vessel, start, end)
+    change = await draft_change(session, vessel, start, end, hull.mmsis)
     partner_change = await draft_change(session, partner, start, end)
     cargo = assess_cargo(vessel, partner, change, partner_change)
     swings = [
@@ -84,8 +88,8 @@ async def _describe_meeting(session, vessel: Vessel, track: list, partner: Vesse
     ]
     swing = max((s for s in swings if s is not None), default=None)
     verdict = meeting_verdict(cargo.transfer, swing)
-    sanctioned = await any_sanctioned(session, (partner,))
-    boost = settings.STS_SANCTION_CONFIDENCE if sanctioned or await any_sanctioned(session, (vessel,)) else 0.0
+    sanctioned = await any_sanctioned(session, (await load_hull(session, partner)).ids)
+    boost = settings.STS_SANCTION_CONFIDENCE if sanctioned or await any_sanctioned(session, hull.ids) else 0.0
     moved = verdict in ("transfer", "possible")
     return {
         "partner_mmsi": partner.mmsi,
@@ -103,9 +107,9 @@ async def _describe_meeting(session, vessel: Vessel, track: list, partner: Vesse
     }
 
 
-async def _meetings(session: AsyncSession, vessel: Vessel, track: list, lat: float, lon: float) -> list[dict]:
+async def _meetings(session: AsyncSession, vessel: Vessel, hull: Hull, track: list, lat: float, lon: float) -> list[dict]:
     """Tankers that lay alongside ``vessel`` during one stop (``track`` is that stop)."""
-    tracks = await _nearby_tracks(session, vessel.mmsi, lat, lon, track[0].time, track[-1].time)
+    tracks = await _nearby_tracks(session, hull.mmsis, lat, lon, track[0].time, track[-1].time)
     if not tracks:
         return []
     partners = (
@@ -123,7 +127,7 @@ async def _meetings(session: AsyncSession, vessel: Vessel, track: list, lat: flo
         window = None if same_hull else meeting_window(track, tracks[partner.mmsi], vessel, partner)
         if window:
             found.append(
-                await _describe_meeting(session, vessel, track, partner, tracks[partner.mmsi], window)
+                await _describe_meeting(session, vessel, hull, track, partner, tracks[partner.mmsi], window)
             )
     return sorted(found, key=lambda m: m["start_time"])
 
@@ -148,14 +152,14 @@ def _sail_step(fixes: list, vessel: Vessel, ports: list) -> dict | None:
 
 
 async def build_steps(
-    session: AsyncSession, vessel: Vessel, track: list, ports: list, find_meetings: bool = True
+    session: AsyncSession, vessel: Vessel, track: list, ports: list, hull: Hull | None = None
 ) -> list[dict]:
     """``track`` as alternating stops and sailing legs, oldest first.
 
-    Finding the ships met takes a slow search per stop; skip it when they are not shown.
+    With ``hull``, each stop lists the ships met there, which takes a slow search per stop.
     """
     stops = find_stops(track)
-    searched = set(stops[-_MAX_STOPS_SEARCHED:]) if find_meetings else set()
+    searched = set(stops[-_MAX_STOPS_SEARCHED:]) if hull else set()
     steps: list[dict] = []
     previous_end = 0
     for first, last in stops:
@@ -177,7 +181,7 @@ async def build_steps(
                 "draft_in": draft_in,
                 "draft_out": draft_out,
                 "load": load_state(draft_out, vessel.length),
-                "encounters": await _meetings(session, vessel, fixes, lat, lon) if (first, last) in searched else [],
+                "encounters": await _meetings(session, vessel, hull, fixes, lat, lon) if (first, last) in searched else [],
             }
         )
         previous_end = last
@@ -190,13 +194,15 @@ async def build_steps(
 async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dict:
     """The vessel's last ``days`` as alternating stops and sailing legs."""
     now = datetime.now(timezone.utc)
-    track = await load_track(session, vessel.mmsi, now - timedelta(days=days), now)
+    hull = await load_hull(session, vessel)
+    track = await load_track(session, hull.mmsis, now - timedelta(days=days), now)
     ports = await load_port_places(session)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
-        "destination": vessel.destination,
-        "sanctioned": await any_sanctioned(session, (vessel,)),
+        "destination": hull.current.destination,
+        "sanctioned": await any_sanctioned(session, hull.ids),
         "days": days,
-        "steps": await build_steps(session, vessel, track, ports),
+        "other_identities": [asdict(identity) for identity in hull.others],
+        "steps": await build_steps(session, vessel, track, ports, hull),
     }

@@ -5,6 +5,7 @@ import { getVesselJourney } from "@/lib/api";
 import type { JourneyStep, VesselJourney } from "@/lib/types";
 import { JourneyDialog, journeyButtonStyle, OpenJourneyButton } from "./JourneyDialog";
 import { JourneyMeeting } from "./JourneyMeeting";
+import { OtherIdentities } from "./OtherIdentities";
 import { formatHours, formatShortTime, hoursBetween, LOAD_COLORS, LOAD_LABELS, SILENCE_WORTH_SHOWING_HOURS } from "./journeyFormat";
 
 function Step({ step, mmsi, onOpen }: { step: JourneyStep; mmsi: number; onOpen: (mmsi: number) => void }) {
@@ -58,6 +59,7 @@ function VesselJourneyModal({ mmsi: startMmsi, onClose }: { mmsi: number; onClos
     >
       {error && <div style={{ color: "#f87171", fontSize: 12 }}>{error}</div>}
       {!error && !data && <div style={{ fontSize: 12 }}>Analyzing the track…</div>}
+      <OtherIdentities identities={data?.other_identities} />
       {data && data.steps.length === 0 && <div style={{ fontSize: 12 }}>No positions in this period.</div>}
       {data && (
         <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>

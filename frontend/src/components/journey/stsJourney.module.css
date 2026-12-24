@@ -52,6 +52,15 @@
   text-align: left;
 }
 
+.identities {
+  margin: 2px 0 6px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  list-style: none;
+}
+
 .sanctioned {
   padding: 1px 7px;
   border: 1px solid rgba(239, 68, 68, 0.45);

@@ -357,6 +357,17 @@ export interface JourneyStep {
   to_place?: string | null;
 }
 
+/** Another name or MMSI of the same ship, joined by its IMO number. */
+export interface OtherIdentity {
+  mmsi: number;
+  name: string | null;
+  flag: string | null;
+  first_seen: string;
+  last_seen: string;
+  /** Used after the identity shown. */
+  newer: boolean;
+}
+
 export interface VesselJourney {
   mmsi: number;
   name: string | null;
@@ -364,6 +375,8 @@ export interface VesselJourney {
   sanctioned: boolean;
   days: number;
   steps: JourneyStep[];
+  /** Newest first. Missing in answers from an older backend. */
+  other_identities?: OtherIdentity[];
 }
 
 /** Where a voyage around a transfer begins or ends, and how we know. */
@@ -389,6 +402,8 @@ export interface STSJourneyShip {
   destination: JourneyEndpoint | null;
   /** Stops before and after the transfer, oldest first. */
   stops: { place: string; start_time: string; end_time: string }[];
+  /** Newest first. Missing in answers from an older backend. */
+  other_identities?: OtherIdentity[];
 }
 
 /** What a ship-to-ship meeting was for. Defined in components/sts/stsTypes.ts. */

@@ -45,6 +45,17 @@ class JourneyStep(BaseModel):
     to_place: Optional[str] = None
 
 
+class OtherIdentity(BaseModel):
+    """Another name or MMSI of the same ship, joined by its IMO number."""
+
+    mmsi: int
+    name: Optional[str] = None
+    flag: Optional[str] = None  # country the MMSI belongs to
+    first_seen: datetime
+    last_seen: datetime
+    newer: bool  # used after the identity shown
+
+
 class VesselJourneyResponse(BaseModel):
     mmsi: int
     name: Optional[str] = None
@@ -52,6 +63,7 @@ class VesselJourneyResponse(BaseModel):
     sanctioned: bool = False
     days: int
     steps: list[JourneyStep]
+    other_identities: list[OtherIdentity] = []  # newest first
 
 
 class JourneyEndpoint(BaseModel):
@@ -94,6 +106,7 @@ class STSJourneyShip(BaseModel):
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None
     stops: list[JourneyStop] = []  # before and after the transfer, oldest first
+    other_identities: list[OtherIdentity] = []  # newest first
 
 
 class STSJourneyFlow(BaseModel):

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition
+from app.services.identity_log import flush_identities, note_identity
 from app.services.vessel_dedup_audit import (
     _fetch_hormuz_real_ais_provenance,
     cleanup_duplicate_vessels,
@@ -1881,6 +1882,8 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     if not flag and not is_synthetic_mmsi(mmsi):
         flag = flag_from_mmsi(mmsi)
 
+    note_identity(mmsi, imo, name, now)
+
     retired_prev_mmsi: Optional[int] = None
     clear_clone_imo = False
     if is_valid_imo(imo) and not is_synthetic_mmsi(mmsi):
@@ -2054,6 +2057,7 @@ async def start_flush_task():
             await flush_batch()
             tick += 1
             if tick % 30 == 0:
+                await flush_identities(async_session, datetime.now(timezone.utc))
                 ais_s = _source_stats["aisstream"]
                 ow_s = _source_stats["openwaters"]
                 hn_s = _source_stats["hormuz_now"]
@@ -2070,6 +2074,7 @@ async def start_flush_task():
             logger.info("Batch flush task cancelled")
             # Final flush before exit
             await flush_batch()
+            await flush_identities(async_session, datetime.now(timezone.utc))
             break
         except Exception as e:
             logger.error(f"Flush task error: {e}")
