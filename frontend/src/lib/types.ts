@@ -391,9 +391,12 @@ export interface STSJourneyShip {
   stops: { place: string; start_time: string; end_time: string }[];
 }
 
+/** What a ship-to-ship meeting was for. Defined in components/sts/stsTypes.ts. */
+export type STSType = "cargo" | "possible_cargo" | "fuel_supply" | "storage" | "unknown";
+
 /** What the meeting was probably for, and why we think so. */
 export interface STSFlow {
-  kind: "fuel_supply" | "storage" | "cargo" | "unknown";
+  kind: STSType;
   from_mmsi: number | null;
   confidence: "high" | "medium" | null;
   reasons: string[];
@@ -444,6 +447,9 @@ export interface STSEvent {
   cargo_transfer?: "confirmed" | "possible" | "unlikely" | "unknown" | null;
   cargo_from_mmsi?: number | null;
   sanctioned_vessel?: boolean | null;
+  sts_type?: STSType | null;
+  /** Who gave oil according to the type; null when unclear. */
+  oil_from_mmsi?: number | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────

@@ -9,7 +9,7 @@ import {
   type STSContactAnalysis,
 } from "./utils";
 import { STSSatelliteSection } from "./STSSatelliteSection";
-import { CARGO_LABELS } from "../journey/journeyFormat";
+import { stsTypeInfo } from "../sts/stsTypes";
 import { STSJourneyButton } from "../journey/STSJourneyModal";
 import type { DockSize } from "./VesselDetailPanel";
 
@@ -42,20 +42,21 @@ function confidenceColor(c: number): string {
   return "#94a3b8";
 }
 
-function OilTransferStat({ event }: { event: STSEvent }) {
-  if (!event.cargo_transfer) return null;
+function TypeStat({ event }: { event: STSEvent }) {
+  if (!event.sts_type) return null;
+  const type = stsTypeInfo(event.sts_type);
   const giver =
-    event.cargo_from_mmsi === event.vessel_a_mmsi
+    event.oil_from_mmsi === event.vessel_a_mmsi
       ? event.vessel_a_name || "Vessel A"
-      : event.cargo_from_mmsi === event.vessel_b_mmsi
+      : event.oil_from_mmsi === event.vessel_b_mmsi
       ? event.vessel_b_name || "Vessel B"
       : null;
   return (
-    <div data-testid="sts-oil-transfer">
-      <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Oil Transfer (from draft)</div>
-      <div style={{ fontWeight: 700 }}>{CARGO_LABELS[event.cargo_transfer]}</div>
+    <div data-testid="sts-type" title={type.definition}>
+      <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Type</div>
+      <div style={{ fontWeight: 700 }}>{type.label}</div>
       {giver && <div style={{ fontSize: 11 }}>from {giver}</div>}
-      {event.estimated_volume_barrels != null && (
+      {giver && event.oil_from_mmsi === event.cargo_from_mmsi && event.estimated_volume_barrels != null && (
         <div style={{ fontSize: 11 }}>≈ {Math.round(event.estimated_volume_barrels / 1000).toLocaleString()}k bbl</div>
       )}
     </div>
@@ -336,7 +337,7 @@ export function STSDetailPanel({
           </div>
         )}
 
-        <OilTransferStat event={event} />
+        <TypeStat event={event} />
 
         <STSJourneyButton event={event} />
 

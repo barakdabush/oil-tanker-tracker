@@ -74,6 +74,7 @@ async def _run_scan(monkeypatch, *, rule, sanctioned=False, swing_headings=()):
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
     monkeypatch.setattr(sts_mod, "any_sanctioned", AsyncMock(return_value=sanctioned))
     monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
+    monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
     await sts_mod.STSDetector().detect()
     return [call.args[0] for call in session.add.call_args_list]
 

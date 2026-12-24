@@ -1,4 +1,5 @@
 import type { STSFlow } from "@/lib/types";
+import { DRAFT_RULE, stsTypeInfo } from "../sts/stsTypes";
 import styles from "./stsJourney.module.css";
 
 const LEVELS = {
@@ -11,6 +12,7 @@ const BARS = [1, 2, 3];
 
 /** How the direction was decided and how far to trust it. */
 export function DirectionEvidence({ flow }: { flow: STSFlow }) {
+  const type = stsTypeInfo(flow.kind);
   const level = LEVELS[(flow.from_mmsi != null && flow.confidence) || "unknown"];
   return (
     <section data-testid="sts-evidence" className={styles.evidence} aria-label="How sure are we of the direction">
@@ -24,13 +26,9 @@ export function DirectionEvidence({ flow }: { flow: STSFlow }) {
       <div className={styles.muted}>{level.meaning}</div>
       <ul className={styles.reasons}>{flow.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
       <details className={styles.muted}>
-        <summary>How do we decide?</summary>
-        <ul className={styles.reasons}>
-          <li>Draft (how deep a ship sits): the one that rises gave oil, the one that sinks took it. Ignored if it did not change, because crews often do not update it.</li>
-          <li>Fuel barge: a small ship that keeps meeting larger ones, or reports bunkering, gives fuel to the other.</li>
-          <li>Floating storage: a very large ship visited by many small tankers fills them.</li>
-          <li>If the clues disagree, we show no direction.</li>
-        </ul>
+        <summary>What does &ldquo;{type.label}&rdquo; mean?</summary>
+        <p>{type.definition}</p>
+        <p>{DRAFT_RULE}</p>
       </details>
     </section>
   );

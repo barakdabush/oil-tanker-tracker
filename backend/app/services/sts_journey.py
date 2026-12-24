@@ -13,15 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models import Port, PortCall, STSEvent, UnlocodePort, Vessel, VesselSchedule
 from app.services.journey_analysis import build_steps, load_port_places, load_track, place_name
+from app.services.sts_classification import classify_events
 from app.services.sts_evidence import sanction_program
-from app.services.sts_partners import load_ship_meetings
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
 from app.utils.geo import haversine_km
 from app.utils.journey import meeting_window, valid_drafts
 from app.utils.separation import separation_series
 from app.utils.sts_cargo import assess_cargo
-from app.utils.sts_flow import assess_flow
 
 _PAIR_SEARCH = timedelta(hours=72)  # The live detector often records only part of a long meeting
 _PORT_CALL_LOOKBACK = timedelta(days=90)
@@ -209,7 +208,7 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
     window = full_meeting(event, recorded_end, tracks, vessels)
     drafts = [drafts_around(track, v, *window) for track, v in zip(tracks, vessels)]
     cargo = _event_cargo(event, vessels, drafts)
-    flow = assess_flow(*await load_ship_meetings(session, vessels), cargo)
+    [flow] = await classify_events(session, [event], [cargo])
     place = _meeting_place(event, tracks, window)
     place_label = place_name(*place, ports) if place else None
     return {

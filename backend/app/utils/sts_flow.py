@@ -1,24 +1,47 @@
-"""Work out what an STS meeting was for from what each ship usually does.
+"""The type of an STS meeting. Every meeting gets exactly one; the first rule that fits wins.
 
-Draft is typed in by crews and often never updated, so an unchanged draft is ignored. What
-a ship does for a living shows in whom it meets: a fuel barge visits many larger ships, and
-floating storage is visited by many small ones.
+1. storage: a ship of 100,000+ DWT that met 5+ different small tankers.
+2. fuel_supply: exactly one of the two is a fuel barge, and no draft change says it received.
+3. cargo: draft changed by 1 m or more, in opposite directions, or on one ship when both are
+   larger than a small tanker.
+4. possible_cargo: both are larger than a small tanker, but no draft changed.
+5. unknown: everything else, including clues that disagree.
+
+A small tanker is 12,000 DWT or less. A fuel barge is a small tanker that met 3+ different
+tankers at least 1.5 times its size, or has "bunker" in its name. Meetings count when they
+are within 90 days of this one. The limits live in ``app.config`` (``STS_*``); the words
+shown to users are in ``frontend/src/components/sts/stsTypes.ts``.
+
+Draft is typed in by crews and often never updated, so an unchanged draft is ignored. The
+AIS destination is not used: it describes the current voyage, not the one of the meeting.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from app.config import settings
 from app.types.sts import CargoAssessment, OilFlow, ShipMeetings
-from app.utils.ais_destination import mentions_bunkering
 
 _SMALL = settings.STS_SUPPLY_CRAFT_MAX_DWT
+_DAYS = settings.STS_ROLE_WINDOW_DAYS
 _CLEARLY_LARGER = 1.5  # Similar-sized small tankers meet to swap cargo, not to refuel
+_BUNKER_NAME_RE = re.compile(r"BUNKER", re.IGNORECASE)
+_DISAGREE = "These clues disagree, so the direction is unclear"
+_NO_DRAFT = "No usable draft change, which proves nothing either way"
 
 
 def _tonnes(dwt: float) -> str:
     return f"{dwt / 1000:.0f}k DWT"
+
+
+def _is_small(ship: ShipMeetings) -> bool:
+    return ship.dwt is not None and ship.dwt <= _SMALL
+
+
+def _is_large(ship: ShipMeetings) -> bool:
+    return ship.dwt is not None and ship.dwt > _SMALL
 
 
 def larger_partners(ship: ShipMeetings) -> int:
@@ -29,20 +52,19 @@ def _small_partners(ship: ShipMeetings) -> int:
     return sum(1 for dwt in ship.partner_dwts if dwt and dwt <= _SMALL)
 
 
-def _supplier(ship: ShipMeetings) -> Optional[tuple[str, list[str]]]:
-    """Confidence and reasons when ``ship`` looks like a fuel supplier, else None."""
-    if not ship.dwt or ship.dwt > _SMALL:
-        return None
+def _barge_reasons(ship: ShipMeetings) -> list[str]:
+    """Why ``ship`` is a fuel barge; empty when it is not one."""
     met = larger_partners(ship)
-    says_fuel = mentions_bunkering(ship.name, ship.destination)
-    if met < settings.STS_SUPPLIER_MIN_PARTNERS and not says_fuel:
-        return None
+    named = _BUNKER_NAME_RE.search(ship.name) is not None
+    enough = met >= settings.STS_SUPPLIER_MIN_PARTNERS
+    if not _is_small(ship) or not (enough or named):
+        return []
     reasons = [f"{ship.name} is small ({_tonnes(ship.dwt)})"]
-    if met >= settings.STS_SUPPLIER_MIN_PARTNERS:
-        reasons.append(f"{ship.name} met {met} larger ships in {settings.STS_ROLE_WINDOW_DAYS} days, like a fuel barge")
-    if says_fuel:
-        reasons.append(f"{ship.name} mentions bunkering (ship fuel) in its name or destination")
-    return "high" if met >= settings.STS_SUPPLIER_SURE_PARTNERS else "medium", reasons
+    if enough:
+        reasons.append(f"{ship.name} met {met} larger ships within {_DAYS} days, like a fuel barge")
+    if named:
+        reasons.append(f'{ship.name} has "bunker" (ship fuel) in its name')
+    return reasons
 
 
 def _is_storage(ship: ShipMeetings) -> bool:
@@ -53,51 +75,60 @@ def _is_storage(ship: ShipMeetings) -> bool:
     )
 
 
-def _from_storage(storage: ShipMeetings, other: ShipMeetings) -> OilFlow:
-    reason = f"{storage.name} ({_tonnes(storage.dwt)}) was visited by {_small_partners(storage)} small tankers, like floating storage"
-    if not other.dwt or other.dwt > _SMALL:
-        return OilFlow("storage", None, "medium", (reason, f"{other.name} may be filling or emptying it"))
-    return OilFlow("storage", storage.mmsi, "medium", (reason, f"{other.name} is small and probably collected fuel"))
+def _draft_reason(giver: str, cargo: CargoAssessment) -> str:
+    if cargo.transfer == "confirmed":
+        return f"Drafts moved in opposite directions: {giver} got lighter and the other ship heavier"
+    return f"Only one ship's draft changed, which suggests {giver} gave oil"
 
 
-def _from_behaviour(ship_a: ShipMeetings, ship_b: ShipMeetings) -> OilFlow:
-    for storage, other in ((ship_a, ship_b), (ship_b, ship_a)):
-        if _is_storage(storage):
-            return _from_storage(storage, other)
-    suppliers = [(ship, found) for ship in (ship_a, ship_b) if (found := _supplier(ship))]
-    if len(suppliers) == 2:
-        reasons = [reason for _, (_, found) in suppliers for reason in found]
-        return OilFlow("fuel_supply", None, "medium", (*reasons, "Both look like suppliers, so the direction is unclear"))
-    if suppliers:
-        [(ship, (confidence, reasons))] = suppliers
-        partner = ship_b if ship is ship_a else ship_a
-        if not partner.dwt or partner.dwt < ship.dwt * _CLEARLY_LARGER:
-            confidence = "medium"  # Two small tankers may also be sharing cargo
-        return OilFlow("fuel_supply", ship.mmsi, confidence, tuple(reasons))
-    return OilFlow("unknown", reasons=("Neither ship behaves like a fuel supplier or floating storage",))
+def _storage(ship: ShipMeetings, other: ShipMeetings, cargo: CargoAssessment, draft: str) -> OilFlow:
+    reason = f"{ship.name} ({_tonnes(ship.dwt)}) met {_small_partners(ship)} small tankers within {_DAYS} days, like floating storage"
+    if cargo.from_mmsi == other.mmsi and _is_small(other):
+        return OilFlow("storage", None, "medium", (reason, draft, _DISAGREE))
+    if cargo.from_mmsi:
+        return OilFlow("storage", cargo.from_mmsi, "high" if cargo.transfer == "confirmed" else "medium", (reason, draft))
+    if _is_small(other):
+        return OilFlow("storage", ship.mmsi, "medium", (reason, f"{other.name} is small and probably collected oil", draft))
+    return OilFlow("storage", None, "medium", (reason, f"{other.name} may be filling or emptying it", draft))
+
+
+def _fuel_supply(barge: ShipMeetings, other: ShipMeetings, cargo: CargoAssessment, draft: str) -> OilFlow:
+    reasons = (*_barge_reasons(barge), draft)
+    if cargo.from_mmsi == other.mmsi:
+        return OilFlow("unknown", reasons=(*reasons, _DISAGREE))
+    much_larger = other.dwt is not None and other.dwt >= barge.dwt * _CLEARLY_LARGER
+    sure = much_larger and larger_partners(barge) >= settings.STS_SUPPLIER_SURE_PARTNERS
+    return OilFlow("fuel_supply", barge.mmsi, "high" if sure or cargo.from_mmsi else "medium", reasons)
+
+
+def _by_size(ship_a: ShipMeetings, ship_b: ShipMeetings, cargo: CargoAssessment, draft: str) -> OilFlow:
+    """Neither ship has a known role, so only draft and size are left."""
+    both_large = _is_large(ship_a) and _is_large(ship_b)
+    if cargo.from_mmsi and (cargo.transfer == "confirmed" or both_large):
+        return OilFlow("cargo", cargo.from_mmsi, "high" if cargo.transfer == "confirmed" else "medium", (draft,))
+    if both_large:
+        return OilFlow("possible_cargo", reasons=(f"Both ships are too large to be fuel barges (over {_tonnes(_SMALL)})", draft))
+    sizes = tuple(
+        f"{ship.name} is small ({_tonnes(ship.dwt)}), but does not behave like a fuel barge" if _is_small(ship)
+        else f"The size of {ship.name} is unknown"
+        for ship in (ship_a, ship_b)
+        if not _is_large(ship)
+    )
+    return OilFlow("unknown", reasons=(*sizes, draft))
 
 
 def assess_flow(ship_a: ShipMeetings, ship_b: ShipMeetings, cargo: CargoAssessment) -> OilFlow:
-    """Combine behaviour with draft evidence; draft counts only when it changed."""
-    behaviour = _from_behaviour(ship_a, ship_b)
+    """Apply the rules in the module docstring, in order."""
     names = {ship_a.mmsi: ship_a.name, ship_b.mmsi: ship_b.name}
-    if cargo.from_mmsi not in names:
-        note = "No usable draft change, which proves nothing either way"
-        return OilFlow(behaviour.kind, behaviour.from_mmsi, behaviour.confidence, (*behaviour.reasons, note))
-
-    both_changed = cargo.transfer == "confirmed"
-    giver = names[cargo.from_mmsi]
-    draft_reason = (
-        f"Drafts moved in opposite directions: {giver} got lighter and the other ship heavier"
-        if both_changed
-        else f"Only one ship's draft changed, which suggests {giver} gave oil"
-    )
-    if behaviour.kind == "unknown":
-        return OilFlow("cargo", cargo.from_mmsi, "high" if both_changed else "medium", (draft_reason,))
-    if behaviour.from_mmsi not in (None, cargo.from_mmsi):
-        return OilFlow(
-            behaviour.kind, None, "medium",
-            (*behaviour.reasons, draft_reason, "These clues disagree, so the direction is unclear"),
-        )
-    confidence = "high" if both_changed else behaviour.confidence
-    return OilFlow(behaviour.kind, cargo.from_mmsi, confidence, (*behaviour.reasons, draft_reason))
+    giver: Optional[str] = names.get(cargo.from_mmsi)
+    draft = _draft_reason(giver, cargo) if giver else _NO_DRAFT
+    pairs = ((ship_a, ship_b), (ship_b, ship_a))
+    for ship, other in pairs:
+        if _is_storage(ship):
+            return _storage(ship, other, cargo, draft)
+    barges = [(ship, other) for ship, other in pairs if _barge_reasons(ship)]
+    if len(barges) == 2:
+        return OilFlow("unknown", reasons=("Both ships are fuel barges", draft))
+    if barges:
+        return _fuel_supply(*barges[0], cargo, draft)
+    return _by_size(ship_a, ship_b, cargo, draft)

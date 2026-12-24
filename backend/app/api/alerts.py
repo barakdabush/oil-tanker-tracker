@@ -106,13 +106,14 @@ async def list_sts_events(
     db: AsyncSession = Depends(get_db),
 ):
     """List recent ship-to-ship transfer events (commercial tankers; in port areas only large pairs at anchor)."""
+    from app.services.sts_classification import add_event_types
     from app.services.sts_event_filter import load_valid_sts_events
 
     statuses = [s.strip() for s in status.split(",") if s.strip()] if status else None
     # Keep a generous floor so spoofing bursts cannot starve small dashboard limits,
     # while preserving SQL status filtering so ?status=confirmed never starves behind
     # hundreds of newer detected rows.
-    return await load_valid_sts_events(
+    events = await load_valid_sts_events(
         db,
         start=datetime.now(timezone.utc) - timedelta(days=days),
         statuses=statuses,
@@ -120,6 +121,7 @@ async def list_sts_events(
         limit=limit,
         fetch_limit=max(limit * 8 if deduplicate else limit * 4, 500),
     )
+    return await add_event_types(db, events)
 
 
 @router.get("/sts-events/{event_id}", response_model=STSEventResponse)
@@ -129,7 +131,10 @@ async def get_sts_event(event_id: str, db: AsyncSession = Depends(get_db)):
     event = result.scalar_one_or_none()
     if not event:
         raise HTTPException(status_code=404, detail="STS event not found")
-    return STSEventResponse.model_validate(event)
+    from app.services.sts_classification import add_event_types
+
+    [response] = await add_event_types(db, [STSEventResponse.model_validate(event)])
+    return response
 
 
 @router.get("/sts-events/{event_id}/journey", response_model=STSJourneyResponse)

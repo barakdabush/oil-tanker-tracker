@@ -79,7 +79,7 @@ test("shows who gave to whom, the distance graph and a short timeline", async ({
   const dialog = await openJourney(page);
 
   const headline = dialog.getByTestId("sts-headline");
-  await expect(headline).toContainText("Very likely oil cargo transfer");
+  await expect(headline).toContainText("Cargo transfer · very likely");
   await expect(headline).toContainText(/ATLAS PIONEER.*➜.*EASTERN GLORY/);
   await expect(headline).toContainText("1.25M bbl");
 
@@ -123,7 +123,7 @@ test("explains a fuel supply in the other direction, and an unknown one", async 
   await page.route("**/api/alerts/sts-events/*/journey*", (route) => route.fulfill({ json: reply }));
   const dialog = await openJourney(page);
 
-  await expect(dialog.getByTestId("sts-headline")).toContainText(/Probably fuel supply.*EASTERN GLORY.*➜.*ATLAS PIONEER/);
+  await expect(dialog.getByTestId("sts-headline")).toContainText(/Fuel supply · probably.*EASTERN GLORY.*➜.*ATLAS PIONEER/);
   await expect(dialog.getByTestId("sts-transfer")).toContainText("gave fuel to");
   await expect(dialog).toContainText("never tracked at the same time");
   const evidence = dialog.getByTestId("sts-evidence");
@@ -132,7 +132,7 @@ test("explains a fuel supply in the other direction, and an unknown one", async 
 
   reply = withFlow({ kind: "unknown", from_mmsi: null, confidence: null, reasons: [] }, [null, null]);
   await dialog.getByRole("button", { name: "±7d" }).click();
-  await expect(dialog.getByTestId("sts-headline")).toContainText("Purpose unknown");
+  await expect(dialog.getByTestId("sts-headline")).toContainText("Unclear");
   await expect(dialog.getByTestId("sts-transfer")).toContainText("who gave oil is unknown");
   await expect(evidence).toContainText("Not known");
 });

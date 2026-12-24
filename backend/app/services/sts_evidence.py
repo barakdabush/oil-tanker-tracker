@@ -138,3 +138,26 @@ async def reassess_recent_events(session: AsyncSession) -> int:
                 event.status = "confirmed"
             newly_confirmed += 1
     return newly_confirmed
+
+
+async def backfill_draft_evidence(session: AsyncSession, limit: int = 25) -> int:
+    """Assess ended events saved before draft evidence existed, a few per scan.
+
+    Only the evidence is filled: status and confidence feed the daily counts, so they stay.
+    """
+    settled = datetime.now(timezone.utc) - timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    events = (
+        await session.execute(
+            select(STSEvent)
+            .where(STSEvent.end_time < settled, STSEvent.status != "dismissed", STSEvent.cargo_transfer.is_(None))
+            .order_by(STSEvent.end_time.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    for event in events:
+        vessels = [await session.get(Vessel, mmsi) for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi)]
+        if None in vessels:
+            event.cargo_transfer = "unknown"  # Otherwise it would be tried again in every scan
+        else:
+            await assess_event(session, event, *vessels)
+    return len(events)

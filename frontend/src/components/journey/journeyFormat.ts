@@ -1,5 +1,6 @@
 import type { JourneyEndpoint, JourneyLoad, STSFlow, STSJourneyShip } from "@/lib/types";
 import { STS_COLOR_A, STS_COLOR_B } from "../map/utils";
+import { stsTypeInfo } from "../sts/stsTypes";
 
 export const SHIP_COLORS = [STS_COLOR_A, STS_COLOR_B];
 
@@ -9,18 +10,10 @@ export const LOAD_COLORS = { loaded: "#f59e0b", empty: "#64748b", unknown: "#334
 
 export const LOAD_LABELS: Record<JourneyLoad, string> = { loaded: "loaded", empty: "empty", unknown: "load unknown" };
 
-export const CARGO_LABELS = {
-  confirmed: "Oil moved",
-  possible: "Possibly moved",
-  unlikely: "Small ship: maybe fuel supply",
-  unknown: "Unknown",
-} as const;
-
-const FLOW_LABELS = { fuel_supply: "fuel supply", storage: "floating storage supply", cargo: "oil cargo transfer" } as const;
-
 export function flowTitle(flow: STSFlow): string {
-  if (flow.kind === "unknown") return "Purpose unknown";
-  return `${flow.confidence === "high" ? "Very likely" : "Probably"} ${FLOW_LABELS[flow.kind]}`;
+  const { label } = stsTypeInfo(flow.kind);
+  if (!flow.confidence) return label;
+  return `${label} · ${flow.confidence === "high" ? "very likely" : "probably"}`;
 }
 
 export const ENDPOINT_LABELS: Record<JourneyEndpoint["basis"], string> = {

@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.schemas.alert import STSType
+
 
 class JourneyEncounter(BaseModel):
     partner_mmsi: int
@@ -97,7 +99,7 @@ class STSJourneyShip(BaseModel):
 class STSJourneyFlow(BaseModel):
     """What the meeting was probably for, and why we think so."""
 
-    kind: Literal["fuel_supply", "storage", "cargo", "unknown"]
+    kind: STSType
     from_mmsi: Optional[int] = None
     confidence: Optional[Literal["high", "medium"]] = None
     reasons: list[str] = []

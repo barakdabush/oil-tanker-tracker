@@ -22,6 +22,7 @@ from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.sts_evidence import (
     any_sanctioned,
     assess_event,
+    backfill_draft_evidence,
     headings_between,
     latest_headings,
     reassess_recent_events,
@@ -817,6 +818,7 @@ class STSDetector:
                 )
 
             stats["confirmed"] += await reassess_recent_events(session)
+            await backfill_draft_evidence(session)
             await session.commit()
 
         duration = time.time() - start_time

@@ -11,6 +11,11 @@ from app.api.alerts import list_sts_events
 from app.services.sts_detector import is_in_or_near_port, nearest_unlocode_port_km
 from app.utils.port_zones import parse_geojson_zone
 
+@pytest.fixture(autouse=True)
+def _skip_event_types(monkeypatch):
+    """These tests script every database reply of the filter; types have their own tests."""
+    monkeypatch.setattr("app.services.sts_classification.add_event_types", AsyncMock(side_effect=lambda _db, events: events))
+
 
 def test_is_in_or_near_port_rejects_haifa_and_other_harbor_false_positives():
     # Haifa pier (32.8191, 35.0062) — previously reported as 438.1 km from port

@@ -26,12 +26,11 @@ class CargoAssessment:
 
 @dataclass(frozen=True)
 class ShipMeetings:
-    """One tanker and the sizes (DWT, None when unknown) of the other tankers it recently met."""
+    """One tanker and the sizes (DWT, None when unknown) of the other tankers it met around that time."""
 
     mmsi: int
     name: str
     dwt: Optional[float]
-    destination: Optional[str]
     partner_dwts: tuple[Optional[float], ...] = ()
 
 
@@ -39,7 +38,7 @@ class ShipMeetings:
 class OilFlow:
     """The likely purpose and direction of an STS meeting, with the reasons in plain words."""
 
-    kind: str  # fuel_supply | storage | cargo | unknown
+    kind: str  # cargo | possible_cargo | fuel_supply | storage | unknown
     from_mmsi: Optional[int] = None
-    confidence: Optional[str] = None  # high | medium; None when the kind is unknown
+    confidence: Optional[str] = None  # high | medium; None for possible_cargo and unknown
     reasons: tuple[str, ...] = ()

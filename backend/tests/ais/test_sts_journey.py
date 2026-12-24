@@ -10,6 +10,7 @@ import pytest
 from app.schemas.journey import STSJourneyResponse
 from app.services import sts_journey
 from app.types.sts import ShipMeetings
+from app.utils.sts_flow import assess_flow
 
 START = datetime(2026, 12, 15, tzinfo=timezone.utc)
 END = START + timedelta(hours=10)
@@ -129,8 +130,10 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     monkeypatch.setattr(sts_journey, "load_port_places", AsyncMock(return_value=[("Melaka", 2.16, 102.18)]))
     monkeypatch.setattr(sts_journey, "_cargo_calls", AsyncMock(return_value=[]))
     monkeypatch.setattr(sts_journey, "_load_schedule", AsyncMock(return_value=None))
-    meetings = [ShipMeetings(mmsi, ship.name, ship.dwt, ship.destination) for mmsi, ship in ships.items()]
-    monkeypatch.setattr(sts_journey, "load_ship_meetings", AsyncMock(return_value=meetings))
+    classify = AsyncMock(side_effect=lambda _s, _events, cargoes: [
+        assess_flow(*(ShipMeetings(mmsi, ship.name, ship.dwt) for mmsi, ship in ships.items()), cargoes[0])
+    ])
+    monkeypatch.setattr(sts_journey, "classify_events", classify)
     monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, v: "IRAN-EO13902" if v.mmsi == 1 else None))
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])
