@@ -3,27 +3,31 @@ import type { AlertDirection, AlertMetric } from "./types";
 interface AlertMetricInfo {
   icon: string;
   label: string;
-  comparedTo: string;
+  /** The two compared values: what each one is and the time it covers */
+  currentPeriod: string;
+  beforePeriod: string;
   targetKind: "port" | "chokepoint" | null;
   unitLabel: string;
   defaultThreshold: number;
-  format: (value: number) => string;
+  format: (value: number) => string; // always with its unit
 }
 
 export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
   port_wait_hours: {
     icon: "⏱️",
     label: "Port wait time",
-    comparedTo: "Last 7 days vs the 7 days before",
+    currentPeriod: "average of the last 7 days",
+    beforePeriod: "average of the 7 days before that",
     targetKind: "port",
     unitLabel: "hours",
     defaultThreshold: 6,
-    format: (v) => `${v.toFixed(1)} h`,
+    format: (v) => `${v.toFixed(1)} hours`,
   },
   port_waiting_ships: {
     icon: "⚓",
     label: "Ships waiting at port",
-    comparedTo: "Now vs the median of the last 7 days",
+    currentPeriod: "waiting now",
+    beforePeriod: "median of the last 7 days",
     targetKind: "port",
     unitLabel: "ships",
     defaultThreshold: 10,
@@ -32,20 +36,22 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
   chokepoint_transits: {
     icon: "🚢",
     label: "Strait traffic",
-    comparedTo: "Last 24 h vs the daily average of the 7 days before",
+    currentPeriod: "entered in the last 24 hours",
+    beforePeriod: "daily average of the 7 days before that",
     targetKind: "chokepoint",
     unitLabel: "tankers a day",
     defaultThreshold: 20,
-    format: (v) => `${Math.round(v)} / day`,
+    format: (v) => `${Math.round(v)} tankers a day`,
   },
   brent_price: {
     icon: "🛢️",
     label: "Brent price",
-    comparedTo: "Now vs 24 h earlier",
+    currentPeriod: "latest price",
+    beforePeriod: "24 hours earlier",
     targetKind: null,
-    unitLabel: "USD",
+    unitLabel: "USD a barrel",
     defaultThreshold: 3,
-    format: (v) => `$${v.toFixed(2)}`,
+    format: (v) => `$${v.toFixed(2)} a barrel`,
   },
 };
 
@@ -54,3 +60,8 @@ export const ALERT_DIRECTIONS: Record<AlertDirection, string> = {
   up: "↑ rises",
   down: "↓ falls",
 };
+
+export function comparisonLabel(metric: AlertMetric): string {
+  const { currentPeriod, beforePeriod } = ALERT_METRICS[metric];
+  return `Compares: ${currentPeriod} with ${beforePeriod}`;
+}

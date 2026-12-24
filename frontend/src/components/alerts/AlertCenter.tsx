@@ -51,6 +51,7 @@ export default function AlertCenter({ chokepoints }: { chokepoints: Chokepoint[]
         {endedAlerts.length > 0 && (
           <details className="alert-ended">
             <summary>Ended in the last 7 days ({endedAlerts.length})</summary>
+            <p className="alert-ended-note">Values and periods are from the last check before each alert ended.</p>
             {endedAlerts.map((alert) => <TriggeredAlertRow key={alert.id} alert={alert} />)}
           </details>
         )}
