@@ -97,3 +97,8 @@ def test_unknown_size_is_unknown():
 def test_every_type_explains_itself():
     for pair in ((STORAGE, TANKER), (BARGE, TANKER), (ATLAS, TANKER), (COASTER, TANKER), (BARGE, BARGE)):
         assert "proves nothing" in assess_flow(*pair, NO_DRAFT).reasons[-1]
+
+
+def test_a_gas_carrier_decides_the_type_whatever_else_fits():
+    carrier = ShipMeetings(30, "ZARGA", 289_200.0, (5_800.0,) * 9, gas_reason="has the hull of an LNG carrier (345 x 54 m)")
+    assert _outcome(carrier, TANKER, _gave(TANKER, "confirmed")) == ("gas", None, None)

@@ -4,7 +4,7 @@ import { STS_TYPES, typeOf } from "./stsTypes";
 
 // Hidden types are stored, so a type added later is shown until someone hides it
 const STORAGE_KEY = "sts-hidden-types";
-const HIDDEN_BY_DEFAULT: STSType[] = ["fuel_supply"];
+const HIDDEN_BY_DEFAULT: STSType[] = ["fuel_supply", "gas"];
 
 function readHidden(): STSType[] {
   try {

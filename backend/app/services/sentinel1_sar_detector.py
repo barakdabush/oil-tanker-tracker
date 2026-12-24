@@ -224,7 +224,10 @@ def _set_process_backoff(seconds: float, reason: str) -> None:
 def _note_process_forbidden(resp: httpx.Response) -> None:
     """HTTP 403 from the Process API: log Copernicus's own explanation and back off for an hour."""
     snippet = " ".join(resp.text[:300].split())
-    logger.error(
+    # A used-up quota renews by itself and the app carries on without images, so it is no error
+    level = logging.WARNING if "INSUFFICIENT_PROCESSING_UNITS" in resp.text else logging.ERROR
+    logger.log(
+        level,
         f"CDSE Process API returned 403 (quota exhausted or access denied); pausing imagery "
         f"for {_CDSE_QUOTA_BACKOFF_S / 60:.0f} min. Response: {snippet}"
     )

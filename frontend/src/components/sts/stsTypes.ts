@@ -10,6 +10,12 @@ export interface STSTypeInfo {
 /** In the order the rules are tried: an event gets the first type that fits. */
 export const STS_TYPES: STSTypeInfo[] = [
   {
+    id: "gas",
+    label: "Gas ship",
+    definition:
+      "At least one ship is a gas carrier: its name says so (such as GAS, LNG or LPG), or it has the long, narrow hull of a large LNG carrier and never reported a draft over 13 m. A medium-sized gas ship without such a name is not recognised.",
+  },
+  {
     id: "storage",
     label: "Floating storage",
     definition: "One ship is 100,000 DWT or more and met at least 5 different small tankers within 90 days of this meeting, or at least 3 within 5 km of the same spot with the first and last at least 5 days apart.",
