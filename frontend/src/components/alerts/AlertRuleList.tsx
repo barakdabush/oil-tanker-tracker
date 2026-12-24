@@ -1,7 +1,7 @@
 "use client";
 
 import { deleteAlertRule, updateAlertRule } from "@/lib/api";
-import { ALERT_DIRECTIONS, ALERT_METRICS } from "@/lib/alertMetrics";
+import { ALERT_DIRECTIONS, ALERT_METRICS, comparisonLabel } from "@/lib/alertMetrics";
 import type { AlertRule, TriggeredAlert } from "@/lib/types";
 
 interface AlertRuleListProps {
@@ -36,7 +36,7 @@ export default function AlertRuleList({ rules, openAlerts, isSaving, change }: A
         const openCount = openAlerts.filter((a) => a.rule_id === rule.id).length;
         return (
           <li key={rule.id} className={rule.enabled ? "" : "alert-rule-paused"} data-testid="alert-rule">
-            <span title={info.comparedTo}>
+            <span>
               {info.icon} <strong>{info.label}</strong>{target && ` · ${target}`} {ALERT_DIRECTIONS[rule.direction]} by
             </span>
             <input
@@ -77,6 +77,7 @@ export default function AlertRuleList({ rules, openAlerts, isSaving, change }: A
                 🗑
               </button>
             </span>
+            <small className="alert-form-hint">{comparisonLabel(rule.metric)}</small>
           </li>
         );
       })}

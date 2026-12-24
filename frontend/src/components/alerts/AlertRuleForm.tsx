@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createAlertRule, getPorts } from "@/lib/api";
-import { ALERT_DIRECTIONS, ALERT_METRICS } from "@/lib/alertMetrics";
+import { ALERT_DIRECTIONS, ALERT_METRICS, comparisonLabel } from "@/lib/alertMetrics";
 import type { AlertDirection, AlertMetric, AlertUnit, Chokepoint, NewAlertRule, Port } from "@/lib/types";
 
 interface AlertRuleFormProps {
@@ -50,7 +50,7 @@ export default function AlertRuleForm({ chokepoints, isSaving, change }: AlertRu
   };
 
   return (
-    <form className="alert-form" onSubmit={submit} title={info.comparedTo}>
+    <form className="alert-form" onSubmit={submit}>
       <select
         className="alert-field"
         aria-label="What to watch"
@@ -102,7 +102,7 @@ export default function AlertRuleForm({ chokepoints, isSaving, change }: AlertRu
         <option value="percent">%</option>
       </select>
       <button type="submit" className="alert-button alert-button-primary" disabled={isSaving}>Add alert</button>
-      <div className="alert-form-hint">{info.comparedTo}</div>
+      <div className="alert-form-hint">{comparisonLabel(metric)}</div>
     </form>
   );
 }
