@@ -136,7 +136,10 @@ class VesselRegistryFetcher:
         entries = await self._download(REGISTRY_CSV_URL, lambda lines: parse_registry_csv(lines, wanted_imos))
         if wanted_imos and not entries:
             raise ValueError("the register matched none of our ships")
-        await self._download(US_FLEET_CSV_URL, lambda lines: add_us_fleet(entries, lines, wanted_imos))
+        try:
+            await self._download(US_FLEET_CSV_URL, lambda lines: add_us_fleet(entries, lines, wanted_imos))
+        except (httpx.HTTPError, KeyError) as e:
+            logger.warning(f"US fleet list not read, using the ship register alone: {e!r}")
         updates = [(v.mmsi, changes) for v in vessels if (changes := changes_for_vessel(v, entries.get(v.imo)))]
         for start in range(0, len(updates), UPDATE_CHUNK):
             chunk = updates[start : start + UPDATE_CHUNK]

@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import func, update
+from sqlalchemy import case, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,9 +134,13 @@ def _vessel_upsert(rows: list[dict], all_keys: set[str]):
             set_clause[col_name] = v_stmt.excluded[col_name]
         else:
             # Only update if the incoming value is not NULL
-            set_clause[col_name] = func.coalesce(
-                v_stmt.excluded[col_name], getattr(Vessel, col_name)
-            )
+            stored = getattr(Vessel, col_name)
+            newest = func.coalesce(v_stmt.excluded[col_name], stored)
+            if col_name in ("dwt", "dwt_source"):
+                # The register job writes these from another process, so the feeds may not know yet
+                # that a deadweight has a source. A sourced one is never replaced here.
+                newest = case((Vessel.dwt_source.isnot(None), stored), else_=newest)
+            set_clause[col_name] = newest
 
     return v_stmt.on_conflict_do_update(
         index_elements=["mmsi"],

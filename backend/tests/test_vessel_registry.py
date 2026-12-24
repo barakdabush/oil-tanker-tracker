@@ -1,10 +1,16 @@
 """Deadweights from the ship register, and the cargo weight built on them."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from sqlalchemy.dialects import postgresql
 
+from app.services import vessel_registry_fetcher
 from app.services.vessel_registry_fetcher import add_us_fleet, changes_for_vessel, parse_registry_csv
+from app.services.vessel_writer import _vessel_upsert
 from app.utils.cargo import estimate_cargo_weight, estimate_dwt_from_dimensions, sourced_dwt
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
@@ -109,3 +115,39 @@ def test_empty_gas_and_unknown_ships():
     assert _weight(10.0, status="ballast").tonnes == 0
     assert _weight(is_gas_carrier=True) is None
     assert _weight(None, status="unknown") is None
+
+
+@pytest.mark.asyncio
+async def test_register_is_still_used_when_the_us_list_fails(monkeypatch):
+    ship = _ship(mmsi=1, imo=9000001)
+    session = MagicMock(execute=AsyncMock(return_value=MagicMock(all=lambda: [ship])))
+
+    @asynccontextmanager
+    async def fake_session():
+        yield session
+
+    async def download(url, read_lines):
+        if url == vessel_registry_fetcher.US_FLEET_CSV_URL:
+            raise httpx.ConnectError("down")
+        return read_lines(CSV.splitlines(keepends=True))
+
+    fetcher = vessel_registry_fetcher.VesselRegistryFetcher()
+    store = AsyncMock()
+    monkeypatch.setattr(vessel_registry_fetcher, "async_session", fake_session)
+    monkeypatch.setattr(fetcher, "_download", download)
+    monkeypatch.setattr(fetcher, "_store", store)
+
+    assert await fetcher.fetch_and_store() == 1
+    [(mmsi, changes)] = store.await_args.args[0]
+    assert (mmsi, changes["dwt"], changes["dwt_source"]) == (1, 300_000, "registry")
+
+
+def test_feeds_never_replace_a_sourced_deadweight():
+    row = {"mmsi": 1, "dwt": 47_300.0, "dwt_source": "hormuz_now", "length": 183.0}
+    sql = str(_vessel_upsert([row], set(row)).compile(dialect=postgresql.dialect()))
+    for column in ("dwt", "dwt_source"):
+        assert (
+            f"{column} = CASE WHEN (vessels.dwt_source IS NOT NULL) THEN vessels.{column} "
+            f"ELSE coalesce(excluded.{column}, vessels.{column}) END"
+        ) in sql
+    assert "length = coalesce(excluded.length, vessels.length)" in sql
