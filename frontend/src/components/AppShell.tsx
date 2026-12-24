@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import OpenAlertsBadge from "@/components/alerts/OpenAlertsBadge";
 
 interface MobileNavContextValue {
   isOpen: boolean;
@@ -108,6 +109,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   <span className="nav-icon">{item.icon}</span>
                   <span>{item.label}</span>
+                  {item.href === "/alerts" && <OpenAlertsBadge />}
                 </Link>
               );
             })}
