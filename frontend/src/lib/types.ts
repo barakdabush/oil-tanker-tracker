@@ -1496,3 +1496,35 @@ export interface OilFlowResponse {
   current: OilFlowCurrent | null;
   history: OilFlowPoint[];
 }
+
+// ─── Alert rules ────────────────────────────────────────────────────────────
+
+export type AlertMetric = "port_wait_hours" | "port_waiting_ships" | "chokepoint_transits" | "brent_price";
+export type AlertDirection = "up" | "down" | "any";
+export type AlertUnit = "absolute" | "percent";
+
+export interface NewAlertRule {
+  metric: AlertMetric;
+  target_id: number | null; // null watches every port or strait
+  direction: AlertDirection;
+  threshold: number;
+  unit: AlertUnit;
+}
+
+export interface AlertRule extends NewAlertRule {
+  id: number;
+  target_name: string | null;
+  enabled: boolean;
+}
+
+export interface TriggeredAlert {
+  id: number;
+  rule_id: number;
+  metric: AlertMetric;
+  target_id: number;
+  target_name: string;
+  current_value: number;
+  baseline_value: number;
+  started_at: string;
+  resolved_at: string | null;
+}

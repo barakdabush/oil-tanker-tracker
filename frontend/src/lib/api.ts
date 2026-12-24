@@ -24,6 +24,9 @@ import type {
   PortVesselsResponse,
   STSJourney,
   VesselJourney,
+  AlertRule,
+  NewAlertRule,
+  TriggeredAlert,
 } from "./types";
 
 import { getApiUrl } from "./config";
@@ -245,3 +248,35 @@ export const getSTSSatelliteImageUrl = (eventId: string, productId: string, incl
 
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);
+
+// ─── Alert rules ────────────────────────────────────────────────────────────
+
+export class AdminKeyRejectedError extends Error {}
+
+async function changeAlertRules(path: string, method: string, adminKey: string, body?: object): Promise<void> {
+  const res = await fetch(`${getApiUrl()}/api/alerts/rules${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminKey}` },
+    body: body && JSON.stringify(body),
+  });
+  if (res.status === 401) throw new AdminKeyRejectedError();
+  if (res.status === 503) throw new Error("The admin key is not set up on the server");
+  if (!res.ok) throw new Error(`Could not save (error ${res.status})`);
+}
+
+export const getAlertRules = () => fetchJSON<AlertRule[]>("/api/alerts/rules");
+
+export const getTriggeredAlerts = (days = 7) =>
+  fetchJSON<TriggeredAlert[]>(`/api/alerts/triggered?days=${days}`);
+
+export const createAlertRule = (rule: NewAlertRule, adminKey: string) =>
+  changeAlertRules("", "POST", adminKey, rule);
+
+export const updateAlertRule = (
+  ruleId: number,
+  changes: Partial<Pick<AlertRule, "threshold" | "enabled">>,
+  adminKey: string
+) => changeAlertRules(`/${ruleId}`, "PATCH", adminKey, changes);
+
+export const deleteAlertRule = (ruleId: number, adminKey: string) =>
+  changeAlertRules(`/${ruleId}`, "DELETE", adminKey);
