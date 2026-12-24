@@ -55,6 +55,8 @@ from app.services.vessel_replay import (
 from app.services.cargo_inference import HORMUZ_NAME, infer_cargo_from_hormuz_transit
 from app.services.eta_quality import effective_eta
 from app.services.schedule_evaluator import evaluate_vessel_schedule
+from app.utils.cargo import CargoWeight, estimate_cargo_weight, sourced_dwt
+from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -167,6 +169,21 @@ async def _get_port_name_map(db: AsyncSession, vessels: list[Vessel]) -> dict[in
     return {r.id: r.name for r in rows}
 
 
+def _cargo_weight(v: Vessel) -> Optional[CargoWeight]:
+    return estimate_cargo_weight(
+        v.draft,
+        cargo_status=v.cargo_status,
+        min_draft=v.min_draft,
+        max_draft=v.max_draft,
+        length_m=v.length,
+        beam_m=v.beam,
+        dwt=v.dwt,
+        dwt_source=v.dwt_source,
+        is_gas_carrier=bool(v.is_gas_carrier)
+        or gas_carrier_reason(v.name, v.length, v.beam, v.max_draft) is not None,
+    )
+
+
 def _to_vessel_response(
     v: Vessel,
     by_imo: dict[int, str],
@@ -176,6 +193,7 @@ def _to_vessel_response(
     cargo_inference_map: Optional[dict[int, tuple[str, str]]] = None,
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
+    resp.dwt = sourced_dwt(v.dwt, v.dwt_source)
     program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
     if program:
         resp.is_sanctioned = True
@@ -190,6 +208,10 @@ def _to_vessel_response(
         resp.delay_hours = s["delay_hours"]
         resp.calculated_eta = s["calculated_eta"]
         resp.remaining_distance_nm = s["remaining_distance_nm"]
+    weight = _cargo_weight(v)
+    if weight is not None:
+        resp.cargo_tonnes, resp.cargo_fill = weight.tonnes, weight.fill_fraction
+        resp.cargo_tonnes_low, resp.cargo_tonnes_high = weight.low, weight.high
     if cargo_inference_map and v.mmsi in cargo_inference_map:
         resp.cargo_inferred, resp.cargo_inference_basis = cargo_inference_map[v.mmsi]
     resp.effective_eta, resp.eta_source, resp.eta_is_stale = effective_eta(

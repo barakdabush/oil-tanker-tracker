@@ -94,7 +94,16 @@ class STSSeparation(BaseModel):
 
     time: datetime
     distance_nm: float
-    estimated: bool  # a ship was silent for hours around this time
+    estimated: bool  # a ship was silent around this time
+
+
+class STSSilence(BaseModel):
+    """One ship stopped reporting while the other was still tracked."""
+
+    mmsi: int
+    since: datetime  # its last report
+    # Until here the distances assume it stayed put; None when not known to be at rest; they stop at "since"
+    assumed_until: Optional[datetime] = None
 
 
 class STSJourneyShip(BaseModel):
@@ -136,3 +145,4 @@ class STSJourneyResponse(BaseModel):
     meeting: STSJourneyMeeting
     ships: list[STSJourneyShip]  # vessel A, then vessel B
     separation: list[STSSeparation] = []  # empty when the tracks share no time
+    silence: Optional[STSSilence] = None

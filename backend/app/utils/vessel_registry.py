@@ -1,0 +1,89 @@
+"""Pick the best deadweight for a ship from an open ship register row.
+
+AIS does not send deadweight. A registered value beats everything; failing that, gross tonnage gives
+a close estimate (median error 2-6% for tankers over 5,000 GT, live fleet of 2026-12-24), which
+replaces our guess from length x beam but not a value a feed reported.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+from app.utils.cargo import DWT_SOURCE_GROSS_TONNAGE, DWT_SOURCE_REGISTRY, estimate_dwt_from_dimensions
+from app.utils.gas_carriers import gas_carrier_reason
+
+# (gross tonnage below, tonnes of deadweight per GT): medians per size band
+_OIL_DWT_PER_GT = (
+    (5_000, 1.46), (20_000, 1.48), (35_000, 1.63), (50_000, 1.75), (70_000, 1.81), (100_000, 1.89),
+    (float("inf"), 1.93),
+)
+_GAS_DWT_PER_GT = ((70_000, 1.12), (float("inf"), 0.80))
+_PLAUSIBLE_DWT_PER_GT = (0.35, 2.3)
+# A register value further than this from the AIS hull size describes another ship: a wrong IMO,
+# or a pusher tug whose AIS length includes its barge.
+_MAX_HULL_MISMATCH = 3.5
+_TANKER_TYPE_WORDS = ("tank", "gas", "lng", "lpg")
+_GAS_TYPE_WORDS = ("gas", "lng", "lpg")
+
+
+@dataclass(frozen=True)
+class RegistryEntry:
+    imo: int
+    ship_type: str
+    deadweight: Optional[float]
+    gross_tonnage: Optional[float]
+    deadweight_source: str = DWT_SOURCE_REGISTRY
+
+
+@dataclass(frozen=True)
+class RegistryMatch:
+    """What the register says about one ship. ``dwt`` is None when it has nothing better."""
+
+    dwt: Optional[float]
+    dwt_source: Optional[str]
+    is_gas_carrier: bool
+
+
+def _has_word(ship_type: str, words: tuple[str, ...]) -> bool:
+    return any(word in ship_type.lower() for word in words)
+
+
+def _dwt_from_gross_tonnage(gross_tonnage: float, is_gas: bool) -> float:
+    bands = _GAS_DWT_PER_GT if is_gas else _OIL_DWT_PER_GT
+    return round(gross_tonnage * next(ratio for limit, ratio in bands if gross_tonnage < limit), -2)
+
+
+def _fits_hull(dwt: float, length: Optional[float], beam: Optional[float]) -> bool:
+    hull_dwt = estimate_dwt_from_dimensions(length, beam)
+    return hull_dwt is None or max(dwt, hull_dwt) / max(min(dwt, hull_dwt), 1.0) <= _MAX_HULL_MISMATCH
+
+
+def match_registry(
+    entry: RegistryEntry,
+    *,
+    name: Optional[str],
+    length: Optional[float],
+    beam: Optional[float],
+    dwt_source: Optional[str],
+) -> Optional[RegistryMatch]:
+    """Judge one register row for one of our ships; None when it describes a different ship."""
+    is_gas = _has_word(entry.ship_type, _GAS_TYPE_WORDS) or gas_carrier_reason(name, length, beam) is not None
+    registered, gross_tonnage = entry.deadweight, entry.gross_tonnage
+
+    if registered:
+        low, high = _PLAUSIBLE_DWT_PER_GT
+        fits_tonnage = not gross_tonnage or low <= registered / gross_tonnage <= high
+        if fits_tonnage and _fits_hull(registered, length, beam):
+            return RegistryMatch(registered, entry.deadweight_source, is_gas)
+
+    if entry.ship_type and not _has_word(entry.ship_type, _TANKER_TYPE_WORDS):
+        return None
+    if not gross_tonnage:
+        return None
+    estimated = _dwt_from_gross_tonnage(gross_tonnage, is_gas)
+    if not _fits_hull(estimated, length, beam):
+        return None
+    if dwt_source not in (None, DWT_SOURCE_GROSS_TONNAGE):
+        return RegistryMatch(None, None, is_gas)
+    return RegistryMatch(estimated, DWT_SOURCE_GROSS_TONNAGE, is_gas)

@@ -116,7 +116,7 @@ export const SpoofingLayer = React.memo(function SpoofingLayer({
                       <strong>Impacted:</strong> {ev.total_vessel_count} tankers (peak {ev.peak_vessel_count})
                     </div>
                     <div>
-                      <strong>Oil Exposure:</strong> {dwtLabel}
+                      <strong>Oil Exposure (est.):</strong> {dwtLabel}
                       {ev.estimated_mbbl > 0 ? ` (~${ev.estimated_mbbl.toFixed(1)} Mbbl)` : ""}
                     </div>
                     <div>

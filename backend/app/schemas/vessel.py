@@ -46,6 +46,13 @@ class VesselResponse(VesselBase):
     effective_eta: Optional[datetime] = None
     eta_source: Optional[str] = None  # reported | calculated | none
     eta_is_stale: bool = False
+    # registry | us_fleet_list | hormuz_now | gross_tonnage (an estimate); None = unknown, and so is dwt
+    dwt_source: Optional[str] = None
+    # Estimated oil on board in tonnes, with a range; 0 when empty; None without a sourced dwt or for gas
+    cargo_tonnes: Optional[float] = None
+    cargo_tonnes_low: Optional[float] = None
+    cargo_tonnes_high: Optional[float] = None
+    cargo_fill: Optional[float] = None  # 0..1 of a full load
     # Low-confidence cargo guess when cargo_status is unknown (never overrides it).
     cargo_inferred: Optional[str] = None
     cargo_inference_basis: Optional[str] = None
@@ -113,6 +120,7 @@ class VesselReplayTrack(BaseModel):
     ship_type: Optional[int] = None
     flag: Optional[str] = None
     dwt: Optional[float] = None
+    dwt_source: Optional[str] = None
     operational_state: Optional[str] = None
     is_sanctioned: bool = False
     # Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null]

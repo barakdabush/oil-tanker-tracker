@@ -1,5 +1,8 @@
 // ─── Vessel Types ───────────────────────────────────────────────────────────
 
+/** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
+export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
+
 export interface Vessel {
   mmsi: number;
   name: string | null;
@@ -11,6 +14,12 @@ export interface Vessel {
   beam: number | null;
   draft: number | null;
   dwt: number | null;
+  dwt_source?: DwtSource | null;
+  /** Estimated oil on board in tonnes; 0 = empty, null = no sourced deadweight, or a gas carrier */
+  cargo_tonnes?: number | null;
+  cargo_tonnes_low?: number | null;
+  cargo_tonnes_high?: number | null;
+  cargo_fill?: number | null;
   destination: string | null;
   eta: string | null;
   last_seen: string | null;
@@ -43,6 +52,7 @@ export interface VesselReplayTrack {
   ship_type: number | null;
   flag: string | null;
   dwt: number | null;
+  dwt_source?: DwtSource | null;
   operational_state: string | null;
   is_sanctioned: boolean;
   /** Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null] */
@@ -442,7 +452,7 @@ export interface STSFlow {
 export interface STSSeparation {
   time: string;
   distance_nm: number;
-  /** A ship was silent for hours around this time, so the distance is a guess. */
+  /** A ship was silent around this time, so the distance is a guess. */
   estimated: boolean;
 }
 
@@ -461,6 +471,8 @@ export interface STSJourney {
   };
   ships: STSJourneyShip[];
   separation: STSSeparation[];
+  /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
+  silence?: { mmsi: number; since: string; assumed_until: string | null } | null;
 }
 
 export interface STSEvent {

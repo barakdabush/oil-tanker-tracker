@@ -20,9 +20,10 @@ from app.services.sts_evidence import sanction_program
 from app.types.hull import Hull
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
+from app.utils.cargo import sourced_dwt
 from app.utils.geo import haversine_km
 from app.utils.journey import between, drafts_around, full_meeting, load_state
-from app.utils.separation import separation_series
+from app.utils.separation import find_silence, separation_series
 from app.utils.sts_cargo import assess_cargo
 
 _PORT_CALL_LOOKBACK = timedelta(days=90)
@@ -169,7 +170,7 @@ async def _describe_ship(
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "flag": vessel.flag,
-        "dwt": vessel.dwt,
+        "dwt": sourced_dwt(vessel.dwt, vessel.dwt_source),
         "imo": hull.imo,
         "sanctions_program": await sanction_program(session, hull.ids),
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
@@ -196,6 +197,7 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
     [flow] = await classify_events(session, [event], [cargo])
     place = _meeting_place(event, tracks, window)
     place_label = place_name(*place, ports) if place else None
+    silence = find_silence(*tracks)
     return {
         "event_id": event.id,
         "days": days,
@@ -213,4 +215,9 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
             for v, hull, track, (draft_before, _) in zip(vessels, hulls, tracks, drafts)
         ],
         "separation": separation_series(*tracks, window),
+        "silence": {
+            "mmsi": vessels[silence.ship].mmsi,
+            "since": silence.since,
+            "assumed_until": silence.assumed_until,
+        } if silence else None,
     }

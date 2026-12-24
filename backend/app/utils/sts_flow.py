@@ -39,6 +39,10 @@ def _tonnes(dwt: float) -> str:
     return f"{dwt / 1000:.0f}k DWT"
 
 
+def _size(ship: ShipMeetings) -> str:
+    return f"{_tonnes(ship.dwt)}, guessed from its length and width" if ship.dwt_is_guess else _tonnes(ship.dwt)
+
+
 def _is_small(ship: ShipMeetings) -> bool:
     return ship.dwt is not None and ship.dwt <= _SMALL
 
@@ -62,7 +66,7 @@ def _barge_reasons(ship: ShipMeetings) -> list[str]:
     enough = met >= settings.STS_SUPPLIER_MIN_PARTNERS
     if not _is_small(ship) or not (enough or named):
         return []
-    reasons = [f"{ship.name} is small ({_tonnes(ship.dwt)})"]
+    reasons = [f"{ship.name} is small ({_size(ship)})"]
     if enough:
         reasons.append(f"{ship.name} met {met} larger ships within {_DAYS} days, like a fuel barge")
     if named:
@@ -76,11 +80,11 @@ def _storage_reason(ship: ShipMeetings) -> Optional[str]:
         return None
     met = _count_small(ship.partner_dwts)
     if met >= settings.STS_STORAGE_MIN_PARTNERS:
-        return f"{ship.name} ({_tonnes(ship.dwt)}) met {met} small tankers within {_DAYS} days, like floating storage"
+        return f"{ship.name} ({_size(ship)}) met {met} small tankers within {_DAYS} days, like floating storage"
     here = _count_small(ship.spot_partner_dwts)
     if here >= settings.STS_STORAGE_SPOT_MIN_PARTNERS and ship.days_at_spot >= settings.STS_STORAGE_SPOT_MIN_DAYS:
         return (
-            f"{ship.name} ({_tonnes(ship.dwt)}) met {here} small tankers at this same spot "
+            f"{ship.name} ({_size(ship)}) met {here} small tankers at this same spot "
             f"over {ship.days_at_spot:.0f} days, like parked floating storage"
         )
     return None
@@ -123,7 +127,7 @@ def _by_size(ship_a: ShipMeetings, ship_b: ShipMeetings, cargo: CargoAssessment,
         ratio = f"{large.name} is {large.dwt / small.dwt:.0f} times larger than {small.name}, too large to fill or empty this way"
         return OilFlow("small_visit", reasons=(ratio, "Probably ship fuel, supplies or waste, but nothing shows which", draft))
     sizes = tuple(
-        f"{ship.name} is small ({_tonnes(ship.dwt)}), but does not behave like a fuel barge" if _is_small(ship)
+        f"{ship.name} is small ({_size(ship)}), but does not behave like a fuel barge" if _is_small(ship)
         else f"The size of {ship.name} is unknown"
         for ship in (ship_a, ship_b)
         if not _is_large(ship)

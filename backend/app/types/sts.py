@@ -35,6 +35,7 @@ class ShipMeetings:
     spot_partner_dwts: tuple[Optional[float], ...] = ()  # those met where this meeting took place
     days_at_spot: float = 0.0  # between the first and the last meeting there
     gas_reason: Optional[str] = None  # why it is taken for a gas carrier
+    dwt_is_guess: bool = False  # guessed from length x beam
 
 
 @dataclass(frozen=True)

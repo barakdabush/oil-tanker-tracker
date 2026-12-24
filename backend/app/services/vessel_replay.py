@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import OfacSanctionedVessel, Vessel, VesselPosition
 from app.schemas import VesselReplayResponse, VesselReplayTrack
 from app.services.gnss_spoofing_detector import identify_spoofed_point_keys
+from app.utils.cargo import sourced_dwt
 from app.utils.geo import _ensure_utc, despike_positions, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -182,6 +183,7 @@ async def fetch_area_vessel_replay(
             Vessel.ship_type,
             Vessel.flag,
             Vessel.dwt,
+            Vessel.dwt_source,
             Vessel.operational_state,
         )
         .join(Vessel, Vessel.mmsi == VesselPosition.mmsi)
@@ -211,6 +213,7 @@ async def fetch_area_vessel_replay(
                 "ship_type": r.ship_type,
                 "flag": r.flag,
                 "dwt": r.dwt,
+                "dwt_source": r.dwt_source,
                 "operational_state": r.operational_state,
             }
         points_by_mmsi.setdefault(mmsi, []).append(r)
@@ -225,6 +228,7 @@ async def fetch_area_vessel_replay(
             Vessel.ship_type,
             Vessel.flag,
             Vessel.dwt,
+            Vessel.dwt_source,
             Vessel.operational_state,
             Vessel.last_seen,
             Vessel.last_lat,
@@ -257,6 +261,7 @@ async def fetch_area_vessel_replay(
                     "ship_type": v.ship_type,
                     "flag": v.flag,
                     "dwt": v.dwt,
+                    "dwt_source": v.dwt_source,
                     "operational_state": v.operational_state,
                 }
             points_by_mmsi.setdefault(mmsi, []).append(
@@ -339,7 +344,8 @@ async def fetch_area_vessel_replay(
                 name=meta.get("name"),
                 ship_type=meta.get("ship_type"),
                 flag=meta.get("flag"),
-                dwt=meta.get("dwt"),
+                dwt=sourced_dwt(meta.get("dwt"), meta.get("dwt_source")),
+                dwt_source=meta.get("dwt_source"),
                 operational_state=meta.get("operational_state"),
                 is_sanctioned=is_sanctioned,
                 points=serialized,

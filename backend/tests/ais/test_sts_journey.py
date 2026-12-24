@@ -27,7 +27,7 @@ def _fix(hour, lat=2.16, lon=102.18, *, speed=0.0, draft=None, mmsi=1):
 
 def _ship(mmsi, name, **extra):
     return SimpleNamespace(**{
-        "mmsi": mmsi, "name": name, "imo": None, "length": 333.0, "beam": 60.0, "dwt": 300_000.0, "flag": None,
+        "mmsi": mmsi, "name": name, "imo": None, "length": 333.0, "beam": 60.0, "dwt": 300_000.0, "dwt_source": "registry", "flag": None,
         "destination": "CN NGB", "eta": None, "min_draft": None, "max_draft": None, **extra,
     })
 
@@ -148,10 +148,8 @@ def test_destination_text_that_is_no_port_is_not_shown_as_one():
     assert declared("CEUTA")["basis"] == "declared"
 
 
-@pytest.mark.asyncio
-async def test_both_ships_are_split_around_one_transfer(monkeypatch):
+async def _build(monkeypatch, tracks):
     ships = {1: _ship(1, "GIVER"), 2: _ship(2, "RECEIVER")}
-    tracks = {1: _voyage(1, 21.0, 11.0), 2: _voyage(2, 11.0, 20.0)}
     monkeypatch.setattr(sts_journey, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
     monkeypatch.setattr(sts_journey, "load_port_places", AsyncMock(return_value=[("Melaka", 2.16, 102.18)]))
     monkeypatch.setattr(sts_journey, "_cargo_calls", AsyncMock(return_value=[]))
@@ -165,7 +163,22 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])
 
-    journey = STSJourneyResponse(**await sts_journey.build_sts_journey(session, _event(), 14))
+    return STSJourneyResponse(**await sts_journey.build_sts_journey(session, _event(), 14))
+
+
+@pytest.mark.asyncio
+async def test_ship_that_fell_silent_is_named(monkeypatch):
+    receiver = [f for f in _voyage(2, 11.0, 20.0) if f.time <= END]
+    journey = await _build(monkeypatch, {1: _voyage(1, 21.0, 11.0), 2: receiver})
+    assert (journey.silence.mmsi, journey.silence.since) == (2, END)
+    assert journey.separation[-1].time == journey.silence.assumed_until > END
+    assert journey.separation[-1].estimated and journey.separation[-1].distance_nm > 5
+
+
+@pytest.mark.asyncio
+async def test_both_ships_are_split_around_one_transfer(monkeypatch):
+    journey = await _build(monkeypatch, {1: _voyage(1, 21.0, 11.0), 2: _voyage(2, 11.0, 20.0)})
+    assert journey.silence is None
 
     # The one-hour event is widened to the ten hours the ships really lay together.
     assert (journey.meeting.start_time, journey.meeting.end_time) == (START, END)

@@ -12,6 +12,9 @@ from app.config import settings
 # ITU-R M.1371-5 AIS Message 5 encodes 255 (25.5 m) as "not available / >=25.5m" sentinel
 AIS_DRAFT_SENTINEL_M = 25.4
 
+# (hull length below, factor): median registered / length-x-beam deadweight, live fleet 2026-12-24
+_HULL_DWT_CORRECTION = ((120.0, 0.72), (170.0, 0.78), (230.0, 0.98), (300.0, 0.94), (float("inf"), 1.0))
+
 
 def classify_tanker_hull(length_m: Optional[float], beam_m: Optional[float] = None) -> Optional[str]:
     """Classify an oil/product tanker into its standard maritime size class from hull length."""
@@ -52,9 +55,9 @@ def estimate_dwt_from_dimensions(
 ) -> Optional[float]:
     """Estimate commercial oil tanker DWT (metric tonnes) from AIS length × beam.
 
-    Uses the standard naval-architecture scaling law `DWT ≈ 0.045 * L^2 * B`
-    calibrated across commercial tanker classes (Coastal ~5K, Handysize ~20K,
-    MR ~48K, LR1 ~75K, Aframax ~115K, Suezmax ~160K, VLCC ~300K).
+    The scaling law `DWT ≈ 0.045 * L^2 * B` runs high on smaller tankers, so it is corrected per
+    length band against 1,333 oil tankers with a registered deadweight. Still a guess (typically
+    5-12% off): use it inside totals and rules, never as a ship's own figure (`sourced_dwt`).
     """
     l_val = float(length_m) if (length_m is not None and math.isfinite(float(length_m)) and float(length_m) > 0) else None
     b_val = float(beam_m) if (beam_m is not None and math.isfinite(float(beam_m)) and float(beam_m) > 0) else None
@@ -72,7 +75,8 @@ def estimate_dwt_from_dimensions(
     if b_val is None or b_val < 8.0 or b_val > 80.0:
         b_val = l_val / 6.0
 
-    est = 0.045 * (l_val ** 2) * b_val
+    correction = next(factor for limit, factor in _HULL_DWT_CORRECTION if l_val < limit)
+    est = 0.045 * (l_val ** 2) * b_val * correction
     est = max(500.0, min(450_000.0, est))
     return float(round(est, -2))
 
@@ -317,4 +321,78 @@ def estimate_cargo_on_board(
         high=round(min(capacity, barrels * (1 + rel_err)), 0),
         fill_fraction=round(fill, 3),
         basis=basis,
+    )
+
+
+DWT_SOURCE_REGISTRY = "registry"
+DWT_SOURCE_US_FLEET = "us_fleet_list"
+DWT_SOURCE_HORMUZ_NOW = "hormuz_now"
+DWT_SOURCE_GROSS_TONNAGE = "gross_tonnage"  # an estimate, but from the ship's registered tonnage
+# Relative ± error of the deadweight itself, by where it came from.
+_DWT_REL_ERROR = {
+    DWT_SOURCE_REGISTRY: 0.02,
+    DWT_SOURCE_US_FLEET: 0.02,
+    DWT_SOURCE_HORMUZ_NOW: 0.05,
+    DWT_SOURCE_GROSS_TONNAGE: 0.10,
+}
+
+
+def sourced_dwt(dwt: Optional[float], dwt_source: Optional[str]) -> Optional[float]:
+    """The deadweight to show for one ship: None when it is only our guess from length × beam."""
+    return dwt if dwt_source else None
+
+
+@dataclass(frozen=True)
+class CargoWeight:
+    """Tonnes of oil on board one tanker, with a ± range."""
+
+    tonnes: float
+    low: float
+    high: float
+    fill_fraction: float
+
+
+def estimate_cargo_weight(
+    draft_m: Optional[float],
+    *,
+    cargo_status: Optional[str],
+    min_draft: Optional[float],
+    max_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    dwt_source: Optional[str] = None,
+    is_gas_carrier: bool = False,
+) -> Optional[CargoWeight]:
+    """Estimate the weight of the cargo. Empty ships give 0.
+
+    None for gas carriers (gas is so light that a full one still sits high, so drafts say little)
+    and for loaded ships whose deadweight has no source.
+    """
+    if is_gas_carrier:
+        return None
+    if cargo_status == "ballast":
+        return CargoWeight(0.0, 0.0, 0.0, 0.0)
+    if sourced_dwt(dwt, dwt_source) is None:
+        return None
+    estimate = estimate_cargo_on_board(
+        draft_m,
+        min_draft=min_draft,
+        max_draft=max_draft,
+        length_m=length_m,
+        beam_m=beam_m,
+        dwt=dwt,
+        assume_laden=cargo_status == "laden",
+    )
+    if estimate is None:
+        return None
+    tonnes = estimate.barrels / CRUDE_BARRELS_PER_TONNE
+    dwt_error = _DWT_REL_ERROR[dwt_source]
+    error = math.hypot(FILL_BASIS_REL_ERROR[estimate.basis], dwt_error)
+    most_it_can_carry = (tonnes / estimate.fill_fraction if estimate.fill_fraction else 0.0) * (1 + dwt_error)
+    return CargoWeight(
+        tonnes=round(tonnes, -2),
+        low=round(tonnes * (1 - error), -2),
+        high=round(min(most_it_can_carry, tonnes * (1 + error)), -2),
+        fill_fraction=estimate.fill_fraction,
     )

@@ -140,11 +140,11 @@ function PortCongestionTooltip({ active, payload }: CustomTooltipProps) {
 
         {p.total_dwt_waiting != null && p.total_dwt_waiting > 0 && (
           <>
-            <span style={{ color: "var(--text-muted)" }}>Waiting DWT</span>
+            <span style={{ color: "var(--text-muted)" }}>Waiting DWT (est.)</span>
             <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
               {formatDwtCompact(p.total_dwt_waiting)}
               {dwtKnown != null && p.anchored_waiting_count > 0 && dwtKnown < p.anchored_waiting_count
-                ? ` (${dwtKnown}/${p.anchored_waiting_count} known)`
+                ? ` (${dwtKnown}/${p.anchored_waiting_count} from sources)`
                 : ""}
             </span>
           </>

@@ -21,6 +21,7 @@ from app.schemas import (
     GNSSSpoofingOverviewResponse,
     SpoofingSampleVessel,
 )
+from app.utils.cargo import sourced_dwt
 from app.utils.geo import _ensure_utc, haversine_km, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -135,6 +136,7 @@ def detect_spoofing_sinks_in_slice(
                     "name": getattr(r, "name", None),
                     "flag": getattr(r, "flag", None),
                     "dwt": getattr(r, "dwt", None),
+                    "dwt_source": getattr(r, "dwt_source", None),
                 },
             )
 
@@ -375,7 +377,7 @@ def _merge_sample_vessels(
             "mmsi": int(m),
             "name": meta.get("name"),
             "flag": meta.get("flag"),
-            "dwt": meta.get("dwt"),
+            "dwt": sourced_dwt(meta.get("dwt"), meta.get("dwt_source")),
             "jumped": bool(meta.get("jumped", False)),
         }
     # Sort by jumped desc, then DWT desc, then name
@@ -614,6 +616,7 @@ class GNSSSpoofingDetector:
                             Vessel.name,
                             Vessel.flag,
                             Vessel.dwt,
+                            Vessel.dwt_source,
                         )
                         .join(Vessel, Vessel.mmsi == VesselPosition.mmsi)
                         .where(
@@ -709,6 +712,7 @@ class GNSSSpoofingDetector:
                         Vessel.name,
                         Vessel.flag,
                         Vessel.dwt,
+                        Vessel.dwt_source,
                     ).where(
                         Vessel.last_lat.isnot(None),
                         Vessel.last_lon.isnot(None),

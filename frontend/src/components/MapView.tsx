@@ -942,6 +942,7 @@ export default function MapView() {
         beam: null,
         draft: null,
         dwt: track.dwt,
+        dwt_source: track.dwt_source,
         destination: null,
         eta: null,
         last_seen: new Date(atSec * 1000).toISOString(),
