@@ -12,6 +12,7 @@ from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
     AISGap, STSEvent, ChokepointTransit,
 )
+from app.services.ship_records import is_latest_record
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
     FleetStatus, DashboardStats, CargoEventResponse,
@@ -28,7 +29,7 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     from app.api.alerts import get_chokepoint_statuses
 
     now = datetime.now(timezone.utc)
-    tanker_len_filter = commercial_tanker_filter(Vessel)
+    tanker_len_filter = and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel))
 
     # Fleet counts
     total = (await db.execute(
@@ -228,7 +229,7 @@ async def get_top_routes(
 @router.get("/fleet-status", response_model=FleetStatus)
 async def get_fleet_status(db: AsyncSession = Depends(get_db)):
     """Get current fleet status breakdown."""
-    tanker_len_filter = commercial_tanker_filter(Vessel)
+    tanker_len_filter = and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel))
     total = (await db.execute(select(func.count()).select_from(Vessel).where(tanker_len_filter))).scalar() or 0
     in_transit = (await db.execute(
         select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed > 3)
@@ -607,6 +608,7 @@ async def get_oil_flow_pulse(
                     ), 0.0) AS in_transit_laden_bbl
                 FROM vessels
                 WHERE last_seen >= NOW() - INTERVAL '24 hours'
+                  AND superseded_by_mmsi IS NULL
                   AND cargo_status = 'laden'
                   AND (COALESCE(length, 0) >= 120 OR COALESCE(dwt, 0) >= 10000)
             """),
@@ -921,15 +923,25 @@ async def get_oil_on_water(
                 OilOnWaterSnapshot.high_bbl,
                 OilOnWaterSnapshot.ships_live,
                 OilOnWaterSnapshot.ships_carried,
+                OilOnWaterSnapshot.detail["ships_superseded"].as_integer().label("ships_superseded"),
+                OilOnWaterSnapshot.detail["superseded_bbl"].as_float().label("superseded_bbl"),
             )
             .where(OilOnWaterSnapshot.time >= now_utc - timedelta(days=days))
             .order_by(OilOnWaterSnapshot.time.asc())
         )
     ).all()
+    # Older snapshots also counted the previous records of ships that changed their MMSI
+    first_deduplicated = next((r for r in history_rows if r.ships_superseded), None)
+    has_step = first_deduplicated is not None and history_rows[0].ships_superseded is None
     return {
         "as_of": as_of.isoformat(),
         "method": "own_ais_draft_stock",
         "current": current,
+        "counted_once_since": {
+            "time": first_deduplicated.time.isoformat(),
+            "ships": first_deduplicated.ships_superseded,
+            "bbl": round(first_deduplicated.superseded_bbl),
+        } if has_step else None,
         "history": [
             {
                 "time": r.time.isoformat(),

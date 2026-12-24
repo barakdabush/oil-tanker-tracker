@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, PortDailyStat, Vessel
 from app.services.port_inbound import LIVE_RECENCY
 from app.types.alert_rules import Measurement
+from app.services.ship_records import is_latest_record
 from app.utils.port_zones import commercial_tanker_filter
 
 BASELINE_DAYS = 7
@@ -86,6 +87,7 @@ async def _waiting_now(db: AsyncSession, now: datetime) -> dict[int, int]:
             Vessel.operational_state == "anchored_waiting",
             Vessel.last_seen >= now - LIVE_RECENCY,
             commercial_tanker_filter(Vessel),
+            is_latest_record(Vessel),
         )
         .group_by(Vessel.current_port_id)
     )

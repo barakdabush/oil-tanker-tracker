@@ -1515,6 +1515,8 @@ export interface OilOnWaterResponse {
   as_of: string;
   method: string;
   current: OilOnWaterCurrent;
+  /** The first estimate that counts a ship with several MMSIs once; null when the history has no such step. */
+  counted_once_since?: { time: string; ships: number; bbl: number } | null;
   history: OilOnWaterPoint[];
 }
 

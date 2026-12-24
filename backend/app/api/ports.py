@@ -12,6 +12,7 @@ from app.database import get_db
 from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
 from app.schemas import PortResponse, PortListResponse, PortOverviewResponse, CargoEventResponse
 from app.api.vessels import serialize_vessels
+from app.services.ship_records import is_latest_record
 from app.services.port_inbound import vessels_inbound
 from app.services.port_overview import port_figures, vessels_in_port
 from app.utils.port_status import (
@@ -129,6 +130,7 @@ async def list_ports(
                     Vessel.operational_state.in_(["at_port", "anchored_waiting"]),
                     Vessel.last_seen >= recency_cutoff,
                     commercial_tanker_filter(Vessel),
+                    is_latest_record(Vessel),
                 )
                 .group_by(Vessel.current_port_id)
             )
@@ -375,6 +377,7 @@ async def get_port_congestion(
                     ON v.current_port_id = p.id
                    AND v.operational_state IN ('at_port', 'anchored_waiting')
                    AND v.last_seen >= NOW() - INTERVAL '48 hours'
+                   AND v.superseded_by_mmsi IS NULL
                 LEFT JOIN port_daily_stats pds
                     ON pds.port_id = p.id
                    AND pds.stat_date = (NOW() AT TIME ZONE 'UTC')::date
@@ -524,6 +527,7 @@ async def get_ports_summary(
                     ))::numeric, 1) AS active_median_wait_hours
                 FROM vessels
                 WHERE current_port_id IS NOT NULL
+                  AND superseded_by_mmsi IS NULL
                   AND operational_state = 'anchored_waiting'
                   AND state_since IS NOT NULL
                   AND last_seen >= NOW() - INTERVAL '48 hours'
@@ -858,6 +862,7 @@ async def get_port_vessels(
         Vessel.current_port_id == port_id,
         Vessel.operational_state.in_(["anchored_waiting", "at_port"]),
         Vessel.last_seen >= cutoff,
+        is_latest_record(Vessel),
     )
 
     total = (

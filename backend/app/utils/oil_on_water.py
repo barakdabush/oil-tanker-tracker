@@ -9,6 +9,8 @@ Built only from our own AIS. Per ship:
    Unknown with a draft: the draft estimate, wide. Unknown without a draft: the laden share
    of same-size ships we can read, times capacity.
 
+A ship that changed its MMSI is counted once, under the MMSI heard last.
+
 Total = sum of per-ship means. Range = 2 x quadrature sum of per-ship sigmas (random,
 cancels over many ships) plus two systematic terms that do not cancel: carried-forward
 ships may have loaded or discharged while silent, and the laden share assumed for
@@ -70,6 +72,7 @@ class FleetVessel:
     age_hours: float                  # since last AIS position
     gap_status: Optional[str] = None  # open AIS gap: dark | extended_dark | out_of_coverage
     eta_hours_ahead: Optional[float] = None  # reported ETA minus now (negative = passed)
+    superseded: bool = False  # the ship was heard later under another MMSI, which is counted instead
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,9 @@ class OilOnWaterEstimate:
     # Not part of the total: what the ships unheard for 30+ days would add if they looked
     # like the tracked ships of the same size class. An assumption, shown separately.
     untracked_extrapolated_bbl: float = 0.0
+    # Left out of everything above: old records of ships that count under a newer MMSI.
+    ships_superseded: int = 0
+    superseded_bbl: float = 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -123,6 +129,8 @@ class OilOnWaterEstimate:
             "by_class": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_class.items()},
             "laden_share_by_class": {k: round(v, 3) for k, v in self.laden_share_by_class.items()},
             "untracked_extrapolated_bbl": round(self.untracked_extrapolated_bbl),
+            "ships_superseded": self.ships_superseded,
+            "superseded_bbl": round(self.superseded_bbl),
         }
 
 
@@ -204,7 +212,7 @@ def ship_cargo(v: FleetVessel, shares: dict[str, float]) -> Optional[ShipCargo]:
 
 
 def estimate_oil_on_water(vessels: list[FleetVessel]) -> OilOnWaterEstimate:
-    shares = laden_share_by_class(v for v in vessels if is_ocean_going(v))
+    shares = laden_share_by_class(v for v in vessels if is_ocean_going(v) and not v.superseded)
     out = OilOnWaterEstimate(laden_share_by_class=shares)
     var = 0.0
     carried_bbl = 0.0
@@ -214,6 +222,11 @@ def estimate_oil_on_water(vessels: list[FleetVessel]) -> OilOnWaterEstimate:
     for v in vessels:
         sc = ship_cargo(v, shares)
         if sc is None:
+            continue
+        if v.superseded:
+            if sc.observation != "expired":
+                out.ships_superseded += 1
+                out.superseded_bbl += sc.barrels
             continue
         cls = _hull_class(v)
         if sc.observation == "expired":

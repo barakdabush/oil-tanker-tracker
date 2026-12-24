@@ -17,6 +17,7 @@ from app.schemas.schedule import (
     PortDelayStat,
     RegionalDelayStat,
 )
+from app.services.ship_records import is_latest_record
 from app.services.destination_resolver import REGION_CANONICAL_MAP, normalize_region
 from app.utils.cargo import sourced_dwt
 
@@ -45,7 +46,7 @@ async def get_global_schedule_summary(
     """Return global and regional on-time vs. delayed vessel KPIs."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    base_conds = [Vessel.last_seen >= cutoff]
+    base_conds = [Vessel.last_seen >= cutoff, is_latest_record(Vessel)]
     if cargo_status in ("laden", "ballast"):
         base_conds.append(Vessel.cargo_status == cargo_status)
 
@@ -232,6 +233,7 @@ async def get_delayed_ports(
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     conds = [
         Vessel.last_seen >= cutoff,
+        is_latest_record(Vessel),
         VesselSchedule.schedule_status.in_(EVALUATED_STATUSES),
     ]
     if region:
@@ -316,7 +318,7 @@ async def get_scheduled_vessels(
     from app.utils.port_zones import commercial_tanker_filter
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
-    conds = [Vessel.last_seen >= cutoff, commercial_tanker_filter(Vessel)]
+    conds = [Vessel.last_seen >= cutoff, commercial_tanker_filter(Vessel), is_latest_record(Vessel)]
 
     if status and status.lower() != "all":
         statuses = [s.strip() for s in status.split(",") if s.strip()]

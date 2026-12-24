@@ -175,10 +175,11 @@ class GlobalOilFeatureBuilder:
             fleet_row = (await session.execute(
                 text("""
                     WITH daily_vessels AS (
-                        SELECT DISTINCT ON (mmsi) mmsi, speed
-                        FROM vessel_positions
-                        WHERE time >= :day_start AND time < :day_end
-                        ORDER BY mmsi, time DESC
+                        SELECT DISTINCT ON (COALESCE(v.superseded_by_mmsi, p.mmsi)) p.speed
+                        FROM vessel_positions p
+                        LEFT JOIN vessels v ON v.mmsi = p.mmsi
+                        WHERE p.time >= :day_start AND p.time < :day_end
+                        ORDER BY COALESCE(v.superseded_by_mmsi, p.mmsi), p.time DESC
                     )
                     SELECT
                         COUNT(*) AS total_active,
@@ -195,6 +196,7 @@ class GlobalOilFeatureBuilder:
             vessels_at_port = int(fleet_row.at_port or 0)
             avg_fleet_speed = round(float(fleet_row.avg_speed), 2) if fleet_row.avg_speed is not None else None
 
+            from app.services.ship_records import is_latest_record
             from app.utils.port_zones import commercial_tanker_filter
 
             vessels_idle = (await session.execute(
@@ -204,6 +206,7 @@ class GlobalOilFeatureBuilder:
                         Vessel.last_seen >= day_end - timedelta(days=30),
                         Vessel.last_speed <= 1,
                         commercial_tanker_filter(Vessel),
+                        is_latest_record(Vessel),
                     )
                 )
             )).scalar() or 0

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models import Port, PortInboundDaily, UnlocodePort, Vessel, VesselSchedule
+from app.services.ship_records import is_latest_record
 from app.utils.port_calls import IN_PORT_STATES
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -37,6 +38,7 @@ def _inbound(query: Select, now: datetime) -> Select:
             or_(Vessel.operational_state.is_(None), Vessel.operational_state.notin_(IN_PORT_STATES)),
             Vessel.last_seen >= now - LIVE_RECENCY,
             commercial_tanker_filter(Vessel),
+            is_latest_record(Vessel),
         )
     )
 

@@ -54,6 +54,8 @@ class Vessel(Base):
     cargo_status = Column(String(16), nullable=True)  # laden, ballast, unknown
     min_draft = Column(Float, nullable=True)
     max_draft = Column(Float, nullable=True)
+    # The MMSI this ship was heard under later (app/services/ship_records.py); such a record is not counted
+    superseded_by_mmsi = Column(BigInteger, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), onupdate=datetime.utcnow)
 
