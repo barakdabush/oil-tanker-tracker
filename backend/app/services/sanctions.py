@@ -5,7 +5,8 @@ listing of another record of the same hull, as joined by ``load_hull``. When tha
 probable the match is not certain, and it must never be shown as plainly sanctioned.
 
 An MMSI can pass to another ship, but an IMO number cannot. A listing by MMSI is therefore refused
-when the listing and the ship have different IMO numbers. A listed ship could also send a false IMO
+when the listing and the ship have different IMO numbers. When one of them has no IMO number, the
+name or call sign must match too, or the ship is only possibly sanctioned. A listed ship could also send a false IMO
 to get this treatment, so one that recently sent the listed IMO itself stays possibly sanctioned.
 """
 
@@ -13,7 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterable
+import re
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import pairwise
@@ -25,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import async_session
 from app.models import OfacSanctionedVessel, Vessel, VesselIdentity, VesselPosition
 from app.schemas import SanctionMatch
+from app.services.hormuz_now_ingestion import normalize_vessel_name
 from app.services.hull_identity import load_hull
 from app.services.ofac_fetcher import clean_ofac_program
 from app.types.hull import Hull
@@ -36,6 +39,7 @@ logger = logging.getLogger(__name__)
 _REFRESH_EVERY_S = 15 * 60
 _RETRY_AFTER_S = 60
 _MAX_LOGGED = 50
+_MIN_CALLSIGN = 3  # Shorter ones are garbled or placeholders
 
 # An MMSI passes to another ship only after months, so a faster change of IMO is the same transmitter
 _IMO_SWITCH = timedelta(days=7)
@@ -49,12 +53,22 @@ _checked: dict[int, Optional[SanctionMatch]] = {}
 class Ship(Protocol):
     mmsi: int
     imo: Optional[int]
+    name: Optional[str]
+    callsign: Optional[str]
+
+
+class ShipDetails(NamedTuple):
+    mmsi: int
+    imo: Optional[int]
+    name: Optional[str]
+    callsign: Optional[str]
 
 
 class _Listing(NamedTuple):
     name: str
     program: str
     imo: Optional[int]
+    callsign: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -65,10 +79,27 @@ class _Listings:
     def by_own_imo(self, ship: Ship) -> Optional[SanctionMatch]:
         return _match(self.by_imo[ship.imo], "imo", ship.imo) if ship.imo in self.by_imo else None
 
-    def by_own_mmsi(self, mmsi: int, imo: Optional[int]) -> Optional[SanctionMatch]:
+    def by_own_mmsi(self, ship: Ship, imo: Optional[int]) -> Optional[SanctionMatch]:
         """``imo`` is the best known one of the ship."""
-        listing = self.by_mmsi.get(mmsi)
-        return _match(listing, "mmsi", mmsi) if listing and not _is_other_ship(listing, imo) else None
+        listing = self.by_mmsi.get(ship.mmsi)
+        if not listing or _is_other_ship(listing, imo):
+            return None
+        if imo and imo == listing.imo:
+            confirmed_by = "imo"
+        elif _same_text(normalize_vessel_name, ship.name, listing.name):
+            confirmed_by = "name"
+        else:
+            confirmed_by = "callsign" if _same_text(_normalize_callsign, ship.callsign, listing.callsign) else None
+        return _match(listing, "mmsi", ship.mmsi, certain=confirmed_by is not None, confirmed_by=confirmed_by)
+
+
+def _normalize_callsign(callsign: Optional[str]) -> str:
+    letters = re.sub(r"[^A-Z0-9]", "", (callsign or "").upper())
+    return letters if len(letters) >= _MIN_CALLSIGN and len(set(letters)) > 1 else ""
+
+
+def _same_text(normalize: Callable[[Optional[str]], str], one: Optional[str], other: Optional[str]) -> bool:
+    return bool(normalize(one)) and normalize(one) == normalize(other)
 
 
 def _is_other_ship(listing: _Listing, imo: Optional[int]) -> bool:
@@ -76,7 +107,12 @@ def _is_other_ship(listing: _Listing, imo: Optional[int]) -> bool:
 
 
 def _match(
-    listing: _Listing, matched_on: str, number: int, same_ship_mmsi: Optional[int] = None, certain: bool = True
+    listing: _Listing,
+    matched_on: str,
+    number: int,
+    same_ship_mmsi: Optional[int] = None,
+    certain: bool = True,
+    confirmed_by: Optional[str] = None,
 ) -> SanctionMatch:
     return SanctionMatch(
         certain=certain,
@@ -84,20 +120,25 @@ def _match(
         listed_name=listing.name,
         matched_on=matched_on,
         matched_number=number,
+        confirmed_by="imo" if matched_on == "imo" else confirmed_by,
         same_ship_mmsi=same_ship_mmsi,
     )
 
 
 async def _load_listings(session: AsyncSession, imos: Collection[int], mmsis: Collection[int]) -> _Listings:
     columns = (
-        OfacSanctionedVessel.imo, OfacSanctionedVessel.mmsi, OfacSanctionedVessel.name, OfacSanctionedVessel.program
+        OfacSanctionedVessel.imo,
+        OfacSanctionedVessel.mmsi,
+        OfacSanctionedVessel.name,
+        OfacSanctionedVessel.program,
+        OfacSanctionedVessel.callsign,
     )
     query = select(*columns).where(
         or_(OfacSanctionedVessel.imo.in_(imos), OfacSanctionedVessel.mmsi.in_(mmsis))
     )
     by_imo, by_mmsi = {}, {}
-    for imo, mmsi, name, program in (await session.execute(query)).all():
-        listing = _Listing(name, clean_ofac_program(program) or "OFAC SDN", imo)
+    for imo, mmsi, name, program, callsign in (await session.execute(query)).all():
+        listing = _Listing(name, clean_ofac_program(program) or "OFAC SDN", imo, callsign)
         if imo:
             by_imo[imo] = listing
         if mmsi:
@@ -106,7 +147,7 @@ async def _load_listings(session: AsyncSession, imos: Collection[int], mmsis: Co
 
 
 def _match_hull(vessel: Ship, hull: Hull, listings: _Listings) -> Optional[SanctionMatch]:
-    own = listings.by_own_imo(vessel) or listings.by_own_mmsi(vessel.mmsi, vessel.imo or hull.imo)
+    own = listings.by_own_imo(vessel) or listings.by_own_mmsi(vessel, vessel.imo or hull.imo)
     if own:
         return own
     others = sorted(hull.ids[1:], key=lambda ship: ship.mmsi in hull.probable)  # Certain ones first
@@ -118,7 +159,10 @@ def _match_hull(vessel: Ship, hull: Hull, listings: _Listings) -> Optional[Sanct
     for ship in others:
         listing = listings.by_mmsi.get(ship.mmsi)
         if listing and not _is_other_ship(listing, hull.imo):
-            return _match(listing, "mmsi", ship.mmsi, ship.mmsi, ship.mmsi not in hull.probable)
+            names = [other.name for other in hull.others if other.mmsi == ship.mmsi and other.source == "ais"]
+            named = any(_same_text(normalize_vessel_name, name, listing.name) for name in names)
+            certain = named and ship.mmsi not in hull.probable
+            return _match(listing, "mmsi", ship.mmsi, ship.mmsi, certain, "name" if named else None)
     return None
 
 
@@ -185,15 +229,17 @@ async def find_sanctions(session: AsyncSession, ships: Collection[Ship]) -> dict
         if not match and ship.mmsi in _checked:
             match = _checked[ship.mmsi]
         elif not match:
-            match = listings.by_own_mmsi(ship.mmsi, ship.imo)
+            match = listings.by_own_mmsi(ship, ship.imo)
         if match:
             found[ship.mmsi] = match
     return found
 
 
 def carried_sanctions() -> dict[int, SanctionMatch]:
-    """Ships that are, or may be, on the list for another reason than their present IMO or MMSI."""
-    return {mmsi: match for mmsi, match in _checked.items() if match and match.matched_number != mmsi}
+    """Ships that are, or may be, on the list, but not plainly by their present IMO or MMSI."""
+    return {
+        mmsi: match for mmsi, match in _checked.items() if match and not (match.certain and match.matched_number == mmsi)
+    }
 
 
 def refused_mmsis() -> list[int]:
@@ -232,7 +278,7 @@ async def refresh_checked_ships() -> None:
     carried, refused = carried_sanctions(), refused_mmsis()
     certain = sum(match.certain for match in carried.values())
     logger.info(
-        f"Sanctions follow {certain} ships to another MMSI, and possibly {len(carried) - certain} more. "
+        f"Sanctions follow {certain} ships to another MMSI; {len(carried) - certain} ships are possibly sanctioned. "
         f"Refused {len(refused)} listed MMSIs now used by a ship with another IMO: {refused[:_MAX_LOGGED]}"
     )
 
