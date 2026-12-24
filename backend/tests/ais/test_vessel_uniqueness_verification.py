@@ -33,6 +33,7 @@ def _reset_ais_ingestion_state() -> None:
     ais_ingestion._known_lengths.clear()
     ais_ingestion._known_beams.clear()
     ais_ingestion._known_dwts.clear()
+    ais_ingestion._sourced_dwts.clear()
     ais_ingestion._known_flags.clear()
     ais_ingestion._known_drafts.clear()
     ais_ingestion._known_tankers.clear()
@@ -984,7 +985,7 @@ async def test_start_ais_ingestion_seeds_hormuz_real_ais_provenance_for_shadow_t
         draft=11.0,
         length=224.0,
         beam=36.0,
-        dwt=49242.0,
+        dwt=49242.0, dwt_source=None,
         name="MARSER",
         last_lat=24.8202,
         last_lon=56.5573,
@@ -1311,12 +1312,12 @@ async def test_start_ais_ingestion_imo_seeding_prefers_mid_flag_compatible_owner
     ts = datetime(2026, 12, 7, 10, 20, 0, tzinfo=timezone.utc)
 
     canonical_row = SimpleNamespace(
-        mmsi=352002518, imo=9766140, flag="PA", draft=3.2, length=140.0, beam=17.0, dwt=None,
+        mmsi=352002518, imo=9766140, flag="PA", draft=3.2, length=140.0, beam=17.0, dwt=None, dwt_source=None,
         name="MUSA DZHALIL", last_lat=40.75, last_lon=28.67,
         last_seen=ts - timedelta(minutes=7), last_source="openwaters:aishub",
     )
     unflagged_clone_row = SimpleNamespace(
-        mmsi=352002526, imo=9766140, flag=None, draft=3.2, length=140.0, beam=17.0, dwt=None,
+        mmsi=352002526, imo=9766140, flag=None, draft=3.2, length=140.0, beam=17.0, dwt=None, dwt_source=None,
         name="MUSA DZHALIL", last_lat=1.23, last_lon=103.93,
         last_seen=ts, last_source="openwaters:udp:9a649efef481",
     )
@@ -1526,3 +1527,30 @@ def test_same_name_proximity_skips_clearly_different_hulls_and_new_imos():
     bella_a = SimpleNamespace(mmsi=636026184, name="BELLA SKY", imo=9337511, length=183.0, last_source="openwaters:aishub")
     bella_b = SimpleNamespace(mmsi=636028184, name="BELLA SKY", imo=None, length=183.0, last_source="openwaters:aishub")
     assert _is_same_name_proximity_pair(bella_a, bella_b, 0.023) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("has_source", "stored"), [(False, 7005.0), (True, None)])
+async def test_hormuz_deadweight_replaces_our_guess_but_not_a_sourced_value(has_source, stored):
+    _reset_ais_ingestion_state()
+    mmsi, ts = 511101399, datetime(2026, 12, 6, 13, 0, 0, tzinfo=timezone.utc)
+    ais_ingestion._register_real_vessel_name("SARA J", mmsi)
+    ais_ingestion._known_tankers.add(mmsi)
+    ais_ingestion._known_lengths[mmsi] = 100.0
+    ais_ingestion._known_dwts[mmsi] = 6800.0
+    ais_ingestion._known_flags[mmsi] = "PW"
+    if has_source:
+        ais_ingestion._sourced_dwts.add(mmsi)
+    fix = {"lat": 25.5289, "lon": 55.2210, "time": ts, "source": "openwaters:aishub"}
+    ais_ingestion._last_trusted_positions[mmsi] = dict(fix)
+    ais_ingestion._last_real_ais_positions[mmsi] = dict(fix)
+
+    await ais_ingestion._ingest_hormuz_now_snapshot([{
+        "ext_id": "680907", "name": "SARA J", "lat": 25.5289, "lon": 55.2210, "speed": 0.1, "course": 45.0,
+        "heading": 45.0, "ship_type": 80, "length": 100.0, "dwt": 7005.0, "flag": "PW", "destination": None,
+        "timestamp": ts, "age_min": 0.0,
+    }])
+
+    vessel = ais_ingestion._vessel_batch[mmsi]
+    assert vessel.get("dwt") == stored
+    assert vessel.get("dwt_source") == ("hormuz_now" if stored else None)

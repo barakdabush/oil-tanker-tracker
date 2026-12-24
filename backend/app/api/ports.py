@@ -29,7 +29,7 @@ from app.utils.port_zones import (
     classify_berth_usage_level,
     commercial_tanker_filter,
 )
-from app.utils.cargo import CRUDE_BARRELS_PER_TONNE
+from app.utils.cargo import CRUDE_BARRELS_PER_TONNE, sourced_dwt
 from app.utils.port_calls import WAITED_MIN_HOURS
 from app.utils.port_volumes import (
     ExternalPortDay,
@@ -347,10 +347,10 @@ async def get_port_congestion(
                     ROUND(COALESCE(SUM(v.dwt)
                         FILTER (WHERE v.operational_state = 'at_port' AND v.dwt > 0), 0)::numeric, 0) AS total_dwt_berthed,
                     COUNT(v.mmsi) FILTER (
-                        WHERE v.operational_state = 'anchored_waiting' AND v.dwt IS NOT NULL AND v.dwt > 0
+                        WHERE v.operational_state = 'anchored_waiting' AND v.dwt > 0 AND v.dwt_source IS NOT NULL
                     ) AS dwt_known_waiting_count,
                     COUNT(v.mmsi) FILTER (
-                        WHERE v.operational_state = 'at_port' AND v.dwt IS NOT NULL AND v.dwt > 0
+                        WHERE v.operational_state = 'at_port' AND v.dwt > 0 AND v.dwt_source IS NOT NULL
                     ) AS dwt_known_berthed_count,
                     COALESCE(phs.history_days, 0) AS history_days,
                     COALESCE(p7.baseline_days, 0) AS baseline_days,
@@ -888,7 +888,7 @@ async def get_port_vessels(
                 "mmsi": v.mmsi,
                 "name": v.name,
                 "flag": v.flag,
-                "dwt": v.dwt,
+                "dwt": sourced_dwt(v.dwt, v.dwt_source),
                 "draft": v.draft,
                 "cargo_status": v.cargo_status,
                 "operational_state": v.operational_state,

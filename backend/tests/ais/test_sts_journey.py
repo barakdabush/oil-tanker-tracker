@@ -27,7 +27,7 @@ def _fix(hour, lat=2.16, lon=102.18, *, speed=0.0, draft=None, mmsi=1):
 
 def _ship(mmsi, name, **extra):
     return SimpleNamespace(**{
-        "mmsi": mmsi, "name": name, "imo": None, "length": 333.0, "beam": 60.0, "dwt": 300_000.0, "flag": None,
+        "mmsi": mmsi, "name": name, "imo": None, "length": 333.0, "beam": 60.0, "dwt": 300_000.0, "dwt_source": "registry", "flag": None,
         "destination": "CN NGB", "eta": None, "min_draft": None, "max_draft": None, **extra,
     })
 

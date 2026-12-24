@@ -155,7 +155,7 @@ const FEATURES: FeatureDef[] = [
     unit: "k DWT",
     color: "#f59e0b",
     chartType: "area",
-    description: "Average deadweight tonnage (thousands of metric tons) of laden tankers transiting each day.",
+    description: "Average deadweight tonnage (thousands of metric tons) of laden tankers transiting each day. Ships with no published size are estimated.",
     format: (v) => `${v.toFixed(1)}k DWT`,
   },
   {

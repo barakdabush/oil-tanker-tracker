@@ -102,3 +102,9 @@ def test_every_type_explains_itself():
 def test_a_gas_carrier_decides_the_type_whatever_else_fits():
     carrier = ShipMeetings(30, "ZARGA", 289_200.0, (5_800.0,) * 9, gas_reason="has the hull of an LNG carrier (345 x 54 m)")
     assert _outcome(carrier, TANKER, _gave(TANKER, "confirmed")) == ("gas", None, None)
+
+
+def test_reasons_say_when_a_size_is_only_a_guess():
+    guessed = ShipMeetings(1, "MAYA COSULICH", 9_100.0, (48_000.0,) * 9, dwt_is_guess=True)
+    assert any("9k DWT, guessed from its length and width" in reason for reason in assess_flow(guessed, TANKER, NO_DRAFT).reasons)
+    assert not any("guessed" in reason for reason in assess_flow(BARGE, TANKER, NO_DRAFT).reasons)

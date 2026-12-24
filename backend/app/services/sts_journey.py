@@ -20,6 +20,7 @@ from app.services.sts_evidence import sanction_program
 from app.types.hull import Hull
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
+from app.utils.cargo import sourced_dwt
 from app.utils.geo import haversine_km
 from app.utils.journey import between, drafts_around, full_meeting, load_state
 from app.utils.separation import find_silence, separation_series
@@ -169,7 +170,7 @@ async def _describe_ship(
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "flag": vessel.flag,
-        "dwt": vessel.dwt,
+        "dwt": sourced_dwt(vessel.dwt, vessel.dwt_source),
         "imo": hull.imo,
         "sanctions_program": await sanction_program(session, hull.ids),
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",

@@ -1,5 +1,8 @@
 // ─── Vessel Types ───────────────────────────────────────────────────────────
 
+/** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
+export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
+
 export interface Vessel {
   mmsi: number;
   name: string | null;
@@ -11,8 +14,8 @@ export interface Vessel {
   beam: number | null;
   draft: number | null;
   dwt: number | null;
-  dwt_source?: "registry" | "gross_tonnage" | null;
-  /** Estimated oil on board in tonnes; 0 = empty, null = unknown or a gas carrier */
+  dwt_source?: DwtSource | null;
+  /** Estimated oil on board in tonnes; 0 = empty, null = no sourced deadweight, or a gas carrier */
   cargo_tonnes?: number | null;
   cargo_tonnes_low?: number | null;
   cargo_tonnes_high?: number | null;
@@ -49,6 +52,7 @@ export interface VesselReplayTrack {
   ship_type: number | null;
   flag: string | null;
   dwt: number | null;
+  dwt_source?: DwtSource | null;
   operational_state: string | null;
   is_sanctioned: boolean;
   /** Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null] */

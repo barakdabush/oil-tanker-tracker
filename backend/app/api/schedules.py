@@ -18,6 +18,7 @@ from app.schemas.schedule import (
     RegionalDelayStat,
 )
 from app.services.destination_resolver import REGION_CANONICAL_MAP, normalize_region
+from app.utils.cargo import sourced_dwt
 
 router = APIRouter()
 
@@ -353,7 +354,7 @@ async def get_scheduled_vessels(
             mmsi=v.mmsi,
             name=v.name,
             flag=v.flag,
-            dwt=v.dwt,
+            dwt=sourced_dwt(v.dwt, v.dwt_source),
             cargo_status=v.cargo_status,
             operational_state=v.operational_state,
             last_lat=v.last_lat,

@@ -29,6 +29,7 @@ class _Ship(NamedTuple):
     name: str
     dwt: Optional[float]  # estimated from the hull when not reported
     gas_reason: Optional[str] = None
+    dwt_is_guess: bool = False
 
 
 class _Met(NamedTuple):
@@ -73,7 +74,7 @@ async def _load_meetings(session: AsyncSession, since: datetime) -> dict[int, li
 async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, _Ship]:
     rows = (
         await session.execute(
-            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.length, Vessel.beam, Vessel.max_draft).where(Vessel.mmsi.in_(mmsis))
+            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.dwt_source, Vessel.length, Vessel.beam, Vessel.max_draft).where(Vessel.mmsi.in_(mmsis))
         )
     ).all()
     return {
@@ -81,6 +82,7 @@ async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, _Ship
             row.name or f"MMSI {row.mmsi}",
             row.dwt or estimate_dwt_from_dimensions(row.length, row.beam),
             gas_carrier_reason(row.name, row.length, row.beam, row.max_draft),
+            row.dwt_source is None,
         )
         for row in rows
     }
@@ -104,7 +106,10 @@ async def classify_events(session: AsyncSession, events: Sequence, cargoes: Sequ
         here = _at_spot(met, _place(event))
         times = [m.when for m in here]
         days = (max(times) - min(times)) / timedelta(days=1) if times else 0.0
-        return ShipMeetings(mmsi, ship.name, ship.dwt, sizes(met), sizes(here), days_at_spot=days, gas_reason=ship.gas_reason)
+        return ShipMeetings(
+            mmsi, ship.name, ship.dwt, sizes(met), sizes(here),
+            days_at_spot=days, gas_reason=ship.gas_reason, dwt_is_guess=ship.dwt_is_guess,
+        )
 
     return [
         assess_flow(around(event.vessel_a_mmsi, event), around(event.vessel_b_mmsi, event), cargo)

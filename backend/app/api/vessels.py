@@ -48,7 +48,7 @@ from app.services.vessel_replay import (
 from app.services.cargo_inference import HORMUZ_NAME, infer_cargo_from_hormuz_transit
 from app.services.eta_quality import effective_eta
 from app.services.schedule_evaluator import evaluate_vessel_schedule
-from app.utils.cargo import CargoWeight, estimate_cargo_weight
+from app.utils.cargo import CargoWeight, estimate_cargo_weight, sourced_dwt
 from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
@@ -186,6 +186,7 @@ def _to_vessel_response(
     cargo_inference_map: Optional[dict[int, tuple[str, str]]] = None,
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
+    resp.dwt = sourced_dwt(v.dwt, v.dwt_source)
     program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
     if program:
         resp.is_sanctioned = True
