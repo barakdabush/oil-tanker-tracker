@@ -1,6 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import type { SatelliteScene, Vessel } from "@/lib/types";
 
+import { ShipColourSwitch, ShipShapeLegend } from "./ShipLegend";
+import type { ShipKind } from "./shipTypes";
+import type { ShipColour } from "./useShipColour";
+import type { ShipFilter } from "./useShipFilter";
 import { SAR_DARK_COLOR, SAR_MATCHED_COLOR } from "./SatelliteLayer";
 
 interface MapUIProps {
@@ -136,6 +140,11 @@ export function MapLegend({
   showChokepoints,
   showSatellite,
   vesselStateCounts = {},
+  shipKindCounts,
+  shipColour,
+  setShipColour,
+  shipFilter,
+  hiddenShips,
   portsCount = 0,
   satelliteDarkCount = 0,
   satelliteMatchedCount = 0,
@@ -166,14 +175,23 @@ export function MapLegend({
   | "pathsMaxVessels"
   | "pathsDetail"
 > & {
+  shipKindCounts: Partial<Record<ShipKind, number>>;
+  shipColour: ShipColour;
+  setShipColour: (next: ShipColour) => void;
+  shipFilter: ShipFilter;
+  hiddenShips: number;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
+  const [shapesOpen, setShapesOpen] = useState(false);
+  // The type colours are explained there, and hidden ships are listed there
+  const mustShowShapes = shipColour === "type" || shipFilter.isActive;
+  const showShapes = shapesOpen || mustShowShapes;
   const totalVessels = Object.values(vesselStateCounts).reduce((a, b) => a + b, 0);
 
   return (
     <div
-      className={`map-legend${mobileOpen ? " mobile-legend-open" : ""}`}
+      className={`map-legend${showShapes ? " with-shapes" : ""}${mobileOpen ? " mobile-legend-open" : ""}`}
       data-testid="map-legend"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -190,7 +208,7 @@ export function MapLegend({
           color: "var(--text-primary)",
         }}
       >
-        <span>Vessel State</span>
+        <span>Ships</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>{totalVessels}</span>
           {onCloseMobile && (
@@ -205,7 +223,20 @@ export function MapLegend({
           )}
         </div>
       </div>
-      {VESSEL_LEGEND_GROUPS.map((group) => {
+      <ShipColourSwitch colour={shipColour} onChange={setShipColour}>
+        {!mustShowShapes && (
+          <button
+            type="button"
+            data-testid="ship-shapes-toggle"
+            aria-expanded={shapesOpen}
+            title="What the shape, length and fill of a ship mean"
+            onClick={() => setShapesOpen((open) => !open)}
+          >
+            Shapes {shapesOpen ? "▾" : "▸"}
+          </button>
+        )}
+      </ShipColourSwitch>
+      {shipColour === "status" && VESSEL_LEGEND_GROUPS.map((group) => {
         const count = group.keys.reduce((sum, k) => sum + (vesselStateCounts[k] || 0), 0);
         return (
           <div key={group.label} className="legend-item" style={{ justifyContent: "space-between", gap: 10 }}>
@@ -262,6 +293,9 @@ export function MapLegend({
           </div>
         );
       })}
+      {showShapes && (
+        <ShipShapeLegend colour={shipColour} counts={shipKindCounts} filter={shipFilter} hiddenShips={hiddenShips} />
+      )}
       {showSatellite && (
         <>
           <div

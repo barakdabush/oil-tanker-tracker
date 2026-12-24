@@ -1,4 +1,4 @@
-"""Give every deadweight a source where one exists, once a day.
+"""Give every deadweight a source where one exists, and every ship its tanker type, once a day.
 
 Source: Kim, Hyoungchul (2026), "Vessels: Vessel Identifiers and Characteristics",
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels,
@@ -13,6 +13,7 @@ import asyncio
 import csv
 import logging
 import tempfile
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional, TypeVar
 
 import httpx
@@ -22,6 +23,7 @@ from app.database import async_session
 from app.models import Vessel
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions
+from app.utils.tanker_types import SOURCE_HORMUZ_NOW, classify_tanker, is_other_ship_kind, size_class
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,7 @@ RUN_INTERVAL_SECONDS = 24 * 60 * 60
 RETRY_SECONDS = 60 * 60
 STARTUP_DELAY_SECONDS = 60
 UPDATE_CHUNK = 200
+OTHER_KIND_SEEN_DAYS = 2
 
 
 def _positive(raw: Optional[str]) -> Optional[float]:
@@ -47,15 +50,16 @@ def _positive(raw: Optional[str]) -> Optional[float]:
 
 
 def parse_registry_csv(lines: Iterable[str], wanted_imos: set[int]) -> dict[int, RegistryEntry]:
-    """Register rows for the wanted IMO numbers that carry a deadweight or gross tonnage."""
+    """Register rows for the wanted IMO numbers that carry a tonnage or a ship type."""
     entries: dict[int, RegistryEntry] = {}
     for row in csv.DictReader(lines):
         if not row["imo"].isdigit() or int(row["imo"]) not in wanted_imos:
             continue
         deadweight, gross_tonnage = _positive(row["deadweight"]), _positive(row["gross_tonnage"])
-        if deadweight or gross_tonnage:
+        ship_type = (row["ship_type"] or "").strip()
+        if deadweight or gross_tonnage or ship_type:
             imo = int(row["imo"])
-            entries[imo] = RegistryEntry(imo, (row["ship_type"] or "").strip(), deadweight, gross_tonnage)
+            entries[imo] = RegistryEntry(imo, ship_type, deadweight, gross_tonnage)
     return entries
 
 
@@ -100,9 +104,27 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
         changes["is_gas_carrier"] = match.is_gas_carrier
         if match.dwt is not None:
             changes |= {"dwt": match.dwt, "dwt_source": match.dwt_source}
+    changes["tanker_type"], changes["tanker_type_source"] = classify_tanker(
+        register_type=match.ship_type if match else None,
+        feed_type=vessel.tanker_type if vessel.tanker_type_source == SOURCE_HORMUZ_NOW else None,
+        name=vessel.name,
+        length=vessel.length,
+        beam=vessel.beam,
+        max_draft=vessel.max_draft,
+        size=size_class(changes.get("dwt", vessel.dwt), changes["dwt_source"], vessel.length, vessel.beam),
+    )
     if all(getattr(vessel, column) == value for column, value in changes.items()):
         return None
     return changes
+
+
+def ships_of_another_kind(vessels, entries: dict[int, RegistryEntry]) -> list[str]:
+    """Ships that report as tankers but that the register calls something else, for a manual check."""
+    return [
+        f"{v.name or v.mmsi} (MMSI {v.mmsi}, IMO {v.imo}): {entries[v.imo].ship_type}"
+        for v in vessels
+        if v.imo in entries and is_other_ship_kind(entries[v.imo].ship_type)
+    ]
 
 
 class VesselRegistryFetcher:
@@ -128,6 +150,7 @@ class VesselRegistryFetcher:
                     select(
                         Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.length, Vessel.beam,
                         Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier,
+                        Vessel.max_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
                     )
                     .order_by(Vessel.mmsi)
                 )
@@ -140,6 +163,10 @@ class VesselRegistryFetcher:
             await self._download(US_FLEET_CSV_URL, lambda lines: add_us_fleet(entries, lines, wanted_imos))
         except (httpx.HTTPError, KeyError) as e:
             logger.warning(f"US fleet list not read, using the ship register alone: {e!r}")
+        seen_lately = datetime.now(timezone.utc) - timedelta(days=OTHER_KIND_SEEN_DAYS)
+        others = ships_of_another_kind([v for v in vessels if v.last_seen and v.last_seen >= seen_lately], entries)
+        if others:
+            logger.info(f"Ship register: {len(others)} tracked ships are no tankers there: {'; '.join(others)}")
         updates = [(v.mmsi, changes) for v in vessels if (changes := changes_for_vessel(v, entries.get(v.imo)))]
         for start in range(0, len(updates), UPDATE_CHUNK):
             chunk = updates[start : start + UPDATE_CHUNK]

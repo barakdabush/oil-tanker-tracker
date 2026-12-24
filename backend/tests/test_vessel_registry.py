@@ -22,21 +22,25 @@ on two lines"
 9000004,,,Tanker,
 """
 
+NO_TYPE = {"tanker_type": None, "tanker_type_source": None}
+
 
 def _ship(**overrides):
-    ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None)
+    ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None,
+                max_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
     return SimpleNamespace(**(ship | overrides))
 
 
 def _match(entry, **overrides):
     ship = vars(_ship(**overrides))
-    ship.pop("is_gas_carrier"), ship.pop("dwt")
+    for column in ("is_gas_carrier", "dwt", "max_draft", "tanker_type", "tanker_type_source", "last_seen"):
+        ship.pop(column)
     return match_registry(entry, **ship)
 
 
-def test_parser_keeps_only_our_ships_with_a_tonnage():
+def test_parser_keeps_only_our_ships_with_a_tonnage_or_type():
     entries = parse_registry_csv(CSV.splitlines(keepends=True), {9000001, 9000002, 9000004})
-    assert set(entries) == {9000001, 9000002}
+    assert set(entries) == {9000001, 9000002, 9000004}
     assert entries[9000001].deadweight == 300000
     assert entries[9000002].deadweight is None
 
@@ -49,17 +53,17 @@ def test_registered_deadweight_replaces_any_value():
 def test_gross_tonnage_replaces_our_guess_but_not_a_feed_value():
     entry = RegistryEntry(1, "Oil tanker", None, 30_000)
     ship = _ship(length=183.0, beam=32.0, dwt=47_300.0)
-    assert changes_for_vessel(ship, entry) == {"dwt": 48_900, "dwt_source": "gross_tonnage", "is_gas_carrier": False}
+    assert changes_for_vessel(ship, entry) == {"dwt": 48_900, "dwt_source": "gross_tonnage", "is_gas_carrier": False} | NO_TYPE
     ship.dwt = 49_517.0  # not a whole hundred, so hormuz.now reported it
-    assert changes_for_vessel(ship, entry) == {"dwt_source": "hormuz_now", "is_gas_carrier": False}
+    assert changes_for_vessel(ship, entry) == {"dwt_source": "hormuz_now", "is_gas_carrier": False} | NO_TYPE
 
 
 def test_ship_without_any_source_keeps_a_refreshed_guess_that_is_never_shown():
     ship = _ship(length=100.0, beam=16.0, dwt=7_200.0)
     changes = changes_for_vessel(ship, None)
-    assert changes == {"dwt": estimate_dwt_from_dimensions(100.0, 16.0), "dwt_source": None}
+    assert changes == {"dwt": estimate_dwt_from_dimensions(100.0, 16.0), "dwt_source": None} | NO_TYPE
     assert changes["dwt"] == pytest.approx(5_200)
-    assert sourced_dwt(**changes) is None
+    assert sourced_dwt(changes["dwt"], changes["dwt_source"]) is None
     assert changes_for_vessel(_ship(length=100.0, beam=16.0, **changes), None) is None
 
 
@@ -85,7 +89,8 @@ def test_lng_carrier_gets_its_small_deadweight():
 def test_ship_already_up_to_date_is_not_written_again():
     entry = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000)
     changes = changes_for_vessel(_ship(), entry)
-    assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False}
+    assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False,
+                       "tanker_type": "crude", "tanker_type_source": "registry"}
     assert changes_for_vessel(_ship(**changes), entry) is None
 
 

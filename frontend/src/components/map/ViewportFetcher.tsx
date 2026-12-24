@@ -81,6 +81,7 @@ export function ViewportFetcher({
       map.off("moveend", handler);
       if (debounceRef.current) clearTimeout(debounceRef.current);
       abortRef.current?.abort();
+      lastBoundsRef.current = null; // The cancelled request must be sent again after a remount
     };
   }, [map, fetchViewport]);
 

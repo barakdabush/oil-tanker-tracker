@@ -360,6 +360,24 @@ def initial_bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> f
     return (math.degrees(math.atan2(x, y)) + 360.0) % 360.0
 
 
+# Slower than this, the course over ground is mostly GPS noise
+MIN_SPEED_FOR_COURSE_KN = 2.0
+
+
+def bow_direction(
+    heading: Optional[float], course: Optional[float], speed: Optional[float]
+) -> Optional[float]:
+    """Where the bow points, in degrees: the true heading, else the course of a moving ship.
+
+    None when the report does not tell (AIS sends 511 for no heading and 360 for no course).
+    """
+    if heading is not None and 0 <= heading < 360:
+        return float(heading)
+    if course is not None and 0 <= course < 360 and (speed or 0) >= MIN_SPEED_FOR_COURSE_KN:
+        return round(float(course))
+    return None
+
+
 def bearing_to_direction(course: Optional[float]) -> str:
     """Convert a compass bearing/course angle (0-360 deg) to a cardinal direction label."""
     if course is None:

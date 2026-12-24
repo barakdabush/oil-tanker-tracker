@@ -19,6 +19,7 @@ import httpx
 from app.config import settings
 from app.utils.mmsi_mid import flag_from_mmsi, normalize_flag_code
 from app.utils.port_zones import is_small_barge_or_harbor_craft
+from app.utils.tanker_types import type_from_text
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +265,7 @@ def parse_hormuz_snapshot(payload: dict) -> list[dict]:
             "course": float(course) if course is not None else None,
             "heading": float(heading) if heading is not None and float(heading) <= 360 else None,
             "ship_type": _infer_ais_ship_type(str(row.get("type") or "")),
+            "tanker_type": type_from_text(str(row.get("type") or "")),
             "length": length_f,
             "dwt": dwt_f,
             "flag": flag[:10] if flag else None,
