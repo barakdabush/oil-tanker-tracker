@@ -11,6 +11,12 @@ export interface Vessel {
   beam: number | null;
   draft: number | null;
   dwt: number | null;
+  dwt_source?: "registry" | "gross_tonnage" | null;
+  /** Estimated oil on board in tonnes; 0 = empty, null = unknown or a gas carrier */
+  cargo_tonnes?: number | null;
+  cargo_tonnes_low?: number | null;
+  cargo_tonnes_high?: number | null;
+  cargo_fill?: number | null;
   destination: string | null;
   eta: string | null;
   last_seen: string | null;

@@ -630,6 +630,7 @@ def _backfill_winner_metadata(winner: Vessel, loser: Vessel) -> None:
         winner.flag = loser_flag
     if not getattr(winner, "dwt", None) and getattr(loser, "dwt", None) and flag_ok:
         winner.dwt = loser.dwt
+        winner.dwt_source = getattr(loser, "dwt_source", None)
     if not getattr(winner, "length", None) and getattr(loser, "length", None):
         winner.length = loser.length
 
@@ -835,6 +836,7 @@ async def cleanup_duplicate_vessels(
                 v.last_source = getattr(latest_real, "source", None)
                 v.flag = flag_from_mmsi(v.mmsi)
                 v.dwt = None
+                v.dwt_source = None
                 if not is_plausible_tanker_aspect_ratio(getattr(v, "length", None), getattr(v, "beam", None)):
                     v.length = None
         else:
@@ -847,6 +849,7 @@ async def cleanup_duplicate_vessels(
                 v.last_source = None
                 v.flag = flag_from_mmsi(v.mmsi)
                 v.dwt = None
+                v.dwt_source = None
                 if not is_plausible_tanker_aspect_ratio(getattr(v, "length", None), getattr(v, "beam", None)):
                     v.length = None
 

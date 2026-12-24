@@ -5,6 +5,7 @@ import uuid
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -33,6 +34,9 @@ class Vessel(Base):
     beam = Column(Float, nullable=True)
     draft = Column(Float, nullable=True)  # Current draft
     dwt = Column(Float, nullable=True)  # Deadweight tonnage
+    # registry | gross_tonnage (see app.utils.vessel_registry); NULL = a feed's value or length x beam guess
+    dwt_source = Column(String(16), nullable=True)
+    is_gas_carrier = Column(Boolean, nullable=True)  # NULL = not in the ship register
     destination = Column(String(255), nullable=True)
     eta = Column(DateTime(timezone=True), nullable=True)
     eta_updated_at = Column(DateTime(timezone=True), nullable=True)

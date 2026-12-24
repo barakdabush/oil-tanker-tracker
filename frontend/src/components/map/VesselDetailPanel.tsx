@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import VesselVoyageChart from "../VesselVoyageChart";
+import { CargoWeightCell } from "./CargoWeightCell";
 import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
@@ -260,6 +261,7 @@ export function VesselDetailPanel({
               )}
             </div>
           </div>
+          <CargoWeightCell vessel={selectedVessel} />
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Length × Beam</div>
             <div style={{ fontWeight: 600 }}>{selectedVessel.length || "—"} × {selectedVessel.beam || "—"} m</div>
