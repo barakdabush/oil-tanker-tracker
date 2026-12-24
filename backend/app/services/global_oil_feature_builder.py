@@ -11,12 +11,12 @@ import math
 import time
 from datetime import datetime, timezone, timedelta, date
 
-from sqlalchemy import select, func, and_, or_, text, update
+from sqlalchemy import select, func, and_, exists, or_, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.services.port_wait_tracker import port_wait_index_hours
-from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent
+from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, VesselPosition
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
@@ -199,6 +199,12 @@ class GlobalOilFeatureBuilder:
             from app.services.ship_records import is_latest_record
             from app.utils.port_zones import commercial_tanker_filter
 
+            # On a past day the old record still stood for its ship until the new MMSI was heard
+            not_heard_since = ~exists().where(
+                VesselPosition.mmsi == Vessel.superseded_by_mmsi,
+                VesselPosition.time > Vessel.last_seen,
+                VesselPosition.time < day_end,
+            )
             vessels_idle = (await session.execute(
                 select(func.count()).select_from(Vessel).where(
                     and_(
@@ -206,7 +212,7 @@ class GlobalOilFeatureBuilder:
                         Vessel.last_seen >= day_end - timedelta(days=30),
                         Vessel.last_speed <= 1,
                         commercial_tanker_filter(Vessel),
-                        is_latest_record(Vessel),
+                        or_(is_latest_record(Vessel), not_heard_since),
                     )
                 )
             )).scalar() or 0

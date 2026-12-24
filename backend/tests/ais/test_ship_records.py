@@ -55,17 +55,44 @@ async def test_which_records_are_replaced(monkeypatch, case, old, hulls, expecte
 
 
 @pytest.mark.asyncio
-async def test_only_changed_marks_are_written(monkeypatch):
-    replaced = {OLD: ship_records.Replacement(NEW, True)}
-    monkeypatch.setattr(ship_records, "find_replaced_records", AsyncMock(return_value=replaced))
-    session = MagicMock(execute=AsyncMock(return_value=_result([(OLD, NEW)])))
-    await ship_records.mark_replaced_records(session)
-    assert session.execute.await_count == 1  # already marked
+async def test_a_record_never_leads_to_one_that_is_replaced_itself(monkeypatch):
+    records = [_record(OLD, 9), _record(NEW, 5), _record(THIRD)]
+    current = {record.mmsi: record for record in records}
 
-    session = MagicMock(execute=AsyncMock(return_value=_result([(THIRD, NEW)])))
-    await ship_records.mark_replaced_records(session)
-    written = [call.args[0].compile().params for call in session.execute.await_args_list[1:]]
-    assert [(p["mmsi_1"], p["superseded_by_mmsi"]) for p in written] == [(THIRD, None), (OLD, NEW)]
+    async def load_hull(_session, vessel):  # NEW alone would lead on to THIRD
+        mmsis, latest = ((OLD, NEW), NEW) if vessel.mmsi != THIRD else ((THIRD, NEW), THIRD)
+        return Hull(tuple(ShipId(mmsi, 1) for mmsi in mmsis), current[latest])
+
+    monkeypatch.setattr(ship_records, "load_hull", load_hull)
+    replaced = await ship_records.find_replaced_records(MagicMock(execute=AsyncMock(return_value=_result(records))))
+    assert replaced == {OLD: (NEW, True)}
+    assert not replaced.keys() & {new.mmsi for new in replaced.values()}
+
+
+async def _written(monkeypatch, replaced, marked):
+    session = MagicMock(execute=AsyncMock(return_value=_result(marked)), commit=AsyncMock())
+    context = MagicMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock(return_value=False))
+    monkeypatch.setattr(ship_records, "async_session", lambda: context)
+    monkeypatch.setattr(ship_records, "find_replaced_records", AsyncMock(return_value=replaced))
+    await ship_records.mark_replaced_records()
+    writes = [call.args[0].compile().params for call in session.execute.await_args_list[1:]]
+    return [(p["mmsi_1"], p["superseded_by_mmsi"], p["superseded_surely"]) for p in writes]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, replaced, marked, written",
+    [
+        ("first run", {OLD: (NEW, True)}, [], [(OLD, NEW, True)]),
+        ("nothing changed", {OLD: (NEW, True)}, [(OLD, NEW, True)], []),
+        ("now sure", {OLD: (NEW, True)}, [(OLD, NEW, False)], [(OLD, NEW, True)]),
+        ("old MMSI heard again", {NEW: (OLD, True)}, [(OLD, NEW, True)], [(OLD, None, None), (NEW, OLD, True)]),
+        ("no longer the same ship", {}, [(OLD, NEW, True)], [(OLD, None, None)]),
+    ],
+)
+async def test_only_changed_marks_are_written(monkeypatch, case, replaced, marked, written):
+    replaced = {mmsi: ship_records.Replacement(*new) for mmsi, new in replaced.items()}
+    assert await _written(monkeypatch, replaced, marked) == written, case
 
 
 def _tanker(mmsi, hours_ago, superseded_by=None, length=330.0):

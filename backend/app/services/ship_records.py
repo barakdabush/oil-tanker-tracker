@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,11 +19,13 @@ from sqlalchemy.orm import aliased
 from app.database import async_session
 from app.models import Vessel, VesselIdentity
 from app.services.hull_identity import load_hull
+from app.services.vessel_writer import run_with_deadlock_retry
 
 logger = logging.getLogger(__name__)
 
 _RUN_EVERY_S = 15 * 60
 _STARTUP_DELAY_S = 20
+_WRITE_BATCH = 100  # The AIS writer updates the same rows all the time
 
 
 class Replacement(NamedTuple):
@@ -52,6 +54,9 @@ async def find_replaced_records(session: AsyncSession) -> dict[int, Replacement]
         if vessel.mmsi in grouped:
             continue
         hull = await load_hull(session, vessel)
+        if grouped & set(hull.mmsis):  # Already part of another ship: one record must not lead to a second
+            grouped.add(vessel.mmsi)
+            continue
         grouped.update(hull.mmsis)
         latest = hull.current.mmsi
         for mmsi in hull.mmsis:
@@ -60,22 +65,32 @@ async def find_replaced_records(session: AsyncSession) -> dict[int, Replacement]
     return replaced
 
 
-async def mark_replaced_records(session: AsyncSession) -> dict[int, Replacement]:
-    replaced = await find_replaced_records(session)
-    marked = dict(
-        (
-            await session.execute(
-                select(Vessel.mmsi, Vessel.superseded_by_mmsi).where(Vessel.superseded_by_mmsi.isnot(None))
-            )
-        ).all()
-    )
-    wanted = {mmsi: replacement.mmsi for mmsi, replacement in replaced.items()}
-    for mmsi in sorted(marked.keys() | wanted.keys()):  # In the order other writers lock rows
-        if marked.get(mmsi) != wanted.get(mmsi):
-            await session.execute(
-                update(Vessel).where(Vessel.mmsi == mmsi).values(superseded_by_mmsi=wanted.get(mmsi))
-            )
-    return replaced
+async def _write(changes: list[tuple[int, Optional[Replacement]]]) -> None:
+    async def write() -> None:
+        async with async_session() as session:
+            for mmsi, new in changes:
+                values = {"superseded_by_mmsi": new and new.mmsi, "superseded_surely": new and new.sure}
+                await session.execute(update(Vessel).where(Vessel.mmsi == mmsi).values(**values))
+            await session.commit()
+
+    await run_with_deadlock_retry(write, label="mark_replaced_ship_records")
+
+
+async def mark_replaced_records() -> tuple[dict[int, Replacement], int]:
+    """Write the marks that changed, and clear those that no longer hold. Returns all marks and the number written."""
+    async with async_session() as session:
+        replaced = await find_replaced_records(session)
+        columns = (Vessel.mmsi, Vessel.superseded_by_mmsi, Vessel.superseded_surely)
+        rows = (await session.execute(select(*columns).where(Vessel.superseded_by_mmsi.isnot(None)))).all()
+    marked = {mmsi: Replacement(latest, sure) for mmsi, latest, sure in rows}
+    changes = [
+        (mmsi, replaced.get(mmsi))
+        for mmsi in sorted(marked.keys() | replaced.keys())  # In the order other writers lock rows
+        if marked.get(mmsi) != replaced.get(mmsi)
+    ]
+    for start in range(0, len(changes), _WRITE_BATCH):
+        await _write(changes[start : start + _WRITE_BATCH])
+    return replaced, len(changes)
 
 
 class ShipRecordMarker:
@@ -87,16 +102,17 @@ class ShipRecordMarker:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"Marking replaced ship records failed: {type(e).__name__}: {e}")
+                logger.error(
+                    f"Marking replaced ship records failed, so counts use the marks of the last good run, "
+                    f"or count every record if there was none: {type(e).__name__}: {e}"
+                )
             await asyncio.sleep(_RUN_EVERY_S)
 
     async def mark(self) -> None:
         started = time.time()
-        async with async_session() as session:
-            replaced = await mark_replaced_records(session)
-            await session.commit()
+        replaced, written = await mark_replaced_records()
         probable = sorted(mmsi for mmsi, replacement in replaced.items() if not replacement.sure)
         logger.info(
             f"{len(replaced)} records belong to a ship heard later under another MMSI and are not counted, "
-            f"{len(probable)} of them only probably: {probable[:50]} in {time.time() - started:.1f}s"
+            f"{len(probable)} of them only probably: {probable[:50]}. {written} marks changed, in {time.time() - started:.1f}s"
         )

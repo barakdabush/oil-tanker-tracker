@@ -19,7 +19,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS superseded_by_mmsi BIGINT")
+    op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS superseded_surely BOOLEAN")
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS superseded_surely")
     op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS superseded_by_mmsi")
