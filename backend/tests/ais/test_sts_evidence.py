@@ -34,6 +34,20 @@ async def test_draft_change_compares_reports_before_and_after():
     assert await sts_evidence.draft_change(session, vessel, start, end) == 9.0
 
 
+@pytest.mark.asyncio
+async def test_draft_change_spans_the_draft_scale_fix():
+    start = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 2, 20, tzinfo=timezone.utc)
+    reports = [
+        SimpleNamespace(time=start - timedelta(hours=5), draft=2.16),  # stored ten times too small
+        SimpleNamespace(time=end + timedelta(hours=35), draft=14.1),
+    ]
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=_rows(reports))
+
+    assert await sts_evidence.draft_change(session, SimpleNamespace(mmsi=1, length=333.0), start, end) == -7.5
+
+
 def _detector_session(results):
     session = MagicMock()
     session.execute = AsyncMock(side_effect=results)

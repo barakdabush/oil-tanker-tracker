@@ -13,7 +13,7 @@ from typing import Optional
 
 from app.config import settings
 from app.types.sts import HullFix
-from app.utils.cargo import get_class_laden_ballast_thresholds, is_draft_physically_valid
+from app.utils.cargo import get_class_laden_ballast_thresholds, recorded_draft_m
 from app.utils.geo import haversine_km
 from app.utils.sts_geometry import distance_m, is_alongside, max_alongside_distance_m
 
@@ -82,7 +82,8 @@ def sailing_leg(fixes: Sequence) -> Optional[dict]:
 
 
 def valid_drafts(fixes: Sequence, length: Optional[float]) -> list[float]:
-    return [f.draft for f in fixes if is_draft_physically_valid(f.draft, length)]
+    drafts = (recorded_draft_m(f.draft, f.time, length) for f in fixes)
+    return [draft for draft in drafts if draft is not None]
 
 
 def load_state(draft: Optional[float], length: Optional[float]) -> str:

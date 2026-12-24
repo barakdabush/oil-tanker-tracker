@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
-from app.utils.cargo import is_draft_physically_valid
+from app.utils.journey import valid_drafts
 from app.utils.sts_cargo import assess_cargo
 
 
@@ -63,9 +63,8 @@ async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, e
             .order_by(VesselPosition.time.asc())
         )
     ).all()
-    valid = [r for r in rows if is_draft_physically_valid(r.draft, vessel.length)]
-    before = [r.draft for r in valid if r.time <= start + edge]
-    after = [r.draft for r in valid if r.time >= end - edge]
+    before = valid_drafts([r for r in rows if r.time <= start + edge], vessel.length)
+    after = valid_drafts([r for r in rows if r.time >= end - edge], vessel.length)
     if not before or not after:
         return None
     return round(after[-1] - before[-1], 2)
