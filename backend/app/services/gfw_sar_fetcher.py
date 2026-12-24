@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 GFW_REPORT_URL = "https://gateway.api.globalfishingwatch.org/v3/4wings/report"
 GFW_SAR_DATASET = "public-global-sar-presence:latest"
+# Global Fishing Watch rates each detection as fishing, non-fishing or unknown
+GFW_NOT_FISHING = "neural_vessel_type='Likely non-fishing'"
 
 # Chokepoints prioritized for GFW SAR dark-vessel & presence monitoring
 # Format: (name, (min_lon, min_lat, max_lon, max_lat))
@@ -183,7 +185,7 @@ class GfwSarFetcher:
                         "datasets[0]": GFW_SAR_DATASET,
                         "date-range": date_range,
                         "format": "JSON",
-                        "filters[0]": matched_filter,
+                        "filters[0]": f"{matched_filter} and {GFW_NOT_FISHING}",
                     }
                     try:
                         resp = await client.post(

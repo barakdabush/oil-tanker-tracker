@@ -38,6 +38,10 @@ const JOURNEY = {
       source: { basis: "loaded", place: "Ras Tanura", time: isoAgo(300), remaining_nm: null },
       destination: { basis: "next_stop", place: "Fujairah", time: isoAgo(5), remaining_nm: null },
       stops: [],
+      other_identities: [{ mmsi: 613000003, name: "BAY GLOBAL", flag: "CM", first_seen: "2026-03-02T00:00:00Z", last_seen: "2026-11-09T00:00:00Z", newer: false, source: "ais" },
+        { mmsi: 647000004, name: "BAY GLOBAL", flag: "MG", first_seen: "2025-06-01T00:00:00Z", last_seen: "2026-03-01T00:00:00Z", newer: false, source: "gfw" },
+        { mmsi: 538000005, name: "FRONT BALDER", flag: "MH", first_seen: "2015-03-09T00:00:00Z", last_seen: "2023-03-03T00:00:00Z", newer: false, source: "gfw" },
+      ],
     },
     {
       mmsi: MMSI_B, name: "EASTERN GLORY", flag: "HK", dwt: 298000, imo: null, sanctions_program: null, role: "receiver",
@@ -87,10 +91,16 @@ test("shows who gave to whom, the distance graph and a short timeline", async ({
   await expect(headline).toContainText(/ATLAS PIONEER.*➜.*EASTERN GLORY/);
   await expect(headline).toContainText("1.25M bbl");
 
-  const sanctions = dialog.getByTestId("sts-sanctions").getByRole("listitem");
+  const sanctions = dialog.getByTestId("sts-sanctions").locator("> li");
   await expect(sanctions).toHaveText([
     /ATLAS PIONEER.*SANCTIONED by the US · IRAN-EO13902/, /EASTERN GLORY.*Not on the US list \(no IMO number/,
   ]);
+
+  const identities = dialog.getByTestId("other-identities");
+  await expect(identities).toContainText("Previously: BAY GLOBAL · Cameroon · MMSI 613000003 · 2 Mar 2026 – 9 Nov 2026");
+  await expect(identities.getByText("FRONT BALDER")).toBeHidden();
+  await identities.getByText("2 older").click();
+  await expect(identities).toContainText(/FRONT BALDER · Marshall Islands .* 3 Mar 2023 · from Global Fishing Watch/);
 
   await expect(dialog.getByTestId("sts-route-a")).toContainText("Ras Tanura → Fujairah");
   await expect(dialog.getByTestId("sts-route-b")).toContainText("Singapore → Ningbo");

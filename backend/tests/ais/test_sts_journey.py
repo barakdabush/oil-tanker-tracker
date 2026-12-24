@@ -9,6 +9,7 @@ import pytest
 
 from app.schemas.journey import STSJourneyResponse
 from app.services import sts_journey
+from app.types.hull import Hull, ShipId
 from app.types.sts import ShipMeetings
 from app.utils.sts_flow import assess_flow
 
@@ -151,7 +152,7 @@ def test_destination_text_that_is_no_port_is_not_shown_as_one():
 async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     ships = {1: _ship(1, "GIVER"), 2: _ship(2, "RECEIVER")}
     tracks = {1: _voyage(1, 21.0, 11.0), 2: _voyage(2, 11.0, 20.0)}
-    monkeypatch.setattr(sts_journey, "load_track", AsyncMock(side_effect=lambda _s, mmsi, *_: tracks[mmsi]))
+    monkeypatch.setattr(sts_journey, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
     monkeypatch.setattr(sts_journey, "load_port_places", AsyncMock(return_value=[("Melaka", 2.16, 102.18)]))
     monkeypatch.setattr(sts_journey, "_cargo_calls", AsyncMock(return_value=[]))
     monkeypatch.setattr(sts_journey, "_load_schedule", AsyncMock(return_value=None))
@@ -159,7 +160,8 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
         assess_flow(*(ShipMeetings(mmsi, ship.name, ship.dwt) for mmsi, ship in ships.items()), cargoes[0])
     ])
     monkeypatch.setattr(sts_journey, "classify_events", classify)
-    monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, v: "IRAN-EO13902" if v.mmsi == 1 else None))
+    monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, ids: "IRAN-EO13902" if ids[0].mmsi == 1 else None))
+    monkeypatch.setattr(sts_journey, "load_hull", AsyncMock(side_effect=lambda _s, v: Hull((ShipId(v.mmsi, None),), v)))
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])
 

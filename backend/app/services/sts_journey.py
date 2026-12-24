@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models import Port, PortCall, STSEvent, UnlocodePort, Vessel, VesselSchedule
 from app.services.ais_tracks import load_track
+from app.services.hull_identity import load_hull
 from app.services.journey_analysis import build_steps, load_port_places, place_name
 from app.services.sts_classification import classify_events
 from app.services.sts_evidence import sanction_program
+from app.types.hull import Hull
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
 from app.utils.geo import haversine_km
@@ -49,7 +51,7 @@ def _event_cargo(event: STSEvent, vessels: Sequence, drafts: Sequence) -> CargoA
     return assess_cargo(*vessels, *changes)
 
 
-async def _cargo_calls(session: AsyncSession, mmsi: int, since: datetime) -> list:
+async def _cargo_calls(session: AsyncSession, mmsis: Sequence[int], since: datetime) -> list:
     """Port calls that loaded or unloaded oil, oldest first."""
     return list(
         (
@@ -57,7 +59,7 @@ async def _cargo_calls(session: AsyncSession, mmsi: int, since: datetime) -> lis
                 select(PortCall.arrival_time, PortCall.departure_time, PortCall.outcome, Port.name)
                 .join(Port, Port.id == PortCall.port_id)
                 .where(
-                    PortCall.mmsi == mmsi,
+                    PortCall.mmsi.in_(mmsis),
                     PortCall.departure_time >= since,
                     PortCall.outcome.in_(("loading", "unloading")),
                 )
@@ -153,27 +155,28 @@ async def _load_schedule(session: AsyncSession, mmsi: int):
 
 
 async def _describe_ship(
-    session: AsyncSession, vessel: Vessel, track: list, window: tuple, place: Optional[tuple],
+    session: AsyncSession, vessel: Vessel, hull: Hull, track: list, window: tuple, place: Optional[tuple],
     place_label: Optional[str], ports: list, from_mmsi: Optional[int], now: datetime,
     draft_before: Optional[float],
 ) -> dict:
     start, end = window
     inbound = [f for f in track if f.time <= start]
-    before = await build_steps(session, vessel, inbound, ports, find_meetings=False)
-    after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports, find_meetings=False)
-    calls = await _cargo_calls(session, vessel.mmsi, start - _PORT_CALL_LOOKBACK)
-    schedule = await _load_schedule(session, vessel.mmsi)
+    before = await build_steps(session, vessel, inbound, ports)
+    after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports)
+    calls = await _cargo_calls(session, hull.mmsis, start - _PORT_CALL_LOOKBACK)
+    schedule = await _load_schedule(session, hull.current.mmsi)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "flag": vessel.flag,
         "dwt": vessel.dwt,
-        "imo": vessel.imo,
-        "sanctions_program": await sanction_program(session, vessel),
+        "imo": hull.imo,
+        "sanctions_program": await sanction_program(session, hull.ids),
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
         "source": find_source(calls, before, inbound, place, place_label, start, load_state(draft_before, vessel.length)),
-        "destination": find_destination(calls, after, place, end, now, vessel, schedule, place_label),
+        "destination": find_destination(calls, after, place, end, now, hull.current, schedule, place_label),
         "stops": [step for step in (*before, *after) if step["kind"] == "stop"],
+        "other_identities": [asdict(identity) for identity in hull.others],
     }
 
 
@@ -184,7 +187,8 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
     since = event.start_time - timedelta(days=days)
     until = min(now, recorded_end + timedelta(days=days))
     vessels = [await session.get(Vessel, mmsi) for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi)]
-    tracks = [await load_track(session, v.mmsi, since, until) for v in vessels]
+    hulls = [await load_hull(session, vessel) for vessel in vessels]
+    tracks = [await load_track(session, hull.mmsis, since, until) for hull in hulls]
     ports = await load_port_places(session)
     window = full_meeting(event.start_time, recorded_end, tracks, vessels)
     drafts = [drafts_around(track, v.length, *window) for track, v in zip(tracks, vessels)]
@@ -205,8 +209,8 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
             "confidence": event.confidence,
         },
         "ships": [
-            await _describe_ship(session, v, track, window, place, place_label, ports, flow.from_mmsi, now, draft_before)
-            for v, track, (draft_before, _) in zip(vessels, tracks, drafts)
+            await _describe_ship(session, v, hull, track, window, place, place_label, ports, flow.from_mmsi, now, draft_before)
+            for v, hull, track, (draft_before, _) in zip(vessels, hulls, tracks, drafts)
         ],
         "separation": separation_series(*tracks, window),
     }
