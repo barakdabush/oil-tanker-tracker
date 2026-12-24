@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import select, and_, or_, update, delete, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.config import settings
 from app.database import async_session
 from app.models import Vessel, AISGap, AISCoverageCell, Port, VesselSchedule
+from app.services.mmsi_changes import CHANGED_MMSI, PROBABLY_CHANGED_MMSI, MmsiChanges, NewMmsi
 from app.utils.ais_coverage_grid import (
     NEAR_PORT_KM,
     TRACK_LOOKBACK_H,
@@ -64,11 +66,13 @@ class DarkFleetDetector:
 
     A long silence is only "dark" when we would have expected to hear the ship (see
     app/utils/ais_coverage_grid.py); otherwise the gap is "out_of_coverage".
+    A ship heard since under another MMSI is not silent: the gap ends where it was heard again.
     """
 
     def __init__(self) -> None:
         self._grid: CoverageGrid = CoverageGrid(frozenset())
         self._grid_refreshed_at: float | None = None
+        self._mmsi_changes = MmsiChanges()
 
     async def refresh_coverage(self, session, force: bool = False) -> CoverageGrid:
         """Rebuild the 1-degree coverage grid from recent tanker positions (at most hourly)."""
@@ -137,7 +141,7 @@ class DarkFleetDetector:
     async def detect(self):
         """Scan all vessels for AIS gaps and update dark fleet status."""
         start_time = time.time()
-        stats = {"suspicious": 0, "dark": 0, "extended": 0, "out_of_coverage": 0, "resolved": 0}
+        stats = {"suspicious": 0, "dark": 0, "extended": 0, "out_of_coverage": 0, "resolved": 0, "changed_mmsi": 0}
         now = datetime.now(timezone.utc)
 
         async with async_session() as session:
@@ -160,6 +164,11 @@ class DarkFleetDetector:
             result = await session.execute(vessels_q)
             vessels = result.scalars().all()
             long_silent: list[tuple[Vessel, AISGap | None, float]] = []
+            open_gaps = {
+                gap.mmsi: gap
+                for gap in (await session.execute(select(AISGap).where(AISGap.gap_end.is_(None)))).scalars().all()
+            }
+            new_mmsis = await self._find_new_mmsis(session, vessels, open_gaps, now)
 
             for vessel in vessels:
                 if vessel.last_seen is None:
@@ -171,15 +180,16 @@ class DarkFleetDetector:
                 gap_minutes = gap_duration.total_seconds() / 60
                 gap_hours = gap_minutes / 60
 
-                # Check if there's an existing open gap for this vessel
-                existing_gap_q = select(AISGap).where(
-                    and_(
-                        AISGap.mmsi == vessel.mmsi,
-                        AISGap.gap_end.is_(None),
-                    )
-                )
-                gap_result = await session.execute(existing_gap_q)
-                existing_gap = gap_result.scalar_one_or_none()
+                existing_gap = open_gaps.get(vessel.mmsi)
+                heard_next = new_mmsis.get(vessel.mmsi)
+                if heard_next and heard_next.sure:
+                    if existing_gap:
+                        await self._end_gap_at_new_mmsi(session, existing_gap, vessel, heard_next)
+                        stats["changed_mmsi"] += 1
+                    if vessel.operational_state == "dark":  # None once the record is retired
+                        vessel.operational_state = "out_of_range"
+                    vessel.state_reason = CHANGED_MMSI
+                    continue
 
                 # Don't open NEW gaps for vessels last seen before this process started (the
                 # silence may be our own downtime), but keep escalating/resolving gaps that are
@@ -210,7 +220,7 @@ class DarkFleetDetector:
                     long_silent.append((vessel, existing_gap, gap_hours))
 
             if long_silent:
-                await self._judge_long_silences(session, grid, long_silent, stats)
+                await self._judge_long_silences(session, grid, long_silent, stats, new_mmsis)
 
             await session.commit()
 
@@ -219,10 +229,30 @@ class DarkFleetDetector:
             logger.info(
                 f"DarkFleet scan complete in {duration:.1f}s — New: {stats['suspicious']} suspicious, "
                 f"{stats['dark']} dark, {stats['extended']} extended, {stats['out_of_coverage']} out of coverage. "
-                f"Resolved: {stats['resolved']}"
+                f"Resolved: {stats['resolved']}, and {stats['changed_mmsi']} heard under another MMSI"
             )
         else:
             logger.info(f"DarkFleet scan complete in {duration:.1f}s — No new events.")
+
+    async def _find_new_mmsis(
+        self, session, vessels: list[Vessel], open_gaps: dict[int, AISGap], now: datetime
+    ) -> dict[int, NewMmsi]:
+        """Asked only for silent records that are, or could now become, dark."""
+        silent_since = now - timedelta(minutes=settings.DARK_FLEET_SUSPICIOUS_MIN)
+        silent = [
+            v
+            for v in vessels
+            if v.last_seen <= silent_since
+            and (v.mmsi in open_gaps or v.last_seen >= APP_START_TIME or v.operational_state == "dark")
+        ]
+        return await self._mmsi_changes.find(session, silent, now)
+
+    async def _end_gap_at_new_mmsi(self, session, gap: AISGap, vessel: Vessel, heard: NewMmsi) -> None:
+        reappeared = SimpleNamespace(
+            name=f"{vessel.name} (now MMSI {heard.mmsi})", mmsi=vessel.mmsi, last_lat=heard.lat, last_lon=heard.lon
+        )
+        await self._resolve_gap(session, gap, reappeared, heard.time)
+        gap.silence_reason = CHANGED_MMSI
 
     async def _judge_long_silences(
         self,
@@ -230,6 +260,7 @@ class DarkFleetDetector:
         grid: CoverageGrid,
         long_silent: list[tuple[Vessel, "AISGap | None", float]],
         stats: dict,
+        new_mmsis: dict[int, NewMmsi],
     ) -> None:
         """Dark only if we would have heard it: coverage, port proximity and track motion."""
         ports = [
@@ -295,7 +326,7 @@ class DarkFleetDetector:
                 logger.debug(
                     f"AIS gap {target}: {vessel.name} (MMSI={vessel.mmsi}), silent {gap_hours:.1f}h ({reason})"
                 )
-            gap.silence_reason = reason
+            gap.silence_reason = PROBABLY_CHANGED_MMSI if vessel.mmsi in new_mmsis else reason
             gap.motion_source = source
             gap.motion_speed_kn = round(speed, 2) if speed is not None else None
             gap.motion_course = round(course, 1) if course is not None else None

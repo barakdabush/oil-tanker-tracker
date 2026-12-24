@@ -31,6 +31,7 @@ from app.models import (
     VesselStateHistory,
 )
 from app.services.vessel_writer import run_with_deadlock_retry
+from app.services.mmsi_changes import CHANGED_MMSI
 from app.utils.geo import haversine_km
 from app.utils.port_zones import (
     is_small_barge_or_harbor_craft,
@@ -610,13 +611,15 @@ class VesselStateClassifier:
                         getattr(v, "beam", None),
                     )
 
+                    # Set by DarkFleetDetector: this record is silent because the ship uses another MMSI
+                    changed_mmsi = getattr(v, "state_reason", None) == CHANGED_MMSI and age_hours > DARK_AGE_HOURS
                     new_state, new_port_id, new_reason = classify_vessel_state_with_reason(
                         age_hours=age_hours,
                         speed=v.last_speed,
                         nav_status=nav_by_mmsi.get(v.mmsi),
                         cargo_status=cargo_status,
-                        is_dark=(v.mmsi in dark_mmsis and age_hours >= DARK_AGE_HOURS),
-                        out_of_coverage=v.mmsi in out_of_coverage_mmsis,
+                        is_dark=(v.mmsi in dark_mmsis and age_hours >= DARK_AGE_HOURS and not changed_mmsi),
+                        out_of_coverage=v.mmsi in out_of_coverage_mmsis or changed_mmsi,
                         in_active_sts=v.mmsi in sts_mmsis,
                         nearest_port_id=nearest_port_id,
                         nearest_port_dist_km=nearest_dist_km,
@@ -628,6 +631,8 @@ class VesselStateClassifier:
                     )
                     if new_state in ("dark", "out_of_range") and v.mmsi in silence_reason_by_mmsi:
                         new_reason = silence_reason_by_mmsi[v.mmsi]
+                    if changed_mmsi:
+                        new_reason = CHANGED_MMSI
 
                     if getattr(v, "state_reason", None) != new_reason:
                         v.state_reason = new_reason

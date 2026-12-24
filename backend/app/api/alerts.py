@@ -17,6 +17,7 @@ from app.schemas import (
 )
 from app.schemas.journey import STSJourneyResponse
 from app.services.gnss_spoofing_detector import build_spoofing_overview
+from app.services.hull_identity import load_hull
 from app.services.sts_journey import build_sts_journey
 
 router = APIRouter()
@@ -83,10 +84,13 @@ async def get_dark_fleet_history(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get AIS gap history for a specific vessel."""
+    """Get AIS gap history for a ship, under every MMSI that is surely its own."""
+    vessel = await db.get(Vessel, mmsi)
+    hull = await load_hull(db, vessel) if vessel else None
+    mmsis = set(hull.mmsis) - hull.probable if hull else {mmsi}
     query = (
         select(AISGap)
-        .where(AISGap.mmsi == mmsi)
+        .where(AISGap.mmsi.in_(mmsis))
         .order_by(desc(AISGap.gap_start))
         .limit(limit)
     )

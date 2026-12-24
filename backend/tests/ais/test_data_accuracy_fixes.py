@@ -89,7 +89,7 @@ class _FakeResult:
 
 class _FakeSession:
     def __init__(self, vessels, gap):
-        self._results = [vessels, gap]
+        self._results = [vessels, [gap] if gap else []]
         self.added = []
 
     async def __aenter__(self):
@@ -110,7 +110,8 @@ class _FakeSession:
 
 def _vessel(last_seen):
     return SimpleNamespace(
-        mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0, last_speed=None, last_course=None
+        mmsi=1, name="T", last_seen=last_seen, last_lat=25.0, last_lon=56.0, last_speed=None, last_course=None,
+        operational_state="dark", state_reason=None,
     )
 
 
@@ -128,7 +129,7 @@ def _no_coverage_grid(monkeypatch):
 @pytest.mark.asyncio
 async def test_open_gap_keeps_escalating_after_restart(monkeypatch):
     start = datetime.now(timezone.utc) - timedelta(minutes=5)
-    gap = SimpleNamespace(status="monitoring", motion_source=None)
+    gap = SimpleNamespace(mmsi=1, status="monitoring", motion_source=None)
     session = _FakeSession([_vessel(start - timedelta(hours=30))], gap)
     monkeypatch.setattr(dfd, "APP_START_TIME", start)
     monkeypatch.setattr(dfd, "async_session", lambda: session)
