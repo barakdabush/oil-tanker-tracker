@@ -107,6 +107,14 @@ export const STATE_REASON_LABELS: Record<string, { label: string; detail: string
     label: "Silent Inside Coverage",
     detail: "Silent for 6h+ while its projected track stays where our AIS feeds normally hear tankers",
   },
+  changed_mmsi: {
+    label: "Now Uses Another MMSI",
+    detail: "This record is silent because the ship was heard later under another MMSI",
+  },
+  probably_changed_mmsi: {
+    label: "Silent · Probably Changed MMSI",
+    detail: "Silent, but probably the same ship (matched by IMO) was heard later under another MMSI",
+  },
   silent_while_stationary: {
     label: "Silent While Stopped",
     detail: "Silent for 6h+ after stopping inside the area our AIS feeds cover",
@@ -133,6 +141,7 @@ export function getVesselStateKey(v: Vessel): string {
     : 999;
 
   if (v.operational_state === "out_of_range") return "out_of_range";
+  if (v.state_reason === "changed_mmsi" && hoursSinceLastSeen > 6) return "out_of_range";
   if (hoursSinceLastSeen > 6) return "dark";
   if (v.operational_state && v.operational_state !== "dark" && STATE_COLORS[v.operational_state]) {
     return v.operational_state;
@@ -151,6 +160,7 @@ export function getVesselStatus(v: Vessel): string {
     ? (Date.now() - new Date(v.last_seen).getTime()) / 3600000
     : 999;
 
+  if (v.state_reason === "changed_mmsi" && hoursSinceLastSeen > 6) return "MMSI CHANGED";
   if (v.operational_state === "out_of_range") return STATE_LABELS.out_of_range;
   if (hoursSinceLastSeen > 24) return "EXTENDED DARK";
   if (hoursSinceLastSeen > 6) return "DARK";

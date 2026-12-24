@@ -1,5 +1,7 @@
 """Unit tests for VesselStateClassifier pure state & cargo classification."""
 
+import pytest
+
 from app.services.vessel_state_classifier import (
     classify_vessel_state,
     determine_cargo_status,
@@ -242,6 +244,30 @@ async def test_classify_all_active_sts_uses_vessel_a_and_b_mmsi(monkeypatch):
     assert vessel.current_port_id is None
     session.add.assert_called_once()
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("hours, reason, state", [(9, "changed_mmsi", "out_of_range"), (9, None, "dark"), (0, "changed_mmsi", "in_transit_laden")])
+async def test_record_of_a_ship_with_a_new_mmsi_is_not_dark(monkeypatch, hours, reason, state):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import app.services.vessel_state_classifier as vsc
+
+    vessel = SimpleNamespace(
+        mmsi=1, last_lat=26.2, last_lon=56.4, last_speed=11.0, draft=14.0, min_draft=9.0, max_draft=15.0,
+        last_seen=datetime.now(timezone.utc) - timedelta(hours=hours), cargo_status=None, operational_state=None,
+        state_reason=reason, state_since=None, current_port_id=None,
+    )
+
+    def rows(value):
+        return MagicMock(all=MagicMock(return_value=value), scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=value))))
+
+    session = MagicMock(execute=AsyncMock(side_effect=[rows([]), rows([vessel]), *(rows([]) for _ in range(9))]), commit=AsyncMock())
+    context = MagicMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock(return_value=False))
+    monkeypatch.setattr(vsc, "async_session", lambda: context)
+    await vsc.VesselStateClassifier().classify_all()
+    assert vessel.operational_state == state
+    assert (vessel.state_reason == "changed_mmsi") == (state == "out_of_range")
 
 
 async def test_classify_all_ignores_stale_dark_gap_for_fresh_vessel(monkeypatch):
