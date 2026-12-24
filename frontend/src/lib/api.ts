@@ -22,6 +22,7 @@ import type {
   PortCongestionItem,
   PortHistoryResponse,
   PortVesselsResponse,
+  STSJourney,
   VesselJourney,
 } from "./types";
 
@@ -144,6 +145,9 @@ export const getPortsTrends = (days = 30) =>
 
 export const getVesselJourney = (mmsi: number, days: number) =>
   fetchJSON<VesselJourney>(`/api/vessels/${mmsi}/journey?days=${days}`);
+
+export const getSTSJourney = (eventId: string, days: number) =>
+  fetchJSON<STSJourney>(`/api/alerts/sts-events/${eventId}/journey?days=${days}`);
 
 export const getVesselVoyageProfile = (mmsi: number, hours = 168) =>
   fetchJSON<import("./types").VoyageProfileResponse>(`/api/vessels/${mmsi}/voyage-profile?hours=${hours}`);

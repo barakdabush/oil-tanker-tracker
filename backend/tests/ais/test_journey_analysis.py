@@ -88,7 +88,7 @@ async def test_build_journey_tells_the_story(monkeypatch):
     track = _voyage(1)
     other = _voyage(2, east_m=70.0, draft_in=21.0, draft_out=11.0)
 
-    monkeypatch.setattr(journey_analysis, "_track", AsyncMock(return_value=track))
+    monkeypatch.setattr(journey_analysis, "load_track", AsyncMock(return_value=track))
     monkeypatch.setattr(journey_analysis, "_nearby_tracks", AsyncMock(return_value={2: other[:21]}))
     monkeypatch.setattr(
         journey_analysis, "draft_change", AsyncMock(side_effect=lambda _s, v, *_: 9.0 if v.mmsi == 1 else -10.0)

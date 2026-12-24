@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import VesselVoyageChart from "../VesselVoyageChart";
-import { JourneyButton } from "../VesselJourneyModal";
+import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
 import { formatUtcDateTime, getStateReasonMeta, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
@@ -206,7 +206,7 @@ export function VesselDetailPanel({
         >
           📈 Draft &amp; speed over time
         </button>
-        <JourneyButton mmsi={selectedVessel.mmsi} label="🧭 Analyze journey" />
+        <VesselJourneyButton mmsi={selectedVessel.mmsi} />
         {showVoyage &&
           typeof document !== "undefined" &&
           createPortal(
