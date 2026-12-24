@@ -407,7 +407,8 @@ async def get_sanctioned_vessels(
     """Get tracked tankers matching the US Treasury OFAC SDN sanctions list.
 
     ``matched_otherwise`` holds ships listed through another MMSI of the same ship or an IMO they
-    sent before; those with ``certain: false`` are only possibly sanctioned. ``refused_mmsis`` are on
+    sent before; those with ``certain: false`` are only possibly sanctioned, which includes ships
+    whose own MMSI is listed but no IMO, name or call sign confirms it. ``refused_mmsis`` are on
     the list for a ship with another IMO, which used that MMSI before.
     """
     from app.models import OfacSanctionedVessel
@@ -424,7 +425,7 @@ async def get_sanctioned_vessels(
     sanctions = await find_sanctions(db, ships)
     otherwise = carried_sanctions()
     matched = [
-        (ship, sanctions[ship.mmsi]) for ship in ships if ship.mmsi in sanctions and ship.mmsi not in otherwise
+        (ship, sanctions[ship.mmsi]) for ship in ships if ship.mmsi not in otherwise and ship.mmsi in sanctions and sanctions[ship.mmsi].certain
     ][:limit]
 
     return {

@@ -260,8 +260,8 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
             ]
         else:
             res.all.return_value = [
-                (9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024"),
-                (9218492, 256862000, "ANOTHER SHIP", "IRAN"),
+                (9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024", None),
+                (9218492, 256862000, "ANOTHER SHIP", "IRAN", None),
             ]
         return res
 
