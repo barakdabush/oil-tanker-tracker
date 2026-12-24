@@ -37,6 +37,7 @@ from app.models import (
     StraitRiskDaily,
     Vessel,
 )
+from app.services.ship_records import is_latest_record
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
     AgentIntelContextResponse,
@@ -74,12 +75,12 @@ async def get_agent_intel_context(
     cutoff_date = (now - timedelta(days=max(days, 30))).date()
 
     # ── 1. Fleet & Physical Maritime Analytics ───────────────────────────────
-    total_vessels = (await db.execute(select(func.count()).select_from(Vessel))).scalar() or 0
+    total_vessels = (await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel)))).scalar() or 0
     in_transit = (
-        await db.execute(select(func.count()).select_from(Vessel).where(Vessel.last_speed > 3))
+        await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel), Vessel.last_speed > 3))
     ).scalar() or 0
     at_port = (
-        await db.execute(select(func.count()).select_from(Vessel).where(Vessel.last_speed <= 1))
+        await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel), Vessel.last_speed <= 1))
     ).scalar() or 0
     currently_dark = (
         await db.execute(

@@ -665,7 +665,8 @@ class VesselStateClassifier:
                         transitions += 1
 
                     # Accumulate live port congestion stats
-                    if new_port_id is not None and new_state in ("at_port", "anchored_waiting"):
+                    is_latest = getattr(v, "superseded_by_mmsi", None) is None
+                    if is_latest and new_port_id is not None and new_state in ("at_port", "anchored_waiting"):
                         bucket = port_live_counts.setdefault(
                             new_port_id, {"berthed": [], "anchored": []}
                         )

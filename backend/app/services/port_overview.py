@@ -15,6 +15,7 @@ from app.models import (
     Vessel,
 )
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.ship_records import is_latest_record
 from app.utils.port_calls import IN_PORT_STATES
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
@@ -34,6 +35,7 @@ async def vessels_in_port(db: AsyncSession, port_id: int, now: datetime) -> list
         Vessel.operational_state.in_(IN_PORT_STATES),
         Vessel.last_seen >= now - LIVE_RECENCY,
         commercial_tanker_filter(Vessel),
+        is_latest_record(Vessel),
     )
     return list((await db.execute(query)).scalars().all())
 

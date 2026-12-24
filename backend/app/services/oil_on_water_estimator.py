@@ -49,6 +49,7 @@ class OilOnWaterEstimator:
                     Vessel.operational_state,
                     Vessel.last_seen,
                     Vessel.eta,
+                    Vessel.superseded_by_mmsi,
                 ).where(
                     and_(
                         Vessel.ship_type.in_(settings.AIS_TANKER_TYPES),
@@ -69,12 +70,16 @@ class OilOnWaterEstimator:
                 )
             ).all()
         }
+        tracked = {r.mmsi for r in rows}
+        # A new record can lack its size until the ship sends it; the old one has it
+        old_records = {r.superseded_by_mmsi: r for r in rows if r.superseded_by_mmsi and (r.length or r.dwt)}
+        sizes = {r.mmsi: r if r.length or r.dwt else old_records.get(r.mmsi, r) for r in rows}
         fleet = [
             FleetVessel(
                 mmsi=r.mmsi,
-                length_m=r.length,
-                beam_m=r.beam,
-                dwt=r.dwt,
+                length_m=sizes[r.mmsi].length,
+                beam_m=sizes[r.mmsi].beam,
+                dwt=sizes[r.mmsi].dwt,
                 draft_m=r.draft,
                 min_draft=r.min_draft,
                 max_draft=r.max_draft,
@@ -83,6 +88,7 @@ class OilOnWaterEstimator:
                 age_hours=(now - r.last_seen).total_seconds() / 3600.0,
                 gap_status=gap_status.get(r.mmsi),
                 eta_hours_ahead=((r.eta - now).total_seconds() / 3600.0) if r.eta else None,
+                superseded=r.superseded_by_mmsi in tracked,
             )
             for r in rows
         ]
@@ -111,7 +117,8 @@ class OilOnWaterEstimator:
         logger.info(
             f"Oil on water: {est.total_bbl / 1e6:,.0f}M bbl "
             f"({est.low_bbl / 1e6:,.0f}-{est.high_bbl / 1e6:,.0f}M) on {est.ships_counted} ships "
-            f"({est.ships_live} live, {est.ships_carried} carried, {est.ships_expired} expired) "
+            f"({est.ships_live} live, {est.ships_carried} carried, {est.ships_expired} expired); left out {est.ships_superseded} older records "
+            f"of the same ships with {est.superseded_bbl / 1e6:,.1f}M bbl, "
             f"in {time.time() - started:.1f}s"
         )
         return est

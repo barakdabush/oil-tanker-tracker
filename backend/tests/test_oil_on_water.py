@@ -1,6 +1,7 @@
 """Global oil-on-water estimator (app/utils/oil_on_water.py)."""
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -112,3 +113,12 @@ def test_by_class_breakdown_adds_up_to_total():
     d = est.as_dict()
     assert set(d["by_class"]) == {"VLCC", "MR"}
     assert sum(b["bbl"] for b in d["by_class"].values()) == pytest.approx(d["total_bbl"], abs=2)
+
+
+def test_a_ship_with_two_records_counts_once_under_the_one_heard_last():
+    new = vessel(2, draft=21.5, status="laden")
+    old = replace(vessel(1, draft=21.5, status="laden", age=100.0), superseded=True)
+    long_gone = replace(vessel(3, status="laden", age=40 * 24.0), superseded=True)
+    alone, both = estimate_oil_on_water([new]), estimate_oil_on_water([old, new, long_gone])
+    assert (both.total_bbl, both.ships_counted, both.ships_expired) == (alone.total_bbl, 1, 0)
+    assert (both.ships_superseded, both.superseded_bbl) == (1, pytest.approx(CAP))

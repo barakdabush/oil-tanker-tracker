@@ -12,6 +12,7 @@ const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: fals
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
+const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
 const SERIES_COLOR = "#338ced"; // validated slot 1 on the dark surface
@@ -29,6 +30,9 @@ function mbbl(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   return `${Math.round(n / 1e6).toLocaleString()}M`;
 }
+
+/** Small amounts need a decimal, or they would read as 0M. */
+const mbblStep = (n: number) => (n < 10e6 ? `${(n / 1e6).toFixed(1)}M` : mbbl(n));
 
 export default function OilOnWaterCard() {
   const [data, setData] = useState<OilOnWaterResponse | null>(null);
@@ -73,6 +77,7 @@ export default function OilOnWaterCard() {
   }
 
   const c = data.current;
+  const step = data.counted_once_since;
   const liveShare = c.ships_counted > 0 ? Math.round((100 * c.ships_live) / c.ships_counted) : 0;
 
   return (
@@ -140,6 +145,9 @@ export default function OilOnWaterCard() {
                       : [`${Math.round(Number(value))}M bbl`, String(name)]
                   }
                 />
+                {step && (
+                  <ReferenceLine x={new Date(step.time).getTime()} stroke="var(--text-muted)" strokeDasharray="4 4" />
+                )}
                 <Area
                   dataKey="band"
                   name="Range"
@@ -163,6 +171,13 @@ export default function OilOnWaterCard() {
           <div style={{ padding: "12px 0", fontSize: 13, color: "var(--text-muted)" }}>
             History builds up with a new estimate every 30 minutes.
           </div>
+        )}
+        {step && (
+          <p data-testid="oil-on-water-step" style={{ margin: "8px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
+            Dashed line, {new Date(step.time).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}: from
+            here a ship that changed its MMSI counts once. Earlier points counted {step.ships.toLocaleString()} old records too,
+            about {mbblStep(step.bbl)} bbl.
+          </p>
         )}
       </div>
     </div>

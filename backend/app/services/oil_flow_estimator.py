@@ -60,7 +60,8 @@ class OilFlowEstimator:
         vessels = (
             await session.execute(
                 select(
-                    Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.dwt, Vessel.min_draft, Vessel.max_draft
+                    Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.dwt, Vessel.min_draft, Vessel.max_draft,
+                    Vessel.superseded_by_mmsi,
                 ).where(
                     and_(
                         Vessel.ship_type.in_(settings.AIS_TANKER_TYPES),
@@ -75,15 +76,17 @@ class OilFlowEstimator:
             for r in vessels
             if (r.length or 0) >= OCEAN_MIN_LENGTH_M or (r.dwt or 0) >= OCEAN_MIN_DWT
         }
-        daily: dict[int, list] = {m: [] for m in specs}
+        # One series per ship: what it reported under an old MMSI belongs to the record heard last
+        ship_of = {r.mmsi: r.superseded_by_mmsi for r in vessels if r.superseded_by_mmsi in specs and r.mmsi in specs}
+        daily: dict[int, dict] = {m: {} for m in specs if m not in ship_of}
         if specs:
             rows = (
                 await session.execute(
                     DAILY_DRAFTS_SQL, {"since": since, "until": until, "mmsis": list(specs)}
                 )
             ).all()
-            for r in rows:
-                daily[r.mmsi].append((r.day, r.draft))
+            for r in sorted(rows, key=lambda r: r.mmsi not in ship_of):  # On a shared day the record heard last wins
+                daily[ship_of.get(r.mmsi, r.mmsi)][r.day] = r.draft
 
         stock = (
             await session.execute(select(OilOnWaterSnapshot).order_by(desc(OilOnWaterSnapshot.time)).limit(1))
@@ -96,7 +99,7 @@ class OilFlowEstimator:
             band = band_of_class(cls)
             band_share[band] = band_share.get(band, 0.0) + float(b.get("bbl", 0.0))
         return estimate_flow(
-            [(specs[m], daily[m]) for m in specs],
+            [(specs[m], sorted(daily[m].items())) for m in daily],
             window_end=window_end,
             series_start=series_start,
             stock_bbl=stock.total_bbl if stock else None,
