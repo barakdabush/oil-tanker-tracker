@@ -173,7 +173,10 @@ export const VesselLayer = React.memo(function VesselLayer({
     for (const v of vessels) {
       if (v.last_lat == null || v.last_lon == null) continue;
       shown.add(v.mmsi);
-      showShip(v, true);
+      // Live positions do not reach the list, so a ship may already be drawn from a newer one
+      const drawn = vesselByMmsi.get(v.mmsi);
+      const isNewer = drawn && drawn !== v && Date.parse(drawn.last_seen ?? "") > Date.parse(v.last_seen ?? "");
+      showShip(isNewer ? drawn : v, true);
     }
     markers.forEach((entry, mmsi) => {
       if (shown.has(mmsi)) return;

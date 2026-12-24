@@ -32,3 +32,8 @@ own length classes (`classify_tanker_hull`).
 
 `vessels.last_heading` is where the bow points: the true heading, else the course of a ship moving at 2 kn or
 more. A stopped ship without a heading keeps its last known direction; with none, it is drawn pointing up.
+
+## Fill on the map
+
+The hull fills from the stern by `cargo_fill`. Empty ships are only an outline. A loaded ship without a known
+amount is drawn full; gas carriers and ships with an unknown load get a faint fill.
