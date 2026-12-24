@@ -42,21 +42,67 @@
   line-height: 1;
 }
 
-.why {
-  margin-top: 4px;
-  color: var(--text-secondary);
+.sanctions {
+  display: inline-block;
+  margin: 8px 0 0;
+  padding: 0;
   font-size: 12px;
+  line-height: 1.7;
+  list-style: none;
+  text-align: left;
 }
 
-.why summary {
+.sanctioned {
+  padding: 1px 7px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* ─── How sure we are ─────────────────────────────────────── */
+.evidence {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  font-size: 13px;
+}
+
+.evidence summary {
   cursor: pointer;
 }
 
-.why ul {
-  display: inline-block;
-  margin: 4px 0 0;
+.level {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.bars {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.bar,
+.barOn {
+  width: 14px;
+  height: 6px;
+  border: 1px solid var(--text-secondary);
+  border-radius: 2px;
+}
+
+.barOn {
+  background: var(--text-primary);
+}
+
+.reasons {
+  margin: 6px 0;
   padding-left: 18px;
-  text-align: left;
+  font-size: 12px;
 }
 
 /* ─── Distance graph ──────────────────────────────────────── */

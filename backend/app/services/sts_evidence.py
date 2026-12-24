@@ -71,14 +71,26 @@ async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, e
     return round(after[-1] - before[-1], 2)
 
 
-async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
-    """True when either tanker is on the OFAC list, by IMO or MMSI."""
+def _on_ofac_list(vessels: Sequence[Vessel]):
+    """Condition matching any of the vessels by IMO or MMSI."""
     conditions = [OfacSanctionedVessel.mmsi.in_([v.mmsi for v in vessels])]
     imos = [v.imo for v in vessels if v.imo]
     if imos:
         conditions.append(OfacSanctionedVessel.imo.in_(imos))
-    found = await session.execute(select(OfacSanctionedVessel.uid).where(or_(*conditions)).limit(1))
+    return or_(*conditions)
+
+
+async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
+    """True when either tanker is on the OFAC list."""
+    found = await session.execute(select(OfacSanctionedVessel.uid).where(_on_ofac_list(vessels)).limit(1))
     return found.first() is not None
+
+
+async def sanction_program(session: AsyncSession, vessel: Vessel) -> Optional[str]:
+    """The OFAC program a tanker is listed under, or None when it is not on the list."""
+    found = await session.execute(select(OfacSanctionedVessel.program).where(_on_ofac_list([vessel])).limit(1))
+    row = found.first()
+    return (row.program or "SDN") if row else None
 
 
 async def assess_event(session: AsyncSession, event: STSEvent, vessel_a: Vessel, vessel_b: Vessel) -> None:

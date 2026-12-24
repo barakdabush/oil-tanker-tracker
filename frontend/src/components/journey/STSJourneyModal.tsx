@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { getSTSJourney } from "@/lib/api";
 import type { STSEvent, STSJourney } from "@/lib/types";
+import { DirectionEvidence } from "./DirectionEvidence";
 import { JourneyDialog, OpenJourneyButton } from "./JourneyDialog";
 import { STSDistanceGraph } from "./STSDistanceGraph";
 import { STSHeadline } from "./STSHeadline";
@@ -39,6 +40,7 @@ function STSJourneyModal({ event, onClose }: { event: STSEvent; onClose: () => v
       {journey && (
         <>
           <STSHeadline journey={journey} />
+          <DirectionEvidence flow={journey.meeting.flow} />
           <STSDistanceGraph journey={journey} />
           <STSSimpleTimeline journey={journey} />
         </>

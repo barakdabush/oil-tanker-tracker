@@ -34,13 +34,13 @@ const JOURNEY = {
   },
   ships: [
     {
-      mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, sanctioned: true, role: "giver",
+      mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, imo: 9234567, sanctions_program: "IRAN-EO13902", role: "giver",
       source: { basis: "loaded", place: "Ras Tanura", time: isoAgo(300), remaining_nm: null },
       destination: { basis: "next_stop", place: "Fujairah", time: isoAgo(5), remaining_nm: null },
       stops: [],
     },
     {
-      mmsi: MMSI_B, name: "EASTERN GLORY", flag: "HK", dwt: 298000, sanctioned: false, role: "receiver",
+      mmsi: MMSI_B, name: "EASTERN GLORY", flag: "HK", dwt: 298000, imo: null, sanctions_program: null, role: "receiver",
       source: { basis: "departed", place: "Singapore", time: isoAgo(90), remaining_nm: null },
       destination: { basis: "declared", place: "Ningbo", time: isoAgo(-48), remaining_nm: 640 },
       stops: [{ place: "Singapore", start_time: isoAgo(120), end_time: isoAgo(90) }],
@@ -83,6 +83,11 @@ test("shows who gave to whom, the distance graph and a short timeline", async ({
   await expect(headline).toContainText(/ATLAS PIONEER.*➜.*EASTERN GLORY/);
   await expect(headline).toContainText("1.25M bbl");
 
+  const sanctions = dialog.getByTestId("sts-sanctions").getByRole("listitem");
+  await expect(sanctions).toHaveText([
+    /ATLAS PIONEER.*SANCTIONED by the US · IRAN-EO13902/, /EASTERN GLORY.*Not on the US list \(no IMO number/,
+  ]);
+
   await expect(dialog.getByTestId("sts-route-a")).toContainText("Ras Tanura → Fujairah");
   await expect(dialog.getByTestId("sts-route-b")).toContainText("Singapore → Ningbo");
 
@@ -121,13 +126,15 @@ test("explains a fuel supply in the other direction, and an unknown one", async 
   await expect(dialog.getByTestId("sts-headline")).toContainText(/Probably fuel supply.*EASTERN GLORY.*➜.*ATLAS PIONEER/);
   await expect(dialog.getByTestId("sts-transfer")).toContainText("gave fuel to");
   await expect(dialog).toContainText("never tracked at the same time");
-  await dialog.getByText("Why?").click();
-  await expect(dialog.getByText("met 4 larger ships")).toBeVisible();
+  const evidence = dialog.getByTestId("sts-evidence");
+  await expect(evidence).toContainText("Probably");
+  await expect(evidence.getByText("met 4 larger ships")).toBeVisible();
 
   reply = withFlow({ kind: "unknown", from_mmsi: null, confidence: null, reasons: [] }, [null, null]);
   await dialog.getByRole("button", { name: "±7d" }).click();
   await expect(dialog.getByTestId("sts-headline")).toContainText("Purpose unknown");
   await expect(dialog.getByTestId("sts-transfer")).toContainText("who gave oil is unknown");
+  await expect(evidence).toContainText("Not known");
 });
 
 test("reloads the journey for another period and closes on Escape", async ({ page }) => {

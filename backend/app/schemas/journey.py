@@ -86,7 +86,8 @@ class STSJourneyShip(BaseModel):
     name: Optional[str] = None
     flag: Optional[str] = None
     dwt: Optional[float] = None
-    sanctioned: bool = False
+    imo: Optional[int] = None  # without it the sanctions check rests on the MMSI alone
+    sanctions_program: Optional[str] = None  # OFAC program; None when not listed
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None

@@ -131,7 +131,7 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     monkeypatch.setattr(sts_journey, "_load_schedule", AsyncMock(return_value=None))
     meetings = [ShipMeetings(mmsi, ship.name, ship.dwt, ship.destination) for mmsi, ship in ships.items()]
     monkeypatch.setattr(sts_journey, "load_ship_meetings", AsyncMock(return_value=meetings))
-    monkeypatch.setattr(sts_journey, "any_sanctioned", AsyncMock(return_value=False))
+    monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, v: "IRAN-EO13902" if v.mmsi == 1 else None))
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])
 
@@ -145,3 +145,4 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     assert (giver.source.basis, giver.stops) == ("first_seen", [])
     during = [p.distance_nm for p in journey.separation if START <= p.time <= END]
     assert during and max(during) == 0
+    assert (giver.sanctions_program, receiver.sanctions_program) == ("IRAN-EO13902", None)

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models import Port, PortCall, STSEvent, UnlocodePort, Vessel, VesselSchedule
 from app.services.journey_analysis import build_steps, load_port_places, load_track, place_name
-from app.services.sts_evidence import any_sanctioned
+from app.services.sts_evidence import sanction_program
 from app.services.sts_partners import load_ship_meetings
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
@@ -188,7 +188,8 @@ async def _describe_ship(
         "name": vessel.name,
         "flag": vessel.flag,
         "dwt": vessel.dwt,
-        "sanctioned": await any_sanctioned(session, (vessel,)),
+        "imo": vessel.imo,
+        "sanctions_program": await sanction_program(session, vessel),
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
         "source": find_source(calls, before, inbound, place, place_label, start),
         "destination": find_destination(calls, after, place, end, now, vessel, schedule),

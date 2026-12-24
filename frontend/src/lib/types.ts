@@ -380,7 +380,10 @@ export interface STSJourneyShip {
   name: string | null;
   flag: string | null;
   dwt: number | null;
-  sanctioned: boolean;
+  /** Without an IMO number the sanctions check rests on the MMSI alone. */
+  imo: number | null;
+  /** OFAC program; null when the ship is not on the list. */
+  sanctions_program: string | null;
   role: "giver" | "receiver" | null;
   source: JourneyEndpoint | null;
   destination: JourneyEndpoint | null;

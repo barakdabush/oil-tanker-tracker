@@ -8,7 +8,7 @@ export function ShipTag({ ship, index }: { ship: STSJourneyShip; index: number }
     <span className={styles.shipTag}>
       <i className={styles.swatch} style={{ background: SHIP_COLORS[index] }} />
       <b>{shipName(ship)}</b>
-      {ship.sanctioned && <span title="Sanctioned" aria-label="sanctioned">⛔</span>}
+      {ship.sanctions_program && <span title="Sanctioned" aria-label="sanctioned">⛔</span>}
     </span>
   );
 }
