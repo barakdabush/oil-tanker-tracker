@@ -63,7 +63,11 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ json: { detections: [], total: 0, dark_total: 0, matched_total: 0 } }),
   );
   await page.route("**/api/alerts/sts-events*", (route) => route.fulfill({ json: [EVENT] }));
-  await page.route("**/api/alerts/sts-events/*/journey*", (route) => route.fulfill({ json: JOURNEY }));
+  await page.route("**/api/alerts/sts-events/*/journey*", async (route) => {
+    const days = Number(new URL(route.request().url()).searchParams.get("days"));
+    if (days === 30) await new Promise((done) => setTimeout(done, 700));
+    await route.fulfill({ json: { ...JOURNEY, days } });
+  });
 });
 
 async function openJourney(page: import("@playwright/test").Page) {
@@ -144,6 +148,10 @@ test("reloads the journey for another period and closes on Escape", async ({ pag
   const reload = page.waitForRequest((request) => request.url().includes("/journey?days=30"));
   await dialog.getByRole("button", { name: "±30d" }).click();
   await reload;
+  // The old period stays readable until the new one arrives
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await expect(dialog.getByTestId("sts-headline")).toBeVisible();
+  await expect(dialog.getByRole("status")).toBeHidden();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

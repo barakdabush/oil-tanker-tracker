@@ -13,10 +13,10 @@ function STSJourneyModal({ event, onClose }: { event: STSEvent; onClose: () => v
   const [days, setDays] = useState(14);
   const [journey, setJourney] = useState<STSJourney | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const loading = !error && journey?.days !== days;
 
   useEffect(() => {
     let cancelled = false;
-    setJourney(null);
     setError(null);
     getSTSJourney(event.id, days)
       .then((loaded) => !cancelled && setJourney(loaded))
@@ -36,14 +36,14 @@ function STSJourneyModal({ event, onClose }: { event: STSEvent; onClose: () => v
       rangePrefix="±"
     >
       {error && <div style={{ color: "#f87171", fontSize: 12 }}>{error}</div>}
-      {!error && !journey && <div style={{ fontSize: 12 }}>Analyzing both tracks…</div>}
-      {journey && (
-        <>
+      {loading && <div role="status" style={{ fontSize: 12 }}>Analyzing both tracks…</div>}
+      {journey && !error && (
+        <div aria-busy={loading} style={{ opacity: loading ? 0.5 : 1 }}>
           <STSHeadline journey={journey} />
           <DirectionEvidence flow={journey.meeting.flow} />
           <STSDistanceGraph journey={journey} />
           <STSSimpleTimeline journey={journey} />
-        </>
+        </div>
       )}
     </JourneyDialog>
   );

@@ -339,7 +339,7 @@ export function STSDetailPanel({
 
         <TypeStat event={event} />
 
-        <STSJourneyButton event={event} />
+        <div style={{ gridColumn: "1 / -1" }}><STSJourneyButton event={event} /></div>
 
         <STSSatelliteSection event={event} />
       </div>

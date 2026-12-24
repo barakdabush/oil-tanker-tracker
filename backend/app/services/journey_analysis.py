@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Port, Vessel, VesselPosition
+from app.services.ais_tracks import TRACK_COLUMNS, load_track
 from app.services.destination_resolver import load_ports_from_file
 from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.sts_evidence import any_sanctioned, draft_change
-from app.utils.geo import despike_positions, haversine_km
+from app.utils.geo import haversine_km
 from app.utils.journey import (
     find_stops,
     load_state,
@@ -35,17 +36,6 @@ _OWN_PORT_KM = 35.0
 _ANY_PORT_KM = 40.0
 _CONFIDENCE = {"transfer": 0.7, "possible": 0.4, "supply": 0.3, "moored": 0.1}
 
-_TRACK_COLUMNS = (
-    VesselPosition.mmsi,
-    VesselPosition.time,
-    VesselPosition.latitude,
-    VesselPosition.longitude,
-    VesselPosition.speed,
-    VesselPosition.heading,
-    VesselPosition.draft,
-)
-
-
 @lru_cache(maxsize=1)
 def _world_ports() -> tuple:
     return tuple(p for p in load_ports_from_file() if not p.is_anchorage)
@@ -63,23 +53,11 @@ def place_name(lat: float, lon: float, ports: list[tuple[str, float, float]]) ->
     return f"Open sea ({lat:.2f}, {lon:.2f})"
 
 
-async def load_track(session: AsyncSession, mmsi: int, since: datetime, until: datetime) -> list:
-    rows = (
-        await session.execute(
-            select(*_TRACK_COLUMNS)
-            .where(VesselPosition.mmsi == mmsi, VesselPosition.time.between(since, until))
-            .order_by(VesselPosition.time.asc())
-        )
-    ).all()
-    clean, _ = despike_positions(list(rows))
-    return clean
-
-
 async def _nearby_tracks(session: AsyncSession, mmsi: int, lat: float, lon: float, start, end) -> dict[int, list]:
     lon_span = _NEARBY_DEG / max(math.cos(math.radians(lat)), 0.2)
     rows = (
         await session.execute(
-            select(*_TRACK_COLUMNS)
+            select(*TRACK_COLUMNS)
             .where(
                 VesselPosition.time.between(start, end),
                 VesselPosition.latitude.between(lat - _NEARBY_DEG, lat + _NEARBY_DEG),
@@ -155,10 +133,12 @@ async def load_port_places(session: AsyncSession) -> list[tuple[str, float, floa
     return [(r.name, r.latitude, r.longitude) for r in rows]
 
 
-def _sail_step(fixes: list, draft: float | None, vessel: Vessel, ports: list) -> dict | None:
+def _sail_step(fixes: list, vessel: Vessel, ports: list) -> dict | None:
     leg = sailing_leg(fixes)
     if leg is None:
         return None
+    drafts = valid_drafts(fixes, vessel.length)
+    draft = median(drafts) if drafts else None  # One update on arrival must not change the whole leg
     return {
         **leg,
         "load": load_state(draft, vessel.length),
@@ -167,10 +147,15 @@ def _sail_step(fixes: list, draft: float | None, vessel: Vessel, ports: list) ->
     }
 
 
-async def build_steps(session: AsyncSession, vessel: Vessel, track: list, ports: list) -> list[dict]:
-    """``track`` as alternating stops and sailing legs, oldest first."""
+async def build_steps(
+    session: AsyncSession, vessel: Vessel, track: list, ports: list, find_meetings: bool = True
+) -> list[dict]:
+    """``track`` as alternating stops and sailing legs, oldest first.
+
+    Finding the ships met takes a slow search per stop; skip it when they are not shown.
+    """
     stops = find_stops(track)
-    searched = set(stops[-_MAX_STOPS_SEARCHED:])
+    searched = set(stops[-_MAX_STOPS_SEARCHED:]) if find_meetings else set()
     steps: list[dict] = []
     previous_end = 0
     for first, last in stops:
@@ -178,7 +163,7 @@ async def build_steps(session: AsyncSession, vessel: Vessel, track: list, ports:
         lat, lon = median(f.latitude for f in fixes), median(f.longitude for f in fixes)
         drafts = valid_drafts(fixes, vessel.length)
         draft_in, draft_out = (drafts[0], drafts[-1]) if drafts else (None, None)
-        leg = _sail_step(track[previous_end : first + 1], draft_in, vessel, ports)
+        leg = _sail_step(track[previous_end : first + 1], vessel, ports)
         if leg:
             steps.append(leg)
         steps.append(
@@ -196,9 +181,7 @@ async def build_steps(session: AsyncSession, vessel: Vessel, track: list, ports:
             }
         )
         previous_end = last
-    tail = track[previous_end:]
-    drafts = valid_drafts(tail, vessel.length)
-    leg = _sail_step(tail, drafts[-1] if drafts else None, vessel, ports)
+    leg = _sail_step(track[previous_end:], vessel, ports)
     if leg:
         steps.append(leg)
     return steps

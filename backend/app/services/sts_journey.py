@@ -12,52 +12,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Port, PortCall, STSEvent, UnlocodePort, Vessel, VesselSchedule
-from app.services.journey_analysis import build_steps, load_port_places, load_track, place_name
+from app.services.ais_tracks import load_track
+from app.services.journey_analysis import build_steps, load_port_places, place_name
 from app.services.sts_classification import classify_events
 from app.services.sts_evidence import sanction_program
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
 from app.utils.geo import haversine_km
-from app.utils.journey import meeting_window, valid_drafts
+from app.utils.journey import between, drafts_around, full_meeting, load_state
 from app.utils.separation import separation_series
 from app.utils.sts_cargo import assess_cargo
 
-_PAIR_SEARCH = timedelta(hours=72)  # The live detector often records only part of a long meeting
 _PORT_CALL_LOOKBACK = timedelta(days=90)
-_DECLARED_MAX_AGE = timedelta(days=30)  # Later, the AIS destination belongs to another voyage
-_DRAFT_EDGE = timedelta(hours=1)
+_UNLOADING_MAX_WAIT = timedelta(days=60)  # Later, it belongs to another voyage
+_DECLARED_MAX_AGE = timedelta(days=30)
+_DECLARED_AFTER_STOP_MAX_AGE = timedelta(days=7)  # The AIS destination is today's, so a ship that stopped may be on a new voyage
 _SAME_AREA_KM = 50.0  # Stops this close to the transfer say nothing about where a ship came from
-
-
-def _between(track: Sequence, start: datetime, end: datetime) -> list:
-    return [fix for fix in track if start <= fix.time <= end]
-
-
-def full_meeting(event: STSEvent, end: datetime, tracks: Sequence, vessels: Sequence) -> tuple[datetime, datetime]:
-    """The recorded event, widened to the whole time the stored tracks lay side by side."""
-    start = event.start_time
-    nearby = [_between(track, start - _PAIR_SEARCH, end + _PAIR_SEARCH) for track in tracks]
-    window = meeting_window(*nearby, *vessels)
-    if window is None or window[1] < start or window[0] > end:
-        return start, end
-    return min(start, window[0]), max(end, window[1])
 
 
 def _meeting_place(event: STSEvent, tracks: Sequence, window: tuple) -> Optional[tuple[float, float]]:
     """Where the event was recorded, or for old rows without a position, where the ships lay."""
     if event.lat is not None and event.lon is not None:
         return event.lat, event.lon
-    fix = next((f for track in tracks for f in _between(track, *window)), None)
+    fix = next((f for track in tracks for f in between(track, *window)), None)
     return (fix.latitude, fix.longitude) if fix else None
-
-
-def drafts_around(track: Sequence, vessel: Vessel, start: datetime, end: datetime) -> tuple[Optional[float], Optional[float]]:
-    """Last draft reported before the meeting and the newest one soon after it."""
-    lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
-    lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
-    before = valid_drafts(_between(track, start - lead, start + _DRAFT_EDGE), vessel.length)
-    after = valid_drafts(_between(track, end - _DRAFT_EDGE, end + lag), vessel.length)
-    return (before[-1] if before else None, after[-1] if after else None)
 
 
 def _event_cargo(event: STSEvent, vessels: Sequence, drafts: Sequence) -> CargoAssessment:
@@ -99,14 +77,15 @@ def _stops_elsewhere(steps: Sequence[dict], place: Optional[tuple[float, float]]
 
 def find_source(
     calls: Sequence, steps: Sequence[dict], track: Sequence, place: Optional[tuple[float, float]],
-    place_label: Optional[str], start: datetime,
+    place_label: Optional[str], start: datetime, load: str = "unknown",
 ) -> Optional[dict]:
     """Where the ship came from: its loading port when recorded, else its last stop in another area.
 
     ``track`` is the ship's track before the transfer and ``place`` where the transfer happened.
+    ``load`` is its state on arrival: an empty ship did not bring oil from its last loading port.
     """
     earlier = [call for call in calls if call.departure_time <= start]
-    if earlier and earlier[-1].outcome == "loading":
+    if earlier and earlier[-1].outcome == "loading" and load != "empty":
         return {"basis": "loaded", "place": earlier[-1].name, "time": earlier[-1].departure_time}
     stops = _stops_elsewhere(steps, place)
     if stops:
@@ -120,13 +99,13 @@ def find_source(
     return {"basis": "first_seen", "place": origin, "time": first.time} if origin else None
 
 
-def _declared(vessel: Vessel, schedule, now: datetime) -> Optional[dict]:
+def _declared(vessel: Vessel, schedule, now: datetime, place_label: Optional[str]) -> Optional[dict]:
     raw = readable_destination(schedule.raw_destination if schedule else vessel.destination)
     port = schedule.port_name if schedule else None
     if port is None and raw and not is_port_like(raw):
         return {"basis": "reports", "place": raw}
     place = port or raw
-    if not place:
+    if not place or place == place_label:  # Still naming the port where the transfer was
         return None
     if schedule and schedule.schedule_status == "arrived":
         return {"basis": "arrived", "place": place}
@@ -141,17 +120,18 @@ def _declared(vessel: Vessel, schedule, now: datetime) -> Optional[dict]:
 
 def find_destination(
     calls: Sequence, steps: Sequence[dict], place: Optional[tuple[float, float]], end: datetime, now: datetime,
-    vessel: Vessel, schedule,
+    vessel: Vessel, schedule, place_label: Optional[str] = None,
 ) -> Optional[dict]:
     """Where the ship went: a recorded unloading, else its AIS destination, else its next stop elsewhere."""
-    later = [call for call in calls if call.arrival_time >= end]
+    later = [call for call in calls if end <= call.arrival_time <= end + _UNLOADING_MAX_WAIT]
+    stop = next(iter(_stops_elsewhere(steps, place)), None)
+    declared_max_age = _DECLARED_AFTER_STOP_MAX_AGE if stop else _DECLARED_MAX_AGE
     if later and later[0].outcome == "unloading":
         return {"basis": "unloaded", "place": later[0].name, "time": later[0].arrival_time}
-    if not later and now - end <= _DECLARED_MAX_AGE:
-        declared = _declared(vessel, schedule, now)
+    if not later and now - end <= declared_max_age:
+        declared = _declared(vessel, schedule, now, place_label)
         if declared:
             return declared
-    stop = next(iter(_stops_elsewhere(steps, place)), None)
     return {"basis": "next_stop", "place": stop["place"], "time": stop["start_time"]} if stop else None
 
 
@@ -175,11 +155,12 @@ async def _load_schedule(session: AsyncSession, mmsi: int):
 async def _describe_ship(
     session: AsyncSession, vessel: Vessel, track: list, window: tuple, place: Optional[tuple],
     place_label: Optional[str], ports: list, from_mmsi: Optional[int], now: datetime,
+    draft_before: Optional[float],
 ) -> dict:
     start, end = window
     inbound = [f for f in track if f.time <= start]
-    before = await build_steps(session, vessel, inbound, ports)
-    after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports)
+    before = await build_steps(session, vessel, inbound, ports, find_meetings=False)
+    after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports, find_meetings=False)
     calls = await _cargo_calls(session, vessel.mmsi, start - _PORT_CALL_LOOKBACK)
     schedule = await _load_schedule(session, vessel.mmsi)
     return {
@@ -190,8 +171,8 @@ async def _describe_ship(
         "imo": vessel.imo,
         "sanctions_program": await sanction_program(session, vessel),
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
-        "source": find_source(calls, before, inbound, place, place_label, start),
-        "destination": find_destination(calls, after, place, end, now, vessel, schedule),
+        "source": find_source(calls, before, inbound, place, place_label, start, load_state(draft_before, vessel.length)),
+        "destination": find_destination(calls, after, place, end, now, vessel, schedule, place_label),
         "stops": [step for step in (*before, *after) if step["kind"] == "stop"],
     }
 
@@ -205,8 +186,8 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
     vessels = [await session.get(Vessel, mmsi) for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi)]
     tracks = [await load_track(session, v.mmsi, since, until) for v in vessels]
     ports = await load_port_places(session)
-    window = full_meeting(event, recorded_end, tracks, vessels)
-    drafts = [drafts_around(track, v, *window) for track, v in zip(tracks, vessels)]
+    window = full_meeting(event.start_time, recorded_end, tracks, vessels)
+    drafts = [drafts_around(track, v.length, *window) for track, v in zip(tracks, vessels)]
     cargo = _event_cargo(event, vessels, drafts)
     [flow] = await classify_events(session, [event], [cargo])
     place = _meeting_place(event, tracks, window)
@@ -224,8 +205,8 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
             "confidence": event.confidence,
         },
         "ships": [
-            await _describe_ship(session, v, track, window, place, place_label, ports, flow.from_mmsi, now)
-            for v, track in zip(vessels, tracks)
+            await _describe_ship(session, v, track, window, place, place_label, ports, flow.from_mmsi, now, draft_before)
+            for v, track, (draft_before, _) in zip(vessels, tracks, drafts)
         ],
         "separation": separation_series(*tracks, window),
     }

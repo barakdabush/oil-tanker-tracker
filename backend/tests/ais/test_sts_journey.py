@@ -89,6 +89,13 @@ def test_source_looks_past_stops_near_the_meeting_point():
     assert _source([], [nearby], [_fix(-24)])["basis"] == "local"
 
 
+def test_empty_ship_did_not_come_with_oil_from_its_last_loading_port():
+    loaded = _call("loading", "Ras Tanura", START - timedelta(days=60), START - timedelta(days=59))
+    steps = [_stop("Fujairah", START - timedelta(days=6), START - timedelta(days=5))]
+    source = sts_journey.find_source([loaded], steps, (), MELAKA, "Melaka", START, "empty")
+    assert (source["basis"], source["place"]) == ("departed", "Fujairah")
+
+
 def _schedule(**extra):
     return SimpleNamespace(**{
         "raw_destination": "CNNGB", "port_name": "Ningbo", "schedule_status": "on_time", "remaining_distance_nm": 900.0,
@@ -110,6 +117,24 @@ def test_destination_prefers_recorded_unloading_and_drops_old_declarations():
     much_later = END + timedelta(days=60)
     destination = sts_journey.find_destination([], steps, MELAKA, END, much_later, _ship(1, "A"), _schedule())
     assert (destination["basis"], destination["place"]) == ("next_stop", "Singapore")
+
+
+def _destination(calls=(), steps=(), now=NOW):
+    return sts_journey.find_destination(calls, steps, MELAKA, END, now, _ship(1, "A"), _schedule(), "Ningbo Anchorage")
+
+
+def test_destination_ignores_later_voyages():
+    months_later = _call("unloading", "Zhoushan", END + timedelta(days=61), END + timedelta(days=62))
+    assert _destination([months_later])["basis"] == "declared"
+
+    steps = [_stop("Singapore", END + timedelta(days=1), END + timedelta(days=2))]
+    assert _destination(steps=steps)["place"] == "Ningbo"
+    assert _destination(steps=steps, now=END + timedelta(days=8))["place"] == "Singapore"
+
+
+def test_destination_is_not_the_port_of_the_meeting():
+    args = ([], [], MELAKA, END, NOW, _ship(1, "A"), _schedule())
+    assert sts_journey.find_destination(*args, "Ningbo") is None
 
 
 def test_destination_text_that_is_no_port_is_not_shown_as_one():

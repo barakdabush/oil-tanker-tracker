@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
-from app.utils.journey import valid_drafts
+from app.services.ais_tracks import load_track
+from app.utils.journey import PAIR_SEARCH, drafts_around, full_meeting, valid_drafts
 from app.utils.sts_cargo import assess_cargo
 
 
@@ -92,11 +93,20 @@ async def sanction_program(session: AsyncSession, vessel: Vessel) -> Optional[st
     return (row.program or "SDN") if row else None
 
 
+async def meeting_draft_changes(session: AsyncSession, vessels: Sequence[Vessel], start: datetime, end: datetime) -> list[Optional[float]]:
+    """Each ship's draft change over the whole meeting, which can be longer than the recorded part."""
+    since = start - PAIR_SEARCH - timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
+    until = end + PAIR_SEARCH + timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    tracks = [await load_track(session, vessel.mmsi, since, until) for vessel in vessels]
+    window = full_meeting(start, end, tracks, vessels)
+    drafts = [drafts_around(track, vessel.length, *window) for track, vessel in zip(tracks, vessels)]
+    return [None if None in pair else round(pair[1] - pair[0], 2) for pair in drafts]
+
+
 async def assess_event(session: AsyncSession, event: STSEvent, vessel_a: Vessel, vessel_b: Vessel) -> None:
     """Fill the draft changes and oil-transfer estimate on ``event``."""
     end = event.end_time or datetime.now(timezone.utc)
-    change_a = await draft_change(session, vessel_a, event.start_time, end)
-    change_b = await draft_change(session, vessel_b, event.start_time, end)
+    change_a, change_b = await meeting_draft_changes(session, (vessel_a, vessel_b), event.start_time, end)
     # Keep what the live scan measured when the stored positions say nothing.
     change_a = event.vessel_a_draft_change if change_a is None else change_a
     change_b = event.vessel_b_draft_change if change_b is None else change_b

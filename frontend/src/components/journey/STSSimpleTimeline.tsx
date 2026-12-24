@@ -37,7 +37,7 @@ function EndpointRows({ journey, end }: { journey: STSJourney; end: End }) {
     return (
       <Row key={ship.mmsi} testId={`sts-${end}-${index === 0 ? "a" : "b"}`} color={SHIP_COLORS[index]} time={endpointTime(endpoint)} planned={planned}>
         <ShipTag ship={ship} index={index} />
-        <div>{endpoint ? <>{ENDPOINT_LABELS[endpoint.basis]} <b>{endpoint.place}</b></> : `${end === "source" ? "Source" : "Destination"} unknown`}</div>
+        <div>{endpoint ? <>{ENDPOINT_LABELS[endpoint.basis]} <b>{endpoint.place}</b></> : end === "source" ? "Source unknown" : journey.meeting.ongoing ? "Still together" : "Destination unknown"}</div>
       </Row>
     );
   });

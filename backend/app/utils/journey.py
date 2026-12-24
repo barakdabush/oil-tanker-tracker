@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from app.config import settings
@@ -28,6 +28,8 @@ _MEETING_MIN_HOURS = 3.0
 _MEETING_MIN_FIXES = 4
 _MEETING_MIN_SHARE = 0.6
 _STATIONARY_KNOTS = 1.0
+PAIR_SEARCH = timedelta(hours=72)  # The live detector often records only part of a long meeting
+_DRAFT_EDGE = timedelta(hours=1)
 
 
 def _km(a, b) -> float:
@@ -130,6 +132,38 @@ def meeting_window(track: Sequence, other: Sequence, vessel, partner) -> Optiona
     if sum(during) < _MEETING_MIN_SHARE * len(during):
         return None
     return matched[0], matched[-1]
+
+
+def between(track: Sequence, start: datetime, end: datetime) -> list:
+    return [fix for fix in track if start <= fix.time <= end]
+
+
+def full_meeting(start: datetime, end: datetime, tracks: Sequence, vessels: Sequence) -> tuple[datetime, datetime]:
+    """The recorded meeting, widened to the whole time the stored tracks lay side by side."""
+    nearby = [between(track, start - PAIR_SEARCH, end + PAIR_SEARCH) for track in tracks]
+    window = meeting_window(*nearby, *vessels)
+    if window is None or window[1] < start or window[0] > end:
+        return start, end
+    return min(start, window[0]), max(end, window[1])
+
+
+def _until_next_stop(fixes: Sequence) -> Sequence:
+    """``fixes`` up to the first stop away from where they begin; oil may be handled there too."""
+    for first, _ in find_stops(fixes):
+        if _km(fixes[0], fixes[first]) > _MERGE_RADIUS_KM:
+            return fixes[:first]
+    return fixes
+
+
+def drafts_around(
+    track: Sequence, length: Optional[float], start: datetime, end: datetime
+) -> tuple[Optional[float], Optional[float]]:
+    """Last draft reported before a meeting, and the newest one after it but before the next stop."""
+    lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
+    lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
+    before = valid_drafts(between(track, start - lead, start + _DRAFT_EDGE), length)
+    after = valid_drafts(_until_next_stop(between(track, end - _DRAFT_EDGE, end + lag)), length)
+    return (before[-1] if before else None, after[-1] if after else None)
 
 
 def meeting_verdict(cargo_transfer: str, swing_deg: Optional[float]) -> str:
