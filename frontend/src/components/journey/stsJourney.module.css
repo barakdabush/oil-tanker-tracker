@@ -102,6 +102,15 @@
   opacity: 0.75;
 }
 
+.reasons {
+  margin: 10px 0 0;
+  padding: 8px 0 0 18px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-align: left;
+}
+
 /* ─── Shared timeline ─────────────────────────────────────── */
 .timeline {
   display: grid;

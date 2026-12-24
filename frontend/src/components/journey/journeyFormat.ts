@@ -1,4 +1,4 @@
-import type { JourneyEndpoint, JourneyLoad } from "@/lib/types";
+import type { JourneyEndpoint, JourneyLoad, STSFlow } from "@/lib/types";
 
 export const LOAD_COLORS = { loaded: "#f59e0b", empty: "#64748b", unknown: "#334155" } as const;
 
@@ -7,18 +7,27 @@ export const LOAD_LABELS: Record<JourneyLoad, string> = { loaded: "loaded", empt
 export const CARGO_LABELS = {
   confirmed: "Oil moved",
   possible: "Possibly moved",
-  unlikely: "Unlikely (supply visit)",
-  unknown: "No draft evidence",
+  unlikely: "Small ship: maybe fuel supply",
+  unknown: "Unknown",
 } as const;
+
+const FLOW_LABELS = { fuel_supply: "fuel supply", storage: "floating storage", cargo: "oil cargo transfer" } as const;
+
+export function flowTitle(flow: STSFlow): string {
+  if (flow.kind === "unknown") return "Purpose unknown";
+  return `${flow.confidence === "high" ? "Very likely" : "Probably"} ${FLOW_LABELS[flow.kind]}`;
+}
 
 export const ENDPOINT_LABELS: Record<JourneyEndpoint["basis"], string> = {
   loaded: "Loaded at",
   departed: "Sailed from",
   first_seen: "First seen",
+  local: "Stayed around",
   unloaded: "Unloaded at",
   next_stop: "Next stop",
   arrived: "Arrived at",
   declared: "Heading to",
+  reports: "Reports",
 };
 
 export const SILENCE_WORTH_SHOWING_HOURS = 6;

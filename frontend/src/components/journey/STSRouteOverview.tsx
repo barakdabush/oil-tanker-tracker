@@ -1,6 +1,6 @@
 import type { JourneyEndpoint, JourneyLoad, STSJourney, STSJourneyShip } from "@/lib/types";
 import { STS_COLOR_A, STS_COLOR_B, STS_COLOR_CONTACT } from "../map/utils";
-import { CARGO_LABELS, ENDPOINT_LABELS, formatBarrels, formatHours, formatShortTime, hoursBetween } from "./journeyFormat";
+import { ENDPOINT_LABELS, flowTitle, formatBarrels, formatHours, formatShortTime, hoursBetween } from "./journeyFormat";
 import styles from "./stsJourney.module.css";
 
 export const SHIP_COLORS = [STS_COLOR_A, STS_COLOR_B];
@@ -71,6 +71,7 @@ function ShipCargo({ ship, index }: { ship: STSJourneyShip; index: number }) {
         <HullLevel fill={ship.fill_before} draft={ship.draft_before} color={color} when="before" />
         <HullLevel fill={ship.fill_after} draft={ship.draft_after} color={color} when="after" />
       </div>
+      {ship.draft_static && <div className={styles.muted}>draft never updated</div>}
       {(before != null || after != null) && (
         <div className={styles.muted}>
           {before != null ? formatBarrels(before) : "?"} → {after != null ? formatBarrels(after) : "?"}
@@ -99,11 +100,14 @@ function Transfer({ journey }: { journey: STSJourney }) {
             {giver === 0 ? "━━▶" : giver === 1 ? "◀━━" : "╌╌╌"}
           </div>
           {meeting.estimated_volume_barrels != null && <b>≈ {formatBarrels(meeting.estimated_volume_barrels)}</b>}
-          <div>{CARGO_LABELS[meeting.cargo_transfer]}</div>
-          {meeting.confidence != null && <div className={styles.muted}>STS {Math.round(meeting.confidence * 100)}% sure</div>}
+          <div>{flowTitle(meeting.flow)}</div>
+          {meeting.confidence != null && <div className={styles.muted}>Meeting itself: {Math.round(meeting.confidence * 100)}% sure</div>}
         </div>
         <ShipCargo ship={ships[1]} index={1} />
       </div>
+      <ul data-testid="sts-reasons" className={styles.reasons} aria-label="Why we think so">
+        {meeting.flow.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+      </ul>
     </div>
   );
 }

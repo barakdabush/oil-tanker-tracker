@@ -56,8 +56,12 @@ class JourneyEndpoint(BaseModel):
     """Where a ship's voyage around a transfer began or ends, and how we know."""
 
     # source: loaded (recorded loading call), departed (last stop), first_seen (track start)
+    # source, local: every known stop is near the transfer
     # destination: unloaded (recorded call), next_stop, arrived or declared (AIS destination)
-    basis: Literal["loaded", "departed", "first_seen", "unloaded", "next_stop", "arrived", "declared"]
+    # destination, reports: AIS text that is not a port, such as "FOR ORDERS"
+    basis: Literal[
+        "loaded", "departed", "first_seen", "local", "unloaded", "next_stop", "arrived", "declared", "reports"
+    ]
     place: str
     time: Optional[datetime] = None  # an estimate (ETA) when basis is "declared"
     remaining_nm: Optional[float] = None
@@ -72,6 +76,7 @@ class STSJourneyShip(BaseModel):
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None
+    draft_static: bool = False  # Same draft in the whole period: probably never updated
     draft_before: Optional[float] = None
     draft_after: Optional[float] = None
     fill_before: Optional[float] = None  # 0 empty .. 1 full
@@ -84,12 +89,21 @@ class STSJourneyShip(BaseModel):
     steps_after: list[JourneyStep]
 
 
+class STSJourneyFlow(BaseModel):
+    """What the meeting was probably for, and why we think so."""
+
+    kind: Literal["fuel_supply", "storage", "cargo", "unknown"]
+    from_mmsi: Optional[int] = None
+    confidence: Optional[Literal["high", "medium"]] = None
+    reasons: list[str] = []
+
+
 class STSJourneyMeeting(BaseModel):
     start_time: datetime
     end_time: datetime
     ongoing: bool
     place: Optional[str] = None
-    cargo_transfer: Literal["confirmed", "possible", "unlikely", "unknown"]
+    flow: STSJourneyFlow
     estimated_volume_barrels: Optional[float] = None
     confidence: Optional[float] = None
 

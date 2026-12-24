@@ -368,7 +368,7 @@ export interface VesselJourney {
 
 /** Where a voyage around a transfer begins or ends, and how we know. */
 export interface JourneyEndpoint {
-  basis: "loaded" | "departed" | "first_seen" | "unloaded" | "next_stop" | "arrived" | "declared";
+  basis: "loaded" | "departed" | "first_seen" | "local" | "unloaded" | "next_stop" | "arrived" | "declared" | "reports";
   place: string;
   /** An ETA when the basis is "declared". */
   time: string | null;
@@ -384,6 +384,8 @@ export interface STSJourneyShip {
   role: "giver" | "receiver" | null;
   source: JourneyEndpoint | null;
   destination: JourneyEndpoint | null;
+  /** The draft never changed in the whole period, so it says nothing about the cargo. */
+  draft_static: boolean;
   draft_before: number | null;
   draft_after: number | null;
   /** 0 empty .. 1 full */
@@ -397,6 +399,14 @@ export interface STSJourneyShip {
   steps_after: JourneyStep[];
 }
 
+/** What the meeting was probably for, and why we think so. */
+export interface STSFlow {
+  kind: "fuel_supply" | "storage" | "cargo" | "unknown";
+  from_mmsi: number | null;
+  confidence: "high" | "medium" | null;
+  reasons: string[];
+}
+
 /** Both ships of one STS event on a shared timeline: vessel A, then vessel B. */
 export interface STSJourney {
   event_id: string;
@@ -406,7 +416,7 @@ export interface STSJourney {
     end_time: string;
     ongoing: boolean;
     place: string | null;
-    cargo_transfer: "confirmed" | "possible" | "unlikely" | "unknown";
+    flow: STSFlow;
     estimated_volume_barrels: number | null;
     confidence: number | null;
   };

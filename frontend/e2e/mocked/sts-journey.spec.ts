@@ -32,14 +32,15 @@ const JOURNEY = {
   event_id: EVENT.id, days: 14,
   meeting: {
     start_time: EVENT.start_time, end_time: EVENT.end_time, ongoing: false, place: "Melaka",
-    cargo_transfer: "confirmed", estimated_volume_barrels: 1_250_000, confidence: 0.9,
+    estimated_volume_barrels: 1_250_000, confidence: 0.9,
+    flow: { kind: "cargo", from_mmsi: MMSI_A, confidence: "high", reasons: ["Drafts moved in opposite directions"] },
   },
   ships: [
     {
       mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, sanctioned: true, role: "giver",
       source: { basis: "loaded", place: "Ras Tanura", time: isoAgo(300), remaining_nm: null },
       destination: { basis: "next_stop", place: "Fujairah", time: isoAgo(5), remaining_nm: null },
-      draft_before: 21, draft_after: 10.5, fill_before: 0.95, fill_after: 0.05, barrels_before: 1_900_000, barrels_after: 100_000,
+      draft_static: false, draft_before: 21, draft_after: 10.5, fill_before: 0.95, fill_after: 0.05, barrels_before: 1_900_000, barrels_after: 100_000,
       load_before: "loaded", load_after: "empty",
       steps_before: [sail(300, 60, "loaded", "Ras Tanura", "Melaka", 130)],
       steps_after: [sail(40, 5, "empty", "Melaka", "Fujairah")],
@@ -48,7 +49,7 @@ const JOURNEY = {
       mmsi: MMSI_B, name: "EASTERN GLORY", flag: "HK", dwt: 298000, sanctioned: false, role: "receiver",
       source: { basis: "departed", place: "Singapore", time: isoAgo(90), remaining_nm: null },
       destination: { basis: "declared", place: "Ningbo", time: isoAgo(-48), remaining_nm: 640 },
-      draft_before: 10.8, draft_after: 19.8, fill_before: 0.07, fill_after: 0.85, barrels_before: 140_000, barrels_after: 1_700_000,
+      draft_static: false, draft_before: 10.8, draft_after: 19.8, fill_before: 0.07, fill_after: 0.85, barrels_before: 140_000, barrels_after: 1_700_000,
       load_before: "empty", load_after: "loaded",
       steps_before: [
         stop(120, 90, "Singapore", [{
@@ -108,6 +109,28 @@ test("shows both ships on one timeline from source to destination", async ({ pag
   expect(stopB.y).toBeGreaterThan(voyageA.y);
   expect(stopB.y + stopB.height).toBeLessThan(voyageA.y + voyageA.height);
   expect(stopB.x).toBeGreaterThan(voyageA.x + voyageA.width);
+});
+
+test("explains a fuel supply and shows no barrels when drafts were never updated", async ({ page }) => {
+  const noCargo = {
+    draft_static: true, fill_before: null, fill_after: null, barrels_before: null, barrels_after: null,
+    load_before: "unknown", load_after: "unknown",
+  };
+  const supply = {
+    ...JOURNEY,
+    meeting: {
+      ...JOURNEY.meeting, estimated_volume_barrels: null,
+      flow: { kind: "fuel_supply", from_mmsi: MMSI_B, confidence: "high", reasons: ["EASTERN GLORY met 9 larger ships in 90 days"] },
+    },
+    ships: JOURNEY.ships.map((ship) => ({ ...ship, ...noCargo })),
+  };
+  await page.route("**/api/alerts/sts-events/*/journey*", (route) => route.fulfill({ json: supply }));
+  const transfer = (await openJourney(page)).getByTestId("sts-transfer");
+
+  await expect(transfer).toContainText("Very likely fuel supply");
+  await expect(transfer.getByTestId("sts-reasons")).toContainText("met 9 larger ships");
+  await expect(transfer.getByText("draft never updated")).toHaveCount(2);
+  await expect(transfer).not.toContainText("bbl");
 });
 
 test("reloads the shared timeline for another period and closes on Escape", async ({ page }) => {
