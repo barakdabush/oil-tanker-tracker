@@ -100,7 +100,7 @@ async def test_fetch_area_vessel_replay_despikes_trims_and_flags_sanctions():
         side_effect=[
             _rows_res(v1_rows + v2_rows),
             # Sanctions query matches MARIS by IMO
-            _rows_res([(9353905, None)]),
+            _rows_res([(9353905, None, "MARIS", "IRAN")]),
         ]
     )
 
@@ -125,6 +125,7 @@ async def test_fetch_area_vessel_replay_despikes_trims_and_flags_sanctions():
     assert track.mmsi == 422000102
     assert track.name == "MARIS"
     assert track.is_sanctioned is True
+    assert (track.sanction.certain, track.sanction.program) == (True, "IRAN")
     # 1 before + 2 clean inside + 1 after = 4 points (spike and 2nd after-point removed)
     assert len(track.points) == 4
     lats = [pt[1] for pt in track.points]

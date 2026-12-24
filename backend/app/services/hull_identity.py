@@ -124,23 +124,48 @@ async def _load_vessels(session: AsyncSession, mmsis: set[int]) -> list[Vessel]:
     return list((await session.execute(query)).scalars().all())
 
 
+async def _match_records(session: AsyncSession, one: Vessel, other: Vessel) -> Match:
+    if not are_lengths_compatible(one.length, other.length, min_tol_m=15.0, rel_tol=0.1):
+        return "different"
+    return await _compare_records(session, (one.mmsi, other.mmsi))
+
+
 async def _same_ship_records(
     session: AsyncSession, vessel: Vessel, candidates: list[Vessel]
 ) -> list[tuple[Vessel, Match]]:
-    if len(candidates) >= _MAX_RECORDS:
+    """The candidates on the same hull as ``vessel``.
+
+    All records of the IMO are sorted into hulls together, newest first, so the answer does not
+    depend on which record was asked for. A record next to a sure match of a sure match is sure too.
+    """
+    if not candidates or len(candidates) >= _MAX_RECORDS:
         return []
-    found: list[tuple[Vessel, Match]] = []
-    for record in sorted(candidates, key=lambda candidate: candidate.last_seen or _OLDEST, reverse=True):
-        if not are_lengths_compatible(vessel.length, record.length, min_tol_m=15.0, rel_tol=0.1):
-            continue
-        match = await _compare_records(session, (vessel.mmsi, record.mmsi))
-        # Two records can each fit this ship and still not each other; then the one heard last stays
-        if match == "different":
-            continue
-        fits = [await _compare_records(session, (other.mmsi, record.mmsi)) for other, _ in found]
-        if "different" not in fits:
-            found.append((record, match))
-    return found
+    hulls: list[list[Vessel]] = []
+    sure: dict[int, set[int]] = {}
+    for record in sorted([vessel, *candidates], key=lambda r: (r.last_seen or _OLDEST, r.mmsi), reverse=True):
+        for hull in hulls:
+            matches = {}
+            for member in hull:
+                matches[member.mmsi] = await _match_records(session, member, record)
+                if matches[member.mmsi] == "different":
+                    break
+            else:
+                hull.append(record)
+                sure[record.mmsi] = {mmsi for mmsi, match in matches.items() if match == "same"}
+                for mmsi in sure[record.mmsi]:
+                    sure[mmsi].add(record.mmsi)
+                break
+        else:
+            hulls.append([record])
+            sure[record.mmsi] = set()
+
+    reached, waiting = {vessel.mmsi}, [vessel.mmsi]
+    while waiting:
+        new = sure[waiting.pop()] - reached
+        reached |= new
+        waiting.extend(new)
+    own = next(hull for hull in hulls if vessel in hull)
+    return [(r, "same" if r.mmsi in reached else "probable") for r in own if r is not vessel]
 
 
 def other_identities(

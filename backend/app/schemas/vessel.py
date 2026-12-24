@@ -1,9 +1,20 @@
 """Vessel-related Pydantic schemas."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
+
+
+class SanctionMatch(BaseModel):
+    """Why a ship is, or may be, on the US (OFAC) list."""
+
+    certain: bool  # False: only probably the same ship as the listed one, so never "sanctioned"
+    program: str
+    listed_name: str  # the name on the list, which can be an old one
+    matched_on: Literal["imo", "mmsi"]
+    matched_number: int
+    same_ship_mmsi: Optional[int] = None  # the other MMSI that links this ship to the list
 
 
 class VesselBase(BaseModel):
@@ -36,6 +47,7 @@ class VesselResponse(VesselBase):
     cargo_status: Optional[str] = None
     is_sanctioned: bool = False
     sanctions_program: Optional[str] = None
+    sanction: Optional[SanctionMatch] = None  # the reason; also set when it is not certain
     resolved_locode: Optional[str] = None
     resolved_destination_name: Optional[str] = None
     schedule_status: Optional[str] = None
@@ -123,6 +135,7 @@ class VesselReplayTrack(BaseModel):
     dwt_source: Optional[str] = None
     operational_state: Optional[str] = None
     is_sanctioned: bool = False
+    sanction: Optional[SanctionMatch] = None
     # Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null]
     points: list[list[Optional[float]]]
 

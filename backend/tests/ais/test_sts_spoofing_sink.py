@@ -55,7 +55,7 @@ def _no_sts_evidence_queries(monkeypatch):
     """These tests script every DB result, so keep heading/draft/sanction lookups out of them."""
     monkeypatch.setattr(sts_mod, "latest_headings", AsyncMock(return_value={}))
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
-    monkeypatch.setattr(sts_mod, "any_sanctioned", AsyncMock(return_value=False))
+    monkeypatch.setattr(sts_mod, "is_surely_sanctioned", AsyncMock(return_value=False))
     monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
     monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
 

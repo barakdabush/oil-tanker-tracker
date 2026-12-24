@@ -1,4 +1,4 @@
-"""Database evidence for an STS encounter: headings, drafts and sanctions."""
+"""Database evidence for an STS encounter: headings and drafts."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
+from app.models import STSEvent, Vessel, VesselPosition
 from app.services.ais_tracks import load_track
-from app.types.hull import ShipId
 from app.utils.journey import PAIR_SEARCH, drafts_around, full_meeting, valid_drafts
 from app.utils.sts_cargo import assess_cargo
 
@@ -75,28 +74,6 @@ async def draft_change(
     if not before or not after:
         return None
     return round(after[-1] - before[-1], 2)
-
-
-def _on_ofac_list(vessels: Sequence[Vessel | ShipId]):
-    """Condition matching any of the vessels by IMO or MMSI."""
-    conditions = [OfacSanctionedVessel.mmsi.in_([v.mmsi for v in vessels])]
-    imos = [v.imo for v in vessels if v.imo]
-    if imos:
-        conditions.append(OfacSanctionedVessel.imo.in_(imos))
-    return or_(*conditions)
-
-
-async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel | ShipId]) -> bool:
-    """True when any of them is on the OFAC list."""
-    found = await session.execute(select(OfacSanctionedVessel.uid).where(_on_ofac_list(vessels)).limit(1))
-    return found.first() is not None
-
-
-async def sanction_program(session: AsyncSession, ship: Sequence[ShipId]) -> Optional[str]:
-    """The OFAC program a tanker is listed under by any of its numbers, or None."""
-    found = await session.execute(select(OfacSanctionedVessel.program).where(_on_ofac_list(ship)).limit(1))
-    row = found.first()
-    return (row.program or "SDN") if row else None
 
 
 async def meeting_draft_changes(session: AsyncSession, vessels: Sequence[Vessel], start: datetime, end: datetime) -> list[Optional[float]]:

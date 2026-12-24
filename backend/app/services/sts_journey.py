@@ -16,7 +16,7 @@ from app.services.ais_tracks import load_track
 from app.services.hull_identity import load_hull
 from app.services.journey_analysis import build_steps, load_port_places, place_name
 from app.services.sts_classification import classify_events
-from app.services.sts_evidence import sanction_program
+from app.services.sanctions import find_hull_sanction
 from app.types.hull import Hull
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
@@ -166,13 +166,15 @@ async def _describe_ship(
     after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports)
     calls = await _cargo_calls(session, hull.mmsis, start - _PORT_CALL_LOOKBACK)
     schedule = await _load_schedule(session, hull.current.mmsi)
+    sanction = await find_hull_sanction(session, vessel, hull)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "flag": vessel.flag,
         "dwt": sourced_dwt(vessel.dwt, vessel.dwt_source),
         "imo": hull.imo,
-        "sanctions_program": await sanction_program(session, hull.ids),
+        "sanctions_program": sanction.program if sanction and sanction.certain else None,
+        "sanction": sanction,
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
         "source": find_source(calls, before, inbound, place, place_label, start, load_state(draft_before, vessel.length)),
         "destination": find_destination(calls, after, place, end, now, hull.current, schedule, place_label),

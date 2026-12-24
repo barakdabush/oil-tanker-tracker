@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.schemas.alert import STSType
+from app.schemas.vessel import SanctionMatch
 
 
 class JourneyEncounter(BaseModel):
@@ -14,6 +15,7 @@ class JourneyEncounter(BaseModel):
     partner_name: Optional[str] = None
     partner_dwt: Optional[float] = None
     partner_sanctioned: bool = False
+    partner_sanction: Optional[SanctionMatch] = None  # also set when it is not certain
     start_time: datetime
     end_time: datetime
     # transfer: draft shows oil moved; possible: side by side, no proof;
@@ -63,6 +65,7 @@ class VesselJourneyResponse(BaseModel):
     name: Optional[str] = None
     destination: Optional[str] = None
     sanctioned: bool = False
+    sanction: Optional[SanctionMatch] = None  # also set when it is not certain
     days: int
     steps: list[JourneyStep]
     other_identities: list[OtherIdentity] = []  # newest first
@@ -112,7 +115,8 @@ class STSJourneyShip(BaseModel):
     flag: Optional[str] = None
     dwt: Optional[float] = None
     imo: Optional[int] = None  # without it the sanctions check rests on the MMSI alone
-    sanctions_program: Optional[str] = None  # OFAC program; None when not listed
+    sanctions_program: Optional[str] = None  # OFAC program; None when not surely listed
+    sanction: Optional[SanctionMatch] = None  # also set when it is not certain
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None

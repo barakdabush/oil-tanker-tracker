@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import VesselVoyageChart from "../VesselVoyageChart";
 import { CargoWeightCell } from "./CargoWeightCell";
 import { DeadweightValue } from "./DeadweightValue";
+import { SanctionBadge, SanctionReason } from "../Sanction";
 import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
 import type { JoinedMmsi, Vessel, VesselScheduleDetail } from "@/lib/types";
@@ -162,24 +163,7 @@ export function VesselDetailPanel({
               {schedLabel}
             </span>
           )}
-          {selectedVessel.is_sanctioned && (
-            <span
-              title={`OFAC SDN List (${selectedVessel.sanctions_program || "Sanctioned"})`}
-              style={{
-                background: "rgba(239, 68, 68, 0.18)",
-                color: "#f87171",
-                border: "1px solid rgba(239, 68, 68, 0.45)",
-                borderRadius: 9999,
-                padding: "2px 8px",
-                fontSize: 10,
-                fontWeight: 700,
-                letterSpacing: "0.03em",
-                whiteSpace: "nowrap",
-              }}
-            >
-              OFAC {selectedVessel.sanctions_program ? `· ${selectedVessel.sanctions_program}` : "SANCTIONED"}
-            </span>
-          )}
+          <SanctionBadge vessel={selectedVessel} />
         </div>
         <div className="detail-panel-actions">
           {onCycleDockSize && (
@@ -206,6 +190,7 @@ export function VesselDetailPanel({
       </div>
 
       <div className="detail-panel-body" style={{ padding: "12px 16px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+        <SanctionReason match={selectedVessel.sanction} />
         <button
           type="button"
           data-testid="voyage-profile-btn"
