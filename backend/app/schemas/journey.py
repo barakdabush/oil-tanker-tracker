@@ -67,6 +67,20 @@ class JourneyEndpoint(BaseModel):
     remaining_nm: Optional[float] = None
 
 
+class JourneyStop(BaseModel):
+    place: str
+    start_time: datetime
+    end_time: datetime
+
+
+class STSSeparation(BaseModel):
+    """Distance between the two ships at one moment."""
+
+    time: datetime
+    distance_nm: float
+    estimated: bool  # a ship was silent for hours around this time
+
+
 class STSJourneyShip(BaseModel):
     mmsi: int
     name: Optional[str] = None
@@ -76,17 +90,7 @@ class STSJourneyShip(BaseModel):
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
     destination: Optional[JourneyEndpoint] = None
-    draft_static: bool = False  # Same draft in the whole period: probably never updated
-    draft_before: Optional[float] = None
-    draft_after: Optional[float] = None
-    fill_before: Optional[float] = None  # 0 empty .. 1 full
-    fill_after: Optional[float] = None
-    barrels_before: Optional[float] = None
-    barrels_after: Optional[float] = None
-    load_before: Literal["loaded", "empty", "unknown"] = "unknown"
-    load_after: Literal["loaded", "empty", "unknown"] = "unknown"
-    steps_before: list[JourneyStep]
-    steps_after: list[JourneyStep]
+    stops: list[JourneyStop] = []  # before and after the transfer, oldest first
 
 
 class STSJourneyFlow(BaseModel):
@@ -113,3 +117,4 @@ class STSJourneyResponse(BaseModel):
     days: int
     meeting: STSJourneyMeeting
     ships: list[STSJourneyShip]  # vessel A, then vessel B
+    separation: list[STSSeparation] = []  # empty when the tracks share no time

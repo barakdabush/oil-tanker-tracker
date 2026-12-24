@@ -1,4 +1,9 @@
-import type { JourneyEndpoint, JourneyLoad, STSFlow } from "@/lib/types";
+import type { JourneyEndpoint, JourneyLoad, STSFlow, STSJourneyShip } from "@/lib/types";
+import { STS_COLOR_A, STS_COLOR_B } from "../map/utils";
+
+export const SHIP_COLORS = [STS_COLOR_A, STS_COLOR_B];
+
+export const shipName = (ship: STSJourneyShip) => ship.name || `MMSI ${ship.mmsi}`;
 
 export const LOAD_COLORS = { loaded: "#f59e0b", empty: "#64748b", unknown: "#334155" } as const;
 
@@ -11,7 +16,7 @@ export const CARGO_LABELS = {
   unknown: "Unknown",
 } as const;
 
-const FLOW_LABELS = { fuel_supply: "fuel supply", storage: "floating storage", cargo: "oil cargo transfer" } as const;
+const FLOW_LABELS = { fuel_supply: "fuel supply", storage: "floating storage supply", cargo: "oil cargo transfer" } as const;
 
 export function flowTitle(flow: STSFlow): string {
   if (flow.kind === "unknown") return "Purpose unknown";

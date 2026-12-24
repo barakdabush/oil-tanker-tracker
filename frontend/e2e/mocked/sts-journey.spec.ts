@@ -18,14 +18,11 @@ const EVENT = {
   estimated_volume_barrels: 1_250_000, status: "confirmed", confidence: 0.9, cargo_transfer: "confirmed", cargo_from_mmsi: MMSI_A,
 };
 
-const sail = (from: number, to: number, load: string, from_place: string, to_place: string, silent_hours = 1) => ({
-  kind: "sail", start_time: isoAgo(from), end_time: isoAgo(to), load, from_place, to_place,
-  distance_nm: 900, silent_hours, place: null, draft_in: null, draft_out: null, encounters: [],
-});
-
-const stop = (from: number, to: number, place: string, encounters: object[] = []) => ({
-  kind: "stop", start_time: isoAgo(from), end_time: isoAgo(to), load: "empty", place,
-  draft_in: 10.5, draft_out: 10.5, distance_nm: null, silent_hours: null, encounters,
+// Far apart, side by side during the transfer (60 h to 40 h ago), then apart again.
+const SEPARATION = Array.from({ length: 60 }, (_, i) => {
+  const hoursAgo = 300 - i * 5;
+  const distance_nm = hoursAgo > 60 ? (hoursAgo - 60) * 8 : hoursAgo < 40 ? (40 - hoursAgo) * 20 : 0;
+  return { time: isoAgo(hoursAgo), distance_nm, estimated: hoursAgo > 200 && hoursAgo < 250 };
 });
 
 const JOURNEY = {
@@ -40,28 +37,16 @@ const JOURNEY = {
       mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, sanctioned: true, role: "giver",
       source: { basis: "loaded", place: "Ras Tanura", time: isoAgo(300), remaining_nm: null },
       destination: { basis: "next_stop", place: "Fujairah", time: isoAgo(5), remaining_nm: null },
-      draft_static: false, draft_before: 21, draft_after: 10.5, fill_before: 0.95, fill_after: 0.05, barrels_before: 1_900_000, barrels_after: 100_000,
-      load_before: "loaded", load_after: "empty",
-      steps_before: [sail(300, 60, "loaded", "Ras Tanura", "Melaka", 130)],
-      steps_after: [sail(40, 5, "empty", "Melaka", "Fujairah")],
+      stops: [],
     },
     {
       mmsi: MMSI_B, name: "EASTERN GLORY", flag: "HK", dwt: 298000, sanctioned: false, role: "receiver",
       source: { basis: "departed", place: "Singapore", time: isoAgo(90), remaining_nm: null },
       destination: { basis: "declared", place: "Ningbo", time: isoAgo(-48), remaining_nm: 640 },
-      draft_static: false, draft_before: 10.8, draft_after: 19.8, fill_before: 0.07, fill_after: 0.85, barrels_before: 140_000, barrels_after: 1_700_000,
-      load_before: "empty", load_after: "loaded",
-      steps_before: [
-        stop(120, 90, "Singapore", [{
-          partner_mmsi: 563000003, partner_name: "BUNKER QUEEN", partner_dwt: 6000, partner_sanctioned: false,
-          start_time: isoAgo(110), end_time: isoAgo(100), verdict: "supply", cargo_from_mmsi: null,
-          estimated_volume_barrels: null, draft_change: null, partner_draft_change: null, confidence: 0.3,
-        }]),
-        sail(90, 60, "empty", "Singapore", "Melaka"),
-      ],
-      steps_after: [sail(40, 1, "loaded", "Melaka", "Open sea (12.00, 110.00)")],
+      stops: [{ place: "Singapore", start_time: isoAgo(120), end_time: isoAgo(90) }],
     },
   ],
+  separation: SEPARATION,
 };
 
 test.beforeEach(async ({ page }) => {
@@ -90,50 +75,62 @@ async function openJourney(page: import("@playwright/test").Page) {
   return page.getByRole("dialog", { name: "STS journey" });
 }
 
-test("shows both ships on one timeline from source to destination", async ({ page }) => {
+test("shows who gave to whom, the distance graph and a short timeline", async ({ page }) => {
   const dialog = await openJourney(page);
 
-  await expect(dialog.getByTestId("sts-source-a")).toContainText("Ras Tanura");
-  await expect(dialog.getByTestId("sts-transfer")).toContainText("1.25M bbl");
-  await expect(dialog.getByTestId("sts-destination-b")).toContainText("Ningbo");
-  await expect(dialog.getByTestId("sts-destination-b")).toContainText("640 nm to go");
+  const headline = dialog.getByTestId("sts-headline");
+  await expect(headline).toContainText("Very likely oil cargo transfer");
+  await expect(headline).toContainText(/ATLAS PIONEER.*➜.*EASTERN GLORY/);
+  await expect(headline).toContainText("1.25M bbl");
 
-  await expect(dialog.getByTestId("sts-step-a")).toHaveCount(2);
-  await expect(dialog.getByTestId("sts-step-b")).toHaveCount(3);
-  await expect(dialog.getByTestId("journey-silence")).toContainText("no signal 5d 10h");
-  await expect(dialog.getByTestId("journey-meeting")).toContainText("BUNKER QUEEN");
+  await expect(dialog.getByTestId("sts-route-a")).toContainText("Ras Tanura → Fujairah");
+  await expect(dialog.getByTestId("sts-route-b")).toContainText("Singapore → Ningbo");
 
-  // Steps that overlap in time sit side by side: B's stop starts and ends within A's voyage.
-  const voyageA = (await dialog.getByTestId("sts-step-a").first().boundingBox())!;
-  const stopB = (await dialog.getByTestId("sts-step-b").first().boundingBox())!;
-  expect(stopB.y).toBeGreaterThan(voyageA.y);
-  expect(stopB.y + stopB.height).toBeLessThan(voyageA.y + voyageA.height);
-  expect(stopB.x).toBeGreaterThan(voyageA.x + voyageA.width);
+  await expect(dialog.getByRole("listitem").filter({ has: page.locator("time") })).toContainText([
+    /Loaded at Ras Tanura/, /Sailed from Singapore/, /gave oil to/, /Next stop Fujairah/, /ETA.*Heading to Ningbo/,
+  ]);
 });
 
-test("explains a fuel supply and shows no barrels when drafts were never updated", async ({ page }) => {
-  const noCargo = {
-    draft_static: true, fill_before: null, fill_after: null, barrels_before: null, barrels_after: null,
-    load_before: "unknown", load_after: "unknown",
-  };
-  const supply = {
+test("graph lines lie on each other during the transfer and apart before it", async ({ page }) => {
+  const graph = (await openJourney(page)).getByTestId("sts-distance-graph");
+  await expect(page.getByText("farthest: 1,920 nm")).toBeVisible();
+
+  const box = (await graph.boundingBox())!;
+  const hover = (share: number) => page.mouse.move(box.x + box.width * share, box.y + box.height / 2);
+  await hover(0.84); // 50 h ago
+  await expect(graph).toContainText("Side by side");
+  await hover(0.67); // 100 h ago, during the Singapore stop
+  await expect(graph).toContainText(/EASTERN GLORY\s*Singapore/);
+  await expect(graph).toContainText("sailing");
+});
+
+test("explains a fuel supply in the other direction, and an unknown one", async ({ page }) => {
+  const withFlow = (flow: object, roles: (string | null)[]) => ({
     ...JOURNEY,
-    meeting: {
-      ...JOURNEY.meeting, estimated_volume_barrels: null,
-      flow: { kind: "fuel_supply", from_mmsi: MMSI_B, confidence: "high", reasons: ["EASTERN GLORY met 9 larger ships in 90 days"] },
-    },
-    ships: JOURNEY.ships.map((ship) => ({ ...ship, ...noCargo })),
-  };
-  await page.route("**/api/alerts/sts-events/*/journey*", (route) => route.fulfill({ json: supply }));
-  const transfer = (await openJourney(page)).getByTestId("sts-transfer");
+    meeting: { ...JOURNEY.meeting, estimated_volume_barrels: null, flow },
+    ships: JOURNEY.ships.map((ship, i) => ({ ...ship, role: roles[i] })),
+    separation: [],
+  });
+  let reply = withFlow(
+    { kind: "fuel_supply", from_mmsi: MMSI_B, confidence: "medium", reasons: ["EASTERN GLORY met 4 larger ships"] },
+    ["receiver", "giver"],
+  );
+  await page.route("**/api/alerts/sts-events/*/journey*", (route) => route.fulfill({ json: reply }));
+  const dialog = await openJourney(page);
 
-  await expect(transfer).toContainText("Very likely fuel supply");
-  await expect(transfer.getByTestId("sts-reasons")).toContainText("met 9 larger ships");
-  await expect(transfer.getByText("draft never updated")).toHaveCount(2);
-  await expect(transfer).not.toContainText("bbl");
+  await expect(dialog.getByTestId("sts-headline")).toContainText(/Probably fuel supply.*EASTERN GLORY.*➜.*ATLAS PIONEER/);
+  await expect(dialog.getByTestId("sts-transfer")).toContainText("gave fuel to");
+  await expect(dialog).toContainText("never tracked at the same time");
+  await dialog.getByText("Why?").click();
+  await expect(dialog.getByText("met 4 larger ships")).toBeVisible();
+
+  reply = withFlow({ kind: "unknown", from_mmsi: null, confidence: null, reasons: [] }, [null, null]);
+  await dialog.getByRole("button", { name: "±7d" }).click();
+  await expect(dialog.getByTestId("sts-headline")).toContainText("Purpose unknown");
+  await expect(dialog.getByTestId("sts-transfer")).toContainText("who gave oil is unknown");
 });
 
-test("reloads the shared timeline for another period and closes on Escape", async ({ page }) => {
+test("reloads the journey for another period and closes on Escape", async ({ page }) => {
   const dialog = await openJourney(page);
   await expect(dialog.getByTestId("sts-transfer")).toBeVisible();
 

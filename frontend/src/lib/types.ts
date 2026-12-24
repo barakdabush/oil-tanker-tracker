@@ -384,19 +384,8 @@ export interface STSJourneyShip {
   role: "giver" | "receiver" | null;
   source: JourneyEndpoint | null;
   destination: JourneyEndpoint | null;
-  /** The draft never changed in the whole period, so it says nothing about the cargo. */
-  draft_static: boolean;
-  draft_before: number | null;
-  draft_after: number | null;
-  /** 0 empty .. 1 full */
-  fill_before: number | null;
-  fill_after: number | null;
-  barrels_before: number | null;
-  barrels_after: number | null;
-  load_before: JourneyLoad;
-  load_after: JourneyLoad;
-  steps_before: JourneyStep[];
-  steps_after: JourneyStep[];
+  /** Stops before and after the transfer, oldest first. */
+  stops: { place: string; start_time: string; end_time: string }[];
 }
 
 /** What the meeting was probably for, and why we think so. */
@@ -405,6 +394,14 @@ export interface STSFlow {
   from_mmsi: number | null;
   confidence: "high" | "medium" | null;
   reasons: string[];
+}
+
+/** Distance between the two ships at one moment. */
+export interface STSSeparation {
+  time: string;
+  distance_nm: number;
+  /** A ship was silent for hours around this time, so the distance is a guess. */
+  estimated: boolean;
 }
 
 /** Both ships of one STS event on a shared timeline: vessel A, then vessel B. */
@@ -421,6 +418,7 @@ export interface STSJourney {
     confidence: number | null;
   };
   ships: STSJourneyShip[];
+  separation: STSSeparation[];
 }
 
 export interface STSEvent {

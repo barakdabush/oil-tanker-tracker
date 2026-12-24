@@ -121,13 +121,6 @@ def test_destination_text_that_is_no_port_is_not_shown_as_one():
     assert declared("CEUTA")["basis"] == "declared"
 
 
-def test_draft_that_never_moves_is_static():
-    ship = _ship(1, "A")
-    assert sts_journey.is_draft_static(_voyage(1, 12.0, 12.0), ship)
-    assert not sts_journey.is_draft_static(_voyage(1, 21.0, 11.0), ship)
-    assert not sts_journey.is_draft_static([_fix(0)], ship)
-
-
 @pytest.mark.asyncio
 async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     ships = {1: _ship(1, "GIVER"), 2: _ship(2, "RECEIVER")}
@@ -149,8 +142,6 @@ async def test_both_ships_are_split_around_one_transfer(monkeypatch):
     assert (journey.meeting.place, journey.meeting.flow.kind, journey.meeting.flow.from_mmsi) == ("Melaka", "cargo", 1)
     giver, receiver = journey.ships
     assert (giver.role, receiver.role) == ("giver", "receiver")
-    assert (giver.draft_before, giver.draft_after, receiver.load_after) == (21.0, 11.0, "loaded")
-    assert giver.fill_before > 0.9 and giver.fill_after < 0.2
-    [inbound], [outbound] = giver.steps_before, giver.steps_after
-    assert (inbound.kind, inbound.to_place, outbound.from_place) == ("sail", "Melaka", "Melaka")
-    assert inbound.end_time <= START and outbound.start_time >= END
+    assert (giver.source.basis, giver.stops) == ("first_seen", [])
+    during = [p.distance_nm for p in journey.separation if START <= p.time <= END]
+    assert during and max(during) == 0

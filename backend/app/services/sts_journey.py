@@ -17,9 +17,9 @@ from app.services.sts_evidence import any_sanctioned
 from app.services.sts_partners import load_ship_meetings
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
-from app.utils.cargo import estimate_cargo_on_board
 from app.utils.geo import haversine_km
-from app.utils.journey import load_state, meeting_window, valid_drafts
+from app.utils.journey import meeting_window, valid_drafts
+from app.utils.separation import separation_series
 from app.utils.sts_cargo import assess_cargo
 from app.utils.sts_flow import assess_flow
 
@@ -28,7 +28,6 @@ _PORT_CALL_LOOKBACK = timedelta(days=90)
 _DECLARED_MAX_AGE = timedelta(days=30)  # Later, the AIS destination belongs to another voyage
 _DRAFT_EDGE = timedelta(hours=1)
 _SAME_AREA_KM = 50.0  # Stops this close to the transfer say nothing about where a ship came from
-_STATIC_DRAFT_M = 0.1
 
 
 def _between(track: Sequence, start: datetime, end: datetime) -> list:
@@ -174,30 +173,8 @@ async def _load_schedule(session: AsyncSession, mmsi: int):
     ).first()
 
 
-def is_draft_static(track: Sequence, vessel: Vessel) -> bool:
-    """One unchanged draft through the whole period: the crew probably never updates it."""
-    drafts = valid_drafts(track, vessel.length)
-    return bool(drafts) and max(drafts) - min(drafts) <= _STATIC_DRAFT_M
-
-
-def _cargo_level(vessel: Vessel, draft: Optional[float], when: str, static: bool) -> dict:
-    """What a draft says about the cargo on board; a draft that never moves says nothing."""
-    if static:
-        return {f"draft_{when}": draft}
-    cargo = estimate_cargo_on_board(
-        draft, min_draft=vessel.min_draft, max_draft=vessel.max_draft,
-        length_m=vessel.length, beam_m=vessel.beam, dwt=vessel.dwt,
-    )
-    return {
-        f"draft_{when}": draft,
-        f"load_{when}": load_state(draft, vessel.length),
-        f"fill_{when}": cargo.fill_fraction if cargo else None,
-        f"barrels_{when}": cargo.barrels if cargo else None,
-    }
-
-
 async def _describe_ship(
-    session: AsyncSession, vessel: Vessel, track: list, drafts: tuple, window: tuple, place: Optional[tuple],
+    session: AsyncSession, vessel: Vessel, track: list, window: tuple, place: Optional[tuple],
     place_label: Optional[str], ports: list, from_mmsi: Optional[int], now: datetime,
 ) -> dict:
     start, end = window
@@ -206,10 +183,6 @@ async def _describe_ship(
     after = await build_steps(session, vessel, [f for f in track if f.time >= end], ports)
     calls = await _cargo_calls(session, vessel.mmsi, start - _PORT_CALL_LOOKBACK)
     schedule = await _load_schedule(session, vessel.mmsi)
-    static = is_draft_static(track, vessel)
-    if static:
-        for step in (*before, *after):
-            step["load"] = "unknown"
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
@@ -219,11 +192,7 @@ async def _describe_ship(
         "role": None if from_mmsi is None else "giver" if from_mmsi == vessel.mmsi else "receiver",
         "source": find_source(calls, before, inbound, place, place_label, start),
         "destination": find_destination(calls, after, place, end, now, vessel, schedule),
-        "draft_static": static,
-        **_cargo_level(vessel, drafts[0], "before", static),
-        **_cargo_level(vessel, drafts[1], "after", static),
-        "steps_before": before,
-        "steps_after": after,
+        "stops": [step for step in (*before, *after) if step["kind"] == "stop"],
     }
 
 
@@ -255,7 +224,8 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
             "confidence": event.confidence,
         },
         "ships": [
-            await _describe_ship(session, v, track, draft, window, place, place_label, ports, flow.from_mmsi, now)
-            for v, track, draft in zip(vessels, tracks, drafts)
+            await _describe_ship(session, v, track, window, place, place_label, ports, flow.from_mmsi, now)
+            for v, track in zip(vessels, tracks)
         ],
+        "separation": separation_series(*tracks, window),
     }
