@@ -3,7 +3,8 @@
 The IMO number stays with the hull for life, so it is the only thing that joins two records.
 A ship can broadcast another ship's IMO. A record is therefore left out when its size differs,
 when it now reports a different IMO, or when the two were heard in places too far apart for one
-ship to sail between.
+ship to sail between. An MMSI we never heard ourselves (Global Fishing Watch lists it) has no
+positions to check, so it is only listed by name.
 """
 
 from __future__ import annotations
@@ -62,14 +63,19 @@ async def _heard_as_one_ship(session: AsyncSession, mmsis: tuple[int, int]) -> b
     return one_track(fixes)
 
 
-async def _same_ship_records(session: AsyncSession, vessel: Vessel, imo: int, rows: list[VesselIdentity]) -> list[Vessel]:
-    mmsis = {row.mmsi for row in rows if row.mmsi != vessel.mmsi and _latest_imo(rows, row.mmsi) == imo}
-    if not mmsis or len(mmsis) >= _MAX_RECORDS:
+async def _load_vessels(session: AsyncSession, mmsis: set[int]) -> list[Vessel]:
+    if not mmsis:
         return []
-    records = (await session.execute(select(Vessel).where(Vessel.mmsi.in_(mmsis)).order_by(Vessel.mmsi))).scalars().all()
+    query = select(Vessel).where(Vessel.mmsi.in_(mmsis)).order_by(Vessel.mmsi)
+    return list((await session.execute(query)).scalars().all())
+
+
+async def _same_ship_records(session: AsyncSession, vessel: Vessel, candidates: list[Vessel]) -> list[Vessel]:
+    if len(candidates) >= _MAX_RECORDS:
+        return []
     return [
         record
-        for record in records
+        for record in candidates
         if are_lengths_compatible(vessel.length, record.length, min_tol_m=15.0, rel_tol=0.1)
         and await _heard_as_one_ship(session, (vessel.mmsi, record.mmsi))
     ]
@@ -88,7 +94,9 @@ def other_identities(vessel: Vessel, rows: Iterable[VesselIdentity]) -> tuple[Ot
         if mmsi == vessel.mmsi and (not name or last - first < _MIN_NAME_PERIOD):
             continue
         newer = shown_until is not None and last > shown_until
-        found.append(OtherIdentity(mmsi, seen[-1].name or None, flag_from_mmsi(mmsi), first, last, newer))
+        source = "ais" if any(row.source == "ais" for row in seen) else "gfw"
+        spelling = max((row.name for row in seen), key=len)  # Some sources drop the spaces
+        found.append(OtherIdentity(mmsi, spelling or None, flag_from_mmsi(mmsi), first, last, newer, source))
     return tuple(sorted(found, key=lambda identity: identity.last_seen, reverse=True))
 
 
@@ -97,15 +105,17 @@ async def load_hull(session: AsyncSession, vessel: Vessel) -> Hull:
     rows = await _load_identities(session, vessel)
     own_imo = vessel.imo if is_valid_imo(vessel.imo) else None
     imo = own_imo or _latest_imo(rows, vessel.mmsi)
-    records = await _same_ship_records(session, vessel, imo, rows) if imo else []
-    shared = any(row.mmsi != vessel.mmsi and row.imo == imo for row in rows)
-    if not own_imo and shared and not records:
-        imo = None  # Cleared from the record because it belongs to another ship
+    mmsis = {row.mmsi for row in rows if imo and row.mmsi != vessel.mmsi and _latest_imo(rows, row.mmsi) == imo}
+    candidates = await _load_vessels(session, mmsis)
+    records = await _same_ship_records(session, vessel, candidates)
+    never_heard = mmsis - {candidate.mmsi for candidate in candidates}
+    if not own_imo and candidates and not records:
+        imo, never_heard = None, set()  # Cleared from the record because it belongs to another ship
     everyone = [vessel, *records]
-    mmsis = {record.mmsi for record in everyone}
+    listed = {record.mmsi for record in everyone} | never_heard
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     return Hull(
         ids=tuple(ShipId(record.mmsi, imo or record.imo) for record in everyone),
         current=max(everyone, key=lambda record: record.last_seen or oldest),
-        others=other_identities(vessel, (row for row in rows if row.mmsi in mmsis)),
+        others=other_identities(vessel, (row for row in rows if row.mmsi in listed)),
     )

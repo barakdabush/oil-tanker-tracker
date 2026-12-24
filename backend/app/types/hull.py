@@ -25,6 +25,7 @@ class OtherIdentity:
     first_seen: datetime
     last_seen: datetime
     newer: bool  # it was used after the shown one
+    source: str  # ais: heard by us, gfw: known only from Global Fishing Watch
 
 
 @dataclass(frozen=True)

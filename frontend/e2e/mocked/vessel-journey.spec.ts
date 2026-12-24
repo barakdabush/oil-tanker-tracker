@@ -10,7 +10,7 @@ const vessel = (mmsi: number, name: string) => ({
 
 const journey = (mmsi: number, name: string, giver: number, partner: number, partnerName: string) => ({
   mmsi, name, destination: "JP KII", sanctioned: false, days: 14,
-  other_identities: [{ mmsi: 613000003, name: null, flag: null, first_seen: isoAgo(9000), last_seen: isoAgo(1), newer: true }],
+  other_identities: [{ mmsi: 613000003, name: null, flag: null, first_seen: isoAgo(9000), last_seen: isoAgo(1), newer: true, source: "ais" }],
   steps: [
     {
       kind: "stop", start_time: isoAgo(80), end_time: isoAgo(18), load: "loaded", place: "Melaka", draft_in: 11, draft_out: 20,

@@ -366,6 +366,8 @@ export interface OtherIdentity {
   last_seen: string;
   /** Used after the identity shown. */
   newer: boolean;
+  /** "gfw" when only Global Fishing Watch knows it. */
+  source: "ais" | "gfw";
 }
 
 export interface VesselJourney {

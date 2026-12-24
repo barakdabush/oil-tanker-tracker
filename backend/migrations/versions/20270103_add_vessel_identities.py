@@ -28,14 +28,15 @@ def upgrade() -> None:
         sa.Column("mmsi", sa.BigInteger(), primary_key=True, autoincrement=False),
         sa.Column("imo", sa.BigInteger(), primary_key=True, autoincrement=False),
         sa.Column("name", sa.String(255), primary_key=True),
+        sa.Column("source", sa.String(8), primary_key=True),
         sa.Column("first_seen", sa.DateTime(timezone=True), nullable=False),
         sa.Column("last_seen", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_vessel_identities_imo", "vessel_identities", ["imo"])
     # 990M+ are our own stand-in numbers, not real MMSIs
     op.execute(
-        "INSERT INTO vessel_identities (mmsi, imo, name, first_seen, last_seen) "
-        "SELECT mmsi, COALESCE(imo, 0), COALESCE(TRIM(name), ''), "
+        "INSERT INTO vessel_identities (mmsi, imo, name, source, first_seen, last_seen) "
+        "SELECT mmsi, COALESCE(imo, 0), COALESCE(TRIM(name), ''), 'ais', "
         "LEAST(COALESCE(created_at, last_seen), last_seen), last_seen "
         "FROM vessels WHERE last_seen IS NOT NULL AND mmsi < 990000000 "
         "AND (imo IS NOT NULL OR TRIM(name) <> '')"

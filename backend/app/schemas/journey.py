@@ -54,6 +54,7 @@ class OtherIdentity(BaseModel):
     first_seen: datetime
     last_seen: datetime
     newer: bool  # used after the identity shown
+    source: Literal["ais", "gfw"]  # gfw: known only from Global Fishing Watch
 
 
 class VesselJourneyResponse(BaseModel):

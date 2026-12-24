@@ -54,11 +54,13 @@
 
 .identities {
   margin: 2px 0 6px;
-  padding: 0;
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.5;
-  list-style: none;
+}
+
+.identities summary {
+  cursor: pointer;
 }
 
 .sanctioned {

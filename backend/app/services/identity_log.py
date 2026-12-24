@@ -9,6 +9,7 @@ from typing import Optional
 
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import VesselIdentity
 from app.services.hormuz_now_ingestion import is_synthetic_mmsi
@@ -33,25 +34,33 @@ def note_identity(mmsi: int, imo: object, name: Optional[str], seen: datetime) -
         _pending[key] = seen
 
 
+async def save_identities(session: AsyncSession, rows: list[dict]) -> None:
+    """Add identities, or widen the period of those already known."""
+    for start in range(0, len(rows), _ROWS_PER_INSERT):
+        insert = pg_insert(VesselIdentity).values(rows[start : start + _ROWS_PER_INSERT])
+        period = {
+            "first_seen": func.least(VesselIdentity.first_seen, insert.excluded.first_seen),
+            "last_seen": func.greatest(VesselIdentity.last_seen, insert.excluded.last_seen),
+        }
+        await session.execute(
+            insert.on_conflict_do_update(index_elements=["mmsi", "imo", "name", "source"], set_=period)
+        )
+
+
 async def flush_identities(session_factory: Callable[[], object], now: datetime) -> int:
     """Write the queue. On failure it stays queued for the next call."""
     for key in [k for k, written in _written.items() if now - written >= _REWRITE_AFTER]:
         del _written[key]
     batch = dict(sorted(_pending.items()))
     rows = [
-        {"mmsi": mmsi, "imo": imo, "name": name, "first_seen": seen, "last_seen": seen}
+        {"mmsi": mmsi, "imo": imo, "name": name, "source": "ais", "first_seen": seen, "last_seen": seen}
         for (mmsi, imo, name), seen in batch.items()
     ]
     if not rows:
         return 0
     try:
         async with session_factory() as session:
-            for start in range(0, len(rows), _ROWS_PER_INSERT):
-                insert = pg_insert(VesselIdentity).values(rows[start : start + _ROWS_PER_INSERT])
-                newest = func.greatest(VesselIdentity.last_seen, insert.excluded.last_seen)
-                await session.execute(
-                    insert.on_conflict_do_update(index_elements=["mmsi", "imo", "name"], set_={"last_seen": newest})
-                )
+            await save_identities(session, rows)
             await session.commit()
     except Exception as exc:
         logger.error(f"Could not save {len(rows)} ship identities: {exc}")

@@ -6,17 +6,29 @@ const countryNames = new Intl.DisplayNames(["en"], { type: "region" });
 const formatDay = (time: string) =>
   new Date(time).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
-/** Names and radio numbers the same ship used before or after the one shown. */
+function Identity({ identity: { mmsi, name, flag, first_seen, last_seen, newer, source } }: { identity: OtherIdentity }) {
+  return (
+    <div>
+      {newer ? "Later" : "Previously"}: <b>{name || "no name"}</b>
+      {flag && ` · ${countryNames.of(flag)}`} · MMSI {mmsi} · {formatDay(first_seen)} – {formatDay(last_seen)}
+      {source === "gfw" && " · from Global Fishing Watch"}
+    </div>
+  );
+}
+
+/** Names and radio numbers the same ship used before or after the one shown; the older ones fold away. */
 export function OtherIdentities({ identities }: { identities?: OtherIdentity[] }) {
   if (!identities?.length) return null;
+  const [newest, ...older] = identities;
   return (
-    <ul data-testid="other-identities" className={styles.identities} title="The same ship, recognised by its IMO number, which never changes">
-      {identities.map(({ mmsi, name, flag, first_seen, last_seen, newer }) => (
-        <li key={`${mmsi}-${name}`}>
-          {newer ? "Later" : "Previously"}: <b>{name || "no name"}</b>
-          {flag && ` · ${countryNames.of(flag)}`} · MMSI {mmsi} · {formatDay(first_seen)} – {formatDay(last_seen)}
-        </li>
-      ))}
-    </ul>
+    <div data-testid="other-identities" className={styles.identities} title="The same ship, recognised by its IMO number, which never changes">
+      <Identity identity={newest} />
+      {older.length > 0 && (
+        <details>
+          <summary>{older.length} older</summary>
+          {older.map((identity) => <Identity key={`${identity.mmsi}-${identity.name}`} identity={identity} />)}
+        </details>
+      )}
+    </div>
   );
 }
