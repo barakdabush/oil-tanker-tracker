@@ -82,6 +82,7 @@ def parse_ofac_sdn_csv(csv_text: str) -> list[dict]:
             continue
 
         program = clean_ofac_program(row[3])
+        callsign = _clean_ofac_val(row[5])
         vessel_type = _clean_ofac_val(row[6])
         flag = _clean_ofac_val(row[9])
         remarks = _clean_ofac_val(row[11])
@@ -101,6 +102,7 @@ def parse_ofac_sdn_csv(csv_text: str) -> list[dict]:
             "imo": imo,
             "mmsi": mmsi,
             "name": name[:255],
+            "callsign": callsign[:20] if callsign else None,
             "sdn_type": "vessel",
             "program": program[:128] if program else None,
             "flag": flag[:64] if flag else None,
@@ -154,6 +156,7 @@ class OfacSanctionsFetcher:
                         "imo": stmt.excluded.imo,
                         "mmsi": stmt.excluded.mmsi,
                         "name": stmt.excluded.name,
+                        "callsign": stmt.excluded.callsign,
                         "sdn_type": stmt.excluded.sdn_type,
                         "program": stmt.excluded.program,
                         "flag": stmt.excluded.flag,
