@@ -20,6 +20,7 @@ from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.hull_identity import load_hull
 from app.services.sts_evidence import any_sanctioned, draft_change
 from app.types.hull import Hull
+from app.utils.cargo import sourced_dwt
 from app.utils.geo import haversine_km
 from app.utils.journey import (
     find_stops,
@@ -94,7 +95,7 @@ async def _describe_meeting(session, vessel: Vessel, hull: Hull, track: list, pa
     return {
         "partner_mmsi": partner.mmsi,
         "partner_name": partner.name,
-        "partner_dwt": partner.dwt,
+        "partner_dwt": sourced_dwt(partner.dwt, partner.dwt_source),
         "partner_sanctioned": sanctioned,
         "start_time": start,
         "end_time": end,

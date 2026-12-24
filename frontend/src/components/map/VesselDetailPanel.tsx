@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import VesselVoyageChart from "../VesselVoyageChart";
 import { CargoWeightCell } from "./CargoWeightCell";
+import { DeadweightValue } from "./DeadweightValue";
 import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
 import type { Vessel, VesselScheduleDetail } from "@/lib/types";
@@ -269,7 +270,7 @@ export function VesselDetailPanel({
           <div>
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>DWT / Class</div>
             <div style={{ fontWeight: 600 }}>
-              {selectedVessel.dwt ? `${(selectedVessel.dwt / 1000).toFixed(0)}K t` : "—"}
+              <DeadweightValue dwt={selectedVessel.dwt} source={selectedVessel.dwt_source} />
               {(() => {
                 const L = Math.max(selectedVessel.length || 0, selectedVessel.beam || 0);
                 const cls =

@@ -7,23 +7,34 @@ bill-of-lading data. We estimate it too: `estimate_cargo_weight` in `backend/app
 drafts (its own history when known, else typical drafts of its size class).
 
 - `ballast` ships carry 0. Laden ships with no usable draft count as full, with a wide range.
-- Gas carriers get no weight: gas is so light that draft says little about it.
-- API fields: `cargo_tonnes`, `cargo_tonnes_low`, `cargo_tonnes_high`, `cargo_fill`, `dwt_source`.
+- No weight is shown for gas carriers (gas is so light that draft says little about it), or for loaded
+  ships whose deadweight has no source.
+- API fields: `cargo_tonnes`, `cargo_tonnes_low`, `cargo_tonnes_high`, `cargo_fill`, `dwt`, `dwt_source`.
 
 ## Deadweight
 
-AIS does not send deadweight, so most of ours were guessed from length × beam. Once a day
-`vessel_registry_fetcher.py` matches the fleet by IMO number against an open ship register
-(`app/utils/vessel_registry.py` decides what to accept):
+AIS does not send deadweight. `vessels.dwt_source` says where each one came from:
 
-| `dwt_source` | Meaning | Ships (live fleet, 2026-12-24) |
+| `dwt_source` | Meaning | Shown on the ship |
 |---|---|---|
-| `registry` | registered deadweight | 1,533 |
-| `gross_tonnage` | from registered gross tonnage; median error 2–6% over 5,000 GT | 682 |
-| empty | reported by a feed, or guessed from length × beam (16% high at the median) | 1,843 |
+| `registry` | registered deadweight, from the open register below | yes |
+| `us_fleet_list` | US Maritime Administration's list of US-flag ships, April 2023 | yes |
+| `hormuz_now` | reported by the hormuz.now feed | yes |
+| `gross_tonnage` | estimated from registered gross tonnage; median error 2–6% over 5,000 GT | yes, as an estimate |
+| `NULL` | our guess from length × beam | no, "Unknown" |
 
-Values that do not fit the ship's AIS size are ignored: usually a wrong IMO, or a pusher tug whose AIS
-length includes its barge.
+- **One ship:** always go through `sourced_dwt()`. The API does, so a guess never reaches the browser as a
+  ship's own figure. STS type reasons that rest on a guess say so.
+- **Totals and rules** (oil on water, flows, port totals, STS types, size filters) still use the guess, or
+  they would lose those ships. It is corrected per length band against 1,333 registered oil tankers
+  (`estimate_dwt_from_dimensions`), which cut the typical error on ships under 170 m from 27–42% to 5–13%.
+- **Older hormuz.now values** were stored without a source. They are recognised because our guesses are whole
+  hundreds of tonnes and no other feed reports deadweight; 284 of 285 matched the live feed. A round value
+  without a source cannot be told apart, so it counts as unknown.
+
+`vessel_registry_fetcher.py` runs once a day: it matches the fleet by IMO number
+(`app/utils/vessel_registry.py` decides what to accept) and refreshes the guesses. Values that do not fit
+the ship's AIS size are ignored: usually a wrong IMO, or a pusher tug whose AIS length includes its barge.
 
 Source: Kim, Hyoungchul (2026), *Vessels: Vessel Identifiers and Characteristics*,
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels, Wikidata

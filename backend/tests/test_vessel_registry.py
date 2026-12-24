@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.vessel_registry_fetcher import changes_for_vessel, parse_registry_csv
-from app.utils.cargo import estimate_cargo_weight, estimate_dwt_from_dimensions
+from app.services.vessel_registry_fetcher import add_us_fleet, changes_for_vessel, parse_registry_csv
+from app.utils.cargo import estimate_cargo_weight, estimate_dwt_from_dimensions, sourced_dwt
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
 CSV = """imo,deadweight,gross_tonnage,ship_type,builder
@@ -24,7 +24,7 @@ def _ship(**overrides):
 
 def _match(entry, **overrides):
     ship = vars(_ship(**overrides))
-    ship.pop("is_gas_carrier")
+    ship.pop("is_gas_carrier"), ship.pop("dwt")
     return match_registry(entry, **ship)
 
 
@@ -36,15 +36,35 @@ def test_parser_keeps_only_our_ships_with_a_tonnage():
 
 
 def test_registered_deadweight_replaces_any_value():
-    match = _match(RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000), dwt=310_000.0)
+    match = _match(RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000), dwt_source="hormuz_now")
     assert (match.dwt, match.dwt_source, match.is_gas_carrier) == (299_000, "registry", False)
 
 
 def test_gross_tonnage_replaces_our_guess_but_not_a_feed_value():
     entry = RegistryEntry(1, "Oil tanker", None, 30_000)
-    guess = estimate_dwt_from_dimensions(183.0, 32.0)
-    assert _match(entry, length=183.0, beam=32.0, dwt=guess).dwt == pytest.approx(48_900)
-    assert _match(entry, length=183.0, beam=32.0, dwt=70_000.0).dwt is None
+    ship = _ship(length=183.0, beam=32.0, dwt=47_300.0)
+    assert changes_for_vessel(ship, entry) == {"dwt": 48_900, "dwt_source": "gross_tonnage", "is_gas_carrier": False}
+    ship.dwt = 49_517.0  # not a whole hundred, so hormuz.now reported it
+    assert changes_for_vessel(ship, entry) == {"dwt_source": "hormuz_now", "is_gas_carrier": False}
+
+
+def test_ship_without_any_source_keeps_a_refreshed_guess_that_is_never_shown():
+    ship = _ship(length=100.0, beam=16.0, dwt=7_200.0)
+    changes = changes_for_vessel(ship, None)
+    assert changes == {"dwt": estimate_dwt_from_dimensions(100.0, 16.0), "dwt_source": None}
+    assert changes["dwt"] == pytest.approx(5_200)
+    assert sourced_dwt(**changes) is None
+    assert changes_for_vessel(_ship(length=100.0, beam=16.0, **changes), None) is None
+
+
+def test_us_fleet_list_only_fills_gaps():
+    entries = parse_registry_csv(CSV.splitlines(keepends=True), {9000001, 9000002})
+    us_list = ["IMO NUMBER,Ship Type,Gross Tons,Deadweight Tons\n",
+               '9000001,Tanker,"160,000","111,111"\n', '9000002,Tanker,"30,000","49,000"\n', "9000009,Tanker,1,1\n"]
+    add_us_fleet(entries, us_list, {9000001, 9000002})
+    assert entries[9000001].deadweight == 300_000
+    assert (entries[9000002].deadweight, entries[9000002].deadweight_source) == (49_000, "us_fleet_list")
+    assert set(entries) == {9000001, 9000002}
 
 
 def test_pusher_tug_with_its_barge_is_left_alone():
@@ -64,18 +84,23 @@ def test_ship_already_up_to_date_is_not_written_again():
 
 
 def _weight(draft=21.5, status="laden", **overrides):
-    hull = dict(min_draft=None, max_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0)
+    hull = dict(min_draft=None, max_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0, dwt_source="registry")
     return estimate_cargo_weight(draft, cargo_status=status, **(hull | overrides))
 
 
 def test_full_vlcc_carries_about_270_thousand_tonnes():
-    weight = _weight(dwt_source="registry")
+    weight = _weight()
     assert weight.tonnes == pytest.approx(270_800, abs=500)
     assert weight.low < weight.tonnes <= weight.high <= 300_000
 
 
+def test_guessed_deadweight_gives_no_cargo_weight():
+    assert _weight(dwt_source=None) is None
+    assert _weight(10.0, status="ballast", dwt_source=None).tonnes == 0
+
+
 def test_registered_deadweight_narrows_the_range():
-    known, guessed = _weight(16.0, dwt_source="registry"), _weight(16.0)
+    known, guessed = _weight(16.0), _weight(16.0, dwt_source="gross_tonnage")
     assert known.tonnes == guessed.tonnes
     assert known.high - known.low < guessed.high - guessed.low
 

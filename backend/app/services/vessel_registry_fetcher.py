@@ -1,8 +1,10 @@
-"""Fill real deadweights from an open ship register, matched by IMO number.
+"""Give every deadweight a source where one exists, once a day.
 
 Source: Kim, Hyoungchul (2026), "Vessels: Vessel Identifiers and Characteristics",
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels,
 Wikidata and others. It is downloaded at run time, not kept in this repository.
+
+The US Maritime Administration's list of US-flag ships (public domain, April 2023) fills some gaps.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import asyncio
 import csv
 import logging
 import tempfile
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional, TypeVar
 
 import httpx
 from sqlalchemy import select, update
@@ -19,11 +21,17 @@ from sqlalchemy import select, update
 from app.database import async_session
 from app.models import Vessel
 from app.services.vessel_writer import run_with_deadlock_retry
+from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 REGISTRY_CSV_URL = "https://raw.githubusercontent.com/hchulkim/vessels/main/data/vessels.csv"
+US_FLEET_CSV_URL = (
+    "https://raw.githubusercontent.com/jordanbell2357/uscg-nais-data/main/MARAD/DS_USFlag-Fleet_2023_04_10a.csv"
+)
 RUN_INTERVAL_SECONDS = 24 * 60 * 60
 RETRY_SECONDS = 60 * 60
 STARTUP_DELAY_SECONDS = 60
@@ -32,7 +40,7 @@ UPDATE_CHUNK = 200
 
 def _positive(raw: Optional[str]) -> Optional[float]:
     try:
-        number = float(raw or "")
+        number = float((raw or "").replace(",", ""))
     except ValueError:
         return None
     return number if 0 < number < 1_000_000 else None
@@ -51,28 +59,54 @@ def parse_registry_csv(lines: Iterable[str], wanted_imos: set[int]) -> dict[int,
     return entries
 
 
-def changes_for_vessel(vessel, entry: RegistryEntry) -> Optional[dict]:
+def add_us_fleet(entries: dict[int, RegistryEntry], lines: Iterable[str], wanted_imos: set[int]) -> None:
+    """Add deadweights from the US-flag fleet list for ships the register has none for."""
+    for row in csv.DictReader(lines):
+        raw_imo, deadweight = (row["IMO NUMBER"] or "").strip(), _positive(row["Deadweight Tons"])
+        if not raw_imo.isdigit() or int(raw_imo) not in wanted_imos or not deadweight:
+            continue
+        imo = int(raw_imo)
+        known = entries.get(imo)
+        if known is None or not known.deadweight:
+            ship_type = known.ship_type if known else (row["Ship Type"] or "").strip()
+            entries[imo] = RegistryEntry(imo, ship_type, deadweight, _positive(row["Gross Tons"]), DWT_SOURCE_US_FLEET)
+
+
+def known_source(vessel) -> Optional[str]:
+    """Where the stored deadweight came from; None when it is our guess.
+
+    Values stored before sources were recorded are told apart by rounding: our guesses are whole
+    hundreds of tonnes, and hormuz.now is the only feed that reports deadweight.
+    """
+    if vessel.dwt_source:
+        return vessel.dwt_source
+    return DWT_SOURCE_HORMUZ_NOW if vessel.dwt and vessel.dwt % 100 else None
+
+
+def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]:
     """The columns to write for one ship, or None when it is already up to date."""
-    match = match_registry(
+    source = known_source(vessel)
+    changes: dict = {"dwt_source": source}
+    if source is None:
+        changes["dwt"] = estimate_dwt_from_dimensions(vessel.length, vessel.beam) or vessel.dwt
+    match = entry and match_registry(
         entry,
         name=vessel.name,
         length=vessel.length,
         beam=vessel.beam,
-        dwt=vessel.dwt,
-        dwt_source=vessel.dwt_source,
+        dwt_source=source,
     )
-    if match is None:
-        return None
-    changes: dict = {"is_gas_carrier": match.is_gas_carrier}
-    if match.dwt is not None:
-        changes |= {"dwt": match.dwt, "dwt_source": match.dwt_source}
+    if match:
+        changes["is_gas_carrier"] = match.is_gas_carrier
+        if match.dwt is not None:
+            changes |= {"dwt": match.dwt, "dwt_source": match.dwt_source}
     if all(getattr(vessel, column) == value for column, value in changes.items()):
         return None
     return changes
 
 
 class VesselRegistryFetcher:
-    """Once a day, matches the fleet against the register."""
+    """Matches the fleet by IMO number against the register, and refreshes our guesses for the rest."""
 
     async def run_periodic(self) -> None:
         await asyncio.sleep(STARTUP_DELAY_SECONDS)
@@ -95,36 +129,32 @@ class VesselRegistryFetcher:
                         Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.length, Vessel.beam,
                         Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier,
                     )
-                    .where(Vessel.imo.isnot(None))
                     .order_by(Vessel.mmsi)
                 )
             ).all()
-        entries = await self._download({v.imo for v in vessels})
-        updates = [
-            (v.mmsi, changes)
-            for v in vessels
-            if v.imo in entries and (changes := changes_for_vessel(v, entries[v.imo]))
-        ]
+        wanted_imos = {v.imo for v in vessels if v.imo}
+        entries = await self._download(REGISTRY_CSV_URL, lambda lines: parse_registry_csv(lines, wanted_imos))
+        if wanted_imos and not entries:
+            raise ValueError("the register matched none of our ships")
+        await self._download(US_FLEET_CSV_URL, lambda lines: add_us_fleet(entries, lines, wanted_imos))
+        updates = [(v.mmsi, changes) for v in vessels if (changes := changes_for_vessel(v, entries.get(v.imo)))]
         for start in range(0, len(updates), UPDATE_CHUNK):
             chunk = updates[start : start + UPDATE_CHUNK]
             await run_with_deadlock_retry(lambda: self._store(chunk), label="vessel_registry")
         logger.info(f"Ship register: {len(entries)} of {len(vessels)} ships matched, {len(updates)} updated.")
         return len(updates)
 
-    async def _download(self, wanted_imos: set[int]) -> dict[int, RegistryEntry]:
-        """Stream the 25 MB file through disk, so the worker never holds it in memory."""
+    async def _download(self, url: str, read_lines: Callable[[Iterable[str]], T]) -> T:
+        """Stream a file through disk (the register is 25 MB), so the worker never holds it in memory."""
         with tempfile.TemporaryFile("w+b") as raw_file:
             async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-                async with client.stream("GET", REGISTRY_CSV_URL) as response:
+                async with client.stream("GET", url) as response:
                     response.raise_for_status()
                     async for block in response.aiter_bytes():
                         raw_file.write(block)
             raw_file.seek(0)
-            text_lines = (line.decode("utf-8", errors="replace") for line in raw_file)
-            entries = await asyncio.to_thread(parse_registry_csv, text_lines, wanted_imos)
-        if wanted_imos and not entries:
-            raise ValueError("the register matched none of our ships")
-        return entries
+            text_lines = (line.decode("utf-8-sig", errors="replace") for line in raw_file)
+            return await asyncio.to_thread(read_lines, text_lines)
 
     async def _store(self, updates: list[tuple[int, dict]]) -> None:
         async with async_session() as session:

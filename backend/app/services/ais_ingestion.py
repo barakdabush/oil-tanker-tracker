@@ -198,8 +198,9 @@ _GO_TIME_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s*([+-]\d{2}:?\d{2})?(?:\s+UTC)?$"
 )
 
-from app.utils.dimensions import DimensionGuard, would_correct
+from app.utils.dimensions import DimensionGuard, dwt_fit, would_correct
 from app.utils.cargo import (
+    DWT_SOURCE_HORMUZ_NOW,
     estimate_dwt_from_dimensions,
     is_draft_physically_valid,
 )
@@ -256,6 +257,7 @@ _last_ui_updates = {}
 _last_seen_timestamps = {}
 _known_drafts = {}
 _known_dwts: dict[int, float] = {}     # MMSI -> positive DWT for small-craft guard
+_sourced_dwts: set[int] = set()        # MMSIs whose DWT is not our guess from length x beam
 _known_lengths: dict[int, float] = {}  # MMSI -> positive hull length (m)
 _known_beams: dict[int, float] = {}    # MMSI -> positive hull beam (m)
 _dimension_guard = DimensionGuard()    # stops feeds from flip-flopping a vessel's size
@@ -529,6 +531,7 @@ async def start_ais_ingestion():
                     Vessel.length,
                     Vessel.beam,
                     Vessel.dwt,
+                    Vessel.dwt_source,
                     Vessel.name,
                     Vessel.last_lat,
                     Vessel.last_lon,
@@ -543,6 +546,8 @@ async def start_ais_ingestion():
             for row in result.all():
                 if row.dwt is not None and row.dwt > 0:
                     _known_dwts[row.mmsi] = row.dwt
+                    if row.dwt_source:
+                        _sourced_dwts.add(row.mmsi)
                 if row.length is not None and row.length > 0:
                     _known_lengths[row.mmsi] = row.length
                 if row.beam is not None and row.beam > 0:
@@ -1318,10 +1323,17 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
                     _retire_vessel_mmsis.add(syn_cand)
 
             was_length_known = mmsi in _known_lengths
-            was_dwt_known = mmsi in _known_dwts
-            dwt_allowed = is_mmsi_flag_compatible(mmsi, rec.get("flag"))
-            if not was_dwt_known and rec.get("dwt") is not None and rec["dwt"] > 0 and dwt_allowed:
-                _known_dwts[mmsi] = rec["dwt"]
+            # The feed's deadweight replaces our guess, never a sourced value
+            feed_dwt = rec.get("dwt") if mmsi not in _sourced_dwts else None
+            if (
+                not feed_dwt
+                or not is_mmsi_flag_compatible(mmsi, rec.get("flag"))
+                or dwt_fit(_known_lengths.get(mmsi), _known_beams.get(mmsi), feed_dwt) is False
+            ):
+                feed_dwt = None
+            if feed_dwt:
+                _known_dwts[mmsi] = feed_dwt
+                _sourced_dwts.add(mmsi)
             known_len_before = _known_lengths.get(mmsi)
             length_corrected = False
             if (
@@ -1364,13 +1376,8 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
                     and v_data.get("length") is None
                 ):
                     v_data["length"] = rec["length"]
-                if (
-                    not was_dwt_known
-                    and dwt_allowed
-                    and rec.get("dwt") is not None
-                    and v_data.get("dwt") is None
-                ):
-                    v_data["dwt"] = rec["dwt"]
+                if feed_dwt:
+                    v_data["dwt"], v_data["dwt_source"] = feed_dwt, DWT_SOURCE_HORMUZ_NOW
                 if rec.get("destination") and not v_data.get("destination"):
                     v_data["destination"] = rec["destination"]
         else:
@@ -1391,7 +1398,7 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
                 if rec.get("length") is not None and v_data.get("length") is None:
                     v_data["length"] = rec["length"]
                 if rec.get("dwt") is not None and v_data.get("dwt") is None:
-                    v_data["dwt"] = rec["dwt"]
+                    v_data["dwt"], v_data["dwt_source"] = rec["dwt"], DWT_SOURCE_HORMUZ_NOW
                 if rec.get("destination") and not v_data.get("destination"):
                     v_data["destination"] = rec["destination"]
 

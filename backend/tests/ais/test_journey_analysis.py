@@ -24,7 +24,7 @@ def _fix(hour, lat, lon, *, speed=0.0, heading=0.0, draft=None, mmsi=1):
 
 def _vlcc(mmsi, name):
     return SimpleNamespace(
-        mmsi=mmsi, name=name, imo=None, length=333.0, beam=60.0, dwt=300_000.0, flag=None, destination="JP KII"
+        mmsi=mmsi, name=name, imo=None, length=333.0, beam=60.0, dwt=300_000.0, dwt_source="registry", flag=None, destination="JP KII"
     )
 
 
