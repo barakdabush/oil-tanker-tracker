@@ -222,6 +222,8 @@ export interface DelayedVesselListResponse {
 export interface VesselListResponse {
   vessels: Vessel[];
   total: number;
+  /** MMSI -> what matched the search, when not the ship's current name or MMSI. */
+  also_seen_as?: Record<string, string>;
 }
 
 export interface Position {
@@ -235,9 +237,24 @@ export interface Position {
   draft: number | null;
 }
 
+/** Another MMSI of the same ship, whose positions are part of the trail. */
+export interface JoinedMmsi {
+  mmsi: number;
+  name: string | null;
+  /** Joined by IMO number after a silence too long to check the move. */
+  probable: boolean;
+}
+
 export interface TrailResponse {
   mmsi: number;
+  /** Recorded only; each carries the MMSI it was sent under. */
   positions: Position[];
+  joined?: JoinedMmsi[];
+}
+
+export interface EstimatedRoutesResponse {
+  /** One per requested leg; null when no sea route fits. */
+  routes: ([number, number][] | null)[];
 }
 
 // ─── Port Types ─────────────────────────────────────────────────────────────
@@ -378,6 +395,8 @@ export interface OtherIdentity {
   newer: boolean;
   /** "gfw" when only Global Fishing Watch knows it. */
   source: "ais" | "gfw";
+  /** Joined by IMO number after a silence too long to check the move. */
+  probable?: boolean;
 }
 
 export interface VesselJourney {

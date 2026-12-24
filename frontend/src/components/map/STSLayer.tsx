@@ -1,9 +1,10 @@
 import React, { useMemo } from "react";
 import { CircleMarker, Marker, Popup, Tooltip, useMap, Polyline, Pane } from "react-leaflet";
 import L from "leaflet";
-import type { STSEvent, TrailResponse, Vessel } from "@/lib/types";
+import type { Position, STSEvent, TrailResponse, Vessel } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
 import { stsTypeInfo } from "../sts/stsTypes";
+import { splitTrailSegments } from "./trailGaps";
 import {
   STS_COLOR_A,
   STS_COLOR_B,
@@ -22,6 +23,12 @@ function isValidCoord(p: { latitude?: number; longitude?: number } | null | unde
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
   return Math.abs(lat) > 0.001 || Math.abs(lon) > 0.001;
 }
+
+const toLatLon = (p?: Position): [number, number] | undefined => p && [p.latitude, p.longitude];
+
+/** Only what was recorded: no line crosses a silence. */
+const toLines = (positions: Position[]) =>
+  splitTrailSegments(positions).map((part) => part.map((p): [number, number] => [p.latitude, p.longitude]));
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 
@@ -390,38 +397,38 @@ export const STSLayer = React.memo(function STSLayer({
           return Number.isFinite(ms) && ms >= investigation.contextStartMs && ms <= investigation.contextEndMs;
         };
 
-        const ctxA = investigation.vesselA.positions.filter(inContextWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
-        const ctxB = investigation.vesselB.positions.filter(inContextWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
-        const encA = investigation.vesselA.positions.filter(inWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
-        const encB = investigation.vesselB.positions.filter(inWindow).map((p: any) => [p.latitude, p.longitude] as [number, number]);
+        const ctxA = investigation.vesselA.positions.filter(inContextWindow);
+        const ctxB = investigation.vesselB.positions.filter(inContextWindow);
+        const encA = investigation.vesselA.positions.filter(inWindow);
+        const encB = investigation.vesselB.positions.filter(inWindow);
 
-        const entryA = encA[0] ?? ctxA[0];
-        const entryB = encB[0] ?? ctxB[0];
+        const entryA = toLatLon(encA[0] ?? ctxA[0]);
+        const entryB = toLatLon(encB[0] ?? ctxB[0]);
 
         return (
           <>
             <Pane name="sts-trail-pane" style={{ zIndex: 605 }}>
               {ctxA.length > 1 && (
                 <Polyline
-                  positions={ctxA}
+                  positions={toLines(ctxA)}
                   pathOptions={{ color: STS_COLOR_A, weight: 2.5, opacity: 0.45, dashArray: "6, 8" }}
                 />
               )}
               {ctxB.length > 1 && (
                 <Polyline
-                  positions={ctxB}
+                  positions={toLines(ctxB)}
                   pathOptions={{ color: STS_COLOR_B, weight: 2.5, opacity: 0.45, dashArray: "6, 8" }}
                 />
               )}
               {encA.length > 1 && (
                 <Polyline
-                  positions={encA}
+                  positions={toLines(encA)}
                   pathOptions={{ color: STS_COLOR_A, weight: 4, opacity: 0.9, className: "sts-trail-a" }}
                 />
               )}
               {encB.length > 1 && (
                 <Polyline
-                  positions={encB}
+                  positions={toLines(encB)}
                   pathOptions={{ color: STS_COLOR_B, weight: 4, opacity: 0.9, className: "sts-trail-b" }}
                 />
               )}

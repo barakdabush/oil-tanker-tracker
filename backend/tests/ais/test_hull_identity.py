@@ -26,9 +26,9 @@ def _fix(mmsi, hour, lat):
     return SimpleNamespace(mmsi=mmsi, time=T0 + timedelta(hours=hour), latitude=lat, longitude=30.0)
 
 
-async def _hull(monkeypatch, vessel, rows, records, one_ship=True):
+async def _hull(monkeypatch, vessel, rows, records, match="same"):
     monkeypatch.setattr(hull_identity, "_load_identities", AsyncMock(return_value=rows))
-    monkeypatch.setattr(hull_identity, "_heard_as_one_ship", AsyncMock(return_value=one_ship))
+    monkeypatch.setattr(hull_identity, "_compare_records", AsyncMock(return_value=match))
     found = MagicMock()
     found.scalars.return_value.all.return_value = records
     return await hull_identity.load_hull(MagicMock(execute=AsyncMock(return_value=found)), vessel)
@@ -53,13 +53,13 @@ async def test_old_and_new_identity_are_one_ship(monkeypatch, asked, newer):
 async def test_record_of_another_size_or_place_is_not_joined(monkeypatch):
     vessel = _vessel(NEW, imo=IMO)
     assert (await _hull(monkeypatch, vessel, ROWS, [_vessel(OLD, length=180.0)])).mmsis == (NEW,)
-    assert (await _hull(monkeypatch, vessel, ROWS, [_vessel(OLD)], one_ship=False)).mmsis == (NEW,)
+    assert (await _hull(monkeypatch, vessel, ROWS, [_vessel(OLD)], match="different")).mmsis == (NEW,)
 
 
 @pytest.mark.asyncio
 async def test_a_borrowed_imo_is_not_trusted(monkeypatch):
     impostor = _vessel(OLD)  # its IMO was cleared: another ship is heard elsewhere with it
-    hull = await _hull(monkeypatch, impostor, ROWS, [_vessel(NEW, imo=IMO)], one_ship=False)
+    hull = await _hull(monkeypatch, impostor, ROWS, [_vessel(NEW, imo=IMO)], match="different")
     assert (hull.mmsis, hull.imo) == ((OLD,), None)
 
 
@@ -79,10 +79,46 @@ async def test_identity_known_only_elsewhere_is_listed_but_adds_no_positions(mon
     assert [(o.name, o.flag, o.source) for o in hull.others] == [("BAY GLOBAL", "CM", "ais"), ("FRONT BALDER", "MH", "gfw")]
 
 
-def test_two_places_at_once_is_not_one_track():
-    same_route = [_fix(OLD, 0, 10.0), _fix(OLD, 1, 10.2), _fix(NEW, 5, 11.0), _fix(NEW, 6, 11.2)]
-    assert hull_identity.one_track(same_route)
-    assert not hull_identity.one_track([_fix(m, h + (m == NEW) / 2, 10.0 if m == OLD else 50.0) for h in range(4) for m in (OLD, NEW)])
+@pytest.mark.parametrize(
+    "fixes, match",
+    [
+        ([_fix(OLD, 0, 10.0), _fix(OLD, 1, 10.2), _fix(NEW, 5, 11.0), _fix(NEW, 6, 11.2)], "same"),
+        ([_fix(OLD, 0, 10.0), _fix(NEW, 5, 40.0)], "different"),  # 3,300 km in five hours
+        ([_fix(OLD, 0, 10.0), _fix(NEW, 31 * 24, 40.0)], "probable"),
+        ([_fix(OLD, 0, 10.0)], "probable"),  # nothing to check
+        # Both active at once: in the same place, then 220 km apart, which each hop alone would allow
+        ([_fix(m, h * 6 + 3 * (m == NEW), 10.0) for h in range(4) for m in (OLD, NEW)], "same"),
+        ([_fix(m, h * 12 + 6 * (m == NEW), 10.0 + 2 * (m == NEW)) for h in range(4) for m in (OLD, NEW)], "different"),
+    ],
+)
+def test_positions_decide_whether_two_mmsis_are_one_ship(fixes, match):
+    assert hull_identity.compare_tracks(fixes) == match
+
+
+@pytest.mark.asyncio
+async def test_join_after_a_long_silence_is_marked_probable(monkeypatch):
+    hull = await _hull(monkeypatch, _vessel(NEW, imo=IMO), ROWS, [_vessel(OLD)], match="probable")
+    assert (hull.mmsis, hull.probable, hull.others[0].probable) == ((NEW, OLD), {OLD}, True)
+
+
+@pytest.mark.asyncio
+async def test_two_records_that_exclude_each_other_are_not_both_joined(monkeypatch):
+    third = 538006223
+    rows = [*ROWS, _row(third, IMO, "FRONT BALDER", 0, 15)]
+    monkeypatch.setattr(hull_identity, "_load_identities", AsyncMock(return_value=rows))
+    compare = AsyncMock(side_effect=lambda _s, mmsis: "same" if NEW in mmsis else "different")
+    monkeypatch.setattr(hull_identity, "_compare_records", compare)
+    found = MagicMock()
+    found.scalars.return_value.all.return_value = [_vessel(OLD, last=10), _vessel(third, last=15)]
+    hull = await hull_identity.load_hull(MagicMock(execute=AsyncMock(return_value=found)), _vessel(NEW, imo=IMO))
+    assert hull.mmsis == (NEW, third)
+
+
+@pytest.mark.asyncio
+async def test_without_an_imo_nothing_is_joined(monkeypatch):
+    rows = [_row(NEW, 0, "TASSOS", 11, 20)]
+    hull = await _hull(monkeypatch, _vessel(NEW), rows, [_vessel(OLD, "TASSOS")])
+    assert (hull.mmsis, hull.others) == ((NEW,), ())
 
 
 def test_new_name_on_the_same_mmsi_is_listed_but_a_garbled_one_is_not():

@@ -26,6 +26,7 @@ class OtherIdentity:
     last_seen: datetime
     newer: bool  # it was used after the shown one
     source: str  # ais: heard by us, gfw: known only from Global Fishing Watch
+    probable: bool = False  # joined by IMO after a silence too long to check the move
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class Hull:
     ids: tuple[ShipId, ...]  # the ship asked for, then its other MMSIs
     current: Vessel  # the record heard last
     others: tuple[OtherIdentity, ...] = ()  # newest first
+    probable: frozenset[int] = frozenset()  # MMSIs whose move was too long ago to check
 
     @property
     def mmsis(self) -> tuple[int, ...]:

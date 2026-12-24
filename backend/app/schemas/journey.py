@@ -55,6 +55,7 @@ class OtherIdentity(BaseModel):
     last_seen: datetime
     newer: bool  # used after the identity shown
     source: Literal["ais", "gfw"]  # gfw: known only from Global Fishing Watch
+    probable: bool = False  # joined by IMO after a silence too long to check the move
 
 
 class VesselJourneyResponse(BaseModel):

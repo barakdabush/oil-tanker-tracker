@@ -1,5 +1,6 @@
 /* Map utility functions and constants */
 import type { Vessel } from "@/lib/types";
+import { isTrailBreak } from "./trailGaps";
 
 export const timeLabelMap: Record<number, string> = {
   0: "All",
@@ -198,8 +199,6 @@ export function trailColor(idx: number, total: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-export const TRAIL_BREAK_DISTANCE_KM = 1500;
-
 export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
@@ -208,25 +207,6 @@ export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: numb
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
   return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
-}
-
-/** Split a chronological trail into contiguous segments whenever consecutive points exceed maxGapKm. */
-export function splitTrailSegments<T extends { latitude: number; longitude: number }>(
-  points: T[],
-  maxGapKm: number = TRAIL_BREAK_DISTANCE_KM
-): T[][] {
-  if (points.length === 0) return [];
-  const segments: T[][] = [[points[0]]];
-  for (let i = 1; i < points.length; i++) {
-    const prev = points[i - 1];
-    const curr = points[i];
-    if (haversineKm(prev.latitude, prev.longitude, curr.latitude, curr.longitude) > maxGapKm) {
-      segments.push([curr]);
-    } else {
-      segments[segments.length - 1].push(curr);
-    }
-  }
-  return segments;
 }
 
 export function kmToNauticalMiles(km: number): number {
@@ -487,6 +467,7 @@ export interface TrailClickPointInput {
   latitude: number;
   longitude: number;
   speed?: number | null;
+  mmsi?: number;
 }
 
 export interface TrailClickResolution {
@@ -547,7 +528,7 @@ export function resolveTrailClick(
   for (let i = 0; i < trailPoints.length - 1; i++) {
     const p1 = trailPoints[i];
     const p2 = trailPoints[i + 1];
-    if (haversineKm(p1.latitude, p1.longitude, p2.latitude, p2.longitude) > TRAIL_BREAK_DISTANCE_KM) {
+    if (isTrailBreak(p1, p2)) {
       continue;
     }
     const a = projectedPoints[i];

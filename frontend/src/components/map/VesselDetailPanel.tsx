@@ -5,7 +5,9 @@ import { CargoWeightCell } from "./CargoWeightCell";
 import { DeadweightValue } from "./DeadweightValue";
 import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
-import type { Vessel, VesselScheduleDetail } from "@/lib/types";
+import type { JoinedMmsi, Vessel, VesselScheduleDetail } from "@/lib/types";
+import { TrailNotes } from "./TrailNotes";
+import type { TrailGap } from "./trailGaps";
 import { formatUtcDateTime, getStateReasonMeta, getVesselColor, getVesselStatus, timeLabelMap } from "./utils";
 import { getScheduleStatusColor, getScheduleStatusLabel } from "@/lib/scheduleUtils";
 
@@ -49,6 +51,8 @@ interface VesselDetailPanelProps {
   setShowProjectedRoute?: (v: boolean) => void;
   onClose: () => void;
   trailHours: number;
+  joinedMmsis: JoinedMmsi[];
+  trailGaps: TrailGap[];
   setTrailHours: (h: number) => void;
   loadingTrail: boolean;
   trailPointsCount: number;
@@ -65,6 +69,8 @@ export function VesselDetailPanel({
   setShowProjectedRoute,
   onClose,
   trailHours,
+  joinedMmsis,
+  trailGaps,
   setTrailHours,
   loadingTrail,
   trailPointsCount,
@@ -496,6 +502,7 @@ export function VesselDetailPanel({
               </button>
             ))}
           </div>
+          <TrailNotes joined={joinedMmsis} gaps={trailGaps} />
         </div>
       </div>
     </div>
