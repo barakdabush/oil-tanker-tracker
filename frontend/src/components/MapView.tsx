@@ -27,6 +27,7 @@ import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI"
 import { getVesselStateKey, type STSContactAnalysis } from "./map/utils";
 import { kindOf, type ShipKind } from "./map/shipTypes";
 import { useShipColour } from "./map/useShipColour";
+import { useShipFilter } from "./map/useShipFilter";
 import { STSLayer } from "./map/STSLayer";
 import { STSTypePicker } from "./sts/STSTypePicker";
 import { useSTSTypeFilter } from "./sts/useSTSTypeFilter";
@@ -158,6 +159,7 @@ export default function MapView() {
   const [mobileLegendOpen, setMobileLegendOpen] = useState(false);
   const [dockSize, setDockSize] = useState<DockSize>("compact");
   const [shipColour, setShipColour] = useShipColour();
+  const shipFilter = useShipFilter();
   const shipLayerRef = useRef<VesselLayerHandle | null>(null);
   const { isOpen: mobileNavOpen, toggle: toggleMobileNav } = useMobileNav();
 
@@ -212,12 +214,19 @@ export default function MapView() {
     portOverview?.vessels.forEach((v) => allVesselsRef.current.set(v.mmsi, v));
   }, [portOverview]);
 
-  const shownVessels = useMemo(() => {
+  const portOrAllVessels = useMemo(() => {
     if (!selectedPort) return vessels;
     const portVessels = portOverview?.vessels ?? [];
     if (!selectedVessel || portVessels.some((v) => v.mmsi === selectedVessel.mmsi)) return portVessels;
     return [...portVessels, selectedVessel];
   }, [selectedPort, portOverview, vessels, selectedVessel]);
+  // The selected ship and a highlighted STS pair are never filtered out
+  const shownVessels = useMemo(() => {
+    if (!shipFilter.isActive) return portOrAllVessels;
+    return portOrAllVessels.filter(
+      (v) => shipFilter.isShown(v) || v.mmsi === selectedVessel?.mmsi || stsHighlightedMmsis?.includes(v.mmsi)
+    );
+  }, [portOrAllVessels, shipFilter, selectedVessel?.mmsi, stsHighlightedMmsis]);
 
   const selectedVesselRef = useRef(selectedVessel);
   const stsHighlightedMmsisRef = useRef(stsHighlightedMmsis);
@@ -1008,12 +1017,12 @@ export default function MapView() {
 
   const shipKindCounts = useMemo(() => {
     const counts: Partial<Record<ShipKind, number>> = {};
-    for (const v of shownVessels) {
+    for (const v of portOrAllVessels) {
       const { id } = kindOf(v);
       counts[id] = (counts[id] ?? 0) + 1;
     }
     return counts;
-  }, [shownVessels]);
+  }, [portOrAllVessels]);
 
   const satelliteMatchedCount = useMemo(
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
@@ -1267,6 +1276,8 @@ export default function MapView() {
             shipKindCounts={shipKindCounts}
             shipColour={shipColour}
             setShipColour={setShipColour}
+            shipFilter={shipFilter}
+            hiddenShips={portOrAllVessels.length - shownVessels.length}
             portsCount={ports.length}
             satelliteDarkCount={satelliteDarkCount}
             satelliteMatchedCount={satelliteMatchedCount}

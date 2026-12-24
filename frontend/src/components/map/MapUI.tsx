@@ -4,6 +4,7 @@ import type { SatelliteScene, Vessel } from "@/lib/types";
 import { ShipColourSwitch, ShipShapeLegend } from "./ShipLegend";
 import type { ShipKind } from "./shipTypes";
 import type { ShipColour } from "./useShipColour";
+import type { ShipFilter } from "./useShipFilter";
 import { SAR_DARK_COLOR, SAR_MATCHED_COLOR } from "./SatelliteLayer";
 
 interface MapUIProps {
@@ -142,6 +143,8 @@ export function MapLegend({
   shipKindCounts,
   shipColour,
   setShipColour,
+  shipFilter,
+  hiddenShips,
   portsCount = 0,
   satelliteDarkCount = 0,
   satelliteMatchedCount = 0,
@@ -175,12 +178,15 @@ export function MapLegend({
   shipKindCounts: Partial<Record<ShipKind, number>>;
   shipColour: ShipColour;
   setShipColour: (next: ShipColour) => void;
+  shipFilter: ShipFilter;
+  hiddenShips: number;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
   const [shapesOpen, setShapesOpen] = useState(false);
-  // The type colours are explained there, so it cannot be closed while they are in use
-  const showShapes = shapesOpen || shipColour === "type";
+  // The type colours are explained there, and hidden ships are listed there
+  const mustShowShapes = shipColour === "type" || shipFilter.isActive;
+  const showShapes = shapesOpen || mustShowShapes;
   const totalVessels = Object.values(vesselStateCounts).reduce((a, b) => a + b, 0);
 
   return (
@@ -218,7 +224,7 @@ export function MapLegend({
         </div>
       </div>
       <ShipColourSwitch colour={shipColour} onChange={setShipColour}>
-        {shipColour === "status" && (
+        {!mustShowShapes && (
           <button
             type="button"
             data-testid="ship-shapes-toggle"
@@ -287,7 +293,9 @@ export function MapLegend({
           </div>
         );
       })}
-      {showShapes && <ShipShapeLegend colour={shipColour} counts={shipKindCounts} />}
+      {showShapes && (
+        <ShipShapeLegend colour={shipColour} counts={shipKindCounts} filter={shipFilter} hiddenShips={hiddenShips} />
+      )}
       {showSatellite && (
         <>
           <div

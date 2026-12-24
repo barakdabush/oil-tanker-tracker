@@ -2,6 +2,7 @@ import React from "react";
 import { ShipIcon } from "./ShipIcon";
 import { SHIP_KINDS, SHIP_SIZES, type ShipKind } from "./shipTypes";
 import type { ShipColour } from "./useShipColour";
+import type { ShipFilter } from "./useShipFilter";
 
 const NEUTRAL = "#cbd5e1";
 const FILLS: { label: string; fill: number | null }[] = [
@@ -39,35 +40,59 @@ export function ShipColourSwitch({
   );
 }
 
-/** What the shape, length and fill of a ship on the map mean. */
+/** What the shape, length and fill of a ship on the map mean. Types and sizes can be hidden here. */
 export function ShipShapeLegend({
   colour,
   counts,
+  filter,
+  hiddenShips,
 }: {
   colour: ShipColour;
   counts: Partial<Record<ShipKind, number>>;
+  filter: ShipFilter;
+  hiddenShips: number;
 }) {
   return (
     <div className="ship-legend" data-testid="ship-shape-legend">
-      <div className="ship-legend-title">Shape = cargo type</div>
+      <div className="ship-legend-title">Shape = cargo type · tap to hide</div>
       <div className="ship-legend-kinds">
         {SHIP_KINDS.map(({ id, label, color }) => (
-          <span key={id} className="ship-legend-kind">
+          <button
+            key={id}
+            type="button"
+            className="ship-legend-kind"
+            data-testid={`ship-kind-${id}`}
+            aria-pressed={!filter.hiddenKinds.has(id)}
+            title={`Show or hide: ${label}`}
+            onClick={() => filter.toggleKind(id)}
+          >
             <ShipIcon kind={id} color={colour === "type" ? color : NEUTRAL} />
             <span>{label}</span>
             <span className="ship-legend-count">{counts[id] ?? 0}</span>
-          </span>
+          </button>
         ))}
       </div>
-      <div className="ship-legend-title">Length = size</div>
+      <div className="ship-legend-title">Length = size · tap to hide</div>
       <div className="ship-legend-row">
         {[...SHIP_SIZES].reverse().map(({ id, tonnes, length }) => (
-          <span key={id} title={`${id}: ${tonnes}`}>
+          <button
+            key={id}
+            type="button"
+            data-testid={`ship-size-${id}`}
+            aria-pressed={!filter.hiddenSizes.has(id)}
+            title={`Show or hide ${id}: ${tonnes}`}
+            onClick={() => filter.toggleSize(id)}
+          >
             <ShipIcon kind="unknown" color={NEUTRAL} length={Math.round(length * 0.62)} />
             {id}
-          </span>
+          </button>
         ))}
       </div>
+      {filter.isActive && (
+        <button type="button" className="ship-legend-reset" data-testid="ship-filter-reset" onClick={filter.reset}>
+          {hiddenShips} hidden · Show all
+        </button>
+      )}
       <div className="ship-legend-title">Fill = cargo on board</div>
       <div className="ship-legend-row">
         {FILLS.map(({ label, fill }) => (

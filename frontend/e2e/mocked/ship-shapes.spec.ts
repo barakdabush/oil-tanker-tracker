@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
 
 const HERE = { last_lat: 25, last_lon: 55 };
 const PER_DEGREE_PX = (256 * 2 ** 11) / 360;
@@ -151,16 +151,45 @@ test("a click near a small ship picks the nearest one, and the panel says how th
   await expect(page.getByTestId("ship-size")).toContainText("VLCC · from its length");
 });
 
-test("a live position turns and moves the ship at once", async ({ page }) => {
-  let send: ((message: string) => void) | undefined;
-  await page.routeWebSocket(/\/api\/ws\/vessels/, (ws) => {
-    send = (message) => ws.send(message);
-  });
+test("a live position turns and moves the ship at once, and older data does not undo it", async ({ page }) => {
+  // In dev mode the page connects twice and closes the first connection, so send to every one
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/ws\/vessels/, (ws) => void sockets.push(ws));
   await openMap(page, [ship(1, 0)]);
-  send!(JSON.stringify({
-    type: "POSITION_UPDATE", mmsi: 1, lat: 25.01, lon: 55, speed: 11, course: 40, heading: 135, source: "test",
-    timestamp: new Date().toISOString(),
-  }));
-  await expect.poll(async () => (await look(page, 1)).bow).toBe(135);
-  expect(await page.evaluate(() => (window as any).__vesselMarkersMap.get(1).layer.getLatLng().lat)).toBe(25.01);
+  const latitude = () => page.evaluate(() => (window as any).__vesselMarkersMap.get(1).layer.getLatLng().lat);
+  await expect(async () => {
+    const update = {
+      type: "POSITION_UPDATE", mmsi: 1, lat: 25.01, lon: 55, speed: 11, course: 40, heading: 135, source: "test",
+      timestamp: new Date().toISOString(),
+    };
+    for (const ws of sockets) ws.send(JSON.stringify(update));
+    await expect.poll(async () => (await look(page, 1)).bow, { timeout: 1000 }).toBe(135);
+  }).toPass({ timeout: 15000 });
+  expect(await latitude()).toBe(25.01);
+  await page.getByTestId("ship-colour-type").click();
+  await expect.poll(async () => (await look(page, 1)).color).toBe("#94a3b8");
+  expect((await look(page, 1)).bow).toBe(135);
+  expect(await latitude()).toBe(25.01);
+});
+
+test("types and sizes can be hidden, but never the selected ship", async ({ page }) => {
+  await openMap(page, [
+    ship(1, 0, { tanker_type: "crude", size_class: "VLCC" }), ship(2, 100, { tanker_type: "lpg" }), ship(3, 200),
+  ]);
+  const shown = () => page.evaluate(() => [...(window as any).__vesselMarkersMap.keys()].sort());
+  await page.getByTestId("ship-shapes-toggle").click();
+  await page.getByTestId("ship-kind-lpg").click();
+  await expect.poll(shown).toEqual([1, 3]);
+  await page.getByTestId("ship-size-VLCC").click();
+  await expect.poll(shown).toEqual([3]);
+  await expect(page.getByTestId("ship-kind-crude")).toContainText("1");
+  await expect(page.getByTestId("ship-filter-reset")).toHaveText("2 hidden · Show all");
+  await page.getByTestId("ship-filter-reset").click();
+  await expect.poll(shown).toEqual([1, 2, 3]);
+
+  await clickAt(page, 1);
+  await expect(page.getByTestId("ship-type")).toContainText("Crude oil");
+  await page.getByTestId("ship-kind-crude").click();
+  await page.getByTestId("ship-kind-unknown").click();
+  await expect.poll(shown).toEqual([1, 2]);
 });

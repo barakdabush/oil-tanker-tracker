@@ -765,6 +765,30 @@ html, body {
   color: var(--text-secondary);
 }
 
+.ship-legend button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ship-legend button[aria-pressed="false"] {
+  opacity: 0.35;
+  text-decoration: line-through;
+}
+
+.ship-legend .ship-legend-reset {
+  width: 100%;
+  min-height: 26px;
+  margin: 4px 0;
+  border: 1px solid #f59e0b;
+  border-radius: 6px;
+  color: #fbbf24;
+  font-weight: 600;
+}
+
 .ship-legend-title {
   margin: 4px 0 2px;
   font-size: 10px;
@@ -796,10 +820,11 @@ html, body {
   align-items: flex-end;
 }
 
-.ship-legend-row > span {
+.ship-legend .ship-legend-row > * {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-end;
   font-size: 9px;
 }
 
@@ -1619,6 +1644,10 @@ html, body {
 
   .ship-legend-kinds {
     grid-template-columns: 1fr;
+  }
+
+  .ship-legend button {
+    min-height: 30px;
   }
 
   .map-legend.mobile-legend-open {
