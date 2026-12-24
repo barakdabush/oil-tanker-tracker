@@ -179,8 +179,9 @@ class OilFundamentalsFetcher:
                     val = _to_float(item.get("value"))
                     if d is not None and val is not None:
                         out[d] = round(val, 2)
-                if len(out) >= 20:
+                if out:
                     return out
+                logger.warning(f"EIA v2 API returned no rows for {series_id}, falling back to public HTML")
             except Exception as e:
                 logger.warning(f"EIA v2 API for {series_id} failed ({type(e).__name__}), falling back to public HTML")
 
