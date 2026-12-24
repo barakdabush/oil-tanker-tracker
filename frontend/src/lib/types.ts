@@ -3,6 +3,18 @@
 /** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
 export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
 
+/** Why a ship is, or may be, on the US (OFAC) list. */
+export interface SanctionMatch {
+  /** False: only probably the same ship as the listed one, so never shown as sanctioned. */
+  certain: boolean;
+  program: string;
+  listed_name: string;
+  matched_on: "imo" | "mmsi";
+  matched_number: number;
+  /** The other MMSI that links this ship to the list. */
+  same_ship_mmsi: number | null;
+}
+
 export interface Vessel {
   mmsi: number;
   name: string | null;
@@ -36,6 +48,8 @@ export interface Vessel {
   cargo_status?: string | null;
   is_sanctioned?: boolean;
   sanctions_program?: string | null;
+  /** The reason; also set when it is not certain. */
+  sanction?: SanctionMatch | null;
   resolved_locode?: string | null;
   resolved_destination_name?: string | null;
   schedule_status?: string | null;
@@ -55,6 +69,7 @@ export interface VesselReplayTrack {
   dwt_source?: DwtSource | null;
   operational_state: string | null;
   is_sanctioned: boolean;
+  sanction?: SanctionMatch | null;
   /** Compact tuples: [epoch_sec, lat, lon, speed_kn_or_null, course_deg_or_null] */
   points: ReplayPointTuple[];
 }
@@ -357,6 +372,7 @@ export interface JourneyEncounter {
   partner_name: string | null;
   partner_dwt: number | null;
   partner_sanctioned: boolean;
+  partner_sanction?: SanctionMatch | null;
   start_time: string;
   end_time: string;
   verdict: "transfer" | "possible" | "supply" | "moored";
@@ -404,6 +420,7 @@ export interface VesselJourney {
   name: string | null;
   destination: string | null;
   sanctioned: boolean;
+  sanction?: SanctionMatch | null;
   days: number;
   steps: JourneyStep[];
   /** Newest first. Missing in answers from an older backend. */
@@ -426,8 +443,9 @@ export interface STSJourneyShip {
   dwt: number | null;
   /** Without an IMO number the sanctions check rests on the MMSI alone. */
   imo: number | null;
-  /** OFAC program; null when the ship is not on the list. */
+  /** OFAC program; null when the ship is not surely on the list. */
   sanctions_program: string | null;
+  sanction?: SanctionMatch | null;
   role: "giver" | "receiver" | null;
   source: JourneyEndpoint | null;
   destination: JourneyEndpoint | null;

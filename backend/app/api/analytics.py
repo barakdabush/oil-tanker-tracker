@@ -404,9 +404,14 @@ async def get_sanctioned_vessels(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get tracked tankers matching the US Treasury OFAC SDN sanctions list."""
+    """Get tracked tankers matching the US Treasury OFAC SDN sanctions list.
+
+    ``matched_through_other_mmsi`` holds ships listed only through another MMSI of the same ship.
+    Those with ``certain: false`` are only probably the same ship.
+    """
     from app.models import OfacSanctionedVessel
     from app.services.ofac_fetcher import clean_ofac_program
+    from app.services.sanctions import carried_sanctions
 
     total_ofac = (await db.execute(select(func.count()).select_from(OfacSanctionedVessel))).scalar() or 0
 
@@ -441,6 +446,9 @@ async def get_sanctioned_vessels(
                 "program": clean_ofac_program(r.program) or "OFAC SDN",
             }
             for r in rows
+        ],
+        "matched_through_other_mmsi": [
+            {"mmsi": mmsi, **match.model_dump()} for mmsi, match in sorted(carried_sanctions().items())
         ],
     }
 

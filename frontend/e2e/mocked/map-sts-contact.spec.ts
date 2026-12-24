@@ -131,7 +131,7 @@ test.describe("Map STS Close-Contact Area Highlight", () => {
     await expect(closeContactStat).toContainText("2h");
     await expect(closeContactStat).toContainText("min ");
 
-    await expect(page.getByTestId("sts-sanctioned-badge")).toContainText("OFAC");
+    await expect(page.getByTestId("sanction-badge")).toContainText("OFAC");
 
     const trailA = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-a");
     const trailB = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-b");

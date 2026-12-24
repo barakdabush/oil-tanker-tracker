@@ -19,8 +19,8 @@ from app.config import settings
 from app.database import async_session
 from app.models import Vessel, VesselPosition, STSEvent, Port, AISGap
 from app.services.hormuz_now_ingestion import is_self_sts_pair
+from app.services.sanctions import is_surely_sanctioned
 from app.services.sts_evidence import (
-    any_sanctioned,
     assess_event,
     backfill_draft_evidence,
     headings_between,
@@ -796,7 +796,7 @@ class STSDetector:
                 sanctioned = False
                 if va and vb:
                     await assess_event(session, sts_event, va, vb)
-                    sanctioned = await any_sanctioned(session, (va, vb))
+                    sanctioned = await is_surely_sanctioned(session, (va, vb))
                     if sts_event.cargo_transfer == "confirmed" and not opposite_drafts:
                         confidence += settings.STS_DRAFT_CONFIDENCE
 

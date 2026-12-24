@@ -952,6 +952,8 @@ export default function MapView() {
         last_course: state.course,
         operational_state: track.operational_state,
         is_sanctioned: track.is_sanctioned,
+        sanctions_program: track.sanction?.certain ? track.sanction.program : null,
+        sanction: track.sanction,
       };
       handleVesselClick(fallbackVessel);
       try {

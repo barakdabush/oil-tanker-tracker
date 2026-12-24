@@ -1,3 +1,4 @@
+import { SanctionReason } from "../Sanction";
 import type { STSJourneyShip } from "@/lib/types";
 import { OtherIdentities } from "./OtherIdentities";
 import { ShipTag } from "./ShipTag";
@@ -5,8 +6,14 @@ import styles from "./stsJourney.module.css";
 
 function Result({ ship }: { ship: STSJourneyShip }) {
   if (ship.sanctions_program) {
-    return <span className={styles.sanctioned}>SANCTIONED by the US · {ship.sanctions_program}</span>;
+    return (
+      <>
+        <span className={styles.sanctioned}>SANCTIONED by the US · {ship.sanctions_program}</span>
+        <SanctionReason match={ship.sanction} />
+      </>
+    );
   }
+  if (ship.sanction) return <SanctionReason match={ship.sanction} />;
   return (
     <span className={styles.muted}>
       Not on the US list{ship.imo == null && " (no IMO number, so not fully checked)"}

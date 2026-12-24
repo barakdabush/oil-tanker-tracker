@@ -125,7 +125,7 @@ async def _run_scan(monkeypatch, *, rule, sanctioned=False, swing_headings=()):
     monkeypatch.setattr(sts_mod, "latest_headings", AsyncMock(return_value={}))
     monkeypatch.setattr(sts_mod, "headings_between", AsyncMock(return_value=list(swing_headings)))
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
-    monkeypatch.setattr(sts_mod, "any_sanctioned", AsyncMock(return_value=sanctioned))
+    monkeypatch.setattr(sts_mod, "is_surely_sanctioned", AsyncMock(return_value=sanctioned))
     monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
     monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
     await sts_mod.STSDetector().detect()

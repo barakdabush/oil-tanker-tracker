@@ -1,4 +1,5 @@
 import React from "react";
+import { SanctionBadge, SanctionReason } from "../Sanction";
 import type { STSEvent, Vessel } from "@/lib/types";
 import {
   formatUtcDateTime,
@@ -60,29 +61,6 @@ function TypeStat({ event }: { event: STSEvent }) {
         <div style={{ fontSize: 11 }}>≈ {Math.round(event.estimated_volume_barrels / 1000).toLocaleString()}k bbl</div>
       )}
     </div>
-  );
-}
-
-function SanctionBadge({ vessel }: { vessel?: Vessel | null }) {
-  if (!vessel?.is_sanctioned) return null;
-  return (
-    <span
-      title={`OFAC SDN List (${vessel.sanctions_program || "Sanctioned"})`}
-      data-testid="sts-sanctioned-badge"
-      style={{
-        background: "rgba(239, 68, 68, 0.18)",
-        color: "#f87171",
-        border: "1px solid rgba(239, 68, 68, 0.45)",
-        borderRadius: 9999,
-        padding: "1px 7px",
-        fontSize: 10,
-        fontWeight: 700,
-        marginLeft: 6,
-        whiteSpace: "nowrap",
-      }}
-    >
-      ⛔ OFAC{vessel.sanctions_program ? ` · ${vessel.sanctions_program}` : ""}
-    </span>
   );
 }
 
@@ -282,6 +260,7 @@ export function STSDetailPanel({
             )}
             <SanctionBadge vessel={vesselA} />
           </div>
+          <SanctionReason match={vesselA?.sanction} />
         </div>
 
         <div>
@@ -297,6 +276,7 @@ export function STSDetailPanel({
             )}
             <SanctionBadge vessel={vesselB} />
           </div>
+          <SanctionReason match={vesselB?.sanction} />
         </div>
 
         <div>

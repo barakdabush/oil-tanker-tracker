@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getVesselJourney } from "@/lib/api";
+import { SanctionReason } from "../Sanction";
 import type { JourneyStep, VesselJourney } from "@/lib/types";
 import { JourneyDialog, journeyButtonStyle, OpenJourneyButton } from "./JourneyDialog";
 import { JourneyMeeting } from "./JourneyMeeting";
@@ -49,7 +50,7 @@ function VesselJourneyModal({ mmsi: startMmsi, onClose }: { mmsi: number; onClos
   return (
     <JourneyDialog
       label="Vessel journey"
-      title={<>🧭 {data?.name || `MMSI ${mmsi}`}{data?.sanctioned && <span style={{ color: "#f87171" }}> · sanctioned</span>}</>}
+      title={<>🧭 {data?.name || `MMSI ${mmsi}`}{data?.sanctioned && <span style={{ color: "#f87171" }}> · sanctioned</span>}{data?.sanction?.certain === false && <span style={{ color: "#fbbf24" }}> · possibly sanctioned</span>}</>}
       days={days}
       onDays={setDays}
       onClose={onClose}
@@ -59,6 +60,7 @@ function VesselJourneyModal({ mmsi: startMmsi, onClose }: { mmsi: number; onClos
     >
       {error && <div style={{ color: "#f87171", fontSize: 12 }}>{error}</div>}
       {!error && !data && <div style={{ fontSize: 12 }}>Analyzing the track…</div>}
+      <SanctionReason match={data?.sanction} />
       <OtherIdentities identities={data?.other_identities} />
       {data && data.steps.length === 0 && <div style={{ fontSize: 12 }}>No positions in this period.</div>}
       {data && (

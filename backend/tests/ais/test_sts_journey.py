@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.schemas import SanctionMatch
 from app.schemas.journey import STSJourneyResponse
 from app.services import sts_journey
 from app.types.hull import Hull, ShipId
@@ -148,6 +149,9 @@ def test_destination_text_that_is_no_port_is_not_shown_as_one():
     assert declared("CEUTA")["basis"] == "declared"
 
 
+LISTED = SanctionMatch(certain=True, program="IRAN-EO13902", listed_name="GIVER", matched_on="mmsi", matched_number=1)
+
+
 async def _build(monkeypatch, tracks):
     ships = {1: _ship(1, "GIVER"), 2: _ship(2, "RECEIVER")}
     monkeypatch.setattr(sts_journey, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
@@ -158,7 +162,7 @@ async def _build(monkeypatch, tracks):
         assess_flow(*(ShipMeetings(mmsi, ship.name, ship.dwt) for mmsi, ship in ships.items()), cargoes[0])
     ])
     monkeypatch.setattr(sts_journey, "classify_events", classify)
-    monkeypatch.setattr(sts_journey, "sanction_program", AsyncMock(side_effect=lambda _s, ids: "IRAN-EO13902" if ids[0].mmsi == 1 else None))
+    monkeypatch.setattr(sts_journey, "find_hull_sanction", AsyncMock(side_effect=lambda _s, v, _h: LISTED if v.mmsi == 1 else None))
     monkeypatch.setattr(sts_journey, "load_hull", AsyncMock(side_effect=lambda _s, v: Hull((ShipId(v.mmsi, None),), v)))
     session = MagicMock()
     session.get = AsyncMock(side_effect=lambda _model, mmsi: ships[mmsi])

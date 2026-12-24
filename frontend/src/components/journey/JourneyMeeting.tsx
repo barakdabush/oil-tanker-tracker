@@ -1,3 +1,4 @@
+import { SanctionReason } from "../Sanction";
 import type { JourneyEncounter } from "@/lib/types";
 import { formatBarrels, formatHours, formatShortTime, hoursBetween } from "./journeyFormat";
 
@@ -32,6 +33,7 @@ export function JourneyMeeting({ meeting, mmsi, onOpen }: { meeting: JourneyEnco
         <b>{partner}</b>
       )}
       {meeting.partner_sanctioned && <span style={{ color: "#f87171", fontWeight: 700 }}> · sanctioned</span>}
+      <SanctionReason match={meeting.partner_sanction} />
       <div style={{ color: "var(--text-muted)" }}>
         {formatShortTime(meeting.start_time)} → {formatShortTime(meeting.end_time)} ({formatHours(hoursBetween(meeting.start_time, meeting.end_time))})
         {meeting.estimated_volume_barrels != null && ` · ≈ ${formatBarrels(meeting.estimated_volume_barrels)}`}

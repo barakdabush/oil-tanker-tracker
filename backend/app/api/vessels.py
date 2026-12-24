@@ -14,7 +14,6 @@ from app.models import (
     Vessel,
     VesselPosition,
     CargoEvent,
-    OfacSanctionedVessel,
     Port,
     Chokepoint,
     ChokepointTransit,
@@ -26,6 +25,7 @@ from app.schemas import (
     EstimatedRoutesRequest,
     EstimatedRoutesResponse,
     JoinedMmsi,
+    SanctionMatch,
     VesselResponse,
     VesselListResponse,
     PositionResponse,
@@ -40,6 +40,7 @@ from app.services.destination_resolver import get_destination_resolver
 from app.services.estimated_route import estimate_routes
 from app.services.hull_identity import load_hull
 from app.services.position_cleanup import cleanup_corrupted_positions
+from app.services.sanctions import find_sanctions
 from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
     verify_vessel_uniqueness,
@@ -61,35 +62,6 @@ from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike
 from app.utils.port_zones import commercial_tanker_filter
 
 router = APIRouter()
-
-
-async def _get_sanction_maps(db: AsyncSession, vessels: list[Vessel]) -> tuple[dict[int, str], dict[int, str]]:
-    """Return ({imo: program}, {mmsi: program}) maps for a batch of vessels."""
-    imos = [v.imo for v in vessels if v.imo]
-    mmsis = [v.mmsi for v in vessels if v.mmsi]
-    if not imos and not mmsis:
-        return {}, {}
-
-    conds = []
-    if imos:
-        conds.append(OfacSanctionedVessel.imo.in_(imos))
-    if mmsis:
-        conds.append(OfacSanctionedVessel.mmsi.in_(mmsis))
-
-    rows = (await db.execute(
-        select(OfacSanctionedVessel.imo, OfacSanctionedVessel.mmsi, OfacSanctionedVessel.program)
-        .where(or_(*conds))
-    )).all()
-
-    by_imo: dict[int, str] = {}
-    by_mmsi: dict[int, str] = {}
-    for imo, mmsi, program in rows:
-        prog = program or "OFAC SDN"
-        if imo:
-            by_imo[imo] = prog
-        if mmsi:
-            by_mmsi[mmsi] = prog
-    return by_imo, by_mmsi
 
 
 async def _get_schedule_summary_map(db: AsyncSession, vessels: list[Vessel]) -> dict[int, dict]:
@@ -186,18 +158,17 @@ def _cargo_weight(v: Vessel) -> Optional[CargoWeight]:
 
 def _to_vessel_response(
     v: Vessel,
-    by_imo: dict[int, str],
-    by_mmsi: dict[int, str],
+    sanction: Optional[SanctionMatch],
     sched_map: Optional[dict[int, dict]] = None,
     port_name_map: Optional[dict[int, str]] = None,
     cargo_inference_map: Optional[dict[int, tuple[str, str]]] = None,
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
     resp.dwt = sourced_dwt(v.dwt, v.dwt_source)
-    program = (by_imo.get(v.imo) if v.imo else None) or by_mmsi.get(v.mmsi)
-    if program:
+    resp.sanction = sanction
+    if sanction and sanction.certain:
         resp.is_sanctioned = True
-        resp.sanctions_program = program
+        resp.sanctions_program = sanction.program
     if port_name_map and v.current_port_id is not None:
         resp.current_port_name = port_name_map.get(v.current_port_id)
     if sched_map and v.mmsi in sched_map:
@@ -222,11 +193,11 @@ def _to_vessel_response(
 
 async def serialize_vessels(db: AsyncSession, vessels: list[Vessel]) -> list[VesselResponse]:
     """Vessel responses with sanctions, schedule, port name and inferred cargo attached."""
-    by_imo, by_mmsi = await _get_sanction_maps(db, vessels)
+    sanctions = await find_sanctions(db, vessels)
     sched_map = await _get_schedule_summary_map(db, vessels)
     port_name_map = await _get_port_name_map(db, vessels)
     cargo_inf_map = await _get_cargo_inference_map(db, vessels)
-    return [_to_vessel_response(v, by_imo, by_mmsi, sched_map, port_name_map, cargo_inf_map) for v in vessels]
+    return [_to_vessel_response(v, sanctions.get(v.mmsi), sched_map, port_name_map, cargo_inf_map) for v in vessels]
 
 
 def _resolve_seen_within_hours(

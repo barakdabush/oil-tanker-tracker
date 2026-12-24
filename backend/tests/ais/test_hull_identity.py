@@ -115,6 +115,27 @@ async def test_two_records_that_exclude_each_other_are_not_both_joined(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("apart, hulls", [((), [{OLD, NEW, 538006223}]), ((OLD, 538006223), [{OLD}, {NEW, 538006223}])])
+async def test_every_record_of_a_ship_gives_the_same_answer(monkeypatch, apart, hulls):
+    """OLD to NEW took too long to check, but the third record links them."""
+    third = 538006223
+    rows = [*ROWS, _row(third, IMO, "FRONT BALDER", 9, 15)]
+    vessels = [_vessel(OLD, last=10), _vessel(third, last=15), _vessel(NEW, last=20)]
+
+    def compare(_session, mmsis):
+        return "different" if set(mmsis) == set(apart) else "same" if third in mmsis else "probable"
+
+    monkeypatch.setattr(hull_identity, "_load_identities", AsyncMock(return_value=rows))
+    monkeypatch.setattr(hull_identity, "_compare_records", AsyncMock(side_effect=compare))
+    for vessel in vessels:
+        found = MagicMock()
+        found.scalars.return_value.all.return_value = [other for other in vessels if other is not vessel]
+        hull = await hull_identity.load_hull(MagicMock(execute=AsyncMock(return_value=found)), vessel)
+        assert set(hull.mmsis) == next(mmsis for mmsis in hulls if vessel.mmsi in mmsis)
+        assert not hull.probable
+
+
+@pytest.mark.asyncio
 async def test_without_an_imo_nothing_is_joined(monkeypatch):
     rows = [_row(NEW, 0, "TASSOS", 11, 20)]
     hull = await _hull(monkeypatch, _vessel(NEW), rows, [_vessel(OLD, "TASSOS")])

@@ -14,11 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Port, Vessel, VesselPosition
+from app.schemas import SanctionMatch
 from app.services.ais_tracks import TRACK_COLUMNS, load_track
 from app.services.destination_resolver import load_ports_from_file
 from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.hull_identity import load_hull
-from app.services.sts_evidence import any_sanctioned, draft_change
+from app.services.sanctions import find_hull_sanction
+from app.services.sts_evidence import draft_change
 from app.types.hull import Hull
 from app.utils.cargo import sourced_dwt
 from app.utils.geo import haversine_km
@@ -79,7 +81,9 @@ async def _nearby_tracks(session: AsyncSession, own: Sequence[int], lat: float, 
     return tracks
 
 
-async def _describe_meeting(session, vessel: Vessel, hull: Hull, track: list, partner: Vessel, other: list, window) -> dict:
+async def _describe_meeting(
+    session, vessel: Vessel, hull: Hull, own_sanction: SanctionMatch | None, track: list, partner: Vessel, other: list, window
+) -> dict:
     start, end = window
     change = await draft_change(session, vessel, start, end, hull.mmsis)
     partner_change = await draft_change(session, partner, start, end)
@@ -89,14 +93,16 @@ async def _describe_meeting(session, vessel: Vessel, hull: Hull, track: list, pa
     ]
     swing = max((s for s in swings if s is not None), default=None)
     verdict = meeting_verdict(cargo.transfer, swing)
-    sanctioned = await any_sanctioned(session, (await load_hull(session, partner)).ids)
-    boost = settings.STS_SANCTION_CONFIDENCE if sanctioned or await any_sanctioned(session, hull.ids) else 0.0
+    partner_sanction = await find_hull_sanction(session, partner, await load_hull(session, partner))
+    listed = [match for match in (own_sanction, partner_sanction) if match and match.certain]
+    boost = settings.STS_SANCTION_CONFIDENCE if listed else 0.0
     moved = verdict in ("transfer", "possible")
     return {
         "partner_mmsi": partner.mmsi,
         "partner_name": partner.name,
         "partner_dwt": sourced_dwt(partner.dwt, partner.dwt_source),
-        "partner_sanctioned": sanctioned,
+        "partner_sanctioned": bool(partner_sanction and partner_sanction.certain),
+        "partner_sanction": partner_sanction,
         "start_time": start,
         "end_time": end,
         "verdict": verdict,
@@ -118,6 +124,7 @@ async def _meetings(session: AsyncSession, vessel: Vessel, hull: Hull, track: li
             select(Vessel).where(Vessel.mmsi.in_(tracks), commercial_tanker_filter(Vessel))
         )
     ).scalars().all()
+    own_sanction = await find_hull_sanction(session, vessel, hull) if partners else None
     found = []
     for partner in partners:
         same_hull = is_self_sts_pair(
@@ -128,7 +135,9 @@ async def _meetings(session: AsyncSession, vessel: Vessel, hull: Hull, track: li
         window = None if same_hull else meeting_window(track, tracks[partner.mmsi], vessel, partner)
         if window:
             found.append(
-                await _describe_meeting(session, vessel, hull, track, partner, tracks[partner.mmsi], window)
+                await _describe_meeting(
+                    session, vessel, hull, own_sanction, track, partner, tracks[partner.mmsi], window
+                )
             )
     return sorted(found, key=lambda m: m["start_time"])
 
@@ -198,11 +207,13 @@ async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dic
     hull = await load_hull(session, vessel)
     track = await load_track(session, hull.mmsis, now - timedelta(days=days), now)
     ports = await load_port_places(session)
+    sanction = await find_hull_sanction(session, vessel, hull)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "destination": hull.current.destination,
-        "sanctioned": await any_sanctioned(session, hull.ids),
+        "sanctioned": bool(sanction and sanction.certain),
+        "sanction": sanction,
         "days": days,
         "other_identities": [asdict(identity) for identity in hull.others],
         "steps": await build_steps(session, vessel, track, ports, hull),

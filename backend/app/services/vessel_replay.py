@@ -9,9 +9,11 @@ from typing import Any, Optional
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import OfacSanctionedVessel, Vessel, VesselPosition
+from app.models import Vessel, VesselPosition
 from app.schemas import VesselReplayResponse, VesselReplayTrack
 from app.services.gnss_spoofing_detector import identify_spoofed_point_keys
+from app.services.sanctions import find_sanctions
+from app.types.hull import ShipId
 from app.utils.cargo import sourced_dwt
 from app.utils.geo import _ensure_utc, despike_positions, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
@@ -307,26 +309,7 @@ async def fetch_area_vessel_replay(
 
     # Sanctions lookup for selected vessels
     selected_metas = [meta_by_mmsi[mmsi] for _, mmsi, _ in selected]
-    imos = [m["imo"] for m in selected_metas if m.get("imo")]
-    mmsis = [m["mmsi"] for m in selected_metas]
-    sanctioned_imos: set[int] = set()
-    sanctioned_mmsis: set[int] = set()
-    if imos or mmsis:
-        conds = []
-        if imos:
-            conds.append(OfacSanctionedVessel.imo.in_(imos))
-        if mmsis:
-            conds.append(OfacSanctionedVessel.mmsi.in_(mmsis))
-        s_rows = (
-            await db.execute(
-                select(OfacSanctionedVessel.imo, OfacSanctionedVessel.mmsi).where(or_(*conds))
-            )
-        ).all()
-        for s_imo, s_mmsi in s_rows:
-            if s_imo:
-                sanctioned_imos.add(int(s_imo))
-            if s_mmsi:
-                sanctioned_mmsis.add(int(s_mmsi))
+    sanctions = await find_sanctions(db, [ShipId(m["mmsi"], m.get("imo")) for m in selected_metas])
 
     tracks: list[VesselReplayTrack] = []
     total_points = 0
@@ -334,10 +317,7 @@ async def fetch_area_vessel_replay(
         meta = meta_by_mmsi[mmsi]
         serialized = [_serialize_point(p) for p in pts]
         total_points += len(serialized)
-        is_sanctioned = (
-            (meta.get("imo") is not None and int(meta["imo"]) in sanctioned_imos)
-            or mmsi in sanctioned_mmsis
-        )
+        sanction = sanctions.get(mmsi)
         tracks.append(
             VesselReplayTrack(
                 mmsi=mmsi,
@@ -347,7 +327,8 @@ async def fetch_area_vessel_replay(
                 dwt=sourced_dwt(meta.get("dwt"), meta.get("dwt_source")),
                 dwt_source=meta.get("dwt_source"),
                 operational_state=meta.get("operational_state"),
-                is_sanctioned=is_sanctioned,
+                is_sanctioned=bool(sanction and sanction.certain),
+                sanction=sanction,
                 points=serialized,
             )
         )
