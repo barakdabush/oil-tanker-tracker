@@ -63,11 +63,11 @@ def place_name(lat: float, lon: float, ports: list[tuple[str, float, float]]) ->
     return f"Open sea ({lat:.2f}, {lon:.2f})"
 
 
-async def _track(session: AsyncSession, mmsi: int, since: datetime) -> list:
+async def load_track(session: AsyncSession, mmsi: int, since: datetime, until: datetime) -> list:
     rows = (
         await session.execute(
             select(*_TRACK_COLUMNS)
-            .where(VesselPosition.mmsi == mmsi, VesselPosition.time >= since)
+            .where(VesselPosition.mmsi == mmsi, VesselPosition.time.between(since, until))
             .order_by(VesselPosition.time.asc())
         )
     ).all()
@@ -150,25 +150,37 @@ async def _meetings(session: AsyncSession, vessel: Vessel, track: list, lat: flo
     return sorted(found, key=lambda m: m["start_time"])
 
 
-async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dict:
-    """The vessel's last ``days`` as alternating stops and sailing legs."""
-    track = await _track(session, vessel.mmsi, datetime.now(timezone.utc) - timedelta(days=days))
-    ports = [
-        (r.name, r.latitude, r.longitude)
-        for r in (await session.execute(select(Port.name, Port.latitude, Port.longitude))).all()
-    ]
+async def load_port_places(session: AsyncSession) -> list[tuple[str, float, float]]:
+    rows = (await session.execute(select(Port.name, Port.latitude, Port.longitude))).all()
+    return [(r.name, r.latitude, r.longitude) for r in rows]
+
+
+def _sail_step(fixes: list, draft: float | None, vessel: Vessel, ports: list) -> dict | None:
+    leg = sailing_leg(fixes)
+    if leg is None:
+        return None
+    return {
+        **leg,
+        "load": load_state(draft, vessel.length),
+        "from_place": place_name(fixes[0].latitude, fixes[0].longitude, ports),
+        "to_place": place_name(fixes[-1].latitude, fixes[-1].longitude, ports),
+    }
+
+
+async def build_steps(session: AsyncSession, vessel: Vessel, track: list, ports: list) -> list[dict]:
+    """``track`` as alternating stops and sailing legs, oldest first."""
     stops = find_stops(track)
     searched = set(stops[-_MAX_STOPS_SEARCHED:])
     steps: list[dict] = []
     previous_end = 0
     for first, last in stops:
-        leg = sailing_leg(track[previous_end : first + 1])
         fixes = track[first : last + 1]
         lat, lon = median(f.latitude for f in fixes), median(f.longitude for f in fixes)
         drafts = valid_drafts(fixes, vessel.length)
         draft_in, draft_out = (drafts[0], drafts[-1]) if drafts else (None, None)
+        leg = _sail_step(track[previous_end : first + 1], draft_in, vessel, ports)
         if leg:
-            steps.append({**leg, "load": load_state(draft_in, vessel.length)})
+            steps.append(leg)
         steps.append(
             {
                 "kind": "stop",
@@ -185,15 +197,23 @@ async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dic
         )
         previous_end = last
     tail = track[previous_end:]
-    leg = sailing_leg(tail)
+    drafts = valid_drafts(tail, vessel.length)
+    leg = _sail_step(tail, drafts[-1] if drafts else None, vessel, ports)
     if leg:
-        drafts = valid_drafts(tail, vessel.length)
-        steps.append({**leg, "load": load_state(drafts[-1] if drafts else None, vessel.length)})
+        steps.append(leg)
+    return steps
+
+
+async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dict:
+    """The vessel's last ``days`` as alternating stops and sailing legs."""
+    now = datetime.now(timezone.utc)
+    track = await load_track(session, vessel.mmsi, now - timedelta(days=days), now)
+    ports = await load_port_places(session)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
         "destination": vessel.destination,
         "sanctioned": await any_sanctioned(session, (vessel,)),
         "days": days,
-        "steps": steps,
+        "steps": await build_steps(session, vessel, track, ports),
     }

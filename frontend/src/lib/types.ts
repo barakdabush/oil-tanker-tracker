@@ -340,17 +340,21 @@ export interface JourneyEncounter {
   confidence: number;
 }
 
+export type JourneyLoad = "loaded" | "empty" | "unknown";
+
 export interface JourneyStep {
   kind: "stop" | "sail";
   start_time: string;
   end_time: string;
-  load: "loaded" | "empty" | "unknown";
+  load: JourneyLoad;
   place: string | null;
   draft_in: number | null;
   draft_out: number | null;
   encounters: JourneyEncounter[];
   distance_nm: number | null;
   silent_hours: number | null;
+  from_place?: string | null;
+  to_place?: string | null;
 }
 
 export interface VesselJourney {
@@ -360,6 +364,53 @@ export interface VesselJourney {
   sanctioned: boolean;
   days: number;
   steps: JourneyStep[];
+}
+
+/** Where a voyage around a transfer begins or ends, and how we know. */
+export interface JourneyEndpoint {
+  basis: "loaded" | "departed" | "first_seen" | "unloaded" | "next_stop" | "arrived" | "declared";
+  place: string;
+  /** An ETA when the basis is "declared". */
+  time: string | null;
+  remaining_nm: number | null;
+}
+
+export interface STSJourneyShip {
+  mmsi: number;
+  name: string | null;
+  flag: string | null;
+  dwt: number | null;
+  sanctioned: boolean;
+  role: "giver" | "receiver" | null;
+  source: JourneyEndpoint | null;
+  destination: JourneyEndpoint | null;
+  draft_before: number | null;
+  draft_after: number | null;
+  /** 0 empty .. 1 full */
+  fill_before: number | null;
+  fill_after: number | null;
+  barrels_before: number | null;
+  barrels_after: number | null;
+  load_before: JourneyLoad;
+  load_after: JourneyLoad;
+  steps_before: JourneyStep[];
+  steps_after: JourneyStep[];
+}
+
+/** Both ships of one STS event on a shared timeline: vessel A, then vessel B. */
+export interface STSJourney {
+  event_id: string;
+  days: number;
+  meeting: {
+    start_time: string;
+    end_time: string;
+    ongoing: boolean;
+    place: string | null;
+    cargo_transfer: "confirmed" | "possible" | "unlikely" | "unknown";
+    estimated_volume_barrels: number | null;
+    confidence: number | null;
+  };
+  ships: STSJourneyShip[];
 }
 
 export interface STSEvent {

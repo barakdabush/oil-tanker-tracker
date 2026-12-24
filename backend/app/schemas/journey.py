@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -38,6 +39,8 @@ class JourneyStep(BaseModel):
     # sail
     distance_nm: Optional[float] = None
     silent_hours: Optional[float] = None
+    from_place: Optional[str] = None
+    to_place: Optional[str] = None
 
 
 class VesselJourneyResponse(BaseModel):
@@ -47,3 +50,52 @@ class VesselJourneyResponse(BaseModel):
     sanctioned: bool = False
     days: int
     steps: list[JourneyStep]
+
+
+class JourneyEndpoint(BaseModel):
+    """Where a ship's voyage around a transfer began or ends, and how we know."""
+
+    # source: loaded (recorded loading call), departed (last stop), first_seen (track start)
+    # destination: unloaded (recorded call), next_stop, arrived or declared (AIS destination)
+    basis: Literal["loaded", "departed", "first_seen", "unloaded", "next_stop", "arrived", "declared"]
+    place: str
+    time: Optional[datetime] = None  # an estimate (ETA) when basis is "declared"
+    remaining_nm: Optional[float] = None
+
+
+class STSJourneyShip(BaseModel):
+    mmsi: int
+    name: Optional[str] = None
+    flag: Optional[str] = None
+    dwt: Optional[float] = None
+    sanctioned: bool = False
+    role: Optional[Literal["giver", "receiver"]] = None
+    source: Optional[JourneyEndpoint] = None
+    destination: Optional[JourneyEndpoint] = None
+    draft_before: Optional[float] = None
+    draft_after: Optional[float] = None
+    fill_before: Optional[float] = None  # 0 empty .. 1 full
+    fill_after: Optional[float] = None
+    barrels_before: Optional[float] = None
+    barrels_after: Optional[float] = None
+    load_before: Literal["loaded", "empty", "unknown"] = "unknown"
+    load_after: Literal["loaded", "empty", "unknown"] = "unknown"
+    steps_before: list[JourneyStep]
+    steps_after: list[JourneyStep]
+
+
+class STSJourneyMeeting(BaseModel):
+    start_time: datetime
+    end_time: datetime
+    ongoing: bool
+    place: Optional[str] = None
+    cargo_transfer: Literal["confirmed", "possible", "unlikely", "unknown"]
+    estimated_volume_barrels: Optional[float] = None
+    confidence: Optional[float] = None
+
+
+class STSJourneyResponse(BaseModel):
+    event_id: UUID
+    days: int
+    meeting: STSJourneyMeeting
+    ships: list[STSJourneyShip]  # vessel A, then vessel B

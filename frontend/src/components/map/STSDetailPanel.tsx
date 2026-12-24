@@ -9,6 +9,9 @@ import {
   type STSContactAnalysis,
 } from "./utils";
 import { STSSatelliteSection } from "./STSSatelliteSection";
+import { CARGO_LABELS } from "../journey/journeyFormat";
+import { STSJourneyButton } from "../journey/STSJourneyModal";
+import type { DockSize } from "./VesselDetailPanel";
 
 function formatDuration(start: string, end: string | null): string {
   const s = new Date(start).getTime();
@@ -39,13 +42,6 @@ function confidenceColor(c: number): string {
   return "#94a3b8";
 }
 
-const CARGO_LABELS = {
-  confirmed: "Oil moved",
-  possible: "Possibly moved",
-  unlikely: "Unlikely (supply visit)",
-  unknown: "No draft evidence",
-} as const;
-
 function OilTransferStat({ event }: { event: STSEvent }) {
   if (!event.cargo_transfer) return null;
   const giver =
@@ -65,9 +61,6 @@ function OilTransferStat({ event }: { event: STSEvent }) {
     </div>
   );
 }
-
-import { JourneyButton } from "../VesselJourneyModal";
-import type { DockSize } from "./VesselDetailPanel";
 
 function SanctionBadge({ vessel }: { vessel?: Vessel | null }) {
   if (!vessel?.is_sanctioned) return null;
@@ -345,10 +338,7 @@ export function STSDetailPanel({
 
         <OilTransferStat event={event} />
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <JourneyButton mmsi={event.vessel_a_mmsi} label={`🧭 Journey: ${event.vessel_a_name || "Vessel A"}`} />
-          <JourneyButton mmsi={event.vessel_b_mmsi} label={`🧭 Journey: ${event.vessel_b_name || "Vessel B"}`} />
-        </div>
+        <STSJourneyButton event={event} />
 
         <STSSatelliteSection event={event} />
       </div>

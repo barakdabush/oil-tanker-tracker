@@ -2,8 +2,9 @@
 
 from typing import Optional
 from datetime import datetime, timezone, timedelta
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +15,9 @@ from app.schemas import (
     ChokepointResponse, ChokepointTransitResponse,
     GNSSSpoofingOverviewResponse,
 )
+from app.schemas.journey import STSJourneyResponse
 from app.services.gnss_spoofing_detector import build_spoofing_overview
+from app.services.sts_journey import build_sts_journey
 
 router = APIRouter()
 
@@ -125,9 +128,21 @@ async def get_sts_event(event_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(STSEvent).where(STSEvent.id == event_id))
     event = result.scalar_one_or_none()
     if not event:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="STS event not found")
     return STSEventResponse.model_validate(event)
+
+
+@router.get("/sts-events/{event_id}/journey", response_model=STSJourneyResponse)
+async def get_sts_event_journey(
+    event_id: UUID,
+    days: int = Query(14, ge=1, le=30, description="Days shown before and after the transfer"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Both tankers' voyages on one timeline: source, transfer and destination."""
+    event = await db.get(STSEvent, event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="STS event not found")
+    return await build_sts_journey(db, event, days)
 
 
 # ─── Chokepoints ────────────────────────────────────────────────────────────────
