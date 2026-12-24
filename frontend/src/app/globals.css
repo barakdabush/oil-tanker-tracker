@@ -430,6 +430,241 @@ html, body {
   color: var(--accent-red);
 }
 
+/* ─── Alert center ─────────────────────────────────────────── */
+.nav-alert-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--accent-red);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.nav-link .nav-alert-count {
+  margin-left: auto;
+}
+
+.alert-button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.alert-button:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+}
+
+.alert-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.alert-button-primary {
+  border-color: var(--accent-blue);
+  background: #2563eb;
+  color: #fff;
+}
+
+.alert-button-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.alert-rules {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(17, 24, 39, 0.45);
+}
+
+.alert-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-form-word {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.alert-form-hint {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.alert-field {
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.alert-field-number {
+  width: 76px;
+}
+
+.alert-error {
+  color: #fca5a5;
+  font-size: 13px;
+}
+
+.alert-rule-list {
+  list-style: none;
+}
+
+.alert-rule-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.alert-rule-list strong {
+  color: var(--text-primary);
+}
+
+.alert-rule-paused > :not(.alert-rule-actions) {
+  opacity: 0.45;
+}
+
+.alert-rule-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.triggered-alert {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) 1fr;
+  align-items: center;
+  gap: 10px 20px;
+  padding: 12px 8px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-decoration: none;
+  transition: background 0.2s ease;
+}
+
+.triggered-alert:hover {
+  background: var(--bg-card-hover);
+}
+
+.triggered-alert small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.triggered-alert-name small {
+  display: block;
+}
+
+.triggered-alert-comparison {
+  display: grid;
+  gap: 10px;
+}
+
+.triggered-alert-track {
+  position: relative;
+  height: 10px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.triggered-alert-bar {
+  position: absolute;
+  height: 100%;
+  border-radius: 4px;
+  background: #338ced;
+}
+
+.triggered-alert-before {
+  position: absolute;
+  top: -4px;
+  width: 2px;
+  height: 18px;
+  background: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--bg-card);
+}
+
+.triggered-alert-values {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 20px;
+}
+
+.triggered-alert-value {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  align-items: center;
+  align-content: start;
+  column-gap: 8px;
+}
+
+.triggered-alert-value small {
+  grid-column: 2;
+}
+
+.triggered-alert-key-bar {
+  height: 10px;
+  border-radius: 3px;
+  background: #338ced;
+}
+
+.triggered-alert-key-mark {
+  justify-self: center;
+  width: 2px;
+  height: 14px;
+  background: var(--text-primary);
+}
+
+.alert-ended-note {
+  padding: 0 8px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.alert-empty {
+  padding: 12px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.alert-ended summary {
+  padding: 10px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.alert-ended .triggered-alert {
+  opacity: 0.6;
+}
+
+@media (max-width: 640px) {
+  .triggered-alert {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ─── Map Container ────────────────────────────────────────── */
 .map-container {
   width: 100%;

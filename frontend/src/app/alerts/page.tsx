@@ -12,6 +12,7 @@ import type {
 import { getApiUrl } from "@/lib/config";
 import { STSTypePicker } from "@/components/sts/STSTypePicker";
 import { useSTSTypeFilter } from "@/components/sts/useSTSTypeFilter";
+import AlertCenter from "@/components/alerts/AlertCenter";
 import AlertTrendCharts, { TREND_DAYS } from "@/components/AlertTrendCharts";
 
 function formatDuration(start: string, end?: string | null): string {
@@ -92,6 +93,8 @@ export default function AlertsPage() {
       </div>
 
       <div className="page-body">
+        <AlertCenter chokepoints={chokepoints} />
+
         {/* Stats summary */}
         <div
           className="stats-grid animate-in"

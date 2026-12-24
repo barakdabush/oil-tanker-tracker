@@ -6,7 +6,7 @@ Stored verdicts used only the recorded part of a meeting, and skipped drafts fro
 and confidence stay.
 
 Revision ID: reassess_sts_events
-Revises: add_sts_assessment
+Revises: add_alert_rules
 Create Date: 2026-12-24
 """
 
@@ -16,7 +16,7 @@ from alembic import op
 
 
 revision: str = "reassess_sts_events"
-down_revision: Union[str, None] = "add_sts_assessment"
+down_revision: Union[str, None] = "add_alert_rules"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import engine
-from app.api import vessels, ports, alerts, analytics, chokepoints, global_oil_features, system, news, agent_intel, satellite, debug, forecast, schedules
+from app.api import vessels, ports, alerts, alert_rules, analytics, chokepoints, global_oil_features, system, news, agent_intel, satellite, debug, forecast, schedules
 from app.services.db_log_handler import setup_db_logging
 
 # Ensure all models are registered with Base.metadata
@@ -53,6 +53,7 @@ app.add_middleware(
 app.include_router(vessels.router, prefix="/api/vessels", tags=["Vessels"])
 app.include_router(ports.router, prefix="/api/ports", tags=["Ports"])
 app.include_router(alerts.router, prefix="/api/alerts", tags=["Alerts"])
+app.include_router(alert_rules.router, prefix="/api/alerts", tags=["Alert Rules"])
 app.include_router(analytics.router, prefix="/api/analytics", tags=["Analytics"])
 app.include_router(chokepoints.router, prefix="/api/chokepoints", tags=["Chokepoints"])
 app.include_router(global_oil_features.router, prefix="/api/global-oil-features", tags=["Global Oil Features"])
