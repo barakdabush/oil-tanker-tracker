@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.database import engine
 from app.api import vessels, ports, alerts, alert_rules, analytics, chokepoints, global_oil_features, system, news, agent_intel, satellite, debug, forecast, schedules
 from app.services.db_log_handler import setup_db_logging
-from app.services.sanctions import keep_carried_sanctions_fresh
+from app.services.sanctions import keep_checked_ships_fresh
 
 # Ensure all models are registered with Base.metadata
 import app.models  # noqa: F401
@@ -25,7 +25,7 @@ async def lifespan(app: FastAPI):
     log_flush_task = setup_db_logging("backend")
 
     # Start background services
-    sanctions_task = asyncio.create_task(keep_carried_sanctions_fresh())
+    sanctions_task = asyncio.create_task(keep_checked_ships_fresh())
     # WebSocket and AIS ingestion moved to websocket_app.py
     logger.info("🟢 API server background services started")
 

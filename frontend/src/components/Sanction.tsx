@@ -32,6 +32,9 @@ export function SanctionBadge({ vessel }: { vessel?: Pick<Vessel, "is_sanctioned
 export function describeSanction(match: SanctionMatch): string {
   const { certain, program, listed_name, matched_on, matched_number, same_ship_mmsi } = match;
   const listing = `on the US list as ${listed_name} (${program}), matched by ${matched_on.toUpperCase()} ${matched_number}.`;
+  if (same_ship_mmsi == null && !certain) {
+    return `This ship recently also sent IMO ${matched_number}, which is on the US list as ${listed_name} (${program}).`;
+  }
   if (same_ship_mmsi == null) return `This ship is ${listing}`;
   return `${certain ? "The same ship as" : "Probably the same ship as"} MMSI ${same_ship_mmsi}, ${listing}`;
 }

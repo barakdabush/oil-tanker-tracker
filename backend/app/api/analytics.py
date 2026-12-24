@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func, and_, desc, text
+from sqlalchemy import select, func, and_, desc, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -406,50 +406,46 @@ async def get_sanctioned_vessels(
 ):
     """Get tracked tankers matching the US Treasury OFAC SDN sanctions list.
 
-    ``matched_through_other_mmsi`` holds ships listed only through another MMSI of the same ship.
-    Those with ``certain: false`` are only probably the same ship.
+    ``matched_otherwise`` holds ships listed through another MMSI of the same ship or an IMO they
+    sent before; those with ``certain: false`` are only possibly sanctioned. ``refused_mmsis`` are on
+    the list for a ship with another IMO, which used that MMSI before.
     """
     from app.models import OfacSanctionedVessel
-    from app.services.ofac_fetcher import clean_ofac_program
-    from app.services.sanctions import carried_sanctions
+    from app.services.sanctions import carried_sanctions, find_sanctions, refused_mmsis
 
     total_ofac = (await db.execute(select(func.count()).select_from(OfacSanctionedVessel))).scalar() or 0
-
-    matched_q = text("""
-        SELECT DISTINCT ON (v.mmsi)
-            v.mmsi, v.imo, v.name,
-            COALESCE(NULLIF(TRIM(v.flag), ''), NULLIF(TRIM(o.flag), '')) AS flag,
-            v.last_lat, v.last_lon, v.last_speed, v.last_seen,
-            o.program, o.name AS ofac_name
-        FROM vessels v
-        JOIN ofac_sanctioned_vessels o
-          ON (v.imo IS NOT NULL AND v.imo = o.imo)
-          OR (v.mmsi = o.mmsi)
-        ORDER BY v.mmsi, v.last_seen DESC NULLS LAST
-        LIMIT :limit
-    """)
-    rows = (await db.execute(matched_q, {"limit": limit})).all()
+    listed = select(Vessel).where(
+        or_(
+            Vessel.imo.in_(select(OfacSanctionedVessel.imo).where(OfacSanctionedVessel.imo.isnot(None))),
+            Vessel.mmsi.in_(select(OfacSanctionedVessel.mmsi).where(OfacSanctionedVessel.mmsi.isnot(None))),
+        )
+    )
+    ships = (await db.execute(listed.order_by(Vessel.mmsi))).scalars().all()
+    sanctions = await find_sanctions(db, ships)
+    otherwise = carried_sanctions()
+    matched = [
+        (ship, sanctions[ship.mmsi]) for ship in ships if ship.mmsi in sanctions and ship.mmsi not in otherwise
+    ][:limit]
 
     return {
         "total_ofac_vessels": total_ofac,
-        "matched_tracked_count": len(rows),
+        "matched_tracked_count": len(matched),
         "vessels": [
             {
-                "mmsi": r.mmsi,
-                "imo": r.imo,
-                "name": r.name or r.ofac_name,
-                "flag": r.flag,
-                "last_lat": r.last_lat,
-                "last_lon": r.last_lon,
-                "last_speed": r.last_speed,
-                "last_seen": r.last_seen.isoformat() if r.last_seen else None,
-                "program": clean_ofac_program(r.program) or "OFAC SDN",
+                "mmsi": ship.mmsi,
+                "imo": ship.imo,
+                "name": ship.name or match.listed_name,
+                "flag": ship.flag,
+                "last_lat": ship.last_lat,
+                "last_lon": ship.last_lon,
+                "last_speed": ship.last_speed,
+                "last_seen": ship.last_seen.isoformat() if ship.last_seen else None,
+                "program": match.program,
             }
-            for r in rows
+            for ship, match in matched
         ],
-        "matched_through_other_mmsi": [
-            {"mmsi": mmsi, **match.model_dump()} for mmsi, match in sorted(carried_sanctions().items())
-        ],
+        "matched_otherwise": [{"mmsi": mmsi, **match.model_dump()} for mmsi, match in sorted(otherwise.items())],
+        "refused_mmsis": refused_mmsis(),
     }
 
 

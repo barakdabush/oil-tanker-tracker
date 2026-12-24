@@ -9,6 +9,7 @@ import pytest
 from app.api.alerts import list_dark_fleet
 from app.api.analytics import get_dashboard, get_fleet_status, get_sanctioned_vessels
 from app.api.system import _normalize_ais_sources
+from app.models import Vessel
 from app.services.destination_resolver import get_destination_resolver, normalize_region
 from app.services.ofac_fetcher import clean_ofac_program, parse_ofac_sdn_csv
 from app.services.schedule_evaluator import (
@@ -252,20 +253,15 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
         res = MagicMock()
         if sanc_call == 1:
             res.scalar.return_value = 115
+        elif sanc_call == 2:
+            res.scalars.return_value.all.return_value = [
+                Vessel(mmsi=273123456, imo=9074729, name="SUNRISE", flag="Russia", last_seen=now),
+                Vessel(mmsi=256862000, imo=9516258, name="KOURION"),  # its MMSI is listed for another IMO
+            ]
         else:
             res.all.return_value = [
-                SimpleNamespace(
-                    mmsi=273123456,
-                    imo=9123456,
-                    name="SUNRISE",
-                    flag="Russia",
-                    last_lat=55.0,
-                    last_lon=20.0,
-                    last_speed=11.4,
-                    last_seen=now,
-                    program="UKRAINE-EO13662] [RUSSIA-EO14024",
-                    ofac_name="SUNRISE",
-                )
+                (9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024"),
+                (9218492, 256862000, "ANOTHER SHIP", "IRAN"),
             ]
         return res
 
@@ -273,6 +269,7 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
     db_sanc.execute = AsyncMock(side_effect=fake_sanc_exec)
     sanc_data = await get_sanctioned_vessels(limit=20, db=db_sanc)
     assert sanc_data["total_ofac_vessels"] == 115
+    assert [ship["mmsi"] for ship in sanc_data["vessels"]] == [273123456]
     assert sanc_data["vessels"][0]["program"] == "UKRAINE-EO13662 · RUSSIA-EO14024"
     assert sanc_data["vessels"][0]["flag"] == "Russia"
 
