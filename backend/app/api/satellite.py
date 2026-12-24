@@ -43,7 +43,10 @@ router = APIRouter()
 @router.get("/detections", response_model=SatelliteDetectionListResponse)
 async def list_satellite_detections(
     hours: int = Query(336, ge=1, le=2160, description="Lookback window in hours (default 14 days)"),
-    source: Optional[str] = Query(None, description="Filter by source: copernicus_s1, gfw_sar"),
+    source: str = Query(
+        "copernicus_s1",
+        description="copernicus_s1: our own tanker-sized detections; gfw_sar: ships of any kind, so not shown on the map",
+    ),
     chokepoint: Optional[str] = Query(None, description="Filter by chokepoint name"),
     scene_id: Optional[str] = Query(None, description="Filter detections to a specific satellite overpass scene_id"),
     dark_only: bool = Query(False, description="Only return unmatched (dark) vessels"),
@@ -62,8 +65,7 @@ async def list_satellite_detections(
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         query = query.where(SatelliteDetection.detected_at >= cutoff)
 
-    if source:
-        query = query.where(SatelliteDetection.source == source)
+    query = query.where(SatelliteDetection.source == source)
     if chokepoint:
         query = query.where(SatelliteDetection.chokepoint_name == chokepoint)
     if dark_only:

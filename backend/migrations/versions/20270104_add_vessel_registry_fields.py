@@ -1,7 +1,7 @@
 """Remember where each deadweight came from, and which ships carry gas.
 
 Revision ID: add_vessel_registry_fields
-Revises: reassess_sts_events
+Revises: add_vessel_identities
 Create Date: 2026-12-24
 """
 
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "add_vessel_registry_fields"
-down_revision: Union[str, None] = "reassess_sts_events"
+down_revision: Union[str, None] = "add_vessel_identities"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

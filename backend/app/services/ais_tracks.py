@@ -1,7 +1,8 @@
-"""Stored positions of one tanker."""
+"""Stored positions of one tanker, under every MMSI it used."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import select
@@ -21,11 +22,11 @@ TRACK_COLUMNS = (
 )
 
 
-async def load_track(session: AsyncSession, mmsi: int, since: datetime, until: datetime) -> list:
+async def load_track(session: AsyncSession, mmsis: Sequence[int], since: datetime, until: datetime) -> list:
     rows = (
         await session.execute(
             select(*TRACK_COLUMNS)
-            .where(VesselPosition.mmsi == mmsi, VesselPosition.time.between(since, until))
+            .where(VesselPosition.mmsi.in_(mmsis), VesselPosition.time.between(since, until))
             .order_by(VesselPosition.time.asc())
         )
     ).all()

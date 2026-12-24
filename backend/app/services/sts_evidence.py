@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models import OfacSanctionedVessel, STSEvent, Vessel, VesselPosition
 from app.services.ais_tracks import load_track
+from app.types.hull import ShipId
 from app.utils.journey import PAIR_SEARCH, drafts_around, full_meeting, valid_drafts
 from app.utils.sts_cargo import assess_cargo
 
@@ -48,8 +49,13 @@ async def headings_between(session: AsyncSession, mmsi: int, start: datetime, en
     return [float(r.heading) for r in rows]
 
 
-async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, end: datetime) -> Optional[float]:
-    """Draft reported after the encounter minus draft reported before it."""
+async def draft_change(
+    session: AsyncSession, vessel: Vessel, start: datetime, end: datetime, mmsis: Sequence[int] = ()
+) -> Optional[float]:
+    """Draft reported after the encounter minus draft reported before it.
+
+    ``mmsis`` lists every MMSI of the ship when it used more than one.
+    """
     lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
     lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
     edge = timedelta(hours=1)
@@ -57,7 +63,7 @@ async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, e
         await session.execute(
             select(VesselPosition.time, VesselPosition.draft)
             .where(
-                VesselPosition.mmsi == vessel.mmsi,
+                VesselPosition.mmsi.in_(mmsis or (vessel.mmsi,)),
                 VesselPosition.time.between(start - lead, end + lag),
                 VesselPosition.draft.isnot(None),
             )
@@ -71,7 +77,7 @@ async def draft_change(session: AsyncSession, vessel: Vessel, start: datetime, e
     return round(after[-1] - before[-1], 2)
 
 
-def _on_ofac_list(vessels: Sequence[Vessel]):
+def _on_ofac_list(vessels: Sequence[Vessel | ShipId]):
     """Condition matching any of the vessels by IMO or MMSI."""
     conditions = [OfacSanctionedVessel.mmsi.in_([v.mmsi for v in vessels])]
     imos = [v.imo for v in vessels if v.imo]
@@ -80,15 +86,15 @@ def _on_ofac_list(vessels: Sequence[Vessel]):
     return or_(*conditions)
 
 
-async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel]) -> bool:
-    """True when either tanker is on the OFAC list."""
+async def any_sanctioned(session: AsyncSession, vessels: Sequence[Vessel | ShipId]) -> bool:
+    """True when any of them is on the OFAC list."""
     found = await session.execute(select(OfacSanctionedVessel.uid).where(_on_ofac_list(vessels)).limit(1))
     return found.first() is not None
 
 
-async def sanction_program(session: AsyncSession, vessel: Vessel) -> Optional[str]:
-    """The OFAC program a tanker is listed under, or None when it is not on the list."""
-    found = await session.execute(select(OfacSanctionedVessel.program).where(_on_ofac_list([vessel])).limit(1))
+async def sanction_program(session: AsyncSession, ship: Sequence[ShipId]) -> Optional[str]:
+    """The OFAC program a tanker is listed under by any of its numbers, or None."""
+    found = await session.execute(select(OfacSanctionedVessel.program).where(_on_ofac_list(ship)).limit(1))
     row = found.first()
     return (row.program or "SDN") if row else None
 
@@ -97,7 +103,7 @@ async def meeting_draft_changes(session: AsyncSession, vessels: Sequence[Vessel]
     """Each ship's draft change over the whole meeting, which can be longer than the recorded part."""
     since = start - PAIR_SEARCH - timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
     until = end + PAIR_SEARCH + timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
-    tracks = [await load_track(session, vessel.mmsi, since, until) for vessel in vessels]
+    tracks = [await load_track(session, (vessel.mmsi,), since, until) for vessel in vessels]
     window = full_meeting(start, end, tracks, vessels)
     drafts = [drafts_around(track, vessel.length, *window) for track, vessel in zip(tracks, vessels)]
     return [None if None in pair else round(pair[1] - pair[0], 2) for pair in drafts]
