@@ -429,7 +429,7 @@ export interface STSFlow {
 export interface STSSeparation {
   time: string;
   distance_nm: number;
-  /** A ship was silent for hours around this time, so the distance is a guess. */
+  /** A ship was silent around this time, so the distance is a guess. */
   estimated: boolean;
 }
 
@@ -448,6 +448,8 @@ export interface STSJourney {
   };
   ships: STSJourneyShip[];
   separation: STSSeparation[];
+  /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
+  silence?: { mmsi: number; since: string; assumed_until: string | null } | null;
 }
 
 export interface STSEvent {

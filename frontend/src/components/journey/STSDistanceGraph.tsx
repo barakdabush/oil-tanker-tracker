@@ -1,8 +1,8 @@
-import { Line, LineChart, ReferenceArea, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Line, LineChart, ReferenceArea, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { STSJourney, STSJourneyShip } from "@/lib/types";
 import { STS_COLOR_CONTACT } from "../map/utils";
 import { placeAt, toDistanceRows, toStopDots, type DistanceRow } from "./distanceRows";
-import { formatShortTime, SHIP_COLORS } from "./journeyFormat";
+import { formatShortTime, SHIP_COLORS, shipName } from "./journeyFormat";
 import { ShipTag } from "./ShipTag";
 import styles from "./stsJourney.module.css";
 
@@ -31,15 +31,16 @@ function Route({ ship, index }: { ship: STSJourneyShip; index: number }) {
 }
 
 function HoverCard({ row, journey }: { row: DistanceRow; journey: STSJourney }) {
-  const { meeting, ships } = journey;
-  const together = row.time >= Date.parse(meeting.start_time) && row.time <= Date.parse(meeting.end_time);
+  const { meeting, ships, silence } = journey;
+  const lost = silence && row.time > Date.parse(silence.since) ? ships.find((ship) => ship.mmsi === silence.mmsi) : undefined;
+  const together = !lost && row.time >= Date.parse(meeting.start_time) && row.time <= Date.parse(meeting.end_time);
   return (
     <div className={styles.hoverCard}>
       <b>{together ? "Side by side" : formatDistance(row.distance)}</b>
-      {row.aGuess != null && <span className={styles.muted}> (no signal, guess)</span>}
+      {row.a == null && <span className={styles.muted}> ({lost ? `if ${shipName(lost)} stayed in place` : "no signal, guess"})</span>}
       <div className={styles.muted}>{formatShortTime(row.time)} UTC</div>
       {!together && ships.map((ship, index) => (
-        <div key={ship.mmsi}><ShipTag ship={ship} index={index} /> {placeAt(ship, row.time) ?? "sailing"}</div>
+        <div key={ship.mmsi}><ShipTag ship={ship} index={index} /> {ship === lost ? "no signal" : placeAt(ship, row.time) ?? "sailing"}</div>
       ))}
     </div>
   );
@@ -55,9 +56,39 @@ function transferLabel(share: number) {
   };
 }
 
+/** Label beside the line where a ship fell silent. Near the right edge it stands before the line and points past it. */
+function silenceLabel(share: number) {
+  const before = share > 0.75;
+  return function SilenceLabel({ viewBox }: { viewBox?: { x?: number; y?: number; height?: number } }) {
+    const { x = 0, y = 0, height = 0 } = viewBox ?? {};
+    return (
+      <text x={before ? x - 5 : x + 5} y={y + height - 6} textAnchor={before ? "end" : "start"} fontSize={11} fill="var(--text-primary)">
+        {before ? "No signal →" : "No signal"}
+      </text>
+    );
+  };
+}
+
+/** Says in words why the graph ends, and what its last dashed part rests on. */
+function SilenceNote({ journey, rows }: { journey: STSJourney; rows: DistanceRow[] }) {
+  const { silence, ships } = journey;
+  const lost = ships.find((ship) => ship.mmsi === silence?.mmsi);
+  if (!silence || !lost) return null;
+  const name = shipName(lost);
+  const last = rows[rows.length - 1];
+  return (
+    <div data-testid="sts-silence" className={styles.caption}>
+      <b>{name} went silent {formatShortTime(silence.since)} UTC.</b>{" "}
+      {silence.assumed_until
+        ? `After that the distance is an estimate, as if ${name} stayed in place: about ${Math.round(last.distance).toLocaleString()} nm at ${formatShortTime(last.time)}. Shown for 24 h at most.`
+        : "Nobody knows where it went, so the graph stops there."}
+    </div>
+  );
+}
+
 /** Two lines over time. The gap between them is how far apart the ships were. */
 export function STSDistanceGraph({ journey }: { journey: STSJourney }) {
-  const { meeting, ships } = journey;
+  const { meeting, ships, silence } = journey;
   const rows = toDistanceRows(journey);
   if (rows.length === 0) {
     return (
@@ -67,8 +98,9 @@ export function STSDistanceGraph({ journey }: { journey: STSJourney }) {
       </section>
     );
   }
-  const farthest = Math.max(...rows.map((row) => row.distance));
-  const top = (Math.max(farthest, MIN_SCALE_NM) / 2) * 1.1;
+  const silentFrom = silence ? Date.parse(silence.since) : Infinity;
+  const farthest = Math.max(...rows.filter((row) => row.time <= silentFrom).map((row) => row.distance));
+  const top = (Math.max(...rows.map((row) => row.distance), MIN_SCALE_NM) / 2) * 1.1;
   const [first, last] = [rows[0].time, rows[rows.length - 1].time];
   const inRange = (time: string) => Math.min(last, Math.max(first, Date.parse(time)));
   const [start, end] = [inRange(meeting.start_time), inRange(meeting.end_time)];
@@ -81,6 +113,9 @@ export function STSDistanceGraph({ journey }: { journey: STSJourney }) {
             <XAxis dataKey="time" type="number" domain={[first, last]} tickFormatter={(time) => formatTick(time, last - first)} minTickGap={30} tick={{ fontSize: 11, fill: "var(--text-secondary)" }} tickLine={false} axisLine={{ stroke: "var(--border)" }} />
             <YAxis hide domain={[-top, top]} />
             <ReferenceArea x1={start} x2={end} fill={STS_COLOR_CONTACT} fillOpacity={0.18} stroke={STS_COLOR_CONTACT} strokeOpacity={0.5} label={transferLabel(((start + end) / 2 - first) / (last - first))} />
+            {silence?.assumed_until && (
+              <ReferenceLine x={silentFrom} stroke="var(--text-secondary)" label={silenceLabel((silentFrom - first) / (last - first))} />
+            )}
             {(["a", "b"] as const).flatMap((key, index) => [
               <Line key={key} dataKey={key} stroke={SHIP_COLORS[index]} strokeWidth={LINE_WIDTHS[index]} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />,
               <Line key={`${key}Guess`} dataKey={`${key}Guess`} stroke={SHIP_COLORS[index]} strokeWidth={2} strokeDasharray="3 5" dot={false} activeDot={false} isAnimationActive={false} />,
@@ -95,8 +130,9 @@ export function STSDistanceGraph({ journey }: { journey: STSJourney }) {
       <Route ship={ships[1]} index={1} />
       <div className={`${styles.muted} ${styles.caption}`}>
         Gap between the lines = distance between the ships (farthest: {Math.round(farthest).toLocaleString()} nm).
-        Dots are stops, dashed = no signal. Covers only the time both ships were tracked.
+        Dots are stops, dashed = no signal. Starts when both ships were first tracked.
       </div>
+      <SilenceNote journey={journey} rows={rows} />
     </section>
   );
 }
