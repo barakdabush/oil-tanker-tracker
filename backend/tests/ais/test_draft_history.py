@@ -8,7 +8,7 @@ import pytest
 from app.services.draft_history import _own_drafts
 from app.services.vessel_state_classifier import determine_cargo_status
 from app.services.voyage_profile import build_profile
-from app.utils.cargo import draft_range, estimate_cargo_on_board, fits_full_load
+from app.utils.cargo import CRUDE_BARRELS_PER_TONNE, draft_range, estimate_cargo_on_board, fits_full_load
 from app.utils.draft_evidence import DraftSighting, full_draft, trusted_extremes
 
 T0 = datetime(2026, 12, 10, tzinfo=timezone.utc)
@@ -74,6 +74,15 @@ def test_ship_never_seen_full_is_measured_against_the_typical_full_draft():
     estimate = estimate_cargo_on_board(11.0, min_draft=7.5, max_draft=None, **kwargs)
     assert estimate.fill_fraction < 0.5 and estimate.basis == "mixed"
     assert (estimate.high - estimate.low) / estimate.barrels == pytest.approx(0.4, rel=1e-3)
+
+
+def test_loaded_ship_loses_only_the_weight_of_the_water_it_no_longer_pushes_aside():
+    vlcc = dict(min_draft=10.0, max_draft=22.5, length_m=333.0, beam_m=60.0, dwt=300_000.0)
+    full = estimate_cargo_on_board(22.5, assume_laden=True, **vlcc)
+    higher = estimate_cargo_on_board(20.5, assume_laden=True, **vlcc)
+    lost_tonnes = (full.barrels - higher.barrels) / CRUDE_BARRELS_PER_TONNE
+    assert lost_tonnes == pytest.approx(2.0 * 333 * 60 * 0.9 * 1.025, rel=0.01)
+    assert estimate_cargo_on_board(20.5, **vlcc).barrels < higher.barrels  # Perhaps ballast water
 
 
 def test_a_ship_seen_only_loaded_is_not_called_empty():

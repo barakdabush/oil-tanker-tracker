@@ -3,8 +3,11 @@
 No free source publishes the cargo weight of each ship. Sites that show one estimate it, or sell
 bill-of-lading data. We estimate it too: `estimate_cargo_weight` in `backend/app/utils/cargo.py`.
 
-`weight = deadweight × 0.9 × fill`, where `fill` is how deep the ship sits between its empty and full
-drafts (see "Empty and full drafts").
+`weight = deadweight × 0.9 × fill`. For a loaded ship, `fill` is a full cargo less the weight of the water it
+no longer pushes aside: `length × beam × 0.9 × 1.025` tonnes per metre above its full draft. It is not the
+way from the empty to the full draft: an empty ship sits as deep as it does because of ballast water. That
+simpler rule is used only when it is not known whether the ship is loaded. This is ship physics; no free
+source of real cargo weights was found to check it against.
 
 - `ballast` ships carry 0. Laden ships with no usable draft count as full, with a wide range.
 - No weight is shown for gas carriers (gas is so light that draft says little about it), or for loaded
@@ -14,7 +17,7 @@ drafts (see "Empty and full drafts").
 ## Empty and full drafts
 
 `draft_range()` gives both. Each side is the ship's own value when it can be trusted, else the typical one for
-its size. The ± range is 15% with two own values, 20% with one, 25% with none.
+its size. For a loaded ship the ± range is 15% when the full draft is its own, else 25%.
 
 - **Own drafts** come from `services/draft_history.py`, every 6 hours. It sums up `vessel_positions` once per
   UTC day in the small table `vessel_draft_days`, one day per transaction, and keeps 180 days. All MMSIs that
@@ -30,7 +33,8 @@ its size. The ± range is 15% with two own values, 20% with one, 25% with none.
   2. The deepest draft seen, if it is at least 95% of the typical full draft for its length.
   3. The typical full draft for its length: medians of 689 registered draughts (typical error 1–8%, 13% under 80 m).
 - **Empty** (`min_draft`) is the lightest draft seen, if the ship was then really light for its size.
-- **Loaded or empty** (`cargo_status`) uses the ship's own range only when both sides are its own.
+- **Loaded or empty** (`cargo_status`) uses this range when at least one side is its own, else the last cargo event
+  or typical limits for the size.
 - `deepest_draft` is the deepest draft it surely had, full or not. It tells oil tankers from LNG carriers.
 
 ## Deadweight

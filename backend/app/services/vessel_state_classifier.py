@@ -149,11 +149,11 @@ def determine_cargo_status(
     latest_cargo_event_type: Optional[str] = None,
     length_m: Optional[float] = None,
 ) -> str:
-    """Laden or ballast, from the ship's own empty and full drafts when both are known, else from
+    """Laden or ballast, from the ship's own empty or full draft when one is known, else from
     its latest cargo event, else from typical drafts for its size."""
     hull = draft_range(min_draft, max_draft, length_m)
     if hull is not None:
-        own = (hull.empty, hull.full) if hull.own_empty and hull.own_full else None
+        own = (hull.empty, hull.full) if hull.own_empty or hull.own_full else None
     else:  # Size unknown: only drafts far apart can be an empty and a full one
         own = (min_draft, max_draft) if min_draft and max_draft and max_draft >= _FULL_TO_EMPTY * min_draft else None
     valid_draft = is_draft_physically_valid(draft, length_m=length_m)

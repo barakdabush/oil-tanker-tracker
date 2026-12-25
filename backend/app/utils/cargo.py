@@ -324,6 +324,29 @@ def fits_full_load(draught_m: float, dwt: float, length_m: Optional[float], beam
     return low <= dwt / (SEAWATER_DENSITY_T_PER_M3 * length_m * beam_m * draught_m) <= high
 
 
+# Waterplane area of a tanker / (length x beam): each metre less draft is this much less weight on board
+_WATERPLANE_COEFFICIENT = 0.9
+_USUAL_FULL_LOAD_COEFFICIENT = 0.64
+_CARGO_SHARE_OF_DWT = LADEN_BARRELS_PER_DWT / CRUDE_BARRELS_PER_TONNE
+
+
+def _loaded_fill(
+    draft_m: float, full_draft_m: float, dwt: Optional[float], length_m: Optional[float], beam_m: Optional[float]
+) -> float:
+    """Share of a full cargo on a loaded ship that floats higher than at her full draft.
+
+    Not the way from the empty to the full draft: an empty ship sits as deep as she does because of
+    ballast water, so a loaded one at that draft still carries a good part of a cargo.
+    """
+    low, high = _FULL_LOAD_COEFFICIENT
+    coefficient = _USUAL_FULL_LOAD_COEFFICIENT
+    if dwt and length_m and beam_m:
+        found = dwt / (SEAWATER_DENSITY_T_PER_M3 * length_m * beam_m * full_draft_m)
+        coefficient = found if low <= found <= high else coefficient
+    lost_share_of_dwt = (1 - draft_m / full_draft_m) * _WATERPLANE_COEFFICIENT / coefficient
+    return 1 - lost_share_of_dwt / _CARGO_SHARE_OF_DWT
+
+
 def estimate_cargo_on_board(
     draft_m: Optional[float],
     *,
@@ -334,11 +357,12 @@ def estimate_cargo_on_board(
     dwt: Optional[float],
     assume_laden: bool = False,
 ) -> Optional[CargoEstimate]:
-    """Estimate barrels on board from how deep the hull sits between its empty and full drafts.
+    """Estimate barrels on board from how deep the hull sits.
 
-    ``fill = (draft − empty_draft) / (full_draft − empty_draft)``, clipped to 0..1, times
-    the full-load capacity. With no usable draft, a ship already known to be laden
-    (``assume_laden``) is counted as full with a wide range. Returns None when the
+    A ship known to be laden (``assume_laden``) carries a full cargo less the weight of the water she
+    no longer pushes aside. For any other, the draft may be cargo or ballast water, so
+    ``fill = (draft − empty_draft) / (full_draft − empty_draft)``. Both are clipped to 0..1.
+    A laden ship with no usable draft is counted as full with a wide range. Returns None when the
     capacity is unknown, or when neither the draft nor ``assume_laden`` says anything.
     """
     capacity = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
@@ -347,8 +371,12 @@ def estimate_cargo_on_board(
 
     hull = draft_range(min_draft, max_draft, length_m, beam_m)
     if is_draft_physically_valid(draft_m, length_m) and hull is not None:
-        basis = hull.basis
-        fill = (float(draft_m) - hull.empty) / (hull.full - hull.empty)
+        if assume_laden:
+            basis = "vessel_history" if hull.own_full else "class_drafts"
+            fill = _loaded_fill(float(draft_m), hull.full, dwt, length_m, beam_m)
+        else:
+            basis = hull.basis
+            fill = (float(draft_m) - hull.empty) / (hull.full - hull.empty)
         fill = min(1.0, max(0.0, fill))
     elif assume_laden:
         fill, basis = 1.0, "full_load"
