@@ -22,7 +22,7 @@ from sqlalchemy import select, update
 from app.database import async_session
 from app.models import Vessel
 from app.services.vessel_writer import run_with_deadlock_retry
-from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions
+from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions, is_another_ships_dwt
 from app.utils.tanker_types import SOURCE_HORMUZ_NOW, classify_tanker, is_other_ship_kind, size_class
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
@@ -91,7 +91,10 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
     """The columns to write for one ship, or None when it is already up to date."""
     source = known_source(vessel)
     changes: dict = {"dwt_source": source}
-    if source is None:
+    if is_another_ships_dwt(vessel.dwt, source, vessel.length, vessel.beam):
+        source = None
+        changes |= {"dwt": estimate_dwt_from_dimensions(vessel.length, vessel.beam), "dwt_source": None}
+    elif source is None:
         changes["dwt"] = estimate_dwt_from_dimensions(vessel.length, vessel.beam) or vessel.dwt
     match = entry and match_registry(
         entry,

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from app.utils.cargo import DWT_SOURCE_GROSS_TONNAGE, DWT_SOURCE_REGISTRY, estimate_dwt_from_dimensions
+from app.utils.cargo import DWT_SOURCE_GROSS_TONNAGE, DWT_SOURCE_REGISTRY, contradicts_hull
 from app.utils.gas_carriers import gas_carrier_reason
 
 # (gross tonnage below, tonnes of deadweight per GT): medians per size band
@@ -20,9 +20,7 @@ _OIL_DWT_PER_GT = (
 )
 _GAS_DWT_PER_GT = ((70_000, 1.12), (float("inf"), 0.80))
 _PLAUSIBLE_DWT_PER_GT = (0.35, 2.3)
-# A register value further than this from the AIS hull size describes another ship: a wrong IMO,
-# or a pusher tug whose AIS length includes its barge.
-_MAX_HULL_MISMATCH = 3.5
+_SMALLEST_JUDGED_LENGTH_M = 60.0
 _TANKER_TYPE_WORDS = ("tank", "gas", "lng", "lpg")
 _GAS_TYPE_WORDS = ("gas", "lng", "lpg")
 
@@ -56,8 +54,9 @@ def _dwt_from_gross_tonnage(gross_tonnage: float, is_gas: bool) -> float:
 
 
 def _fits_hull(dwt: float, length: Optional[float], beam: Optional[float]) -> bool:
-    hull_dwt = estimate_dwt_from_dimensions(length, beam)
-    return hull_dwt is None or max(dwt, hull_dwt) / max(min(dwt, hull_dwt), 1.0) <= _MAX_HULL_MISMATCH
+    if 0 < max(length or 0.0, beam or 0.0) < _SMALLEST_JUDGED_LENGTH_M:
+        return True  # Such a size is often an AIS error, and the IMO number says which ship it is
+    return not contradicts_hull(dwt, length, beam)
 
 
 def match_registry(
@@ -84,7 +83,7 @@ def match_registry(
         # A row without any tonnage can only tell the type
         return None if registered else RegistryMatch(None, None, is_gas, entry.ship_type)
     estimated = _dwt_from_gross_tonnage(gross_tonnage, is_gas)
-    if not _fits_hull(estimated, length, beam):
+    if contradicts_hull(estimated, length, beam):
         return None
     if dwt_source not in (None, DWT_SOURCE_GROSS_TONNAGE):
         return RegistryMatch(None, None, is_gas, entry.ship_type)
