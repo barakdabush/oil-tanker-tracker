@@ -21,6 +21,7 @@ from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.hull_identity import load_hull
 from app.services.sanctions import find_hull_sanction
 from app.services.sts_evidence import draft_change
+from app.services.sts_meetings import find_stored_event
 from app.types.hull import Hull
 from app.utils.cargo import sourced_dwt
 from app.utils.geo import haversine_km
@@ -88,6 +89,7 @@ async def _describe_meeting(
     change = await draft_change(session, vessel, start, end, hull.mmsis)
     partner_change = await draft_change(session, partner, start, end)
     cargo = assess_cargo(vessel, partner, change, partner_change)
+    stored = await find_stored_event(session, hull.mmsis, partner.mmsi, start, end)
     swings = [
         heading_swing_deg(f.heading for f in fixes if start <= f.time <= end) for fixes in (track, other)
     ]
@@ -107,7 +109,9 @@ async def _describe_meeting(
         "end_time": end,
         "verdict": verdict,
         "cargo_from_mmsi": cargo.from_mmsi if moved else None,
-        "estimated_volume_barrels": cargo.barrels if moved else None,
+        # The stored event knows when the draft change also covers other meetings
+        "estimated_volume_barrels": (stored.estimated_volume_barrels if stored else cargo.barrels) if moved else None,
+        "draft_basis": stored.draft_basis if stored else None,
         "draft_change": change,
         "partner_draft_change": partner_change,
         "confidence": round(min(_CONFIDENCE[verdict] + boost, 1.0), 2),

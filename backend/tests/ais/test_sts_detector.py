@@ -227,6 +227,7 @@ def test_are_likely_same_vessel_blocks_surrogate_self_sts_and_preserves_distinct
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_list_sts_events_filters_self_sts_surrogate_duplicates():
     now = datetime(2026, 12, 6, 6, 0, 0, tzinfo=timezone.utc)
     shelif_self_evt = SimpleNamespace(

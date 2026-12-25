@@ -11,6 +11,7 @@ import {
 } from "./utils";
 import { STSSatelliteSection } from "./STSSatelliteSection";
 import { stsTypeInfo } from "../sts/stsTypes";
+import { STSCountingNotes } from "../sts/STSCountingNotes";
 import { STSJourneyButton } from "../journey/STSJourneyModal";
 import type { DockSize } from "./VesselDetailPanel";
 
@@ -318,6 +319,14 @@ export function STSDetailPanel({
         )}
 
         <TypeStat event={event} />
+
+        <div style={{ gridColumn: "1 / -1" }}>
+          <STSCountingNotes
+            meetings={event.meetings}
+            draftBasis={event.draft_basis}
+            sharedShip={event.draft_shared_mmsi === event.vessel_a_mmsi ? event.vessel_a_name : event.vessel_b_name}
+          />
+        </div>
 
         <div style={{ gridColumn: "1 / -1" }}><STSJourneyButton event={event} /></div>
 

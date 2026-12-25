@@ -2,6 +2,7 @@ import type { STSJourney, STSJourneyShip } from "@/lib/types";
 import { flowTitle, formatBarrels, formatHours, formatShortTime, hoursBetween } from "./journeyFormat";
 import { ShipTag } from "./ShipTag";
 import { SanctionCheck } from "./SanctionCheck";
+import { STSCountingNotes } from "../sts/STSCountingNotes";
 import styles from "./stsJourney.module.css";
 
 /** Giver first, or both in their own order when the direction is unknown. */
@@ -30,6 +31,11 @@ export function STSHeadline({ journey: { meeting, ships } }: { journey: STSJourn
       <div className={styles.type}>{flowTitle(meeting.flow)}</div>
       <Direction ships={ships} />
       <div className={styles.muted}>{facts.filter(Boolean).join(" · ")}</div>
+      <STSCountingNotes
+        meetings={meeting.recordings}
+        draftBasis={meeting.draft_basis}
+        sharedShip={ships.find((ship) => ship.mmsi === meeting.draft_shared_mmsi)?.name}
+      />
       <SanctionCheck ships={ships} />
     </section>
   );

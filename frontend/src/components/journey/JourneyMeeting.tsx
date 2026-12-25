@@ -37,6 +37,7 @@ export function JourneyMeeting({ meeting, mmsi, onOpen }: { meeting: JourneyEnco
       <div style={{ color: "var(--text-muted)" }}>
         {formatShortTime(meeting.start_time)} → {formatShortTime(meeting.end_time)} ({formatHours(hoursBetween(meeting.start_time, meeting.end_time))})
         {meeting.estimated_volume_barrels != null && ` · ≈ ${formatBarrels(meeting.estimated_volume_barrels)}`}
+        {meeting.draft_basis === "shared" && " · amount unknown: one new draft covers several meetings"}
       </div>
     </div>
   );

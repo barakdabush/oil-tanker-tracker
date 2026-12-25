@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.debug import require_debug_token
 from app.config import settings
 from app.database import get_db
-from app.models.alert import STSEvent
 from app.models.satellite import SatelliteDetection, SatelliteScene
+from app.schemas import STSEventResponse
 from app.schemas.satellite import (
     SatelliteDetectionListResponse,
     SatelliteDetectionResponse,
@@ -36,6 +36,7 @@ from app.services.sentinel1_sar_detector import (
     tile_intersects_bbox,
 )
 from app.services import sts_satellite
+from app.services.sts_meetings import load_joined_event
 
 router = APIRouter()
 
@@ -310,18 +311,18 @@ async def reprocess_satellite_scenes(
 # ─── STS transfer satellite verification ───────────────────────────────────────
 
 
-async def _load_sts_event(db: AsyncSession, event_id: str) -> STSEvent:
+async def _load_sts_event(db: AsyncSession, event_id: str) -> STSEventResponse:
     try:
         event_uuid = uuid.UUID(event_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="STS event not found") from exc
-    event = await db.get(STSEvent, event_uuid)
+    event = await load_joined_event(db, event_uuid)
     if event is None:
         raise HTTPException(status_code=404, detail="STS event not found")
     return event
 
 
-def _sts_window(event: STSEvent) -> tuple[datetime, datetime, bool]:
+def _sts_window(event: STSEventResponse) -> tuple[datetime, datetime, bool]:
     start = event.start_time
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
@@ -332,7 +333,7 @@ def _sts_window(event: STSEvent) -> tuple[datetime, datetime, bool]:
     return start, end, ongoing
 
 
-async def _sts_search_location(db: AsyncSession, event: STSEvent, start: datetime) -> tuple[float, float]:
+async def _sts_search_location(db: AsyncSession, event: STSEventResponse, start: datetime) -> tuple[float, float]:
     if event.lat is not None and event.lon is not None:
         return float(event.lat), float(event.lon)
     for mmsi in (event.vessel_a_mmsi, event.vessel_b_mmsi):
@@ -343,7 +344,7 @@ async def _sts_search_location(db: AsyncSession, event: STSEvent, start: datetim
 
 
 async def _build_sts_pass(
-    db: AsyncSession, event: STSEvent, start: datetime, end: datetime, raw: dict, radius_km: float
+    db: AsyncSession, event: STSEventResponse, start: datetime, end: datetime, raw: dict, radius_km: float
 ) -> Optional[STSSatellitePass]:
     acquired = raw["acquired_at"]
     relation = raw.get("relation", "during")
@@ -394,7 +395,7 @@ async def _build_sts_pass(
 
 
 async def _sts_raw_passes(
-    db: AsyncSession, event: STSEvent, include_nearby: bool = False, nearby_days: int = 0
+    db: AsyncSession, event: STSEventResponse, include_nearby: bool = False, nearby_days: int = 0
 ) -> tuple[datetime, datetime, bool, list[dict]]:
     start, end, ongoing = _sts_window(event)
     lat, lon = await _sts_search_location(db, event, start)
