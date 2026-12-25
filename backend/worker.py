@@ -15,6 +15,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from app.services.cargo_detector import CargoDetector
 from app.services.dark_fleet_detector import DarkFleetDetector
+from app.services.draft_repair import DraftRepair
 from app.services.ship_records import ShipRecordMarker
 from app.services.speed_cleanup import SpeedCleanup
 from app.services.sts_detector import STSDetector
@@ -130,6 +131,7 @@ async def run_workers():
     gnss_spoofing_task = asyncio.create_task(gnss_spoofing_detector.run_periodic())
     alert_rules_task = asyncio.create_task(alert_rule_evaluator.run_periodic())
     speed_cleanup_task = asyncio.create_task(SpeedCleanup().run_once())
+    draft_repair_task = asyncio.create_task(DraftRepair().run_once())
 
     logger.info("🟢 All detection services started. Awaiting events...")
 
@@ -141,7 +143,7 @@ async def run_workers():
             state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
             coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, alert_rules_task, vessel_registry_task, ship_records_task,
-            speed_cleanup_task,
+            speed_cleanup_task, draft_repair_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")

@@ -56,7 +56,7 @@ from app.services.vessel_replay import (
 from app.services.cargo_inference import HORMUZ_NAME, infer_cargo_from_hormuz_transit
 from app.services.eta_quality import effective_eta
 from app.services.schedule_evaluator import evaluate_vessel_schedule
-from app.utils.cargo import CargoWeight, estimate_cargo_weight, sourced_dwt
+from app.utils.cargo import CargoWeight, estimate_cargo_weight, recorded_draft_m, sourced_dwt
 from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
@@ -658,7 +658,7 @@ async def get_vessel_trail(
                 speed=r.speed,
                 course=r.course,
                 heading=r.heading,
-                draft=r.draft,
+                draft=recorded_draft_m(r.draft, _ensure_utc(r.time), vessel.length if vessel else None),
                 source=r.source,
             )
             for r in rows
@@ -732,7 +732,7 @@ async def get_vessel_voyage_profile(
     ]
 
     schedule = await get_vessel_schedule(mmsi, db)
-    profile = build_profile(rows, ports, schedule.destination_lat, schedule.destination_lon)
+    profile = build_profile(rows, ports, schedule.destination_lat, schedule.destination_lon, vessel.length)
 
     return {
         "mmsi": mmsi,
