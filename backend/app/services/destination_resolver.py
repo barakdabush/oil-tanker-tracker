@@ -211,7 +211,6 @@ NAME_SYNONYMS: dict[str, str] = {
 
 # Patterns for extracting UN/LOCODEs
 UNLOCODE_COMPACT_RE = re.compile(r"\b([A-Z]{2})[\s\-_/.]?([A-Z0-9]{3})\b")
-PORT_CODE_START_RE = re.compile(r"([A-Z]{2})[\s\-_/.]?[A-Z0-9]{3}(?![A-Z0-9])")
 ROUTE_SPLIT_RE = re.compile(r"\s*(?:->|=>|>|/|\\|\bTO\b|\bVIA\b)\s*", re.IGNORECASE)
 
 # Major port bias: when multiple ports share a name (e.g. "Portland"), prefer major countries/hubs or nearest vessel
@@ -264,7 +263,6 @@ class DestinationResolver:
         self._by_norm_name: dict[str, list[PortRecord]] = {}
         self._first_word_index: dict[str, list[PortRecord]] = {}
         self._fuzzy_names: list[str] = []
-        self._countries: set[str] = set()
 
         if ports is None:
             ports = load_ports_from_file()
@@ -280,7 +278,6 @@ class DestinationResolver:
     def _build_index(self, ports: list[PortRecord]) -> None:
         for p in ports:
             self._by_locode[p.locode] = p
-            self._countries.add(p.country_code)
             if p.normalized_name:
                 self._index_name(p.normalized_name, p)
                 first_word = p.normalized_name.split(" ", 1)[0]
@@ -384,14 +381,13 @@ class DestinationResolver:
     def _resolve_last_stop(
         self, raw_destination: Optional[str], *, vessel_lat: Optional[float], vessel_lon: Optional[float]
     ) -> Optional[ResolutionResult]:
-        """The end of a route such as "NLRTM>NGESC", when it looks like a port code. None: not such a route.
+        """The end of a route with an arrow, such as "NLRTM>NGESC". None: not a route (a slash often is not one).
 
-        A code that we do not know is an unknown destination, and never the port that the ship came from.
+        A last stop that we do not know is an unknown destination, and never the port that the ship came from.
         """
-        stops = normalize_destination(raw_destination).split(">")
-        last_stop = stops[-1].strip()
-        code = PORT_CODE_START_RE.match(last_stop)
-        if len(stops) < 2 or code is None or code.group(1) not in self._countries:
+        earlier_stops, _, last_stop = normalize_destination(raw_destination).rpartition(">")
+        last_stop = last_stop.strip()
+        if not last_stop or not earlier_stops.strip(" >-="):
             return None
         return self._resolve_cleaned(last_stop, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
 

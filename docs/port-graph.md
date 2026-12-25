@@ -74,8 +74,8 @@ A ship reports a destination, which is matched to a code (UN/LOCODE). A code bel
 The links are made at every start of the worker. Until December 2026 they were made only once, so every port added
 later (Amsterdam, Istanbul, Hong Kong and others) showed a false 0.
 
-In a route such as `NLRTM>NGESC` the last part is the destination. When it is a code that we do not know, the destination is
-unknown. Before, the ship counted for the port that it came from (50 of 6,208 ships on 25 December 2026).
+In a route with an arrow, such as `NLRTM>NGESC`, the last part is the destination. When we do not know it, the destination is
+unknown. Before, the ship counted for the port that it came from (55 of 6,208 ships on 25 December 2026).
 
 Exceptions, checked by name: Sohar (`OMSOH`), Cayo Arcas (`MXCAT`), and Zhoushan (`CNZOS`), which lies in the area that we
 mapped for Ningbo-Zhoushan.
