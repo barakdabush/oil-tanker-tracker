@@ -41,11 +41,14 @@ export const STATE_COLORS: Record<string, string> = {
   dark: "#ef4444",
   // Silent outside our AIS coverage (not evidence of AIS off) -> Slate
   out_of_range: "#64748b",
+  // Heard just now, not classified yet, and it sends no speed -> Slate
+  speed_unknown: "#64748b",
 };
 
 export const STATE_LABELS: Record<string, string> = {
   dark: "Dark (AIS off)",
   out_of_range: "Out of AIS Range",
+  speed_unknown: "Speed Unknown",
   sts_transfer: "STS Transfer",
   at_port: "At Berth (Port)",
   anchored_waiting: "Anchored (Queue Wait)",
@@ -119,6 +122,10 @@ export const STATE_REASON_LABELS: Record<string, { label: string; detail: string
     label: "Silent While Stopped",
     detail: "Silent for 6h+ after stopping inside the area our AIS feeds cover",
   },
+  silent_motion_unknown: {
+    label: "Silent · Motion Unknown",
+    detail: "Silent for 6h+ inside the area our AIS feeds cover; it sent no speed, so it may have been moving or stopped",
+  },
   coverage_unknown: {
     label: "Silent · Coverage Unknown",
     detail: "Silent for 6h+; the coverage map was not available to judge it",
@@ -127,6 +134,7 @@ export const STATE_REASON_LABELS: Record<string, { label: string; detail: string
   offshore_laden_7d_plus: { label: "Laden Offshore >=7d", detail: "Laden tanker stationary offshore for 7+ days" },
   underway_laden: { label: "Underway (Laden)", detail: "Moving >3 kn in laden draft state" },
   underway_ballast: { label: "Underway (Ballast)", detail: "Moving >3 kn in ballast/unknown draft state" },
+  speed_unknown: { label: "Speed Unknown", detail: "Sends no speed, and nothing shows that it is stopped" },
   offshore_low_speed: { label: "Offshore Low Speed", detail: "Slow/drifting outside port zones" },
 };
 
@@ -146,7 +154,8 @@ export function getVesselStateKey(v: Vessel): string {
   if (v.operational_state && v.operational_state !== "dark" && STATE_COLORS[v.operational_state]) {
     return v.operational_state;
   }
-  if ((v.last_speed || 0) <= 1) return "at_port";
+  if (v.last_speed == null) return "speed_unknown";
+  if (v.last_speed <= 1) return "at_port";
   if ((v.draft || 0) > 12) return "in_transit_laden";
   return "in_transit_ballast";
 }
@@ -167,7 +176,8 @@ export function getVesselStatus(v: Vessel): string {
   if (v.operational_state && v.operational_state !== "dark" && STATE_LABELS[v.operational_state]) {
     return STATE_LABELS[v.operational_state];
   }
-  if ((v.last_speed || 0) <= 1) return "At Port";
+  if (v.last_speed == null) return STATE_LABELS.speed_unknown;
+  if (v.last_speed <= 1) return "At Port";
   if ((v.draft || 0) > 12) return "Loaded";
   return "Ballast";
 }

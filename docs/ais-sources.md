@@ -38,3 +38,13 @@ retrying. Covers Mongstad, Sture and Kårstø, where aisstream saw no port calls
 
 Attribution: Digitraffic data © Fintraffic / digitraffic.fi, CC BY 4.0; Norwegian AIS © Norwegian
 Coastal Administration (Kystverket) via BarentsWatch, NLOD. Both are named in the position-sources chart.
+
+## Unknown speed
+
+AIS sends 102.3 for "speed not available", and most feeds pass it on as a number. `known_speed()` in
+`backend/app/utils/geo.py` turns every speed below 0 or above 40 kn into `NULL`; the position is kept. `NULL`
+means unknown, never stopped: such a ship counts as stopped only if it did not move, reports that it is moored or
+at anchor, or lies in a berth or anchorage zone.
+
+Rows of `vessel_positions` that were already compressed when this came in still hold such values. The
+`VesselPosition.speed` column reads them as `None`; raw SQL must use `KNOWN_SPEED_SQL`.
