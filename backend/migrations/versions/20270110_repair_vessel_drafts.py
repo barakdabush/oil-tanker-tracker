@@ -64,23 +64,38 @@ def upgrade() -> None:
             PRIMARY KEY (table_name, row_key)
         )
     """)
-    # Locked in the order that other writers use
+    # Ingestion of the old version still writes. Its new positions only need the key of a ship, which NO KEY
+    # leaves free. Ships are locked in the order that other writers use, and a clash is tried again.
     op.execute(f"""
-        WITH ship AS (
-            SELECT mmsi, draft, min_draft, max_draft, {_repaired("draft")} AS new_draft,
-                   {_repaired("min_draft")} AS new_min, {_repaired("max_draft")} AS new_max
-            FROM vessels WHERE COALESCE(draft, min_draft, max_draft) IS NOT NULL ORDER BY mmsi FOR UPDATE
-        ), wrong AS (
-            SELECT * FROM ship
-            WHERE (draft, min_draft, max_draft) IS DISTINCT FROM (new_draft, new_min, new_max)
-        ), saved AS (
-            INSERT INTO data_repair_undo
-            SELECT 'vessels', mmsi::text,
-                   jsonb_build_object('draft', draft, 'min_draft', min_draft, 'max_draft', max_draft)
-            FROM wrong ON CONFLICT DO NOTHING
-        )
-        UPDATE vessels v SET draft = w.new_draft, min_draft = w.new_min, max_draft = w.new_max
-        FROM wrong w WHERE w.mmsi = v.mmsi
+        DO $$
+        BEGIN
+            FOR attempt IN 1..10 LOOP
+                BEGIN
+                    PERFORM set_config('lock_timeout', '5s', true);
+                    WITH ship AS (
+                        SELECT mmsi, draft, min_draft, max_draft, {_repaired("draft")} AS new_draft,
+                               {_repaired("min_draft")} AS new_min, {_repaired("max_draft")} AS new_max
+                        FROM vessels
+                        WHERE (draft, min_draft, max_draft) IS DISTINCT FROM
+                              ({_repaired("draft")}, {_repaired("min_draft")}, {_repaired("max_draft")})
+                        ORDER BY mmsi FOR NO KEY UPDATE
+                    ), saved AS (
+                        INSERT INTO data_repair_undo
+                        SELECT 'vessels', mmsi::text,
+                               jsonb_build_object('draft', draft, 'min_draft', min_draft, 'max_draft', max_draft)
+                        FROM ship ON CONFLICT DO NOTHING
+                    )
+                    UPDATE vessels v SET draft = s.new_draft, min_draft = s.new_min, max_draft = s.new_max
+                    FROM ship s WHERE s.mmsi = v.mmsi;
+                    PERFORM set_config('lock_timeout', '0', true);
+                    RETURN;
+                EXCEPTION WHEN deadlock_detected OR lock_not_available THEN
+                    RAISE NOTICE 'Repair of ship drafts, attempt %: %', attempt, SQLERRM;
+                    PERFORM pg_sleep(1);
+                END;
+            END LOOP;
+            RAISE EXCEPTION 'Ship drafts could not be repaired: the vessels table stayed locked';
+        END $$
     """)
 
 

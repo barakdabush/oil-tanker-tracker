@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import ais_ingestion, draft_repair
+from app.models import CargoEvent, DataRepair, PortCall
+from app.services import draft_repair, sts_evidence
 from app.services.draft_repair import DRAFT_SCALE_FIXED, correct_draft
 from app.types.data_repair import PositionChunk
 
@@ -69,3 +70,66 @@ async def test_results_wait_until_all_positions_are_repaired(monkeypatch):
     monkeypatch.setattr(draft_repair, "_repair_chunk", fail)
     monkeypatch.setattr(draft_repair, "find_wrong_drafts_after_fix", not_yet)
     assert await draft_repair.repair_drafts() == (0, 1)
+
+
+async def test_sts_events_are_not_assessed_until_the_drafts_are_repaired(monkeypatch):
+    looked = []
+
+    async def nothing(*_):
+        looked.append(True)
+        return []
+
+    async def joined(_session):
+        return 0
+
+    class Session:
+        finished = None
+
+        async def get(self, model, key):
+            assert (model, key) == (DataRepair, (draft_repair.NAME, "finished"))
+            return self.finished
+
+    monkeypatch.setattr(sts_evidence, "join_repeat_meetings", joined)
+    monkeypatch.setattr(sts_evidence, "_recent_unconfirmed", nothing)
+    monkeypatch.setattr(sts_evidence, "_never_compared", nothing)
+    session = Session()
+    assert await sts_evidence.refresh_evidence(session) == 0 and not looked
+    session.finished = DataRepair()
+    assert await sts_evidence.refresh_evidence(session) == 0 and len(looked) == 2
+
+
+@pytest.mark.parametrize(
+    "stored, kept",
+    [
+        ((None, None), True),  # never had drafts: nothing shows that it is wrong
+        ((8.0, None), True),
+        ((2.1, 1.2), False),  # impossible for 135 m, also when multiplied
+    ],
+)
+async def test_only_events_that_are_shown_to_be_wrong_are_deleted(monkeypatch, stored, kept):
+    async def no_drafts(self, session, calls):
+        return {}
+
+    deleted = []
+
+    class Session:
+        async def get(self, model, key):
+            return SimpleNamespace(mmsi=key, length=135.0, beam=20.0, dwt=None)
+
+        async def execute(self, _query):
+            pass
+
+        async def flush(self, _rows):
+            pass
+
+        async def delete(self, row):
+            deleted.append(row)
+
+    monkeypatch.setattr(draft_repair.CargoDetector, "_call_drafts", no_drafts)
+    event = CargoEvent(
+        mmsi=1, port_id=1, event_type="unloading", arrival_time=AFTER, departure_time=AFTER,
+        draft_arrival=stored[0], draft_departure=stored[1],
+    )
+    call = PortCall(mmsi=1, port_id=1, arrival_time=AFTER, departure_time=AFTER, outcome="unloading")
+    assert await draft_repair._repair_calls(Session(), [(call, event)]) == (0 if kept else 1)
+    assert (deleted, call.outcome) == (([], "unloading") if kept else ([event], "no_draft"))

@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 NAME = "drafts_divided_by_10"
 DRAFT_SCALE_FIXED = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)  # 4f585ee
+_FINISHED = "finished"
 _MAX_DIVIDED_DRAFT_M = 2.55  # 25.5 m, the highest AIS value. Above it a draft was never divided
 _CALL_DRAFT_WINDOW = timedelta(days=3)  # A call uses drafts from up to 72 h before arrival
 _STARTUP_DELAY_S = 2 * 60  # Until the old containers have stopped writing
@@ -63,6 +64,11 @@ def correct_draft(stored: float, when: datetime, length_m: Optional[float], befo
 
 def _valid_or_none(draft: Optional[float], length_m: Optional[float]) -> Optional[float]:
     return draft if is_draft_physically_valid(draft, length_m) else None
+
+
+async def drafts_are_repaired(session: AsyncSession) -> bool:
+    """Jobs that store results worked out from old drafts wait for this."""
+    return await session.get(DataRepair, (NAME, _FINISHED)) is not None
 
 
 async def _finished_parts() -> set[str]:
@@ -224,7 +230,7 @@ async def _repair_transits(session: AsyncSession) -> int:
                 "AND p.draft IS NOT NULL AND p.time BETWEEN t.entry_time - INTERVAL '24 hours' "
                 "AND t.entry_time + INTERVAL '30 minutes' ORDER BY p.time DESC LIMIT 1) AS draft "
                 "FROM chokepoint_transits t JOIN vessels v ON v.mmsi = t.mmsi "
-                "WHERE (t.entry_time < :fixed AND t.draft_on_entry <= :divided) "
+                "WHERE (t.draft_on_entry <= :divided AND (t.entry_time < :fixed OR COALESCE(v.length, 0) <= 0)) "
                 f"OR NOT {draft_is_valid_sql('t.draft_on_entry', 'v.length')}"
             ),
             {"fixed": DRAFT_SCALE_FIXED, "divided": _MAX_DIVIDED_DRAFT_M},
@@ -279,6 +285,10 @@ async def _repair_calls(session: AsyncSession, calls: list[tuple[Optional[PortCa
             if draft_out is None and event.draft_departure:
                 draft_out = correct_draft(event.draft_departure, window.departure_time, ship.length, set())
         outcome = classify_call_cargo(draft_in, draft_out, settings.DRAFT_CHANGE_THRESHOLD_M)
+        if event is not None and outcome == NO_DRAFT:
+            own = ((event.draft_arrival, draft_in), (event.draft_departure, draft_out))
+            if not any(stored and repaired is None for stored, repaired in own):
+                continue  # Nothing shows that this event is wrong, only that its drafts were never known
         same_event = (event.draft_arrival, event.draft_departure) == (draft_in, draft_out) if event else outcome not in (
             LOADING, UNLOADING
         )
@@ -310,13 +320,23 @@ async def _repair_calls(session: AsyncSession, calls: list[tuple[Optional[PortCa
 
 
 async def _repair_port_calls(session: AsyncSession) -> int:
-    """Calls that may have used a divided draft, and later ones where a wrong draft was left out."""
+    """Calls that may have used a divided draft, and later ones where a wrong draft was left out.
+
+    A later call can have used one too, if the length of the ship is unknown.
+    """
     until = DRAFT_SCALE_FIXED + _CALL_DRAFT_WINDOW
     calls = (
         await session.execute(
             select(PortCall, CargoEvent)
             .outerjoin(CargoEvent, CargoEvent.id == PortCall.cargo_event_id)
-            .where(or_(PortCall.arrival_time < until, PortCall.outcome == NO_DRAFT))
+            .where(
+                or_(
+                    PortCall.arrival_time < until,
+                    PortCall.outcome == NO_DRAFT,
+                    PortCall.draft_in <= _MAX_DIVIDED_DRAFT_M,
+                    PortCall.draft_out <= _MAX_DIVIDED_DRAFT_M,
+                )
+            )
         )
     ).all()
     linked = select(PortCall.cargo_event_id).where(PortCall.cargo_event_id.isnot(None))
@@ -380,7 +400,7 @@ async def repair_drafts() -> tuple[int, int]:
     Returns how many rows changed and how many parts failed.
     """
     this = _Round(await _finished_parts())
-    if "finished" in this.done:
+    if _FINISHED in this.done:
         return 0, 0
     for chunk in await load_chunks():
         if chunk.start < DRAFT_SCALE_FIXED:
@@ -402,7 +422,7 @@ async def repair_drafts() -> tuple[int, int]:
         await this.run(part, _in_one_transaction(part, repair))
     if not this.failed:
         async with async_session() as session:
-            _mark_done(session, "finished", 0)
+            _mark_done(session, _FINISHED, 0)
             await session.commit()
     return this.changed, this.failed
 
