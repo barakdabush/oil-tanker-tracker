@@ -13,6 +13,7 @@ from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models import STSEvent, Vessel, VesselPosition
+from app.services.draft_repair import drafts_are_repaired
 from app.services.draft_sharing import MeetingBook, ShipChange, load_meeting_book, ship_change
 from app.services.sts_meetings import ShipLinks, join_repeat_meetings, load_recordings, meeting_end
 from app.types.sts import CargoAssessment
@@ -187,6 +188,8 @@ async def refresh_evidence(session: AsyncSession, backfill: int = 25) -> int:
     Old events only get their evidence: status and confidence feed the daily counts, so they stay.
     """
     await join_repeat_meetings(session)
+    if not await drafts_are_repaired(session):
+        return 0  # An event is assessed once, so not from wrong drafts. The next scans catch up
     recent = await _recent_unconfirmed(session)
     events = {event.id: event for event in (*recent, *await _never_compared(session, backfill))}
     if not events:

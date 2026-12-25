@@ -1,14 +1,15 @@
 """A ship's own empty and full drafts count only when they can be trusted."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
+from app.services import draft_history
 from app.services.chokepoint_monitor import _resolve_transit_cargo
 from app.services.draft_history import _own_drafts
 from app.services.vessel_state_classifier import determine_cargo_status
-from app.services.voyage_profile import build_profile
 from app.utils.cargo import (
     CRUDE_BARRELS_PER_TONNE,
     draft_range,
@@ -130,13 +131,29 @@ def _row(draft, when, hours=20):
     return SimpleNamespace(draft=draft, first_seen=when, last_seen=when + timedelta(hours=hours), reports=20)
 
 
-def test_old_mmsi_and_old_divided_drafts_count():
-    reported = {1: [_row(1.45, datetime(2026, 11, 28, tzinfo=timezone.utc))], 2: [_row(7.5, T0)]}
+def test_drafts_under_an_old_mmsi_count_and_impossible_ones_do_not():
+    before = datetime(2026, 11, 28, tzinfo=timezone.utc)
+    reported = {1: [_row(14.5, before), _row(1.45, before + timedelta(days=2))], 2: [_row(7.5, T0)]}
     assert _own_drafts([_record(1), _record(2)], reported) == (7.5, 14.5)
 
 
-def test_chart_shows_old_drafts_in_metres():
-    fix = SimpleNamespace(
-        time=datetime(2026, 11, 29, tzinfo=timezone.utc), latitude=30.0, longitude=-40.0, speed=12.6, draft=1.27
-    )
-    assert build_profile([fix], [], None, None, 244.0)[0]["draft_m"] == 12.7
+@pytest.mark.parametrize("repaired, first_steps", [(False, [draft_history.RETRY_S]), (True, ["run", draft_history.RUN_EVERY_S])])
+async def test_no_day_is_summed_up_before_its_drafts_are_repaired(monkeypatch, repaired, first_steps):
+    steps = []
+
+    async def is_ready():
+        return repaired
+
+    async def run(self):
+        steps.append("run")
+
+    async def sleep(seconds):
+        steps.append(seconds)
+        if len(steps) > len(first_steps):
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(draft_history, "_is_ready", is_ready)
+    monkeypatch.setattr(draft_history.DraftHistoryKeeper, "run", run)
+    monkeypatch.setattr(draft_history, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    await draft_history.DraftHistoryKeeper().run_periodic()
+    assert steps == [draft_history.STARTUP_DELAY_S, *first_steps]

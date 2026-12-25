@@ -24,8 +24,8 @@ its size. For a loaded ship the ± range is 15% when the full draft is its own, 
 
 - **Own drafts** come from `services/draft_history.py`, every 6 hours. It sums up `vessel_positions` once per
   UTC day in the small table `vessel_draft_days`, one day per transaction, and keeps 180 days. All MMSIs that
-  are surely the same ship count together. Drafts from before 3 December 2026 were stored divided by 10;
-  `recorded_draft_m()` corrects them.
+  are surely the same ship count together. It waits until the drafts stored before 3 December 2026 are repaired
+  (`services/draft_repair.py`), as a day is summed up only once.
 - **A draft counts only if** the ship was at least that deep (or that light) for 12 hours in 3 reports. Of the
   jumps of 1 m or more on 240 live ships, 80% of those under 3 hours went straight back without a port call,
   against 6% of those of 12–24 hours. An error that lasted longer is forgotten after 180 days.

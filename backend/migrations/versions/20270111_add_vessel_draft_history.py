@@ -3,7 +3,7 @@
 The worker fills the new table in small steps, and then each ship's own empty and full draft from it.
 
 Revision ID: add_vessel_draft_history
-Revises: add_data_check_runs
+Revises: repair_vessel_drafts
 Create Date: 2026-12-25
 """
 
@@ -12,7 +12,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "add_vessel_draft_history"
-down_revision: Union[str, None] = "add_data_check_runs"
+down_revision: Union[str, None] = "repair_vessel_drafts"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

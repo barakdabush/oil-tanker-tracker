@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Optional
 
@@ -112,6 +111,13 @@ def is_another_ships_dwt(
     return dwt_source not in _DWT_SOURCES_BY_IMO and contradicts_hull(dwt, length_m, beam_m)
 
 
+# (hull length from, lowest draft, highest draft), in metres
+_DRAFT_BOUNDS = (
+    (300.0, 7.5, 23.5), (260.0, 6.0, 19.5), (230.0, 5.0, 17.5), (170.0, 4.0, 16.0), (120.0, 2.5, 13.5), (0.0, 1.0, 10.0),
+)
+_DRAFT_BOUNDS_UNKNOWN_LENGTH = (1.0, 25.3)
+
+
 def get_physical_draft_bounds(length_m: Optional[float]) -> tuple[float, float]:
     """Return `(min_draft_m, max_draft_m)` physical limits for a tanker of given hull length.
 
@@ -119,19 +125,15 @@ def get_physical_draft_bounds(length_m: Optional[float]) -> tuple[float, float]:
     and the ITU-R M.1371-5 25.5m sentinel.
     """
     if length_m is None or not math.isfinite(float(length_m)) or float(length_m) <= 0:
-        return (1.0, 25.3)
-    l_val = float(length_m)
-    if l_val >= 300.0:
-        return (7.5, 23.5)
-    if l_val >= 260.0:
-        return (6.0, 19.5)
-    if l_val >= 230.0:
-        return (5.0, 17.5)
-    if l_val >= 170.0:
-        return (4.0, 16.0)
-    if l_val >= 120.0:
-        return (2.5, 13.5)
-    return (1.0, 10.0)
+        return _DRAFT_BOUNDS_UNKNOWN_LENGTH
+    return next((low, high) for length_from, low, high in _DRAFT_BOUNDS if float(length_m) >= length_from)
+
+
+def draft_is_valid_sql(draft: str, length: str) -> str:
+    """`is_draft_physically_valid` as SQL."""
+    cases = " ".join(f"WHEN {length} >= {start} THEN {draft} BETWEEN {low} AND {high}" for start, low, high in _DRAFT_BOUNDS)
+    low, high = _DRAFT_BOUNDS_UNKNOWN_LENGTH
+    return f"(CASE WHEN COALESCE({length}, 0) <= 0 THEN {draft} BETWEEN {low} AND {high} {cases} END)"
 
 
 def is_draft_physically_valid(
@@ -149,22 +151,6 @@ def is_draft_physically_valid(
         return False
     lo, hi = get_physical_draft_bounds(length_m)
     return lo <= val <= hi
-
-
-# Until this moment ingestion divided drafts by 10 (fixed in 4f585ee). A ship kept its old
-# value until its next report, for up to two weeks.
-_DRAFT_SCALE_FIXED = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
-_DRAFT_SCALE_LEFTOVERS_END = datetime(2026, 12, 18, tzinfo=timezone.utc)
-_MAX_DIVIDED_DRAFT_M = 2.55
-
-
-def recorded_draft_m(draft_m: Optional[float], when: datetime, length_m: Optional[float]) -> Optional[float]:
-    """A stored draft in metres, with the old scale error undone; None when it cannot be true."""
-    if draft_m is not None and draft_m <= _MAX_DIVIDED_DRAFT_M and when < _DRAFT_SCALE_LEFTOVERS_END:
-        plausible = length_m is not None and is_draft_physically_valid(draft_m, length_m)
-        if when < _DRAFT_SCALE_FIXED or not plausible:
-            draft_m = round(draft_m * 10, 1)
-    return draft_m if is_draft_physically_valid(draft_m, length_m) else None
 
 
 def get_class_laden_ballast_thresholds(length_m: Optional[float]) -> Optional[tuple[float, float]]:

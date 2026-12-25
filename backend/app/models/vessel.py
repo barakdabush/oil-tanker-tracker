@@ -135,7 +135,7 @@ class VesselPosition(Base):
 
 
 class VesselDraftDay(Base):
-    """One draft a ship reported on one UTC day, as stored in vessel_positions (see recorded_draft_m)."""
+    """One draft a ship reported on one UTC day, as stored in vessel_positions."""
 
     __tablename__ = "vessel_draft_days"
 

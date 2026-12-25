@@ -18,8 +18,9 @@ from sqlalchemy import delete, func, select, text, update
 
 from app.database import async_session
 from app.models import Vessel, VesselDraftDay, VesselPosition
+from app.services.draft_repair import drafts_are_repaired
 from app.services.vessel_writer import run_with_deadlock_retry
-from app.utils.cargo import recorded_draft_m, typical_full_draft
+from app.utils.cargo import is_draft_physically_valid, typical_full_draft
 from app.utils.draft_evidence import DraftSighting, full_draft, trusted_extremes
 
 logger = logging.getLogger(__name__)
@@ -92,9 +93,8 @@ def _own_drafts(records: list, reported: dict[int, list]) -> OwnDrafts:
     sightings = []
     for record in records:
         for row in reported.get(record.mmsi, ()):
-            draft = recorded_draft_m(row.draft, row.first_seen, record.length)
-            if draft is not None:
-                sightings.append(DraftSighting(draft, row.first_seen, row.last_seen, row.reports))
+            if is_draft_physically_valid(row.draft, record.length):
+                sightings.append(DraftSighting(row.draft, row.first_seen, row.last_seen, row.reports))
     lightest, deepest = trusted_extremes(sightings)
     registered = next((r.registered_draft for r in records if r.registered_draft is not None), None)
     typical = next((t for r in records if (t := typical_full_draft(r.length, r.beam))), None)
@@ -139,13 +139,21 @@ async def update_ranges() -> int:
     return len(changes)
 
 
+async def _is_ready() -> bool:
+    """A day is summed up only once, so not before the repair of its drafts."""
+    async with async_session() as session:
+        return await drafts_are_repaired(session)
+
+
 class DraftHistoryKeeper:
     async def run_periodic(self) -> None:
         await asyncio.sleep(STARTUP_DELAY_S)
         while True:
             try:
-                await self.run()
-                await asyncio.sleep(RUN_EVERY_S)
+                ready = await _is_ready()
+                if ready:
+                    await self.run()
+                await asyncio.sleep(RUN_EVERY_S if ready else RETRY_S)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -153,6 +161,7 @@ class DraftHistoryKeeper:
                 await asyncio.sleep(RETRY_S)
 
     async def run(self) -> int:
+        """Returns how many ship records changed."""
         started = time.time()
         today = datetime.now(timezone.utc).date()
         days = await _days_to_read(today)

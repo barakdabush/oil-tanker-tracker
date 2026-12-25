@@ -208,10 +208,6 @@ from app.utils.cargo import (
     is_draft_physically_valid,
 )
 
-# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m; 25.5 is sentinel)
-MIN_VALID_TANKER_DRAFT_M = 1.0
-MAX_VALID_TANKER_DRAFT_M = 25.3
-
 
 def sanitize_ais_draft(raw_draft: object, length_m: Optional[float] = None) -> Optional[float]:
     """Validate and normalize AIS MaximumStaticDraught into meters.
@@ -563,7 +559,7 @@ async def start_ais_ingestion():
                     excluded_short += 1
                     continue
                 _known_tankers.add(row.mmsi)
-                if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
+                if is_draft_physically_valid(row.draft, length_m=row.length):
                     _known_drafts[row.mmsi] = row.draft
 
                 raw_flag = getattr(row, "flag", None)
@@ -2013,6 +2009,8 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         if draft is not None:
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft
+        elif mmsi in _known_drafts and not is_draft_physically_valid(_known_drafts[mmsi], length_m=effective_len):
+            del _known_drafts[mmsi]  # Accepted before the length was known. It must not go into new positions
         if destination: v_data["destination"] = destination
         if eta is not None:
             v_data["eta"] = eta
