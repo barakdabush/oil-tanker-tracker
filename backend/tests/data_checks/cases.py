@@ -31,9 +31,10 @@ def position(mmsi: int, minutes_ago: float = 15, lat="25.0", lon="55.0", speed="
 
 
 def sts(a: int, b: int, hours_ago: float = 10, hours: float = 2, **columns) -> str:
+    """An event far from any port, unless ``lat`` and ``lon`` are given."""
     start = f"now() - interval '1 hour' * {hours_ago}"
     columns = {
-        "id": "gen_random_uuid()", "vessel_a_mmsi": a, "vessel_b_mmsi": b, "status": "'detected'",
+        "id": "gen_random_uuid()", "vessel_a_mmsi": a, "vessel_b_mmsi": b, "status": "'detected'", "lat": 10, "lon": -30,
         "start_time": start, "end_time": f"{start} + interval '1 hour' * {hours}",
     } | columns
     return f"INSERT INTO sts_events ({', '.join(columns)}) VALUES ({', '.join(map(str, columns.values()))})"
@@ -54,12 +55,6 @@ def snapshot(days_ago: int, ships: int = 5000, bbl: float = 1.0e9) -> str:
 
 SHIPS = (ship(211000001), ship(211000002), ship(211000003))
 UUID_1, UUID_2 = "'00000000-0000-0000-0000-000000000001'", "'00000000-0000-0000-0000-000000000002'"
-
-# Columns of the STS meetings change, which may not be merged yet
-STS_MEETING_COLUMNS = (
-    "ALTER TABLE sts_events ADD COLUMN IF NOT EXISTS meeting_id UUID",
-    "ALTER TABLE sts_events ADD COLUMN IF NOT EXISTS draft_basis VARCHAR(8)",
-)
 
 _PORT = "INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Port', 1, 1)"
 _DAY = "(now() AT TIME ZONE 'UTC')::date"
@@ -171,7 +166,7 @@ CASES: dict[str, Case] = {
     ),
     "sts_same_pair_twice": Case(
         good=(
-            *SHIPS, *STS_MEETING_COLUMNS,
+            *SHIPS,
             sts(211000001, 211000002, 30), sts(211000002, 211000001, 20),  # Met again after sailing apart
             sts(211000001, 211000003, 30),
             sts(211000002, 211000003, 30, id=UUID_1, meeting_id=UUID_1),
@@ -186,7 +181,7 @@ CASES: dict[str, Case] = {
     ),
     "sts_recordings_not_joined": Case(
         good=(
-            *SHIPS, *STS_MEETING_COLUMNS,
+            *SHIPS,
             sts(211000001, 211000002, 60, id=UUID_1, meeting_id=UUID_1), sts(211000001, 211000002, 40, meeting_id=UUID_1),
             sts(211000001, 211000003, hours_ago=5),  # Just ended
             sts(211000001, 211000003, 40, end_time="NULL"),  # Still going on
@@ -211,7 +206,7 @@ CASES: dict[str, Case] = {
     ),
     "sts_draft_counted_twice": Case(
         good=(
-            *SHIPS, *STS_MEETING_COLUMNS,
+            *SHIPS,
             sts(211000001, 211000002, 40, id=UUID_1, meeting_id=UUID_1, draft_basis="'own'",
                 vessel_a_draft_change="-3.4", estimated_volume_barrels=200000),
             # The next recording of the same meeting keeps the draft but has no barrels
