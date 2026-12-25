@@ -27,6 +27,7 @@ def upgrade() -> None:
             stat_date DATE NOT NULL,
             inside_avg DOUBLE PRECISION,
             waiting_avg DOUBLE PRECISION,
+            data_source VARCHAR(8) NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             PRIMARY KEY (port_id, stat_date)
         )

@@ -20,9 +20,11 @@ Days with no positions are *blind* and are never backfilled. Live rows are never
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Optional
@@ -157,9 +159,8 @@ def aggregate_port_counts(per_port: dict[int, dict[str, list[float]]]) -> dict[i
     return out
 
 
-async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
-    """Return per-port aggregates (without utilisation) for the snapshot at 24:00 UTC of ``day``."""
-    t_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+async def _load_candidates(session, zones: ZoneIndex, moment: datetime) -> list:
+    """The last position before ``moment`` of every ship that could be in a port area then."""
     latest = (
         await session.execute(
             text(
@@ -170,74 +171,103 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
                 ORDER BY mmsi, time DESC
                 """
             ),
-            {"a": t_end - timedelta(hours=DARK_AGE_HOURS), "t": t_end},
+            {"a": moment - timedelta(hours=DARK_AGE_HOURS), "t": moment},
         )
     ).all()
-    if not latest:
-        return {}
 
-    # Cheap pre-pass (no kinematics) to find vessels that could be in a port area.
-    candidates = []
-    for r in latest:
-        # An unknown speed could be a stopped ship: the full check below decides
-        state, pid = classify_position(zones, r.latitude, r.longitude, r.speed or 0.0, r.nav_status)
-        if state in IN_PORT_STATES and pid is not None:
-            candidates.append(r)
+    def find() -> list:
+        # Without the movement of the ship. An unknown speed could be a stopped ship: the full check decides
+        candidates = []
+        for r in latest:
+            state, pid = classify_position(zones, r.latitude, r.longitude, r.speed or 0.0, r.nav_status)
+            if state in IN_PORT_STATES and pid is not None:
+                candidates.append(r)
+        return candidates
+
+    return await asyncio.to_thread(find)
+
+
+async def _load_attributes(session, ids: list[int]) -> dict:
+    rows = await session.execute(
+        text("SELECT mmsi, length, beam, dwt, superseded_by_mmsi FROM vessels WHERE mmsi = ANY(:ids)"), {"ids": ids}
+    )
+    return {a.mmsi: a for a in rows}
+
+
+async def _load_tracks(session, ids: list[int], start: datetime, end: datetime) -> dict[int, list]:
+    rows = await session.execute(
+        text(
+            f"""
+            SELECT mmsi, time, latitude, longitude, {KNOWN_SPEED_SQL} AS speed, nav_status, heading, course
+            FROM vessel_positions
+            WHERE mmsi = ANY(:ids) AND time >= :a AND time < :t
+            ORDER BY mmsi, time
+            """
+        ),
+        {"ids": ids, "a": start, "t": end},
+    )
+    tracks: dict[int, list] = {}
+    for h in rows:
+        tracks.setdefault(h.mmsi, []).append(h)
+    return tracks
+
+
+def _is_small(attributes) -> bool:
+    return bool(attributes and is_small_barge_or_harbor_craft(attributes.length, attributes.dwt, attributes.beam))
+
+
+def _state_at(zones: ZoneIndex, r, small: bool, track: list, moment: datetime) -> tuple[str, Optional[int]]:
+    """State and port of a candidate, with its movement over the hours before ``moment`` as the live classifier does."""
+    kin = None
+    if r.speed is None or r.speed <= 1.5:
+        kin_cut = moment.timestamp() - KINEMATICS_WINDOW_HOURS * 3600.0
+        samples = []
+        for h in track:
+            ts = h.time.timestamp()
+            if ts < kin_cut:
+                continue
+            hdg = h.heading if (h.heading is not None and 0.0 <= h.heading < 360.0) else (
+                h.course if (h.course is not None and 0.0 <= h.course < 360.0) else None
+            )
+            samples.append((ts, float(h.latitude), float(h.longitude), hdg))
+        kin = compute_stationary_kinematics(samples) if samples else None
+    return classify_position(zones, r.latitude, r.longitude, r.speed, r.nav_status, small, kin)
+
+
+async def load_zones(session) -> ZoneIndex:
+    """The port areas of today."""
+    rows = await session.execute(
+        select(
+            Port.id,
+            Port.latitude,
+            Port.longitude,
+            func.ST_AsGeoJSON(Port.berth_boundary),
+            func.ST_AsGeoJSON(Port.anchorage_boundary),
+        ).order_by(Port.id.asc())
+    )
+    return ZoneIndex.from_rows([tuple(r) for r in rows])
+
+
+async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
+    """Return per-port aggregates (without utilisation) for the snapshot at 24:00 UTC of ``day``."""
+    t_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+    candidates = await _load_candidates(session, zones, t_end)
     if not candidates:
         return {}
-
     ids = [r.mmsi for r in candidates]
-    attrs = {
-        a.mmsi: a
-        for a in (
-            await session.execute(
-                text("SELECT mmsi, length, beam, dwt FROM vessels WHERE mmsi = ANY(:ids)"), {"ids": ids}
-            )
-        ).all()
-    }
-    hist_rows = (
-        await session.execute(
-            text(
-                f"""
-                SELECT mmsi, time, latitude, longitude, {KNOWN_SPEED_SQL} AS speed, nav_status, heading, course
-                FROM vessel_positions
-                WHERE mmsi = ANY(:ids) AND time >= :a AND time < :t
-                ORDER BY mmsi, time
-                """
-            ),
-            {"ids": ids, "a": t_end - timedelta(days=LOOKBACK_DAYS), "t": t_end},
-        )
-    ).all()
-    hist: dict[int, list] = {}
-    for h in hist_rows:
-        hist.setdefault(h.mmsi, []).append(h)
+    attrs = await _load_attributes(session, ids)
+    tracks = await _load_tracks(session, ids, t_end - timedelta(days=LOOKBACK_DAYS), t_end)
 
     per_port: dict[int, dict[str, list[float]]] = {}
-    kin_cut = t_end.timestamp() - KINEMATICS_WINDOW_HOURS * 3600.0
     for r in candidates:
-        a = attrs.get(r.mmsi)
-        small = bool(a and is_small_barge_or_harbor_craft(a.length, a.dwt, a.beam))
-        rows = hist.get(r.mmsi, [])
-
-        kin = None
-        if r.speed is None or r.speed <= 1.5:
-            samples = []
-            for h in rows:
-                ts = h.time.timestamp()
-                if ts < kin_cut:
-                    continue
-                hdg = h.heading if (h.heading is not None and 0.0 <= h.heading < 360.0) else (
-                    h.course if (h.course is not None and 0.0 <= h.course < 360.0) else None
-                )
-                samples.append((ts, float(h.latitude), float(h.longitude), hdg))
-            kin = compute_stationary_kinematics(samples) if samples else None
-
-        state, pid = classify_position(zones, r.latitude, r.longitude, r.speed, r.nav_status, small, kin)
+        small = _is_small(attrs.get(r.mmsi))
+        track = tracks.get(r.mmsi, [])
+        state, pid = _state_at(zones, r, small, track, t_end)
         if state not in IN_PORT_STATES or pid is None:
             continue
 
         seq = []
-        for h in rows:
+        for h in track:
             st, spid = classify_position(zones, h.latitude, h.longitude, h.speed or 0.0, h.nav_status, small)
             seq.append((h.time.timestamp(), spid if st in IN_PORT_STATES else None))
         start = presence_start(seq, pid)
@@ -249,6 +279,30 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
     return aggregate_port_counts(per_port)
 
 
+async def count_ships_at(session, zones: ZoneIndex, moment: datetime) -> Counter:
+    """``{(port id, state): ships}`` at one moment of the past, with the port areas in ``zones``. One ship counts once."""
+    candidates = await _load_candidates(session, zones, moment)
+    if not candidates:
+        return Counter()
+    ids = [r.mmsi for r in candidates]
+    attrs = await _load_attributes(session, ids)
+    tracks = await _load_tracks(session, ids, moment - timedelta(hours=KINEMATICS_WINDOW_HOURS), moment)
+
+    def count() -> Counter:
+        latest_by_ship: dict[int, object] = {}
+        for r in sorted(candidates, key=lambda row: row.time):
+            a = attrs.get(r.mmsi)
+            latest_by_ship[(a and a.superseded_by_mmsi) or r.mmsi] = r
+        ships: Counter = Counter()
+        for r in latest_by_ship.values():
+            state, pid = _state_at(zones, r, _is_small(attrs.get(r.mmsi)), tracks.get(r.mmsi, []), moment)
+            if state in IN_PORT_STATES and pid is not None:
+                ships[(pid, state)] += 1
+        return ships
+
+    return await asyncio.to_thread(count)
+
+
 async def backfill_range(start: date, end: date, dry_run: bool = False, overwrite_backfill: bool = False) -> dict:
     """Backfill missing days in ``start..end``. Never touches live rows or today."""
     today = datetime.now(timezone.utc).date()
@@ -257,18 +311,7 @@ async def backfill_range(start: date, end: date, dry_run: bool = False, overwrit
     cov_by_day = {c["stat_date"]: c for c in coverage}
 
     async with async_session() as session:
-        raw_ports = (
-            await session.execute(
-                select(
-                    Port.id,
-                    Port.latitude,
-                    Port.longitude,
-                    func.ST_AsGeoJSON(Port.berth_boundary),
-                    func.ST_AsGeoJSON(Port.anchorage_boundary),
-                ).order_by(Port.id.asc())
-            )
-        ).all()
-        zones = ZoneIndex.from_rows([tuple(r) for r in raw_ports])
+        zones = await load_zones(session)
 
         existing = {
             r.d: r.src

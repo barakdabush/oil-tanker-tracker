@@ -30,6 +30,8 @@ from app.utils.geo import haversine_km
 logger = logging.getLogger(__name__)
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "unlocode_maritime_ports.json.gz"
+# Codes that the dataset lacks, in the same format. Add only codes that were checked against the official list
+ADDITIONS_FILE = DATA_FILE.with_name("unlocode_additions.json")
 _SEED_BATCH = 1000
 
 # Trailing noise tokens that are not part of the place name ("KFK OPL", "SHINAS OMAN",
@@ -209,6 +211,7 @@ NAME_SYNONYMS: dict[str, str] = {
 
 # Patterns for extracting UN/LOCODEs
 UNLOCODE_COMPACT_RE = re.compile(r"\b([A-Z]{2})[\s\-_/.]?([A-Z0-9]{3})\b")
+PORT_CODE_START_RE = re.compile(r"([A-Z]{2})[\s\-_/.]?[A-Z0-9]{3}(?![A-Z0-9])")
 ROUTE_SPLIT_RE = re.compile(r"\s*(?:->|=>|>|/|\\|\bTO\b|\bVIA\b)\s*", re.IGNORECASE)
 
 # Major port bias: when multiple ports share a name (e.g. "Portland"), prefer major countries/hubs or nearest vessel
@@ -261,6 +264,7 @@ class DestinationResolver:
         self._by_norm_name: dict[str, list[PortRecord]] = {}
         self._first_word_index: dict[str, list[PortRecord]] = {}
         self._fuzzy_names: list[str] = []
+        self._countries: set[str] = set()
 
         if ports is None:
             ports = load_ports_from_file()
@@ -276,6 +280,7 @@ class DestinationResolver:
     def _build_index(self, ports: list[PortRecord]) -> None:
         for p in ports:
             self._by_locode[p.locode] = p
+            self._countries.add(p.country_code)
             if p.normalized_name:
                 self._index_name(p.normalized_name, p)
                 first_word = p.normalized_name.split(" ", 1)[0]
@@ -360,6 +365,9 @@ class DestinationResolver:
         If the raw string is unmatched, retry once after stripping trailing noise
         tokens such as ``OPL``, ``ANCH`` or ``UAE``.
         """
+        result = self._resolve_last_stop(raw_destination, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
+        if result is not None:
+            return result
         result = self._resolve_cleaned(raw_destination, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
         if result.port is not None or result.match_method == "for_orders":
             return result
@@ -372,6 +380,20 @@ class DestinationResolver:
             if retry.port is not None:
                 return ResolutionResult(retry.port, retry.match_method, min(retry.confidence, 0.85))
         return result
+
+    def _resolve_last_stop(
+        self, raw_destination: Optional[str], *, vessel_lat: Optional[float], vessel_lon: Optional[float]
+    ) -> Optional[ResolutionResult]:
+        """The end of a route such as "NLRTM>NGESC", when it looks like a port code. None: not such a route.
+
+        A code that we do not know is an unknown destination, and never the port that the ship came from.
+        """
+        stops = normalize_destination(raw_destination).split(">")
+        last_stop = stops[-1].strip()
+        code = PORT_CODE_START_RE.match(last_stop)
+        if len(stops) < 2 or code is None or code.group(1) not in self._countries:
+            return None
+        return self._resolve_cleaned(last_stop, vessel_lat=vessel_lat, vessel_lon=vessel_lon)
 
     def _resolve_cleaned(
         self,
@@ -489,6 +511,7 @@ def load_ports_from_file(path: Path = DATA_FILE) -> list[PortRecord]:
         return []
     with gzip.open(path, "rt", encoding="utf-8") as f:
         rows = json.load(f)
+    rows += json.loads(ADDITIONS_FILE.read_text(encoding="utf-8"))
     return [
         PortRecord(
             locode=r["locode"],

@@ -14,12 +14,15 @@ from app.config import settings
 from app.database import Base
 from app.services.port_code_links import link_codes_to_ports
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
+from app.services import port_presence
 from app.services.port_presence import missing_days, record_port_day
+from app.services.port_stats_backfill import ZoneIndex
+from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
 
 _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
 _URL = _SERVER.set(database="port_ships_test")
 _TABLES = (
-    "vessels", "vessel_state_history", "port_daily_stats", "port_presence_daily", "port_inbound_daily",
+    "vessels", "vessel_positions", "vessel_state_history", "port_daily_stats", "port_presence_daily", "port_inbound_daily",
     "unlocode_ports", "vessel_schedules",
 )
 DAY = datetime(2026, 12, 20, tzinfo=timezone.utc)
@@ -112,9 +115,8 @@ async def test_a_ship_counts_for_the_part_of_the_day_that_it_was_there(db, sessi
     _midnight_count(db, 1, 0)
 
     (day,) = await record_port_day(session, DAY.date())
-    assert day.inside_avg == round((12 + 12 + 3) / 24, 2)
-    assert day.waiting_avg == 0.25
-    assert day.at_midnight == day.stored == (1, 0)
+    assert day.average == (round((12 + 12 + 3) / 24, 2), 0.25)
+    assert day.source == HISTORY
 
 
 async def test_two_records_of_one_ship_count_once_on_past_days(db, session):
@@ -126,7 +128,7 @@ async def test_two_records_of_one_ship_count_once_on_past_days(db, session):
     _midnight_count(db, 1, 0)
 
     (day,) = await record_port_day(session, DAY.date())
-    assert day.inside_avg == 1.0
+    assert day.average.inside == 1.0
 
 
 async def test_a_stay_left_open_by_a_stop_of_the_tracker_ends_with_the_last_report(db, session):
@@ -135,19 +137,70 @@ async def test_a_stay_left_open_by_a_stop_of_the_tracker_ends_with_the_last_repo
     _midnight_count(db, 0, 0, days_ago=3)
 
     (day,) = await record_port_day(session, DAY.date())
-    assert day.inside_avg == 0.5
+    assert day.average.inside == 0.5
 
 
-async def test_a_day_that_differs_from_the_stored_count_is_unknown(db, session):
+@pytest.fixture
+def zones(monkeypatch):
+    """Rotterdam and Sohar by distance from their position, as for ports without mapped areas."""
+    async def load(_session):
+        return ZoneIndex.from_rows([(25, 51.9, 4.48, None, None), (11, 24.367, 56.748, None, None)])
+
+    monkeypatch.setattr(port_presence, "load_zones", load)
+
+
+def _lies_at(db, mmsi, latitude, longitude, start_hour, end_hour):
+    """Moored, with a report every hour."""
+    for hour in range(start_hour, end_hour):
+        db.execute(
+            "INSERT INTO vessel_positions (time, mmsi, latitude, longitude, speed, nav_status) VALUES (%s, %s, %s, %s, 0, 5)",
+            (DAY + timedelta(hours=hour), mmsi, latitude, longitude),
+        )
+
+
+def _port_with_sure_history(db, ships=60):
+    """Sohar: the same ships all day, in the history, in the positions and in the count at midnight."""
+    for mmsi in range(1000, 1000 + ships):
+        _ship(db, mmsi)
+        _stay(db, mmsi, -30, 40, port=SOHAR)
+        _lies_at(db, mmsi, 24.367, 56.748, -3, 24)
+    for days_ago in (3, 0):
+        _midnight_count(db, ships, 0, days_ago=days_ago, port=SOHAR)
+
+
+async def test_a_port_that_does_not_match_is_replayed_from_positions(db, session, zones):
+    _port_with_sure_history(db)
+    for mmsi in range(1, 11):
+        _ship(db, mmsi, newer_record=1 if mmsi == 2 else None)
+        _lies_at(db, mmsi, 51.9, 4.48, 0, 6)  # Silent from 5:00, so known until 11:00
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 30, 0)
+
+    days = {day.port_id: day for day in await record_port_day(session, DAY.date())}
+    assert days[SOHAR].source == HISTORY and days[SOHAR].average == (60, 0)
+    # 1:30, 4:30, 7:30 and 10:30 of eight moments; ship 2 is an older record of ship 1
+    assert days[ROTTERDAM].source == REPLAY and days[ROTTERDAM].average == (4.5, 0)
+
+
+async def test_a_replay_that_misses_the_ships_of_a_sure_port_is_not_used(db, session, zones):
+    _port_with_sure_history(db)
+    db.execute("DELETE FROM vessel_positions WHERE time > %s", (DAY + timedelta(hours=8),))
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 30, 0)
+    days = {day.port_id: day.source for day in await record_port_day(session, DAY.date())}
+    assert days == {SOHAR: HISTORY, ROTTERDAM: UNKNOWN}
+
+
+async def test_a_day_that_differs_and_cannot_be_replayed_is_unknown(db, session, zones):
     _ship(db, 1)
     _stay(db, 1, -10, 30)
     _midnight_count(db, 0, 0, days_ago=3)
     _midnight_count(db, 20, 0)
 
     (day,) = await record_port_day(session, DAY.date())
-    assert day.inside_avg is None and day.waiting_avg is None
-    db.execute("SELECT inside_avg FROM port_presence_daily")
-    assert db.fetchall() == [(None,)]
+    assert day.source == UNKNOWN
+    db.execute("SELECT inside_avg, waiting_avg, data_source FROM port_presence_daily")
+    assert db.fetchall() == [(None, None, UNKNOWN)]
 
 
 async def test_days_are_filled_once_and_only_when_the_history_covers_them(db, session):

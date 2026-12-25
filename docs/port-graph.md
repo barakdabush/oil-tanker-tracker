@@ -42,14 +42,20 @@ arrivals per day × days that they stay.
 
 ## Inside and Waiting
 
-Worked out once per finished day from `vessel_state_history`, and stored in `port_presence_daily`.
+Worked out once per finished day and stored in `port_presence_daily`, with its source:
 
-- **One ship counts once.** After a change of MMSI a ship has two records. The live count leaves out the old one. For past
-  days that would lose the ship, as then only the old record saw it. So both records are joined into one ship.
-- **Check against the count at midnight.** The history also gives the number of ships at midnight. When that differs from
-  the number stored at the time (`port_daily_stats`) by more than 3 ships and more than 25%, the day is "No data". This
-  happens where the areas of a port were changed later (3, 9 and 23 December 2026). The worker logs the differences.
-- **Blind days** (`data_coverage_daily`) are not shown.
+1. **`history`**: every change of state of the ships (`vessel_state_history`), so each stay counts for its exact part of the
+   day. The history also gives the ships at midnight. That must agree with the number stored at the time
+   (`port_daily_stats`): at most 2 ships or 15% apart, whichever is more.
+2. **`replay`**: where it does not agree, and before 18 December 2026 when the port areas last changed, the stored
+   positions are replayed with the areas of today, at eight moments of the day (1:30, 4:30 ... 22:30 UTC). A replay is used only
+   when it is at most 15% from the history, at the ports where the history is sure.
+3. **`unknown`**: neither can be trusted. The graph shows "No data". A count at midnight is never mixed in.
+
+**One ship counts once.** After a change of MMSI a ship has two records. The live count leaves out the old one. For past
+days that would lose the ship, as then only the old record saw it. So both records are joined into one ship.
+
+Blind days (`data_coverage_daily`) are not shown.
 
 `port_daily_stats` keeps its meaning, the count at midnight. Alerts, forecasts and the Ports page use it, and the Ports page says so.
 
@@ -68,19 +74,29 @@ A ship reports a destination, which is matched to a code (UN/LOCODE). A code bel
 The links are made at every start of the worker. Until December 2026 they were made only once, so every port added
 later (Amsterdam, Istanbul, Hong Kong and others) showed a false 0.
 
+In a route such as `NLRTM>NGESC` the last part is the destination. When it is a code that we do not know, the destination is
+unknown. Before, the ship counted for the port that it came from (50 of 6,208 ships on 25 December 2026).
+
 Exceptions, checked by name: Sohar (`OMSOH`), Cayo Arcas (`MXCAT`), and Zhoushan (`CNZOS`), which lies in the area that we
 mapped for Ningbo-Zhoushan.
 
 **"No data" for Coming:** Ajman, Bonny, Chiba, Escravos, Forcados, Luanda, Maracaibo, Murmansk, Sidi Kerir, Skikda.
-Our list of codes has none for them. Ships do report such codes (`NGBON`, `JPCHB`, `RUMMK` ...), so adding them to the list,
-checked against the official one, is the fix. The data check `ports_without_destination_code` finds any other port without a code.
+Our list of codes has none for them, although ships do report some (`NGBON`, `JPCHB`, `RUMMK` ...). To add a code that was
+checked against the official list, put it in `backend/app/data/unlocode_additions.json` (same fields as the main list), and take the
+port out of `PORTS_WITHOUT_A_CODE`. The rest follows at the next start. The data check `ports_without_destination_code`
+finds any other port without a code.
 
 ## Cost
 
-One finished day took 0.05 s on 400,000 made-up history rows (80 ports, 8,000 ships). After a deploy up to 30 days are filled,
-one at a time with a pause of 5 s, and not while the server is busy. Opening a port reads about 60 stored rows, and no positions.
+Measured on made-up ships in the real port areas (6,000 ships, 166,000 positions a day), on a plain PostgreSQL: the history of a
+day takes under 0.1 s, a replayed day 1.6 s and about 10 MB of memory. Production keeps older positions compressed, so there it takes longer; a
+query stops after 60 s. After a deploy up to 30 days are filled, one at a time with a pause of 5 s, and not while the server is
+busy. Opening a port reads about 60 stored rows, and no positions.
+
+In the same test the replay was 0.8% from the exact average, and agreed at all 74 ports.
 
 ## Not proven
 
-The averages were not compared with production: there was no access to its database. Look at the log lines
-"Ships per port on ..." after the deploy.
+Nothing was compared with production: there was no access to its database. After a deploy, look in `/api/system/logs` for
+"Ships per port": one line per day with the differences, and a "summary" line with the port-days from history, replayed and
+unknown, and the ports that have no normal.

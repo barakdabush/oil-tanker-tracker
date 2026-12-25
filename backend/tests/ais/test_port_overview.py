@@ -34,8 +34,8 @@ def test_a_part_of_a_day_has_no_average():
 
 
 def test_the_history_must_be_close_to_the_stored_count():
-    assert counts_agree(200, 180) and counts_agree(0, 3)
-    assert not counts_agree(200, 100) and not counts_agree(0, 4)
+    assert counts_agree(200, 180) and counts_agree(0, 2)
+    assert not counts_agree(200, 160) and not counts_agree(0, 3)
 
 
 def test_compare_hours_takes_a_typical_day_as_normal():

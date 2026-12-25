@@ -10,8 +10,8 @@ MIN_COUNT_DAYS = 7
 PERIOD_DAYS = 7
 # A run every 10 minutes makes 144 a day. With fewer than three quarters it is a part of a day, not a day
 MIN_RUNS_PER_DAY = 108
-MAX_COUNT_DIFFERENCE = 3
-MAX_COUNT_DIFFERENCE_SHARE = 0.25
+MAX_COUNT_DIFFERENCE = 2
+MAX_COUNT_DIFFERENCE_SHARE = 0.15
 
 
 def percent_of_median(value: Optional[float], baseline: Optional[float]) -> Optional[int]:
@@ -33,10 +33,9 @@ def average_of_runs(total: int, runs: int) -> Optional[float]:
     return round(total / runs, 2) if runs >= MIN_RUNS_PER_DAY else None
 
 
-def counts_agree(from_history: int, at_midnight: int) -> bool:
-    """Whether two counts of the ships at a port at the same moment are close enough to trust the history."""
-    allowed = max(MAX_COUNT_DIFFERENCE, MAX_COUNT_DIFFERENCE_SHARE * max(from_history, at_midnight))
-    return abs(from_history - at_midnight) <= allowed
+def counts_agree(first: float, second: float) -> bool:
+    """Whether two ways to count the ships at a port are close enough to trust them."""
+    return abs(first - second) <= max(MAX_COUNT_DIFFERENCE, MAX_COUNT_DIFFERENCE_SHARE * max(first, second))
 
 
 def median_of_days(ships_by_day: dict[date, Optional[float]], blind_days: set[date], today: date) -> Optional[float]:

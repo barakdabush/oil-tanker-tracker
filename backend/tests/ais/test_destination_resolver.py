@@ -105,3 +105,15 @@ def test_gulf_of_oman_shorthand_and_noise_suffix(resolver: DestinationResolver, 
     res = resolver.resolve(raw)
     assert res.port is not None, f"Failed to resolve {raw}"
     assert res.port.locode == expected_locode
+
+
+@pytest.mark.parametrize("raw", ["NLRTM>NGESC", "BE ANR > ES SVQ", "EGSUZ>RUMMK FOR ORDE", "SGSIN=>BNMUA"])
+def test_an_unknown_last_stop_is_not_the_port_of_departure(resolver, raw):
+    assert resolver.resolve(raw).port is None
+
+
+@pytest.mark.parametrize("raw, code", [
+    ("NGESC>NLRTM", "NLRTM"), (">JP HKT OFF/WA", "JPHKT"), ("SOHAR/CHINAOWNEDCREW", "OMSOH"), ("SEMMA VIA NOK", "SEMMA"),
+])
+def test_other_forms_keep_their_port(resolver, raw, code):
+    assert resolver.resolve(raw).port.locode == code

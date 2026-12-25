@@ -81,7 +81,7 @@ class PortInboundDaily(Base):
 class PortPresenceDaily(Base):
     """Average number of ships at berth and waiting over a finished UTC day (app/services/port_presence.py).
 
-    NULL: the history of that day did not agree with the count stored at midnight, so it is unknown.
+    NULL averages: unknown, as the sources did not agree.
     ``port_daily_stats`` holds the count at midnight itself.
     """
 
@@ -91,6 +91,7 @@ class PortPresenceDaily(Base):
     stat_date = Column(Date, primary_key=True)
     inside_avg = Column(Float, nullable=True)
     waiting_avg = Column(Float, nullable=True)
+    data_source = Column(String(8), nullable=False)  # history | replay | unknown
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
 
 

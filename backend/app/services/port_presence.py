@@ -1,31 +1,36 @@
 """Average number of ships at berth and at anchor at each port, per finished UTC day.
 
-Worked out from `vessel_state_history`: every stay counts for the part of the day that the ship was there.
+1. From `vessel_state_history`: every stay counts for the part of the day that the ship was there. The same history
+   gives the count at midnight, which must agree with the one stored at the time (`port_daily_stats`).
+2. Where it does not agree, and on days before the port areas were last changed, the stored positions are replayed with
+   the areas of today at eight moments of the day (`port_stats_backfill`). A replayed day is used only if it agrees with
+   the history at the ports where the history is sure.
+3. Otherwise the day is stored as unknown.
 
-- A ship counts once, also on days before its MMSI changed: a replaced record stands for the ship as long as
-  no newer record of it is in a port.
-- The same history also gives the count at midnight. Where that does not agree with the count stored at the time
-  (`port_daily_stats`), for example because the areas of the port were changed later, the day is stored as unknown.
-- Days on which the tracker was blind are stored too. Readers leave them out (`data_coverage_daily`).
+A ship counts once, also on days before its MMSI changed: a replaced record stands for the ship as long as no newer
+record of it is in a port. Blind days are stored too, and readers leave them out (`data_coverage_daily`).
 """
 
 import asyncio
 import logging
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from typing import Iterable
+from typing import Iterable, Optional
 
 from sqlalchemy import Float, case, cast, extract, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models import PortDailyStat, PortPresenceDaily, Vessel, VesselStateHistory
 from app.services.data_checks.runner import busy_reason
+from app.services.port_stats_backfill import count_ships_at, load_zones
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
-from app.types.port_presence import PortDay, StoredCounts
+from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
 from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES
-from app.utils.port_overview import COUNT_WINDOW_DAYS, counts_agree
+from app.utils.port_overview import COUNT_WINDOW_DAYS, MIN_COUNT_DAYS, counts_agree
 from app.utils.port_zones import commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
@@ -35,8 +40,15 @@ RUN_INTERVAL_SECONDS = 30 * 60
 STARTUP_DELAY_SECONDS = 4 * 60
 PAUSE_BETWEEN_DAYS_SECONDS = 5
 STATEMENT_TIMEOUT = "60s"
+# The last change of the port areas (migration add_oil_terminal_zone_polygons)
+AREAS_CHANGED_ON = date(2026, 12, 18)
+REPLAYS_PER_DAY = 8
+MAX_REPLAY_ERROR = 0.15
+MIN_SHIPS_TO_JUDGE_REPLAY = 50
+WAITING_STATE = "anchored_waiting"
+_EMPTY = ShipsInPort(0, 0)
 _DAY_SECONDS = 24 * 3600.0
-_MAX_LOGGED = 20
+_MAX_LOGGED = 10
 
 
 def _midnight(day: date) -> datetime:
@@ -84,7 +96,7 @@ def _ships_by_port_query(day: date):
     ).group_by(single.c.port_id, single.c.state)
 
 
-async def _stored_counts(session: AsyncSession, day: date) -> dict[int, StoredCounts]:
+async def _stored_counts(session: AsyncSession, day: date) -> dict[int, ShipsInPort]:
     """The counts stored at midnight, for every port that was followed the whole day. No row then: empty."""
     followed = select(PortDailyStat.port_id).group_by(PortDailyStat.port_id).having(
         func.min(PortDailyStat.stat_date) < day
@@ -93,70 +105,149 @@ async def _stored_counts(session: AsyncSession, day: date) -> dict[int, StoredCo
     query = select(PortDailyStat.port_id, PortDailyStat.berthed_count, PortDailyStat.anchored_waiting_count).where(
         PortDailyStat.stat_date == day
     )
-    rows = {port_id: StoredCounts(berthed, waiting) for port_id, berthed, waiting in (await session.execute(query))}
-    return {port_id: rows.get(port_id, StoredCounts(0, 0)) for port_id in port_ids}
+    rows = {port_id: ShipsInPort(berthed, waiting) for port_id, berthed, waiting in (await session.execute(query))}
+    return {port_id: rows.get(port_id, _EMPTY) for port_id in port_ids}
 
 
-def judge_port_days(ships: Iterable, stored: dict[int, StoredCounts]) -> list[PortDay]:
-    """One result per followed port. ``ships``: rows of `_ships_by_port_query`."""
-    worked_out = {(row.port_id, row.state): row for row in ships}
+def _agree(first: ShipsInPort, second: ShipsInPort) -> bool:
+    return counts_agree(first.inside, second.inside) and counts_agree(first.waiting, second.waiting)
 
-    def figures(port_id: int, state: str) -> tuple[float, int]:
-        row = worked_out.get((port_id, state))
-        return (float(row.average), int(row.at_midnight)) if row else (0.0, 0)
 
-    results = []
-    for port_id, midnight in sorted(stored.items()):
-        inside, inside_at_midnight = figures(port_id, BERTHED_STATE)
-        waiting, waiting_at_midnight = figures(port_id, "anchored_waiting")
-        sure = counts_agree(inside_at_midnight, midnight.inside) and counts_agree(
-            waiting_at_midnight, midnight.waiting
-        )
-        results.append(PortDay(
-            port_id=port_id,
-            inside_avg=round(inside, 2) if sure else None,
-            waiting_avg=round(waiting, 2) if sure else None,
-            at_midnight=StoredCounts(inside_at_midnight, waiting_at_midnight),
-            stored=midnight,
+async def _load_history(session: AsyncSession, day: date) -> dict[int, PortHistory]:
+    stored = await _stored_counts(session, day)
+    rows = {(row.port_id, row.state): row for row in (await session.execute(_ships_by_port_query(day))).all()}
+
+    def ships(port_id: int, figure: str) -> ShipsInPort:
+        values = (getattr(rows.get((port_id, state)), figure, 0) for state in (BERTHED_STATE, WAITING_STATE))
+        return ShipsInPort(*(round(float(value), 2) for value in values))
+
+    return {
+        port_id: PortHistory(ships(port_id, "average"), ships(port_id, "at_midnight"), at_midnight)
+        for port_id, at_midnight in sorted(stored.items())
+    }
+
+
+async def replay_averages(session: AsyncSession, day: date) -> dict[int, ShipsInPort]:
+    """Average of the ships at eight moments of the day, each in the middle of 3 hours. No entry: no ships."""
+    zones = await load_zones(session)
+    total: Counter = Counter()
+    for number in range(REPLAYS_PER_DAY):
+        moment = _midnight(day) + timedelta(hours=24 / REPLAYS_PER_DAY * (number + 0.5))
+        total += await count_ships_at(session, zones, moment)
+    return {
+        port_id: ShipsInPort(*(
+            round(total[(port_id, state)] / REPLAYS_PER_DAY, 2) for state in (BERTHED_STATE, WAITING_STATE)
         ))
+        for port_id in {port_id for port_id, _ in total}
+    }
+
+
+def replay_error(history: dict[int, PortHistory], replayed: dict[int, ShipsInPort]) -> Optional[float]:
+    """How far the replay is from the history, as a share of the ships, at the ports where the history is sure.
+
+    None: too few ships to tell.
+    """
+    sure = {port_id: h.average for port_id, h in history.items() if _agree(h.at_midnight, h.stored)}
+    ships = sum(sum(average) for average in sure.values())
+    if ships < MIN_SHIPS_TO_JUDGE_REPLAY:
+        return None
+    difference = sum(
+        abs(ours - theirs)
+        for port_id, average in sure.items()
+        for ours, theirs in zip(average, replayed.get(port_id, _EMPTY))
+    )
+    return difference / ships
+
+
+def choose_source(
+    history: dict[int, PortHistory], replayed: Optional[dict[int, ShipsInPort]], areas_changed_later: bool
+) -> list[PortDay]:
+    """The best known average of every port. ``replayed``: None when there is no replay that can be trusted."""
+    results = []
+    for port_id, port in history.items():
+        sure = _agree(port.at_midnight, port.stored)
+        again = None if replayed is None else replayed.get(port_id, _EMPTY)
+        # Both counts of that time can agree and still be of an area that was changed later
+        if again is not None and (not sure or (areas_changed_later and not _agree(port.average, again))):
+            results.append(PortDay(port_id, again, REPLAY))
+        elif sure:
+            results.append(PortDay(port_id, port.average, HISTORY))
+        else:
+            results.append(PortDay(port_id, None, UNKNOWN))
     return results
 
 
-def _log_day(day: date, results: list[PortDay], seconds: float) -> None:
-    unsure = [result for result in results if result.inside_avg is None]
-    ports = ", ".join(
-        f"{r.port_id} ({r.at_midnight.inside}+{r.at_midnight.waiting}, stored {r.stored.inside}+{r.stored.waiting})"
-        for r in unsure[:_MAX_LOGGED]
-    )
-    difference = sum(
-        abs(r.at_midnight.inside - r.stored.inside) + abs(r.at_midnight.waiting - r.stored.waiting) for r in results
-    )
+async def _replay_if_it_can_be_trusted(
+    session: AsyncSession, day: date, history: dict[int, PortHistory]
+) -> Optional[dict[int, ShipsInPort]]:
+    try:
+        async with session.begin_nested():
+            replayed = await replay_averages(session, day)
+    except DBAPIError as error:
+        logger.warning(f"Ships per port on {day}: the replay failed, {type(error.orig).__name__}")
+        return None
+    error = replay_error(history, replayed)
+    trusted = error is not None and error <= MAX_REPLAY_ERROR
     logger.info(
-        f"Ships per port on {day} in {seconds:.1f}s: {len(results)} ports, {difference} ships differ from the counts "
-        f"stored at midnight, {len(unsure)} ports unknown{': ' + ports if ports else ''}"
+        f"Ships per port on {day}: the replay differs from the history by "
+        f"{'an unknown share' if error is None else f'{error:.0%}'} of the ships, {'used' if trusted else 'not used'}"
     )
+    return replayed if trusted else None
 
 
 async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
     """Work out and store one finished UTC day."""
     started = time.monotonic()
     await session.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
-    stored = await _stored_counts(session, day)
-    results = judge_port_days((await session.execute(_ships_by_port_query(day))).all(), stored)
+    history = await _load_history(session, day)
+    unsure = {port_id: h for port_id, h in history.items() if not _agree(h.at_midnight, h.stored)}
+    areas_changed_later = day <= AREAS_CHANGED_ON
+    replayed = None
+    if unsure or (areas_changed_later and history):
+        replayed = await _replay_if_it_can_be_trusted(session, day, history)
+    results = choose_source(history, replayed, areas_changed_later)
     if results:
         now = datetime.now(timezone.utc)
         stmt = pg_insert(PortPresenceDaily).values([
-            {"port_id": r.port_id, "stat_date": day, "inside_avg": r.inside_avg, "waiting_avg": r.waiting_avg,
-             "updated_at": now}
+            {"port_id": r.port_id, "stat_date": day, "inside_avg": r.average and r.average.inside,
+             "waiting_avg": r.average and r.average.waiting, "data_source": r.source, "updated_at": now}
             for r in results
         ])
+        columns = ("inside_avg", "waiting_avg", "data_source", "updated_at")
         await session.execute(stmt.on_conflict_do_update(
-            index_elements=["port_id", "stat_date"],
-            set_={name: getattr(stmt.excluded, name) for name in ("inside_avg", "waiting_avg", "updated_at")},
+            index_elements=["port_id", "stat_date"], set_={name: getattr(stmt.excluded, name) for name in columns},
         ))
     await session.commit()
-    _log_day(day, results, time.monotonic() - started)
+    examples = ", ".join(
+        f"port {port_id}: {h.at_midnight.inside:.0f}+{h.at_midnight.waiting:.0f}, "
+        f"stored {h.stored.inside:.0f}+{h.stored.waiting:.0f}"
+        for port_id, h in list(unsure.items())[:_MAX_LOGGED]
+    )
+    logger.info(
+        f"Ships per port on {day} in {time.monotonic() - started:.1f}s: {_count_sources(r.source for r in results)}. "
+        f"History against the count at midnight: {len(unsure)} of {len(history)} ports differ"
+        f"{f' ({examples})' if examples else ''}"
+    )
     return results
+
+
+def _count_sources(sources: Iterable[str]) -> str:
+    counts = Counter(sources)
+    return f"{counts[HISTORY]} from history, {counts[REPLAY]} replayed, {counts[UNKNOWN]} unknown"
+
+
+async def log_summary(session: AsyncSession, today: date) -> None:
+    """One line for the whole graph window, to check the result after a deploy."""
+    query = select(PortPresenceDaily.port_id, PortPresenceDaily.data_source).where(
+        PortPresenceDaily.stat_date >= today - timedelta(days=COUNT_WINDOW_DAYS)
+    )
+    rows = (await session.execute(query)).all()
+    known = Counter(port_id for port_id, source in rows if source != UNKNOWN)
+    without_normal = sorted({port_id for port_id, _ in rows if known[port_id] < MIN_COUNT_DAYS})
+    logger.info(
+        f"Ships per port, summary of port-days: {_count_sources(source for _, source in rows)}. "
+        f"{len(without_normal)} of {len({port_id for port_id, _ in rows})} ports have no normal yet: {without_normal}"
+    )
 
 
 async def missing_days(session: AsyncSession, today: date) -> list[date]:
@@ -194,4 +285,7 @@ class PortPresenceRecorder:
             async with async_session() as session:
                 await record_port_day(session, day)
             await asyncio.sleep(PAUSE_BETWEEN_DAYS_SECONDS)
+        if days:
+            async with async_session() as session:
+                await log_summary(session, datetime.now(timezone.utc).date())
         return len(days)
