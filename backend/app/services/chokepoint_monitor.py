@@ -27,7 +27,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import ChokepointTransit, Vessel
 from app.services.vessel_state_classifier import determine_cargo_status
-from app.utils.cargo import estimate_cargo_on_board
+from app.utils.cargo import estimate_cargo_on_board, recorded_draft_m
 from app.utils.geo import (
     bearing_to_direction,
     haversine_km,
@@ -1342,7 +1342,7 @@ class ChokepointMonitor:
                             lat=row.latitude,
                             lon=row.longitude,
                             course=row.course,
-                            draft=row.draft,
+                            draft=recorded_draft_m(row.draft, row.time, vessel_meta[row.mmsi].length),
                         )
                     )
 

@@ -131,10 +131,14 @@ def compute_stationary_kinematics(
 
 
 from app.utils.cargo import (
+    draft_range,
     estimate_dwt_from_dimensions,
     get_class_laden_ballast_thresholds,
     is_draft_physically_valid,
 )
+
+
+_FULL_TO_EMPTY = 1.5  # A full tanker sits at least this many times deeper than an empty one
 
 
 def determine_cargo_status(
@@ -144,18 +148,16 @@ def determine_cargo_status(
     latest_cargo_event_type: Optional[str] = None,
     length_m: Optional[float] = None,
 ) -> str:
-    """Infer whether a tanker is laden or ballast from per-vessel draft bounds, cargo events, or hull-class draft benchmarks."""
+    """Laden or ballast, from the ship's own empty and full drafts when both are known, else from
+    its latest cargo event, else from typical drafts for its size."""
+    hull = draft_range(min_draft, max_draft, length_m)
+    if hull is not None:
+        own = (hull.empty, hull.full) if hull.own_empty and hull.own_full else None
+    else:  # Size unknown: only drafts far apart can be an empty and a full one
+        own = (min_draft, max_draft) if min_draft and max_draft and max_draft >= _FULL_TO_EMPTY * min_draft else None
     valid_draft = is_draft_physically_valid(draft, length_m=length_m)
-    if (
-        valid_draft
-        and draft is not None
-        and min_draft is not None
-        and max_draft is not None
-        and is_draft_physically_valid(min_draft, length_m=length_m)
-        and is_draft_physically_valid(max_draft, length_m=length_m)
-        and (max_draft - min_draft) >= 0.8
-    ):
-        ratio = (draft - min_draft) / (max_draft - min_draft)
+    if valid_draft and draft is not None and own is not None:
+        ratio = (draft - own[0]) / (own[1] - own[0])
         if ratio >= 0.6:
             return "laden"
         if ratio <= 0.4:
@@ -554,17 +556,7 @@ class VesselStateClassifier:
                     # Self-heal corrupted drafts (e.g., 10x-divided 1.91m VLCC glitches or 25.5m sentinels)
                     if v.draft is not None and not is_draft_physically_valid(v.draft, length_m=v_length):
                         v.draft = None
-                    if v.min_draft is not None and not is_draft_physically_valid(v.min_draft, length_m=v_length):
-                        v.min_draft = None
-                    if v.max_draft is not None and not is_draft_physically_valid(v.max_draft, length_m=v_length):
-                        v.max_draft = None
-
-                    # Update observed draft bounds only from physically valid drafts
-                    if v.draft is not None and is_draft_physically_valid(v.draft, length_m=v_length):
-                        if v.min_draft is None or v.draft < v.min_draft:
-                            v.min_draft = v.draft
-                        if v.max_draft is None or v.draft > v.max_draft:
-                            v.max_draft = v.draft
+                    # min_draft and max_draft are written by app/services/draft_history.py only
 
                     cargo_status = determine_cargo_status(
                         v.draft,

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+from app.utils.cargo import recorded_draft_m
 from app.utils.geo import haversine_km
 from app.utils.port_zones import ParsedZone, point_in_zone
 
@@ -73,6 +74,7 @@ def build_profile(
     ports: list[PortGeometry],
     dest_lat: Optional[float],
     dest_lon: Optional[float],
+    length_m: Optional[float] = None,
 ) -> list[dict]:
     rows = []
     for r in positions:
@@ -86,7 +88,7 @@ def build_profile(
             {
                 "time": r.time,
                 "speed_knots": r.speed,
-                "draft_m": r.draft,
+                "draft_m": recorded_draft_m(r.draft, r.time, length_m),
                 "distance_to_dest_nm": round(dist_km / KM_PER_NM, 1) if dist_km is not None else None,
                 "state": state,
                 "port_name": port_name,

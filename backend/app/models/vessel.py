@@ -4,7 +4,7 @@ from datetime import datetime
 import uuid
 
 from sqlalchemy import (
-    BigInteger,
+    Date, BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -56,8 +56,11 @@ class Vessel(Base):
     state_since = Column(DateTime(timezone=True), nullable=True)
     current_port_id = Column(Integer, ForeignKey("ports.id", ondelete="SET NULL"), nullable=True, index=True)
     cargo_status = Column(String(16), nullable=True)  # laden, ballast, unknown
+    # The ship's own lightest draft and own full draft, NULL when not known (app/services/draft_history.py)
     min_draft = Column(Float, nullable=True)
     max_draft = Column(Float, nullable=True)
+    deepest_draft = Column(Float, nullable=True)  # Deepest one it surely had, full or not
+    registered_draft = Column(Float, nullable=True)  # Maximum draught from the ship register
     # The MMSI this ship was heard under later (app/services/ship_records.py); such a record is not counted
     superseded_by_mmsi = Column(BigInteger, nullable=True)
     superseded_surely = Column(Boolean, nullable=True)  # False: only probably the same ship
@@ -113,3 +116,16 @@ class VesselPosition(Base):
     __table_args__ = (
         Index("idx_vessel_positions_mmsi_time", "mmsi", "time"),
     )
+
+
+class VesselDraftDay(Base):
+    """One draft a ship reported on one UTC day, as stored in vessel_positions (see recorded_draft_m)."""
+
+    __tablename__ = "vessel_draft_days"
+
+    day = Column(Date, primary_key=True)
+    mmsi = Column(BigInteger, primary_key=True)
+    draft = Column(Float, primary_key=True)
+    reports = Column(Integer, nullable=False)
+    first_seen = Column(DateTime(timezone=True), nullable=False)
+    last_seen = Column(DateTime(timezone=True), nullable=False)

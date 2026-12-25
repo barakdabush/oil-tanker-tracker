@@ -59,7 +59,9 @@ def parse_registry_csv(lines: Iterable[str], wanted_imos: set[int]) -> dict[int,
         ship_type = (row["ship_type"] or "").strip()
         if deadweight or gross_tonnage or ship_type:
             imo = int(row["imo"])
-            entries[imo] = RegistryEntry(imo, ship_type, deadweight, gross_tonnage)
+            entries[imo] = RegistryEntry(
+                imo, ship_type, deadweight, gross_tonnage, draught=_positive(row.get("ship_draught"))
+            )
     return entries
 
 
@@ -73,7 +75,9 @@ def add_us_fleet(entries: dict[int, RegistryEntry], lines: Iterable[str], wanted
         known = entries.get(imo)
         if known is None or not known.deadweight:
             ship_type = known.ship_type if known else (row["Ship Type"] or "").strip()
-            entries[imo] = RegistryEntry(imo, ship_type, deadweight, _positive(row["Gross Tons"]), DWT_SOURCE_US_FLEET)
+            entries[imo] = RegistryEntry(
+                imo, ship_type, deadweight, _positive(row["Gross Tons"]), DWT_SOURCE_US_FLEET, known and known.draught
+            )
 
 
 def known_source(vessel) -> Optional[str]:
@@ -90,7 +94,7 @@ def known_source(vessel) -> Optional[str]:
 def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]:
     """The columns to write for one ship, or None when it is already up to date."""
     source = known_source(vessel)
-    changes: dict = {"dwt_source": source}
+    changes: dict = {"dwt_source": source, "registered_draft": None}
     if source is None:
         changes["dwt"] = estimate_dwt_from_dimensions(vessel.length, vessel.beam) or vessel.dwt
     match = entry and match_registry(
@@ -102,6 +106,7 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
     )
     if match:
         changes["is_gas_carrier"] = match.is_gas_carrier
+        changes["registered_draft"] = match.full_draft
         if match.dwt is not None:
             changes |= {"dwt": match.dwt, "dwt_source": match.dwt_source}
     changes["tanker_type"], changes["tanker_type_source"] = classify_tanker(
@@ -110,7 +115,7 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
         name=vessel.name,
         length=vessel.length,
         beam=vessel.beam,
-        max_draft=vessel.max_draft,
+        max_draft=vessel.deepest_draft,
         size=size_class(changes.get("dwt", vessel.dwt), changes["dwt_source"], vessel.length, vessel.beam),
     )
     if all(getattr(vessel, column) == value for column, value in changes.items()):
@@ -149,8 +154,8 @@ class VesselRegistryFetcher:
                 await session.execute(
                     select(
                         Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.length, Vessel.beam,
-                        Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier,
-                        Vessel.max_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
+                        Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier, Vessel.registered_draft,
+                        Vessel.deepest_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
                     )
                     .order_by(Vessel.mmsi)
                 )

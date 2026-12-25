@@ -4,12 +4,34 @@ No free source publishes the cargo weight of each ship. Sites that show one esti
 bill-of-lading data. We estimate it too: `estimate_cargo_weight` in `backend/app/utils/cargo.py`.
 
 `weight = deadweight × 0.9 × fill`, where `fill` is how deep the ship sits between its empty and full
-drafts (its own history when known, else typical drafts of its size class).
+drafts (see "Empty and full drafts").
 
 - `ballast` ships carry 0. Laden ships with no usable draft count as full, with a wide range.
 - No weight is shown for gas carriers (gas is so light that draft says little about it), or for loaded
   ships whose deadweight has no source.
 - API fields: `cargo_tonnes`, `cargo_tonnes_low`, `cargo_tonnes_high`, `cargo_fill`, `dwt`, `dwt_source`.
+
+## Empty and full drafts
+
+`draft_range()` gives both. Each side is the ship's own value when it can be trusted, else the typical one for
+its size. The ± range is 15% with two own values, 20% with one, 25% with none.
+
+- **Own drafts** come from `services/draft_history.py`, every 6 hours. It sums up `vessel_positions` once per
+  UTC day in the small table `vessel_draft_days`, one day per transaction, and keeps 180 days. All MMSIs that
+  are surely the same ship count together. Drafts from before 3 December 2026 were stored divided by 10;
+  `recorded_draft_m()` corrects them.
+- **A draft counts only if** the ship was at least that deep (or that light) for 12 hours in 3 reports. Of the
+  jumps of 1 m or more on 240 live ships, 80% of those under 3 hours went straight back without a port call,
+  against 6% of those of 12–24 hours. An error that lasted longer is forgotten after 180 days.
+- **Full** (`max_draft`) is, in this order:
+  1. The maximum draught in the ship register (`registered_draft`). The register mixes these with drafts read
+     from AIS on a day the ship was not full, so the value must fit the ship's deadweight and size
+     (`fits_full_load`). It is dropped when the ship itself sat over 3% deeper.
+  2. The deepest draft seen, if it is at least 95% of the typical full draft for its length.
+  3. The typical full draft for its length: medians of 689 registered draughts (typical error 1–8%, 13% under 80 m).
+- **Empty** (`min_draft`) is the lightest draft seen, if the ship was then really light for its size.
+- **Loaded or empty** (`cargo_status`) uses the ship's own range only when both sides are its own.
+- `deepest_draft` is the deepest draft it surely had, full or not. It tells oil tankers from LNG carriers.
 
 ## Deadweight
 

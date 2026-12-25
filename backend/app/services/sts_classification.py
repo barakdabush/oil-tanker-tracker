@@ -74,14 +74,14 @@ async def _load_meetings(session: AsyncSession, since: datetime) -> dict[int, li
 async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, _Ship]:
     rows = (
         await session.execute(
-            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.dwt_source, Vessel.length, Vessel.beam, Vessel.max_draft).where(Vessel.mmsi.in_(mmsis))
+            select(Vessel.mmsi, Vessel.name, Vessel.dwt, Vessel.dwt_source, Vessel.length, Vessel.beam, Vessel.deepest_draft).where(Vessel.mmsi.in_(mmsis))
         )
     ).all()
     return {
         row.mmsi: _Ship(
             row.name or f"MMSI {row.mmsi}",
             row.dwt or estimate_dwt_from_dimensions(row.length, row.beam),
-            gas_carrier_reason(row.name, row.length, row.beam, row.max_draft),
+            gas_carrier_reason(row.name, row.length, row.beam, row.deepest_draft),
             row.dwt_source is None,
         )
         for row in rows

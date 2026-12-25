@@ -221,24 +221,27 @@ def estimate_laden_barrels_from_dwt(
 
 
 
-# Typical (ballast_draft_m, full_load_draft_m) per hull class, used when a ship has
-# too little draft history of its own.
-CLASS_DRAFT_RANGE_M: dict[str, tuple[float, float]] = {
-    "ULCC": (11.0, 24.0),
-    "VLCC": (10.0, 21.5),
-    "Suezmax": (8.0, 17.0),
-    "Aframax": (7.0, 14.8),
-    "LR1": (6.5, 13.0),
-    "MR": (6.0, 12.0),
-    "Handysize": (5.0, 9.5),
-    "Coastal": (3.0, 6.5),
+# Typical empty draft (m) per hull class.
+CLASS_EMPTY_DRAFT_M: dict[str, float] = {
+    "ULCC": 11.0, "VLCC": 10.0, "Suezmax": 8.0, "Aframax": 7.0, "LR1": 6.5, "MR": 6.0, "Handysize": 5.0, "Coastal": 3.0,
 }
-# A ship's own min/max drafts are trusted once they are at least this far apart (m).
-MIN_OWN_DRAFT_SPAN_M = 2.0
+# (hull length below, full draft in m): median registered maximum draught of 689 tankers whose
+# draught, size and deadweight agree. The register has no ship of 350 m, so that value is typical.
+_FULL_DRAFT_BY_LENGTH = (
+    (80.0, 5.0), (100.0, 5.7), (120.0, 6.7), (135.0, 8.0), (150.0, 8.9), (170.0, 9.8), (190.0, 11.7),
+    (210.0, 12.5), (230.0, 14.2), (260.0, 14.9), (300.0, 16.5), (350.0, 22.5), (float("inf"), 24.0),
+)
+# A "full" draft outside this range of the typical one cannot belong to a ship of that length
+_FULL_SHARE_LIMITS = (0.70, 1.25)
+# An own lightest draft below this share of the typical empty one is more likely a typing error.
+_OWN_EMPTY_MIN_SHARE = 0.6
+# The empty and full drafts must be at least this far apart (m).
+MIN_DRAFT_SPAN_M = 2.0
 # Relative ± error of a single-ship estimate, by what it was based on.
 FILL_BASIS_REL_ERROR = {
-    "vessel_history": 0.15,  # this hull's own empty and full drafts
-    "class_drafts": 0.25,    # typical drafts for its size class
+    "vessel_history": 0.15,  # this ship's own empty and full drafts
+    "mixed": 0.20,           # one of the two is its own, the other is typical for its size
+    "class_drafts": 0.25,    # typical drafts for its size
     "full_load": 0.35,       # no usable draft: assumed full because it is laden
 }
 
@@ -254,32 +257,71 @@ class CargoEstimate:
     basis: str  # key of FILL_BASIS_REL_ERROR
 
 
-def _draft_reference_points(
+@dataclass(frozen=True)
+class DraftRange:
+    """How deep a ship sits empty and full, and which of the two are its own."""
+
+    empty: float
+    full: float
+    own_empty: bool
+    own_full: bool
+
+    @property
+    def basis(self) -> str:
+        if self.own_empty and self.own_full:
+            return "vessel_history"
+        return "mixed" if self.own_empty or self.own_full else "class_drafts"
+
+
+def typical_full_draft(length_m: Optional[float], beam_m: Optional[float] = None) -> Optional[float]:
+    """The usual maximum draught of a tanker this long; None when its size is unknown."""
+    length = _effective_hull_length(length_m, beam_m)
+    if length is None or length < 60.0:
+        return None
+    return next(full for limit, full in _FULL_DRAFT_BY_LENGTH if length < limit)
+
+
+def draft_range(
     min_draft: Optional[float],
     max_draft: Optional[float],
     length_m: Optional[float],
-    beam_m: Optional[float],
-) -> Optional[tuple[float, float, str]]:
-    """Return `(empty_draft, full_draft, basis)` for a hull, or None when unknown."""
-    valid_min = min_draft if is_draft_physically_valid(min_draft, length_m) else None
-    valid_max = max_draft if is_draft_physically_valid(max_draft, length_m) else None
-    hull_class = classify_tanker_hull(length_m, beam_m)
-    class_range = CLASS_DRAFT_RANGE_M.get(hull_class) if hull_class else None
-    thresholds = get_class_laden_ballast_thresholds(_effective_hull_length(length_m, beam_m))
+    beam_m: Optional[float] = None,
+) -> Optional[DraftRange]:
+    """The drafts of an empty and a full hull; None when its size is unknown.
 
-    seen_laden = (
-        valid_max is not None and thresholds is not None and valid_max >= thresholds[1]
+    ``min_draft`` and ``max_draft`` are the ship's own (app/services/draft_history.py, which also drops
+    a deepest draft that is not a full one). An own lightest draft counts only if the ship was then
+    really light. For a side without an own value, the typical one stands in.
+    """
+    hull_class = classify_tanker_hull(length_m, beam_m)
+    length = _effective_hull_length(length_m, beam_m)
+    thresholds = get_class_laden_ballast_thresholds(length)
+    typical_full = typical_full_draft(length_m, beam_m)
+    if hull_class is None or typical_full is None or thresholds is None:
+        return None
+    typical_empty = CLASS_EMPTY_DRAFT_M[hull_class]
+    shallowest, deepest = (share * typical_full for share in _FULL_SHARE_LIMITS)
+    own_empty = min_draft is not None and _OWN_EMPTY_MIN_SHARE * typical_empty <= min_draft <= thresholds[0]
+    own_full = max_draft is not None and shallowest <= max_draft <= deepest
+    found = DraftRange(
+        min_draft if own_empty else typical_empty, max_draft if own_full else typical_full, own_empty, own_full
     )
-    if (
-        valid_min is not None
-        and valid_max is not None
-        and seen_laden
-        and valid_max - valid_min >= MIN_OWN_DRAFT_SPAN_M
-    ):
-        return valid_min, valid_max, "vessel_history"
-    if class_range is not None:
-        return class_range[0], class_range[1], "class_drafts"
-    return None
+    if found.full - found.empty < MIN_DRAFT_SPAN_M:
+        return DraftRange(typical_empty, typical_full, False, False)
+    return found
+
+
+# Deadweight / (1.025 x length x beam x draught) of a tanker at her registered maximum draught. Above
+# it she could not float with that much on board, so the draught was read while she was not full.
+_FULL_LOAD_COEFFICIENT = (0.45, 0.80)
+
+
+def fits_full_load(draught_m: float, dwt: float, length_m: Optional[float], beam_m: Optional[float]) -> bool:
+    """Whether a registered draught can be the one at which the ship carries her whole deadweight."""
+    if not length_m or not beam_m or not is_draft_physically_valid(draught_m, max(length_m, beam_m)):
+        return False
+    low, high = _FULL_LOAD_COEFFICIENT
+    return low <= dwt / (SEAWATER_DENSITY_T_PER_M3 * length_m * beam_m * draught_m) <= high
 
 
 def estimate_cargo_on_board(
@@ -303,10 +345,10 @@ def estimate_cargo_on_board(
     if capacity is None:
         return None
 
-    refs = _draft_reference_points(min_draft, max_draft, length_m, beam_m)
-    if is_draft_physically_valid(draft_m, length_m) and refs is not None:
-        empty_draft, full_draft, basis = refs
-        fill = (float(draft_m) - empty_draft) / (full_draft - empty_draft)
+    hull = draft_range(min_draft, max_draft, length_m, beam_m)
+    if is_draft_physically_valid(draft_m, length_m) and hull is not None:
+        basis = hull.basis
+        fill = (float(draft_m) - hull.empty) / (hull.full - hull.empty)
         fill = min(1.0, max(0.0, fill))
     elif assume_laden:
         fill, basis = 1.0, "full_load"

@@ -40,9 +40,9 @@ def test_fill_fraction_from_own_draft_history():
 
 
 def test_fill_fraction_falls_back_to_class_drafts_without_laden_history():
-    # Own history never reached a laden draft -> use typical VLCC drafts (10.0..21.5m).
+    # Own history never reached a laden draft -> use typical VLCC drafts (10.0..22.5m).
     est = estimate_cargo_on_board(
-        15.75, min_draft=10.0, max_draft=11.0, length_m=330.0, beam_m=60.0, dwt=300_000.0,
+        16.25, min_draft=None, max_draft=11.0, length_m=330.0, beam_m=60.0, dwt=300_000.0,
     )
     assert est.basis == "class_drafts"
     assert est.fill_fraction == pytest.approx(0.5)

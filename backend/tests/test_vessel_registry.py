@@ -27,13 +27,13 @@ NO_TYPE = {"tanker_type": None, "tanker_type_source": None}
 
 def _ship(**overrides):
     ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None,
-                max_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
+                registered_draft=None, deepest_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
     return SimpleNamespace(**(ship | overrides))
 
 
 def _match(entry, **overrides):
     ship = vars(_ship(**overrides))
-    for column in ("is_gas_carrier", "dwt", "max_draft", "tanker_type", "tanker_type_source", "last_seen"):
+    for column in ("is_gas_carrier", "registered_draft", "dwt", "deepest_draft", "tanker_type", "tanker_type_source", "last_seen"):
         ship.pop(column)
     return match_registry(entry, **ship)
 
@@ -53,15 +53,15 @@ def test_registered_deadweight_replaces_any_value():
 def test_gross_tonnage_replaces_our_guess_but_not_a_feed_value():
     entry = RegistryEntry(1, "Oil tanker", None, 30_000)
     ship = _ship(length=183.0, beam=32.0, dwt=47_300.0)
-    assert changes_for_vessel(ship, entry) == {"dwt": 48_900, "dwt_source": "gross_tonnage", "is_gas_carrier": False} | NO_TYPE
+    assert changes_for_vessel(ship, entry) == {"dwt": 48_900, "dwt_source": "gross_tonnage", "is_gas_carrier": False, "registered_draft": None} | NO_TYPE
     ship.dwt = 49_517.0  # not a whole hundred, so hormuz.now reported it
-    assert changes_for_vessel(ship, entry) == {"dwt_source": "hormuz_now", "is_gas_carrier": False} | NO_TYPE
+    assert changes_for_vessel(ship, entry) == {"dwt_source": "hormuz_now", "is_gas_carrier": False, "registered_draft": None} | NO_TYPE
 
 
 def test_ship_without_any_source_keeps_a_refreshed_guess_that_is_never_shown():
     ship = _ship(length=100.0, beam=16.0, dwt=7_200.0)
     changes = changes_for_vessel(ship, None)
-    assert changes == {"dwt": estimate_dwt_from_dimensions(100.0, 16.0), "dwt_source": None} | NO_TYPE
+    assert changes == {"dwt": estimate_dwt_from_dimensions(100.0, 16.0), "dwt_source": None, "registered_draft": None} | NO_TYPE
     assert changes["dwt"] == pytest.approx(5_200)
     assert sourced_dwt(changes["dwt"], changes["dwt_source"]) is None
     assert changes_for_vessel(_ship(length=100.0, beam=16.0, **changes), None) is None
@@ -89,12 +89,12 @@ def test_lng_carrier_gets_its_small_deadweight():
 def test_ship_already_up_to_date_is_not_written_again():
     entry = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000)
     changes = changes_for_vessel(_ship(), entry)
-    assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False,
+    assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False, "registered_draft": None,
                        "tanker_type": "crude", "tanker_type_source": "registry"}
     assert changes_for_vessel(_ship(**changes), entry) is None
 
 
-def _weight(draft=21.5, status="laden", **overrides):
+def _weight(draft=22.5, status="laden", **overrides):
     hull = dict(min_draft=None, max_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0, dwt_source="registry")
     return estimate_cargo_weight(draft, cargo_status=status, **(hull | overrides))
 
@@ -156,3 +156,10 @@ def test_feeds_never_replace_a_sourced_deadweight():
             f"ELSE coalesce(excluded.{column}, vessels.{column}) END"
         ) in sql
     assert "length = coalesce(excluded.length, vessels.length)" in sql
+
+
+def test_registered_draught_is_kept_only_when_it_fits():
+    entry = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000, draught=22.5)
+    assert changes_for_vessel(_ship(), entry)["registered_draft"] == 22.5
+    read_while_empty = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000, draught=10.9)
+    assert changes_for_vessel(_ship(registered_draft=10.9), read_while_empty)["registered_draft"] is None
