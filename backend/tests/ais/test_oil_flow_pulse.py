@@ -44,7 +44,8 @@ class _FakeDB:
             self.aborted = True
             raise ProgrammingError(sql, params, Exception("column does not exist"))
         rows = SERIES.get(table, [])
-        return SimpleNamespace(all=lambda: rows, one=lambda: NO_SHIPS)
+        only_row = (None, None) if "FROM oil_on_water_snapshots" in sql else NO_SHIPS
+        return SimpleNamespace(all=lambda: rows, one=lambda: only_row)
 
 
 async def _yesterday(db):
