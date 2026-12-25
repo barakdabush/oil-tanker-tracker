@@ -9,7 +9,7 @@ class Incident(Base):
     __tablename__ = "incidents"
 
     fingerprint = Column(String(64), primary_key=True)
-    kind = Column(String(32), nullable=False)  # log_error | pipeline_stale | pipeline_empty | service_down
+    kind = Column(String(32), nullable=False)  # log_error | pipeline_stale | pipeline_empty | service_down | data_check
     service = Column(String(32), nullable=False)
     title = Column(String(256), nullable=False)
     sample_message = Column(Text, nullable=False)
