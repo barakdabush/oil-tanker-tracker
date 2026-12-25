@@ -103,7 +103,10 @@ async def join_repeat_meetings(session: AsyncSession, limit: int = _CHECKS_PER_R
                 members = or_(STSEvent.id == row.id, STSEvent.meeting_id == row.id)
                 # Assess the whole meeting again; the later rows no longer carry an amount of their own
                 await session.execute(
-                    update(STSEvent).where(members).values(meeting_id=first, estimated_volume_barrels=None)
+                    update(STSEvent).where(members).values(
+                        meeting_id=first, estimated_volume_barrels=None,
+                        draft_basis=None,  # If the first row is ever deleted, these are assessed afresh
+                    )
                 )
                 await session.execute(update(STSEvent).where(STSEvent.id == first).values(draft_basis=None))
                 meeting.update({key: first for key, value in meeting.items() if key == row.id or value == row.id})
@@ -138,6 +141,42 @@ async def load_recordings(session: AsyncSession, first_ids: Iterable[UUID]) -> d
     return found
 
 
+def group_recordings(rows: Iterable, links: ShipLinks) -> dict[UUID, list]:
+    """``{event id: its recordings, oldest first}``.
+
+    A recording that was not checked yet (still open, or ended since the last scan) belongs to the
+    pair's latest event when it began within the longest break that the check itself allows.
+    """
+    longest_break = timedelta(hours=settings.STS_REJOIN_MAX_GAP_HOURS)
+    groups: dict[UUID, list] = {}
+    latest: dict[frozenset[int], UUID] = {}
+    for row in sorted(rows, key=lambda r: r.start_time):
+        pair, event_id = links.pair(row), row.meeting_id
+        if event_id is None:
+            earlier = latest.get(pair)
+            until = meeting_end(groups[earlier]) if earlier else None
+            repeats = earlier is not None and (until is None or row.start_time - until <= longest_break)
+            event_id = earlier if repeats else row.id
+        groups.setdefault(event_id, []).append(row)
+        latest[pair] = event_id
+    return groups
+
+
+async def load_earlier_events(session: AsyncSession, unchecked: Sequence, links: ShipLinks) -> set[UUID]:
+    """Ids of checked events that recordings not checked yet may belong to."""
+    if not unchecked:
+        return set()
+    mmsis = {m for row in unchecked for own in (row.vessel_a_mmsi, row.vessel_b_mmsi) for m in links.mmsis(own)}
+    since = min(row.start_time for row in unchecked) - timedelta(hours=settings.STS_REJOIN_MAX_GAP_HOURS)
+    found = await session.execute(
+        select(STSEvent.meeting_id).where(
+            STSEvent.meeting_id.isnot(None), STSEvent.end_time >= since, STSEvent.status != "dismissed",
+            STSEvent.vessel_a_mmsi.in_(mmsis), STSEvent.vessel_b_mmsi.in_(mmsis),
+        )
+    )
+    return set(found.scalars().all())
+
+
 def meeting_end(rows: Sequence) -> Optional[datetime]:
     ends = [row.end_time for row in rows]
     return None if None in ends else max(ends)
@@ -145,12 +184,13 @@ def meeting_end(rows: Sequence) -> Optional[datetime]:
 
 def combine_recordings(first_id: UUID, rows: Sequence) -> STSEventResponse:
     """One event for the whole meeting. The first row holds the evidence for all of them."""
-    event = STSEventResponse.model_validate(next((row for row in rows if row.id == first_id), rows[0]))
+    event = STSEventResponse.model_validate(next((row for row in rows if row.id == first_id), rows[0])).model_copy()
     if len(rows) == 1:
         return event
     event.start_time = rows[0].start_time
     event.end_time = meeting_end(rows)
-    event.status = "confirmed" if any(row.status == "confirmed" for row in rows) else event.status
+    statuses = {row.status for row in rows}
+    event.status = next((status for status in ("confirmed", "ongoing") if status in statuses), event.status)
     event.confidence = max((row.confidence for row in rows if row.confidence is not None), default=None)
     event.sanctioned_vessel = True if any(row.sanctioned_vessel for row in rows) else event.sanctioned_vessel
     event.meetings = [STSMeetingTime(start_time=row.start_time, end_time=row.end_time) for row in rows]
@@ -160,12 +200,19 @@ def combine_recordings(first_id: UUID, rows: Sequence) -> STSEventResponse:
 async def load_joined_event(session: AsyncSession, event_id: UUID) -> Optional[STSEventResponse]:
     """The whole meeting behind any of its stored ids, so that old links keep working."""
     row = await session.get(STSEvent, event_id)
-    if row is None:
-        return None
-    first_id = getattr(row, "meeting_id", None)
-    if first_id is None or row.status == "dismissed":
-        return STSEventResponse.model_validate(row)
-    return combine_recordings(first_id, (await load_recordings(session, [first_id]))[first_id])
+    if row is None or row.status == "dismissed":
+        return STSEventResponse.model_validate(row) if row else None
+    links = await load_ship_links(session)
+    a, b = links.mmsis(row.vessel_a_mmsi), links.mmsis(row.vessel_b_mmsi)
+    of_pair = or_(
+        STSEvent.vessel_a_mmsi.in_(a) & STSEvent.vessel_b_mmsi.in_(b),
+        STSEvent.vessel_a_mmsi.in_(b) & STSEvent.vessel_b_mmsi.in_(a),
+    )
+    rows = (await session.execute(select(STSEvent).where(of_pair, STSEvent.status != "dismissed"))).scalars().all()
+    for first_id, recordings in group_recordings(rows, links).items():
+        if any(recording.id == event_id for recording in recordings):
+            return combine_recordings(first_id, recordings)
+    return STSEventResponse.model_validate(row)
 
 
 async def find_stored_event(

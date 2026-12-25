@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -154,6 +154,12 @@ class _FakeDB:
 
     async def get(self, model, key):
         return self.event if key == EVENT_ID else None
+
+    async def execute(self, _query):
+        """No ship changed its MMSI, and the event has a single recording."""
+        result = MagicMock()
+        result.all.return_value = result.scalars.return_value.all.return_value = []
+        return result
 
 
 def _client(event):

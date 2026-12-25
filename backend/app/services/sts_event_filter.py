@@ -10,7 +10,7 @@ every reader must apply the same read-time filters:
 3. no self-pairs (two MMSIs on one hull) or retired synthetic IDs,
 4. no GNSS spoofing-sink bursts,
 5. one event per meeting: repeat recordings of one pair are joined (optional), see
-   ``app.services.sts_meetings``. Rows not compared yet: one per pair per 24h.
+   ``app.services.sts_meetings``.
 
 The alerts API and the daily market snapshot both use :func:`load_valid_sts_events`, so the
 Alerts page, the Market correlations and the forecast all see the same counts.
@@ -21,7 +21,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Optional
-from uuid import UUID
 
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -344,35 +343,34 @@ async def _join_meetings(
     db: AsyncSession, events: Sequence[STSEventResponse], since: datetime, statuses: Optional[Sequence[str]]
 ) -> list[STSEventResponse]:
     """Replace the recordings of one meeting by a single event; newest first, like ``events``."""
-    from app.services.sts_meetings import combine_recordings, load_recordings
+    from app.services.sts_meetings import (
+        ShipLinks, combine_recordings, group_recordings, load_earlier_events, load_recordings, load_ship_links,
+    )
 
-    recordings = await load_recordings(db, {e.meeting_id for e in events if e.meeting_id})
-    joined: dict[UUID, STSEventResponse] = {}
-    unchecked: dict[frozenset[int], datetime] = {}
-    for item in events:
-        first_id = item.meeting_id or item.id
-        if first_id in joined:
-            continue
-        pair = frozenset((item.vessel_a_mmsi, item.vessel_b_mmsi))
-        if item.meeting_id is None:
-            # Not compared with earlier recordings yet, so any repeat within 24h counts as the same
-            seen = unchecked.get(pair)
-            if seen and abs((seen - item.start_time).total_seconds()) < 86400:
-                continue
-            unchecked[pair] = item.start_time
-        rows = recordings.get(first_id, ())
-        if len(rows) > 1:
-            if rows[0].start_time <= since:
-                continue  # The meeting began before this period
-            whole = combine_recordings(first_id, rows)
-            whole.distance_from_port_km = item.distance_from_port_km
-            names = {item.vessel_a_mmsi: item.vessel_a_name, item.vessel_b_mmsi: item.vessel_b_name}
-            whole.vessel_a_name = names.get(whole.vessel_a_mmsi)
-            whole.vessel_b_name = names.get(whole.vessel_b_mmsi)
-            item = whole
-        if not statuses or item.status in statuses:
-            joined[first_id] = item
-    return sorted(joined.values(), key=lambda e: e.start_time, reverse=True)
+    listed = {e.id: e for e in events}
+    unchecked = [e for e in events if e.meeting_id is None]
+    links = await load_ship_links(db) if unchecked else ShipLinks({})
+    earlier = await load_earlier_events(db, unchecked, links)
+    recordings = await load_recordings(db, earlier | {e.meeting_id for e in events if e.meeting_id})
+    checked = [row for rows in recordings.values() for row in rows]
+
+    joined: list[STSEventResponse] = []
+    for first_id, rows in group_recordings([*checked, *unchecked], links).items():
+        shown = [listed[row.id] for row in rows if row.id in listed]
+        if not shown or rows[0].start_time <= since:
+            continue  # Filtered out as a false alarm, or the meeting began before this period
+        if all(e.meeting_id is None for e in shown):
+            first_id, rows = shown[0].id, shown  # What came before was a false alarm
+        whole = combine_recordings(first_id, rows)
+        whole.distance_from_port_km = shown[-1].distance_from_port_km
+        names = {
+            mmsi: name for e in shown for mmsi, name in ((e.vessel_a_mmsi, e.vessel_a_name), (e.vessel_b_mmsi, e.vessel_b_name))
+        }
+        whole.vessel_a_name = names.get(whole.vessel_a_mmsi)
+        whole.vessel_b_name = names.get(whole.vessel_b_mmsi)
+        if not statuses or whole.status in statuses:
+            joined.append(whole)
+    return sorted(joined, key=lambda e: e.start_time, reverse=True)
 
 
 def count_sts_by_day(events: Sequence[STSEventResponse], first: date, last: date) -> dict[date, tuple[int, int]]:

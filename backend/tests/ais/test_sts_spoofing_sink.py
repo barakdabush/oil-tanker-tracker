@@ -173,6 +173,7 @@ def test_no_degradation_genuine_two_ship_sts_and_nearby_independent_pairs_preser
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_no_degradation_duplicate_mmsi_on_same_hull_preserved_end_to_end(monkeypatch):
     """When physical Ship A temporarily appears under both real + synthetic MMSI while
     doing a genuine 2-ship offshore STS with Ship B, NONE of the layers (live detector,
@@ -647,6 +648,7 @@ async def test_sts_detector_suppresses_rolling_staggered_spoofing_sink_and_delet
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_sts():
     now = datetime(2026, 12, 6, 15, 48, 0, tzinfo=timezone.utc)
 
@@ -692,6 +694,7 @@ async def test_list_sts_events_filters_spoofing_sink_burst_without_hiding_real_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_list_sts_events_handles_status_filter_dedup_order_and_colocated_self_sts():
     """Verify the API ordering & starvation guarantees:
     1. ?status=confirmed pushes status='confirmed' into SQL (never starved by >500 newer detected rows)
@@ -1315,6 +1318,7 @@ async def test_cleanup_purges_all_downstream_tables_for_bad_mmsis_and_teleport_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_list_sts_events_hides_retired_synthetic_mmsi_events():
     """Read-time defense-in-depth: list_sts_events hides any STS row referencing a retired
     unpositioned synthetic 990M+ vessel while returning genuine STS events."""

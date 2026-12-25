@@ -101,7 +101,7 @@ async def test_the_list_shows_one_event_with_every_meeting_time(monkeypatch):
     first.meeting_id = first.id
     second = _row(1, 2, 8, 9, meeting_id=first.id, status="confirmed")
     other = _row(1, 3, 20, 22)
-    monkeypatch.setattr(sts_meetings, "load_recordings", AsyncMock(return_value={first.id: [first, second]}))
+    _store(monkeypatch, [first, second])
     listed = [combine_recordings(row.id, [row]) for row in (other, second, first)]
 
     apart, whole = await _join_meetings(MagicMock(), listed, _at(-24), None)
@@ -113,14 +113,79 @@ async def test_the_list_shows_one_event_with_every_meeting_time(monkeypatch):
     assert [e.id for e in await _join_meetings(MagicMock(), listed[:2], _at(4), None)] == [other.id]
 
 
+def _store(monkeypatch, checked, links=ShipLinks({})):
+    """The rows of checked events that the database would return."""
+    groups = {}
+    for row in checked:
+        groups.setdefault(row.meeting_id, []).append(row)
+    monkeypatch.setattr(sts_meetings, "load_ship_links", AsyncMock(return_value=links))
+    monkeypatch.setattr(sts_meetings, "load_earlier_events", AsyncMock(return_value=set(groups)))
+    monkeypatch.setattr(sts_meetings, "load_recordings", AsyncMock(return_value=groups))
+
+
+def _checked(a, b, start, end, **values):
+    row = _row(a, b, start, end, **values)
+    row.meeting_id = row.id
+    return row
+
+
+def _open(a, b, start):
+    row = _row(a, b, start, start, status="ongoing")
+    row.end_time = None
+    return row
+
+
+async def _listed(monkeypatch, checked, unchecked=(), links=ShipLinks({}), since=-500):
+    _store(monkeypatch, checked, links)
+    rows = [combine_recordings(row.id, [row]) for row in (*checked, *unchecked)]
+    return await _join_meetings(MagicMock(), rows, _at(since), None)
+
+
 @pytest.mark.asyncio
-async def test_the_id_of_a_later_recording_leads_to_the_joined_event(monkeypatch):
-    first = _row(1, 2, 0, 2)
-    first.meeting_id = first.id
-    second = _row(1, 2, 8, 9, meeting_id=first.id)
-    monkeypatch.setattr(sts_meetings, "load_recordings", AsyncMock(return_value={first.id: [first, second]}))
-    event = await sts_meetings.load_joined_event(MagicMock(get=AsyncMock(return_value=second)), second.id)
-    assert (event.id, event.end_time) == (first.id, _at(9))
+async def test_a_meeting_that_resumed_is_one_ongoing_event_before_it_is_checked(monkeypatch):
+    first = _checked(1, 2, 0, 7)
+    [event] = await _listed(monkeypatch, [first], [_open(2, 1, 9)])
+    assert (event.id, event.start_time, event.end_time, event.status) == (first.id, _at(0), None, "ongoing")
+    assert len(event.meetings) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_recording_that_just_ended_belongs_to_the_latest_event_of_the_pair(monkeypatch):
+    first = _checked(1, 2, 0, 7)
+    [event] = await _listed(monkeypatch, [first], [_row(1, 2, 9, 11)])
+    assert (event.id, event.end_time) == (first.id, _at(11))
+
+    # Also after a sure change of MMSI, and never when the change is not sure
+    assert len(await _listed(monkeypatch, [first], [_row(1, 22, 9, 11)], links=ShipLinks({2: 22}))) == 1
+    assert len(await _listed(monkeypatch, [first], [_row(1, 22, 9, 11)])) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_real_separate_meeting_stays_separate(monkeypatch):
+    first = _checked(1, 2, 0, 7)
+    assert len(await _listed(monkeypatch, [first, _checked(1, 2, 12, 14)])) == 2  # checked: they had sailed apart
+    assert len(await _listed(monkeypatch, [first], [_open(1, 2, 7 + 37)])) == 2  # too long a break to be one meeting
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_meeting_from_before_the_period_is_not_listed_again(monkeypatch):
+    first = _checked(1, 2, 0, 30)
+    _store(monkeypatch, [first])
+    resumed = combine_recordings(first.id, [_open(1, 2, 32)])
+    assert await _join_meetings(MagicMock(), [resumed], _at(5), None) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [0, 1, 2])
+async def test_every_id_of_a_meeting_leads_to_the_joined_event(monkeypatch, asked):
+    first = _checked(1, 2, 0, 2)
+    rows = [first, _row(1, 2, 8, 9, meeting_id=first.id), _open(1, 2, 12)]
+    monkeypatch.setattr(sts_meetings, "load_ship_links", AsyncMock(return_value=ShipLinks({})))
+    found = MagicMock()
+    found.scalars.return_value.all.return_value = rows
+    session = MagicMock(get=AsyncMock(return_value=rows[asked]), execute=AsyncMock(return_value=found))
+    event = await sts_meetings.load_joined_event(session, rows[asked].id)
+    assert (event.id, event.end_time, len(event.meetings)) == (first.id, None, 3)
 
 
 # ─── Draft changes that cover several meetings ─────────────────────────────────
