@@ -6,6 +6,9 @@ Our customers make decisions about the oil market. They come to us for insight t
 data: where the oil is, where it is going, and what is unusual. That only has value if it is **true**.
 A wrong number is worse than no number: it costs a customer money, and it costs us their trust.
 
+This page is about what we promise. How we build it (code style, folders, migrations, tests) is in
+[`.agentrules`](.agentrules).
+
 When two goals conflict, this order decides: **correct → honest about doubt → useful → fast → pretty**.
 
 ## 1. Data and calculations are true
@@ -37,7 +40,7 @@ When two goals conflict, this order decides: **correct → honest about doubt �
 
 ## 3. Customers can trust what they see
 
-1. **Lead with the insight.** Every chart answers a question. Put the conclusion first, the detail after it.
+1. **Lead with the insight.** Every chart answers a question. Show the conclusion in the graph itself, the detail after it.
 2. **Plain, short words.** Explain a term the first time it appears.
 3. **Mark a change of method.** When a new calculation makes a chart jump, mark the day, so nobody reads it as news
    from the market.

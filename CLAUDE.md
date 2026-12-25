@@ -3,3 +3,4 @@ Every change must follow the rules below. Before you open a pull request, check 
 propose a rule for it.
 
 @RULES.md
+@.agentrules
