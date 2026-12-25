@@ -378,3 +378,19 @@ async def test_whitelisted_short_vessel_queues_dim_update_while_unseen_does_not(
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_old_draft_is_dropped_when_the_length_shows_it_is_impossible(reset_ingestion_state):
+    """It was put into every new position until the ship reported a draft again."""
+    mmsi = 538009998
+    ais_ingestion._known_tankers.add(mmsi)
+    ais_ingestion._known_drafts[mmsi] = 1.05
+    static = {"UserID": mmsi, "Type": 80, "MaximumStaticDraught": 0, "Dimension": {"A": 280, "B": 50, "C": 30, "D": 30}}
+    message = {
+        "MessageType": "ShipStaticData",
+        "MetaData": {"MMSI": mmsi, "ShipName": "OLD DRAFT", "time_utc": "2026-12-20T12:00:00Z"},
+        "Message": {"ShipStaticData": static},
+    }
+    await ais_ingestion._process_message(message)
+    assert mmsi not in ais_ingestion._known_drafts

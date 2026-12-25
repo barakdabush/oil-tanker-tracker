@@ -35,11 +35,11 @@ async def test_draft_change_compares_reports_before_and_after():
 
 
 @pytest.mark.asyncio
-async def test_draft_change_spans_the_draft_scale_fix():
+async def test_draft_change_reads_the_stored_drafts():
     start = datetime(2026, 12, 1, 2, tzinfo=timezone.utc)
     end = datetime(2026, 12, 2, 20, tzinfo=timezone.utc)
     reports = [
-        SimpleNamespace(time=start - timedelta(hours=5), draft=2.16),  # stored ten times too small
+        SimpleNamespace(time=start - timedelta(hours=5), draft=21.6),
         SimpleNamespace(time=end + timedelta(hours=35), draft=14.1),
     ]
     session = MagicMock()

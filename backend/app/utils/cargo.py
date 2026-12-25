@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Optional
 
@@ -130,6 +129,13 @@ def get_physical_draft_bounds(length_m: Optional[float]) -> tuple[float, float]:
     return next((low, high) for length_from, low, high in _DRAFT_BOUNDS if float(length_m) >= length_from)
 
 
+def draft_is_valid_sql(draft: str, length: str) -> str:
+    """`is_draft_physically_valid` as SQL."""
+    cases = " ".join(f"WHEN {length} >= {start} THEN {draft} BETWEEN {low} AND {high}" for start, low, high in _DRAFT_BOUNDS)
+    low, high = _DRAFT_BOUNDS_UNKNOWN_LENGTH
+    return f"(CASE WHEN COALESCE({length}, 0) <= 0 THEN {draft} BETWEEN {low} AND {high} {cases} END)"
+
+
 def is_draft_physically_valid(
     draft_m: Optional[float],
     length_m: Optional[float] = None,
@@ -145,51 +151,6 @@ def is_draft_physically_valid(
         return False
     lo, hi = get_physical_draft_bounds(length_m)
     return lo <= val <= hi
-
-
-# Until this moment ingestion divided drafts by 10 (fixed in 4f585ee). A ship kept its old
-# value until its next report, for up to two weeks.
-DRAFT_SCALE_FIXED = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
-DRAFT_SCALE_LEFTOVERS_END = datetime(2026, 12, 18, tzinfo=timezone.utc)
-_DIVIDED_NO_DRAFT_M = 2.55  # 25.5, "not available" in AIS
-_MAX_DIVIDED_DRAFT_M = 2.53  # of a ship whose length is unknown
-
-
-def without_scale_error(draft_m: float, when: datetime, length_m: Optional[float]) -> Optional[float]:
-    """The draft that was reported, for a stored one. Safe to repeat: a repaired draft stays as it is.
-
-    app.services.draft_repair does the same in SQL. Drafts that stay impossible are left alone, and so are
-    those of ships without a length when both readings are possible.
-    """
-    divided_for_sure = when < DRAFT_SCALE_FIXED
-    if when >= DRAFT_SCALE_LEFTOVERS_END:
-        return draft_m
-    if divided_for_sure and round(draft_m, 3) == _DIVIDED_NO_DRAFT_M:
-        return None
-    metres = round(draft_m * 10, 1)
-    if length_m is None or length_m <= 0:
-        return metres if divided_for_sure and _MAX_DIVIDED_DRAFT_M < metres <= _MAX_DIVIDED_DRAFT_M * 10 else draft_m
-    low, high = get_physical_draft_bounds(length_m)
-    # Exactly 1.0 is left out as a result: for a small ship it would be read as 10 m the next time
-    return metres if low <= metres <= high and metres > 1 and (divided_for_sure or draft_m < low) else draft_m
-
-
-def recorded_draft_m(draft_m: Optional[float], when: datetime, length_m: Optional[float]) -> Optional[float]:
-    """A stored draft in metres, with the old scale error undone; None when it cannot be true."""
-    if draft_m is None:
-        return None
-    draft_m = without_scale_error(draft_m, when, length_m)
-    leftover = DRAFT_SCALE_FIXED <= when < DRAFT_SCALE_LEFTOVERS_END
-    if draft_m is not None and length_m is None and leftover and draft_m <= _MAX_DIVIDED_DRAFT_M:
-        draft_m = round(draft_m * 10, 1)
-    return draft_m if is_draft_physically_valid(draft_m, length_m) else None
-
-
-def draft_bounds_sql(length: str) -> tuple[str, str]:
-    """`get_physical_draft_bounds` for a ship of known length, as SQL: (lowest, highest)."""
-    def case(column: int) -> str:
-        return "CASE " + " ".join(f"WHEN {length} >= {b[0]} THEN {b[column]}" for b in _DRAFT_BOUNDS) + " END"
-    return case(1), case(2)
 
 
 def get_class_laden_ballast_thresholds(length_m: Optional[float]) -> Optional[tuple[float, float]]:
