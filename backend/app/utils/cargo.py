@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.config import settings
+from app.utils.mmsi_mid import is_plausible_tanker_aspect_ratio
 
 # ITU-R M.1371-5 AIS Message 5 encodes 255 (25.5 m) as "not available / >=25.5m" sentinel
 AIS_DRAFT_SENTINEL_M = 25.4
@@ -79,6 +80,36 @@ def estimate_dwt_from_dimensions(
     est = 0.045 * (l_val ** 2) * b_val * correction
     est = max(500.0, min(450_000.0, est))
     return float(round(est, -2))
+
+
+# A deadweight this many times larger or smaller than a hull of its size can carry describes another
+# ship: one with the same name, a wrong IMO, or a pusher tug whose AIS length includes its barge.
+MAX_HULL_MISMATCH = 3.5
+_SMALLEST_ESTIMATED_LENGTH_M = 60.0
+
+
+def contradicts_hull(dwt: Optional[float], length_m: Optional[float], beam_m: Optional[float] = None) -> bool:
+    """True when a hull of this size cannot have this deadweight. False when the length is unknown."""
+    if not length_m or length_m <= 0:
+        return False  # A beam alone must not be read as a length
+    length = _effective_hull_length(length_m, beam_m)
+    if beam_m and not is_plausible_tanker_aspect_ratio(max(length_m, beam_m), min(length_m, beam_m)):
+        beam_m = None  # A typing error in the beam says nothing about the deadweight
+        length_m = length
+    if not dwt or dwt <= 0 or length is None:
+        return False
+    if length < _SMALLEST_ESTIMATED_LENGTH_M:  # Too small for an estimate, so only too much can be told
+        most = estimate_dwt_from_dimensions(_SMALLEST_ESTIMATED_LENGTH_M)
+        return dwt > MAX_HULL_MISMATCH * (most or 0)
+    hull_dwt = estimate_dwt_from_dimensions(length_m, beam_m)
+    return hull_dwt is not None and max(dwt, hull_dwt) / min(dwt, hull_dwt) > MAX_HULL_MISMATCH
+
+
+def is_another_ships_dwt(
+    dwt: Optional[float], dwt_source: Optional[str], length_m: Optional[float], beam_m: Optional[float]
+) -> bool:
+    """Whether a stored deadweight must go. One found by IMO number in a register stays: there the AIS size is wrong."""
+    return dwt_source not in _DWT_SOURCES_BY_IMO and contradicts_hull(dwt, length_m, beam_m)
 
 
 def get_physical_draft_bounds(length_m: Optional[float]) -> tuple[float, float]:
@@ -327,6 +358,7 @@ def estimate_cargo_on_board(
 DWT_SOURCE_REGISTRY = "registry"
 DWT_SOURCE_US_FLEET = "us_fleet_list"
 DWT_SOURCE_HORMUZ_NOW = "hormuz_now"
+_DWT_SOURCES_BY_IMO = (DWT_SOURCE_REGISTRY, DWT_SOURCE_US_FLEET)
 DWT_SOURCE_GROSS_TONNAGE = "gross_tonnage"  # an estimate, but from the ship's registered tonnage
 # Relative ± error of the deadweight itself, by where it came from.
 _DWT_REL_ERROR = {
