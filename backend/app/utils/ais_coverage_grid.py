@@ -15,7 +15,7 @@ When a tanker falls silent we only call it dark if we would have expected to hea
 
 Reasons (stored on the gap and shown in the UI): last_position_uncovered,
 sailed_out_of_coverage, silent_near_port, silent_inside_coverage, silent_while_stationary,
-coverage_unknown.
+silent_motion_unknown, coverage_unknown.
 """
 
 from __future__ import annotations
@@ -105,7 +105,9 @@ def classify_silence(
         return "out_of_coverage", "last_position_uncovered"
     if near_port:
         return "dark", "silent_near_port"
-    spd = speed_kn or 0.0
+    if speed_kn is None:
+        return "dark", "silent_motion_unknown"
+    spd = speed_kn
     if spd >= MOVING_MIN_KNOTS and course_deg is not None and 0.0 <= course_deg < 360.0:
         for plat, plon in projected_path(lat, lon, spd, course_deg, silent_hours):
             if not grid.is_covered(plat, plon):

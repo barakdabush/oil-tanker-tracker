@@ -58,6 +58,7 @@ LOCKED_BERTH_MAX_HEADING_SPREAD_DEG = 15.0
 ANCHOR_SWING_MIN_SPAN_HOURS = 0.75
 ANCHOR_SWING_MIN_DRIFT_M = 80.0
 ANCHOR_SWING_MIN_HEADING_SPREAD_DEG = 35.0
+STOPPED_MAX_DRIFT_M = 1000.0  # The largest tankers swing within about 500 m of their mean position
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,15 @@ def determine_cargo_status(
     return "unknown"
 
 
+def _seems_stopped(
+    nav_status: Optional[int], kinematics: Optional[StationaryKinematics], in_port_zone: bool
+) -> bool:
+    """Whether a ship that sends no speed lies still, judged by where it was and what it says it does."""
+    if kinematics is not None:
+        return kinematics.max_drift_m <= STOPPED_MAX_DRIFT_M
+    return nav_status in (1, 5) or in_port_zone
+
+
 def classify_vessel_state_with_reason(
     *,
     age_hours: float,
@@ -213,6 +223,11 @@ def classify_vessel_state_with_reason(
     if in_active_sts:
         return "sts_transfer", None, "active_sts_encounter"
 
+    if speed is None and not _seems_stopped(
+        nav_status, kinematics, berth_zone_port_id is not None or anchorage_zone_port_id is not None
+    ):
+        states = {"laden": "in_transit_laden", "ballast": "in_transit_ballast"}
+        return states.get(cargo_status, "in_transit_unknown"), None, "speed_unknown"
     spd = speed if speed is not None else 0.0
     is_locked = bool(kinematics and kinematics.is_locked_berth)
     is_swing = bool(kinematics and kinematics.is_anchor_swing)

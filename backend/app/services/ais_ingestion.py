@@ -22,7 +22,7 @@ from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
 )
 from app.services.vessel_writer import flush_vessels_and_positions, run_with_deadlock_retry
-from app.utils.geo import _ensure_utc, bow_direction, haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.geo import _ensure_utc, bow_direction, haversine_km, is_plausible_move, is_valid_coordinate, known_speed
 from app.utils.mmsi_mid import (
     flag_from_mmsi,
     is_mmsi_flag_compatible,
@@ -1584,7 +1584,7 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     lat = position.get("Latitude")
     lon = position.get("Longitude")
-    speed = position.get("Sog", None)  # Speed over ground
+    speed = known_speed(position.get("Sog", None))  # Speed over ground, from every feed
     course = position.get("Cog", None)  # Course over ground
     heading = position.get("TrueHeading", None)
     nav_status = position.get("NavigationalStatus", None)

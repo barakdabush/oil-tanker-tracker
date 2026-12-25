@@ -26,6 +26,7 @@ from app.services.sts_event_filter import (
     load_port_context,
     load_valid_sts_events,
 )
+from app.utils.geo import KNOWN_SPEED_SQL
 
 logger = logging.getLogger(__name__)
 
@@ -173,9 +174,9 @@ class GlobalOilFeatureBuilder:
         async with async_session() as session:
             # --- Fleet Activity (point-in-time from vessel_positions for [day_start, day_end)) ---
             fleet_row = (await session.execute(
-                text("""
+                text(f"""
                     WITH daily_vessels AS (
-                        SELECT DISTINCT ON (COALESCE(v.superseded_by_mmsi, p.mmsi)) p.speed
+                        SELECT DISTINCT ON (COALESCE(v.superseded_by_mmsi, p.mmsi)) {KNOWN_SPEED_SQL} AS speed
                         FROM vessel_positions p
                         LEFT JOIN vessels v ON v.mmsi = p.mmsi
                         WHERE p.time >= :day_start AND p.time < :day_end

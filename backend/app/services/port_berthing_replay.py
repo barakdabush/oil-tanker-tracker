@@ -29,6 +29,7 @@ from app.models import Port
 from app.services.port_stats_backfill import ZoneIndex, classify_position
 from app.services.port_wait_tracker import WAIT_CONTEXT, berthing_row, upsert_berthings
 from app.services.vessel_state_classifier import DARK_AGE_HOURS, KINEMATICS_WINDOW_HOURS, compute_stationary_kinematics
+from app.utils.geo import KNOWN_SPEED_SQL
 from app.utils.port_calls import IN_PORT_STATES, Berthing, StateInterval, find_berthings
 from app.utils.port_zones import is_small_barge_or_harbor_craft
 
@@ -63,10 +64,13 @@ def classify_track(rows: Iterable, zones: ZoneIndex, small_craft: bool) -> list[
         if nxt is not None and int(nxt.time.timestamp() // CLASSIFIER_CADENCE_SECONDS) == int(ts // CLASSIFIER_CADENCE_SECONDS):
             continue  # a later position in the same 5-minute slot is the one the classifier would see
 
-        state, port_id = classify_position(zones, row.latitude, row.longitude, row.speed, row.nav_status, small_craft)
+        # An unknown speed could be a stopped ship: the check with kinematics decides
+        state, port_id = classify_position(
+            zones, row.latitude, row.longitude, row.speed or 0.0, row.nav_status, small_craft
+        )
         if state in IN_PORT_STATES and (row.speed is None or row.speed <= SLOW_KNOTS):
             kin = compute_stationary_kinematics(list(window))
-            if kin is not None:
+            if kin is not None or row.speed is None:
                 state, port_id = classify_position(
                     zones, row.latitude, row.longitude, row.speed, row.nav_status, small_craft, kin
                 )
@@ -133,8 +137,8 @@ async def _replay_window(session, zones: ZoneIndex, mmsis: list[int], start: dat
     positions = (
         await session.execute(
             text(
-                """
-                SELECT mmsi, time, latitude, longitude, speed, nav_status, heading, course
+                f"""
+                SELECT mmsi, time, latitude, longitude, {KNOWN_SPEED_SQL} AS speed, nav_status, heading, course
                 FROM vessel_positions
                 WHERE mmsi = ANY(:ids) AND time >= :a AND time < :b
                 ORDER BY mmsi, time
