@@ -2,22 +2,26 @@
 
 import os
 from datetime import datetime, timedelta, timezone
+from itertools import product
 
 import psycopg2
+import psycopg2.extras
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.database import Base
+from app.models import Vessel
 from app.services.port_code_links import link_codes_to_ports
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
 from app.services import port_presence
 from app.services.port_presence import missing_days, record_port_day
 from app.services.port_stats_backfill import ZoneIndex
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
+from app.utils.port_zones import commercial_tanker_filter, is_commercial_tanker
 
 _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
 _URL = _SERVER.set(database="port_ships_test")
@@ -74,11 +78,16 @@ async def session(db):
     await engine.dispose()
 
 
-def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_record=None):
+def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_record=None, length=250, beam=44):
     db.execute(
-        "INSERT INTO vessels (mmsi, length, operational_state, last_speed, last_seen, superseded_by_mmsi) "
-        "VALUES (%s, 250, %s, %s, %s, %s)", (mmsi, state, speed, seen, newer_record),
+        "INSERT INTO vessels (mmsi, length, beam, operational_state, last_speed, last_seen, superseded_by_mmsi) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)", (mmsi, length, beam, state, speed, seen, newer_record),
     )
+
+
+def _barge(db, mmsi):
+    """An inland tank barge. The count stored at midnight includes it, the live count of the port does not."""
+    _ship(db, mmsi, length=110, beam=11.4)
 
 
 def _stay(db, mmsi, start_hour, end_hour, *, state="at_port", port=ROTTERDAM):
@@ -111,6 +120,8 @@ async def test_a_ship_counts_for_the_part_of_the_day_that_it_was_there(db, sessi
     _stay(db, 2, 6, 12, state="anchored_waiting")
     _stay(db, 2, 12, 30)  # Waited 6 hours, then at berth
     _stay(db, 3, 1, 4)  # Came and left: the count at midnight never saw it
+    for mmsi, left in ((1, 12), (3, 4)):
+        _stay(db, mmsi, left, None, state="in_transit_laden", port=None)
     _midnight_count(db, 0, 0, days_ago=3)
     _midnight_count(db, 1, 0)
 
@@ -180,6 +191,74 @@ async def test_a_port_that_does_not_match_is_replayed_from_positions(db, session
     assert days[SOHAR].source == HISTORY and days[SOHAR].average == (60, 0)
     # 1:30, 4:30, 7:30 and 10:30 of eight moments; ship 2 is an older record of ship 1
     assert days[ROTTERDAM].source == REPLAY and days[ROTTERDAM].average == (4.5, 0)
+
+
+async def test_barges_are_left_out_of_the_history_but_not_of_its_check(db, session):
+    for mmsi in range(1, 31):
+        (_barge if mmsi > 20 else _ship)(db, mmsi)
+        _stay(db, mmsi, -10, 30)
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 30, 0)  # 20 ships and 10 barges
+    (day,) = await record_port_day(session, DAY.date())
+    assert (day.source, day.average) == (HISTORY, (20, 0))
+
+
+async def test_barges_are_left_out_of_a_replay(db, session, zones):
+    _port_with_sure_history(db)
+    for mmsi in range(1, 31):
+        (_barge if mmsi > 20 else _ship)(db, mmsi)
+        _lies_at(db, mmsi, 51.9, 4.48, -3, 24)
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 30, 0)
+    days = {day.port_id: day for day in await record_port_day(session, DAY.date())}
+    assert (days[ROTTERDAM].source, days[ROTTERDAM].average) == (REPLAY, (20, 0))
+
+
+async def test_the_two_forms_of_the_rule_for_barges_agree(db, session):
+    sizes = (None, 0, 11.4, 17.5, 40, 59.9, 60, 110, 135, 136, 250)
+    tonnes = (None, 0, 2999, 3000, 9999, 10000, 50000)
+    ships = list(product(sizes, sizes, tonnes))
+    psycopg2.extras.execute_values(
+        db, "INSERT INTO vessels (mmsi, length, beam, dwt) VALUES %s", [(n, *ship) for n, ship in enumerate(ships, 1)],
+    )
+    passed = set((await session.execute(select(Vessel.mmsi).where(commercial_tanker_filter(Vessel)))).scalars())
+    assert passed == {n for n, ship in enumerate(ships, 1) if is_commercial_tanker(*ship)}
+
+
+async def test_a_day_without_reception_is_unknown_and_not_empty(db, session, zones):
+    """19 December 2026: the ships at many ports went silent, and 0 was stored."""
+    _port_with_sure_history(db)
+    for mmsi in range(1, 9):
+        _ship(db, mmsi)
+        _stay(db, mmsi, -30, 20)
+        _stay(db, mmsi, 20, 24, state="dark", port=None)
+        _stay(db, mmsi, 24, 33, state="out_of_range", port=None)
+        _stay(db, mmsi, 33, 90)
+    for days_ago, count in ((3, 8), (0, 0), (-1, 8), (-2, 8)):
+        _midnight_count(db, count, 0, days_ago=days_ago)
+        if days_ago < 0:
+            _midnight_count(db, 60, 0, days_ago=days_ago, port=SOHAR)
+    db.execute("UPDATE vessel_state_history SET ended_at = %s WHERE port_id = %s", (DAY + timedelta(hours=90), SOHAR))
+
+    sources = []
+    for day in range(3):
+        results = {r.port_id: r for r in await record_port_day(session, (DAY + timedelta(days=day)).date())}
+        assert results[SOHAR].average == (60, 0)
+        sources.append(results[ROTTERDAM].source)
+    # The night before the ships are heard again at 9:00 is missing too
+    assert sources == [UNKNOWN, UNKNOWN, HISTORY]
+
+
+async def test_ships_that_sail_are_not_silent(db, session):
+    for mmsi in range(1, 9):
+        _ship(db, mmsi)
+        _stay(db, mmsi, -30, 12)
+        _stay(db, mmsi, 12, 20, state="in_transit_laden", port=None)
+        _stay(db, mmsi, 20, 40, state="dark", port=None)
+    _midnight_count(db, 8, 0, days_ago=3)
+    _midnight_count(db, 0, 0)
+    (day,) = await record_port_day(session, DAY.date())
+    assert (day.source, day.average) == (HISTORY, (4, 0))
 
 
 async def test_a_replay_that_misses_the_ships_of_a_sure_port_is_not_used(db, session, zones):

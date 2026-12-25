@@ -18,8 +18,10 @@ class PortHistory(NamedTuple):
     """One port on one day, from the history of states."""
 
     average: ShipsInPort
-    at_midnight: ShipsInPort
+    at_midnight: ShipsInPort  # With inland barges, as in ``stored``
     stored: ShipsInPort  # Counted at midnight at the time
+    silent_average: float = 0.0  # Ships that went silent in the port and were not heard again yet
+    silent_at_midnight: int = 0  # With inland barges
 
 
 class PortDay(NamedTuple):

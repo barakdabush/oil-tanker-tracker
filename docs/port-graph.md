@@ -52,6 +52,15 @@ Worked out once per finished day and stored in `port_presence_daily`, with its s
    when it is at most 15% from the history, at the ports where the history is sure.
 3. **`unknown`**: neither can be trusted. The graph shows "No data". A count at midnight is never mixed in.
 
+**Inland tank barges are left out** of the averages, as in the live count. `port_daily_stats` includes them (on 25 December 2026
+about 29 of 237 at Rotterdam), so the history is checked at midnight with barges, and averaged without.
+
+**A day on which we could not hear the port is unknown, not low.** On 19 December 2026 the ships at many ports went silent
+and the count at midnight was 0. A ship that went silent in a port is therefore followed until it is heard again, for at most
+48 hours. A port and day are unknown when such ships are over 20% of all, or outnumber the ships heard at midnight. At the ports we
+hear well this share was 16% or less on 25 December, and 25% or more at nine others, such as Corpus Christi, Milford Haven and Mumbai.
+Those can stay without a line. Limits: a day can still be up to 20% low, and a silence of more than 48 hours is no longer seen.
+
 **One ship counts once.** After a change of MMSI a ship has two records. The live count leaves out the old one. For past
 days that would lose the ship, as then only the old record saw it. So both records are joined into one ship.
 
@@ -89,7 +98,7 @@ finds any other port without a code.
 ## Cost
 
 Measured on made-up ships in the real port areas (6,000 ships, 166,000 positions a day), on a plain PostgreSQL: the history of a
-day takes under 0.1 s, a replayed day 1.6 s and about 10 MB of memory. Production keeps older positions compressed, so there it takes longer; a
+day takes 0.15 s, a replayed day 1.8 s and about 10 MB of memory. Production keeps older positions compressed, so there it takes longer; a
 query stops after 60 s. After a deploy up to 30 days are filled, one at a time with a pause of 5 s, and not while the server is
 busy. Opening a port reads about 60 stored rows, and no positions.
 

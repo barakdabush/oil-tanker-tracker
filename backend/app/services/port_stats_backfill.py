@@ -43,7 +43,7 @@ from app.services.vessel_state_classifier import (
     compute_stationary_kinematics,
 )
 from app.utils.geo import KNOWN_SPEED_SQL, haversine_km
-from app.utils.port_zones import is_small_barge_or_harbor_craft, parse_geojson_zone, point_in_zone
+from app.utils.port_zones import is_commercial_tanker, is_small_barge_or_harbor_craft, parse_geojson_zone, point_in_zone
 
 logger = logging.getLogger(__name__)
 
@@ -280,7 +280,10 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
 
 
 async def count_ships_at(session, zones: ZoneIndex, moment: datetime) -> Counter:
-    """``{(port id, state): ships}`` at one moment of the past, with the port areas in ``zones``. One ship counts once."""
+    """``{(port id, state): ships}`` at one moment of the past, with the port areas in ``zones``.
+
+    One ship counts once. Inland barges are left out, as in the live count of a port, but not in ``port_daily_stats``.
+    """
     candidates = await _load_candidates(session, zones, moment)
     if not candidates:
         return Counter()
@@ -292,7 +295,8 @@ async def count_ships_at(session, zones: ZoneIndex, moment: datetime) -> Counter
         latest_by_ship: dict[int, object] = {}
         for r in sorted(candidates, key=lambda row: row.time):
             a = attrs.get(r.mmsi)
-            latest_by_ship[(a and a.superseded_by_mmsi) or r.mmsi] = r
+            if a is not None and is_commercial_tanker(a.length, a.beam, a.dwt):
+                latest_by_ship[a.superseded_by_mmsi or r.mmsi] = r
         ships: Counter = Counter()
         for r in latest_by_ship.values():
             state, pid = _state_at(zones, r, _is_small(attrs.get(r.mmsi)), tracks.get(r.mmsi, []), moment)
