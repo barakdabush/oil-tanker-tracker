@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 const vessel = (mmsi: number, name: string, state: string, lat: number, lon: number) => ({
   mmsi, name, operational_state: state, last_lat: lat, last_lon: lon,
@@ -60,7 +60,9 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
   await expect(graph.locator('svg text', { hasText: 'Normal' })).toBeVisible();
   await expect(graph).toContainText('Normal: median of last 30 days');
-  await expect(graph).toContainText('Average that day (none: last 7 days)');
+  // Ship numbers are a count, only the times are averages
+  await expect(graph).toContainText('Ships: count at end of day (UTC), today: now');
+  await expect(graph).toContainText('Times only: average that day (none: last 7 days)');
   // The waiting line is thicker on a long-wait day than on a short one
   const widths = await graph.getByTestId('port-line-waiting').locator('polyline').evaluateAll(
     (lines) => lines.map((line) => Number(line.getAttribute('stroke-width'))),
@@ -88,7 +90,8 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   await expect(legendButton).toContainText('1');
 });
 
-test('A port in its first week shows plain ship numbers', async ({ page }) => {
+/** Opens the map and the graph of a port with five days of data. */
+async function openAugusta(page: Page) {
   const none = { value: 2, median: null, pct_of_median: null };
   await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
   await page.route('**/api/ports*', (route) => route.fulfill({
@@ -126,6 +129,30 @@ test('A port in its first week shows plain ship numbers', async ({ page }) => {
   await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
   await page.waitForTimeout(1500);
   await page.locator('.leaflet-container').click();
+}
+
+test.describe('On a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 } });
+
+  test('The notes under the port graph fit and leave room for the graph', async ({ page }) => {
+    await openAugusta(page);
+    const graph = page.getByTestId('port-graph-panel');
+    const notes = graph.locator('.port-graph-note span');
+    await expect(notes).toHaveCount(3);
+    for (const note of await notes.all()) {
+      const box = (await note.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(375);
+      // One line each
+      expect(box.height).toBeLessThan(20);
+    }
+    const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
+    expect(plot.height).toBeGreaterThan(80);
+  });
+});
+
+test('A port in its first week shows plain ship numbers', async ({ page }) => {
+  await openAugusta(page);
 
   const graph = page.getByTestId('port-graph-panel');
   await expect(graph).toContainText('Normal: after 7 days of data');

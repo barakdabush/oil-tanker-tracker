@@ -273,8 +273,9 @@ export function PortGraphPanel({
               </span>
             </div>
             <div className="port-graph-note">
-              <span>⏱ Average that day (none: last 7 days)</span>
-              <span>{isLearning(overview) ? "Ships. Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
+              <span>Ships: count at end of day (UTC), today: now</span>
+              <span>⏱ Times only: average that day (none: last 7 days)</span>
+              <span>{isLearning(overview) ? "Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
             </div>
             <div style={{ flex: 1, minHeight: 0 }}>
               <Chart overview={overview} />
