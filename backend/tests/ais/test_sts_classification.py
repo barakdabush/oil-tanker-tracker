@@ -52,15 +52,19 @@ async def test_parked_storage_counts_only_visits_at_the_same_spot(monkeypatch, l
 
 @pytest.mark.asyncio
 async def test_backfill_fills_evidence_but_not_status(monkeypatch):
-    old = SimpleNamespace(vessel_a_mmsi=1, vessel_b_mmsi=2, status="detected", confidence=0.4, cargo_transfer=None)
-    orphan = SimpleNamespace(vessel_a_mmsi=1, vessel_b_mmsi=99, status="detected", confidence=0.4, cargo_transfer=None)
-    assess = AsyncMock(side_effect=lambda _s, event, *_: setattr(event, "cargo_transfer", "confirmed"))
+    start = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    old = SimpleNamespace(id=1, start_time=start, vessel_a_mmsi=1, vessel_b_mmsi=2, status="detected", confidence=0.4, cargo_transfer=None)
+    orphan = SimpleNamespace(id=2, start_time=start, vessel_a_mmsi=1, vessel_b_mmsi=99, status="detected", confidence=0.4, cargo_transfer=None)
+    assess = AsyncMock(side_effect=lambda _s, event, *_: setattr(event, "cargo_transfer", "confirmed") or set())
+    monkeypatch.setattr(sts_evidence, "join_repeat_meetings", AsyncMock())
+    monkeypatch.setattr(sts_evidence, "load_meeting_book", AsyncMock())
+    monkeypatch.setattr(sts_evidence, "_recent_unconfirmed", AsyncMock(return_value=[]))
     monkeypatch.setattr(sts_evidence, "assess_event", assess)
     result = MagicMock()
     result.scalars.return_value.all.return_value = [old, orphan]
     session = MagicMock(execute=AsyncMock(return_value=result))
     session.get = AsyncMock(side_effect=lambda _m, mmsi: None if mmsi == 99 else object())
 
-    assert await sts_evidence.backfill_draft_evidence(session) == 2
+    assert await sts_evidence.refresh_evidence(session) == 0
     assert (old.cargo_transfer, old.status, old.confidence) == ("confirmed", "detected", 0.4)
     assert orphan.cargo_transfer == "unknown"

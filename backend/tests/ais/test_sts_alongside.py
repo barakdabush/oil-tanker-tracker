@@ -109,6 +109,7 @@ def test_weaker_draft_evidence():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("comparable_only, expected", [(False, {"anchorage", "contact"}), (True, {"contact"})])
+@pytest.mark.usefixtures("no_other_recordings")
 async def test_read_filter_keeps_anchorage_events_but_not_in_the_series(comparable_only, expected):
     def event(rule, lat, lon):
         return SimpleNamespace(

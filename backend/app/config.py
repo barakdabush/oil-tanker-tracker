@@ -111,6 +111,11 @@ class Settings(BaseSettings):
     # Large or hull-alongside pairs survive this long without matching (swing, missed reports).
     STS_ENCOUNTER_GRACE_MIN: int = 60
     # Oil-transfer estimate
+    # Repeat meetings of one pair are one event. In 28 days of live data the longest break within one
+    # meeting was 33 h; after 41 h and 64 h the ships had been 31 km and 55 km apart.
+    STS_REJOIN_MAX_GAP_HOURS: float = 36.0
+    STS_REJOIN_MAX_APART_KM: float = 2.0  # Within one meeting they stayed within 1.4 km
+    STS_REJOIN_MAX_SILENCE_HOURS: float = 24.0  # Unseen for longer, a ship could have left and come back
     STS_MIN_DRAFT_CHANGE_M: float = 1.0
     STS_SUPPLY_CRAFT_MAX_DWT: float = 12000.0  # Partners this small are usually bunker barges
     STS_ROLE_WINDOW_DAYS: int = 90  # Meetings this close in time show what a ship does for a living

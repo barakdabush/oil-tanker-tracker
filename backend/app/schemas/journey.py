@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.schemas.alert import STSType
+from app.schemas.alert import DraftBasis, STSMeetingTime, STSType
 from app.schemas.vessel import SanctionMatch
 
 
@@ -23,6 +23,7 @@ class JourneyEncounter(BaseModel):
     verdict: Literal["transfer", "possible", "supply", "moored"]
     cargo_from_mmsi: Optional[int] = None
     estimated_volume_barrels: Optional[float] = None
+    draft_basis: Optional[DraftBasis] = None  # shared: the amount of this meeting alone is not known
     draft_change: Optional[float] = None
     partner_draft_change: Optional[float] = None
     confidence: float
@@ -141,6 +142,9 @@ class STSJourneyMeeting(BaseModel):
     flow: STSJourneyFlow
     estimated_volume_barrels: Optional[float] = None
     confidence: Optional[float] = None
+    recordings: list[STSMeetingTime] = []  # when it was recorded in several parts
+    draft_basis: Optional[DraftBasis] = None  # shared: the amount of this meeting alone is not known
+    draft_shared_mmsi: Optional[int] = None
 
 
 class STSJourneyResponse(BaseModel):

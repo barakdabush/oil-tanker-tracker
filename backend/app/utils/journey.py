@@ -29,7 +29,7 @@ _MEETING_MIN_FIXES = 4
 _MEETING_MIN_SHARE = 0.6
 _STATIONARY_KNOTS = 1.0
 PAIR_SEARCH = timedelta(hours=72)  # The live detector often records only part of a long meeting
-_DRAFT_EDGE = timedelta(hours=1)
+DRAFT_EDGE = timedelta(hours=1)
 
 
 def _km(a, b) -> float:
@@ -147,7 +147,7 @@ def full_meeting(start: datetime, end: datetime, tracks: Sequence, vessels: Sequ
     return min(start, window[0]), max(end, window[1])
 
 
-def _until_next_stop(fixes: Sequence) -> Sequence:
+def until_next_stop(fixes: Sequence) -> Sequence:
     """``fixes`` up to the first stop away from where they begin; oil may be handled there too."""
     for first, _ in find_stops(fixes):
         if _km(fixes[0], fixes[first]) > _MERGE_RADIUS_KM:
@@ -161,8 +161,8 @@ def drafts_around(
     """Last draft reported before a meeting, and the newest one after it but before the next stop."""
     lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
     lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
-    before = valid_drafts(between(track, start - lead, start + _DRAFT_EDGE), length)
-    after = valid_drafts(_until_next_stop(between(track, end - _DRAFT_EDGE, end + lag)), length)
+    before = valid_drafts(between(track, start - lead, start + DRAFT_EDGE), length)
+    after = valid_drafts(until_next_stop(between(track, end - DRAFT_EDGE, end + lag)), length)
     return (before[-1] if before else None, after[-1] if after else None)
 
 
