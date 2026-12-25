@@ -1,6 +1,6 @@
 """Standalone incident detector worker.
 
-Runs IncidentDetector in its own container, isolated from the main FastAPI
+Runs IncidentDetector and the data checks in their own container, isolated from the main FastAPI
 server and the heavy scheduler jobs, and depends only on PostgreSQL.
 Run using: python incident_worker.py
 """
@@ -13,6 +13,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from app.database import engine
+from app.services.data_checks.runner import DataCheckRunner
 from app.services.incident_detector import IncidentDetector
 
 logging.basicConfig(
@@ -26,7 +27,7 @@ async def run_incident_monitor():
     logger.info("Starting isolated incident monitor...")
     detector = IncidentDetector()
     try:
-        await detector.run_periodic()
+        await asyncio.gather(detector.run_periodic(), DataCheckRunner().run_periodic())
     except asyncio.CancelledError:
         logger.info("Incident monitor cancelled.")
     finally:

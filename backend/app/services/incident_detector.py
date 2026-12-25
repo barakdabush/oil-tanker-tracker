@@ -8,6 +8,8 @@ Runs inside the scheduler worker every 10 minutes:
    fingerprint (service + logger + normalized message), so the same bug always
    maps to the same incident regardless of numbers, ids, timestamps or URLs.
 2. Checks data-pipeline freshness / service health (reusing ``/api/system/health``).
+   The data checks (docs/data-checks.md) run on their own schedule; their last results are taken over here
+   and get the label ``data-check``, which does not start the triage agent.
 3. Upserts everything into ``incidents`` and, once a threshold is crossed, opens
    ONE GitHub issue per fingerprint (label ``auto-incident``), then adds a
    throttled "still happening" comment on recurrences.
@@ -155,6 +157,12 @@ _LOGGER_CADENCE_SECONDS: dict[str, int] = {
 }
 
 
+# Incidents of the data checks. ``occurrences`` counts failed runs; 0 means the check passes again
+DATA_CHECK_KIND = "data_check"
+DATA_CHECK_LABEL = "data-check"
+DATA_CHECK_COMMENT_HOURS = 24
+
+
 def is_upstream_transient_error(message: str) -> bool:
     """Return True for transient third-party/network failures (rate limits, 5xx, timeouts).
 
@@ -187,6 +195,8 @@ def should_auto_resolve(inc: Incident, now: datetime) -> bool:
     """Return True when an issued incident has been quiet for at least 4 job rounds."""
     if inc.status != "issued" or not inc.github_issue_number or not inc.last_seen:
         return False
+    if inc.kind == DATA_CHECK_KIND:
+        return inc.occurrences == 0
     last_seen = inc.last_seen if inc.last_seen.tzinfo else inc.last_seen.replace(tzinfo=timezone.utc)
     return (now - last_seen) >= estimate_quiet_window(inc)
 
@@ -205,6 +215,8 @@ def should_open_issue(
 ) -> bool:
     if kind == LEGACY_WARNING_KIND:
         return False
+    if kind == DATA_CHECK_KIND:  # Only recorded once the check failed often enough
+        return occurrences > 0
     threshold = min_occurrences if kind == "log_error" else min_anomaly_runs
     return occurrences >= threshold
 
@@ -298,7 +310,17 @@ def build_issue_body(inc: Incident, dashboard_url: str = "") -> str:
     return "\n".join(lines)
 
 
+def build_data_check_body(inc: Incident) -> str:
+    return (
+        f"{inc.sample_message}\n\n---\n"
+        "_Opened by a data check (docs/data-checks.md). It closes by itself when the check passes again. "
+        f"Fingerprint `{inc.fingerprint}`._"
+    )
+
+
 def build_recurrence_comment(inc: Incident, new_occurrences: int) -> str:
+    if inc.kind == DATA_CHECK_KIND:
+        return f"🔁 Still failing.\n\n{inc.sample_message}"
     last = inc.last_seen.strftime("%Y-%m-%d %H:%M UTC") if inc.last_seen else "—"
     return (
         f"🔁 Still happening: **{new_occurrences}** new occurrence(s) since the last update "
@@ -351,13 +373,21 @@ class IncidentDetector:
             seen = {s.fingerprint for s in anomaly_signals}
             reset_q = (
                 update(Incident)
-                .where(Incident.status == "open", Incident.kind.notin_(("log_error", "log_warning")))
+                .where(Incident.status == "open", Incident.kind.notin_(("log_error", "log_warning", DATA_CHECK_KIND)))
                 .values(occurrences=0)
             )
             if seen:
                 reset_q = reset_q.where(Incident.fingerprint.notin_(seen))
             await session.execute(reset_q)
             await session.commit()
+
+            if settings.DATA_CHECKS_ENABLED and not settings.DATA_CHECKS_OBSERVE_ONLY:
+                try:
+                    await self._take_over_data_checks(session)
+                    await session.commit()
+                except Exception as e:  # Never in the way of other incidents
+                    await session.rollback()
+                    logger.warning(f"Results of the data checks could not be read: {type(e).__name__}")
 
             await self._notify(session, now)
             await session.commit()
@@ -444,13 +474,53 @@ class IncidentDetector:
             inc.occurrences = (inc.occurrences or 0) + sig.count
             inc.sample_message = (sig.sample or "")[:4000]
 
+    async def _take_over_data_checks(self, session):
+        """Turn the last result of every data check into at most one incident per check."""
+        from app.services.data_checks.checks import CHECKS  # local import avoids circular deps
+        from app.services.data_checks.runner import PASSED, describe_result, load_latest_runs
+
+        runs = await load_latest_runs(session)
+        known = {
+            inc.fingerprint: inc
+            for inc in (await session.execute(select(Incident).where(Incident.kind == DATA_CHECK_KIND))).scalars()
+        }
+        recovered = set(known)  # Also those of checks that were removed
+        for check in CHECKS:
+            run = runs.get(check.name)
+            if not run or not run.alarm:
+                continue
+            fingerprint = fingerprint_for(DATA_CHECK_KIND, check.name)
+            recovered.discard(fingerprint)
+            inc = known.get(fingerprint)
+            if run.status == PASSED or (inc and inc.occurrences and run.started_at <= inc.last_seen):
+                continue  # Not enough clean runs yet, or nothing new
+            if inc is None:
+                inc = Incident(fingerprint=fingerprint, kind=DATA_CHECK_KIND, service="database", occurrences=0)
+                session.add(inc)
+            if not inc.occurrences or inc.status == "resolved":
+                inc.first_seen = run.failing_since
+                inc.occurrences = inc.occurrences_at_notify = 0
+                if inc.status != "issued":
+                    inc.status, inc.github_issue_number, inc.issue_created_at = "open", None, None
+            inc.title = f"[data] {check.name}"
+            inc.sample_message = describe_result(check, run)
+            inc.last_seen = run.started_at
+            inc.occurrences += 1
+        for fingerprint in recovered:
+            known[fingerprint].occurrences = 0
+
     async def _notify(self, session, now: datetime):
         if self._client is None:
             return
 
-        issued_24h = (await session.execute(
-            select(func.count()).select_from(Incident).where(Incident.issue_created_at >= now - timedelta(hours=24))
-        )).scalar() or 0
+        # Counted apart, so that many failing data checks can't hold back an incident, or the reverse
+        opened_today = select(func.count()).select_from(Incident).where(
+            Incident.issue_created_at >= now - timedelta(hours=24)
+        )
+        issued_24h = {
+            True: (await session.execute(opened_today.where(Incident.kind == DATA_CHECK_KIND))).scalar() or 0,
+            False: (await session.execute(opened_today.where(Incident.kind != DATA_CHECK_KIND))).scalar() or 0,
+        }
 
         incidents = (await session.execute(
             select(Incident).where(Incident.status.in_(("open", "issued"))).order_by(Incident.first_seen)
@@ -459,6 +529,7 @@ class IncidentDetector:
         opened_by_logger: dict[tuple[str, str], int] = {}
 
         for inc in incidents:
+            is_data_check = inc.kind == DATA_CHECK_KIND
             if inc.status == "open":
                 if not should_open_issue(
                     inc.kind,
@@ -467,14 +538,16 @@ class IncidentDetector:
                     settings.INCIDENT_MIN_ANOMALY_RUNS,
                 ):
                     continue
-                if issued_24h >= settings.INCIDENT_MAX_ISSUES_PER_DAY:
-                    logger.info("Incident detector: daily issue cap reached, deferring new issues.")
-                    break
+                if issued_24h[is_data_check] >= settings.INCIDENT_MAX_ISSUES_PER_DAY:
+                    logger.info(f"Incident detector: daily issue cap reached, deferring '{sanitize_title(inc.title)}'.")
+                    continue
                 logger_key = (inc.service, inc.logger_name) if inc.logger_name else None
                 existing_number = opened_by_logger.get(logger_key) if logger_key else None
                 matched_by_logger = existing_number is not None
                 if not existing_number:
-                    existing_number = await self._client.find_open_issue_by_fingerprint(inc.fingerprint)
+                    existing_number = await self._client.find_open_issue_by_fingerprint(
+                        inc.fingerprint, DATA_CHECK_LABEL if is_data_check else "auto-incident"
+                    )
                 if not existing_number and logger_key and hasattr(self._client, "find_open_issue_for_logger"):
                     existing_number = await self._client.find_open_issue_for_logger(inc.service, inc.logger_name)
                     matched_by_logger = existing_number is not None
@@ -491,25 +564,31 @@ class IncidentDetector:
                         )
                     logger.info(f"Incident detector: linked existing GitHub issue #{existing_number} ({inc.kind}).")
                     continue
-                number = await self._client.create_issue(
-                    title=f"[incident] {sanitize_title(inc.title)}",
-                    body=build_issue_body(inc, settings.DASHBOARD_URL),
-                    labels=["auto-incident", f"svc:{inc.service}", f"kind:{inc.kind}"],
-                )
+                if is_data_check:
+                    number = await self._client.create_issue(
+                        title=sanitize_title(inc.title), body=build_data_check_body(inc), labels=[DATA_CHECK_LABEL]
+                    )
+                else:
+                    number = await self._client.create_issue(
+                        title=f"[incident] {sanitize_title(inc.title)}",
+                        body=build_issue_body(inc, settings.DASHBOARD_URL),
+                        labels=["auto-incident", f"svc:{inc.service}", f"kind:{inc.kind}"],
+                    )
                 if number:
                     inc.status = "issued"
                     inc.github_issue_number = number
                     inc.issue_created_at = now
                     inc.last_notified_at = now
                     inc.occurrences_at_notify = inc.occurrences
-                    issued_24h += 1
+                    issued_24h[is_data_check] += 1
                     if logger_key:
                         opened_by_logger[logger_key] = number
                     logger.info(f"Incident detector: opened GitHub issue #{number} ({inc.kind}).")
 
             elif inc.status == "issued" and inc.github_issue_number:
                 new_occ = (inc.occurrences or 0) - (inc.occurrences_at_notify or 0)
-                if not should_comment(new_occ, inc.last_notified_at, now, settings.INCIDENT_COMMENT_INTERVAL_HOURS):
+                interval_h = DATA_CHECK_COMMENT_HOURS if is_data_check else settings.INCIDENT_COMMENT_INTERVAL_HOURS
+                if not should_comment(new_occ, inc.last_notified_at, now, interval_h):
                     continue
                 status_info = await self._client.get_issue_status(inc.github_issue_number)
                 if not status_info:
@@ -554,6 +633,8 @@ class IncidentDetector:
                 f"({QUIET_ROUNDS_TO_RESOLVE} job rounds; last seen "
                 f"{latest_seen.strftime('%Y-%m-%d %H:%M UTC')})."
             )
+            if group[0].kind == DATA_CHECK_KIND:
+                close_msg = "✅ The check passes again, or was removed."
             if await self._client.close_issue(issue_number, comment=close_msg):
                 for inc in group:
                     inc.status = "resolved"

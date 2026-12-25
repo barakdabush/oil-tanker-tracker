@@ -137,7 +137,7 @@ class _FakeGitHubClient:
     async def get_issue_status(self, _number):
         return self._status
 
-    async def find_open_issue_by_fingerprint(self, _fingerprint):
+    async def find_open_issue_by_fingerprint(self, _fingerprint, _label=None):
         return self._existing_open_issue
 
     async def create_issue(self, title, body, labels):
