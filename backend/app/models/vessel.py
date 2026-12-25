@@ -17,8 +17,21 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
+from sqlalchemy.types import TypeDecorator
 
 from app.database import Base
+from app.utils.geo import known_speed
+
+
+class StoredSpeed(TypeDecorator):
+    """Reads an impossible speed as None. Rows from before 2026-12-25 can hold 102.3, and changing them
+    all would mean unpacking compressed history."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return known_speed(value)
 
 
 class Vessel(Base):
@@ -101,7 +114,7 @@ class VesselPosition(Base):
     mmsi = Column(BigInteger, ForeignKey("vessels.mmsi"), primary_key=True)
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
-    speed = Column(Float, nullable=True)  # Speed over ground (knots)
+    speed = Column(StoredSpeed, nullable=True)  # Speed over ground (knots)
     course = Column(Float, nullable=True)  # Course over ground (degrees)
     heading = Column(Float, nullable=True)  # True heading (degrees)
     draft = Column(Float, nullable=True)

@@ -225,3 +225,18 @@ test("a newer live position does not hide a new status from the list", async ({ 
   expect(await look(page, 3)).toMatchObject({ color: "#38bdf8", badge: "berth", fill: 0.5, bow: 135 });
   expect(await page.evaluate(() => (window as any).__vesselMarkersMap.get(2).layer.getLatLng().lat)).toBe(25.01);
 });
+
+test("a ship without a known speed is not shown as stopped in port", async ({ page }) => {
+  // Not classified yet, so the status comes from the speed
+  const fresh = { operational_state: null, last_heading: null };
+  await openMap(page, [
+    ship(1, 0, { ...fresh, last_speed: null }), ship(2, 100, { ...fresh, last_speed: 0.2 }), ship(3, 200, { ...fresh, last_speed: 9 }),
+  ]);
+  expect(await look(page, 1)).toMatchObject({ color: "#64748b", badge: null, bow: null });
+  expect(await look(page, 2)).toMatchObject({ color: "#38bdf8", badge: "berth" });
+  expect(await look(page, 3)).toMatchObject({ color: "#10b981", badge: null });
+  await clickAt(page, 1);
+  const panel = page.locator(".detail-panel-shell");
+  await expect(panel).toContainText("Speed Unknown");
+  await expect(panel).toContainText("— kn");
+});
