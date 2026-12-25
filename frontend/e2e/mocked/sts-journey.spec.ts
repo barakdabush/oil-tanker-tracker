@@ -207,3 +207,21 @@ test("marks the distance after a ship fell silent as an estimate", async ({ page
   await expect(note).toContainText("the graph stops there");
   await expect(graph.getByText("No signal")).toBeHidden();
 });
+
+test("a joined event lists its recordings and says when the amount is unknown", async ({ page }) => {
+  const parts = [{ start_time: isoAgo(60), end_time: isoAgo(55) }, { start_time: isoAgo(48), end_time: isoAgo(40) }];
+  const shared = { draft_basis: "shared", draft_shared_mmsi: MMSI_A, estimated_volume_barrels: null };
+  await page.route("**/api/alerts/sts-events*", (route) => route.fulfill({ json: [{ ...EVENT, ...shared, meetings: parts }] }));
+  await page.route("**/api/alerts/sts-events/*/journey*", (route) =>
+    route.fulfill({ json: { ...JOURNEY, meeting: { ...JOURNEY.meeting, ...shared, recordings: parts } } }),
+  );
+  const dialog = await openJourney(page);
+
+  for (const notes of [dialog.getByTestId("sts-counting-notes"), page.getByTestId("sts-counting-notes").first()]) {
+    await expect(notes).toContainText("Amount unknown: ATLAS PIONEER met other tankers before it reported a new draft");
+    await expect(notes).toContainText("One event, recorded in 2 parts");
+  }
+  await expect(dialog.getByTestId("sts-headline")).not.toContainText("bbl");
+  await dialog.getByText("recorded in 2 parts").click();
+  await expect(dialog.getByTestId("sts-counting-notes").getByRole("listitem")).toHaveCount(2);
+});
