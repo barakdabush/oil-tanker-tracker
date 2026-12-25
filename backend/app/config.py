@@ -155,6 +155,10 @@ class Settings(BaseSettings):
     INCIDENT_MIN_ANOMALY_RUNS: int = 2  # consecutive detector runs an anomaly must persist
     INCIDENT_MAX_ISSUES_PER_DAY: int = 5
     INCIDENT_COMMENT_INTERVAL_HOURS: int = 6
+    # Data checks (docs/data-checks.md). Observe only: results are stored and logged, no issue is opened
+    DATA_CHECKS_ENABLED: bool = True
+    DATA_CHECKS_OBSERVE_ONLY: bool = True
+    DATA_CHECKS_MIN_AVAILABLE_MB: int = 350  # a check's connection can take up to 180 MB
     DASHBOARD_URL: str = ""  # e.g. http://<server-ip>:3000, linked from issues
 
     # News & Event Intelligence pipeline (free sources by default; LLM is strictly optional)

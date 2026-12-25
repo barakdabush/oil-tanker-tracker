@@ -1,0 +1,437 @@
+"""The list of data checks. To add one, add an entry to CHECKS and a test case (docs/data-checks.md).
+
+The query of a check returns the BAD rows; no rows means the check passed. It runs read-only, in UTC,
+with a time limit. The first columns should tell which row is bad, as they are shown in the issue.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import and_
+from sqlalchemy.dialects import postgresql
+
+from app.config import settings
+from app.models import Vessel
+from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
+from app.services.ship_records import is_latest_record
+from app.utils.cargo import _HULL_DWT_CORRECTION
+from app.utils.geo import (
+    EARTH_RADIUS_KM,
+    MAX_PLAUSIBLE_TANKER_SPEED_KNOTS,
+    NAUTICAL_MILE_KM,
+    NULL_ISLAND_EPSILON_DEG,
+)
+from app.utils.port_zones import commercial_tanker_filter
+from app.utils.vessel_registry import _MAX_HULL_MISMATCH
+
+
+@dataclass(frozen=True)
+class Group:
+    """When a check runs, how long it may take and how many clean runs close its issue."""
+
+    name: str
+    every: timedelta
+    timeout_s: int
+    passes_to_close: int
+
+
+# Checks only rows that are new since its last run: the query must use :since and :until.
+# One clean window says little, so an issue closes after a clean hour.
+NEW_ROWS = Group("every 15 minutes", timedelta(minutes=15), timeout_s=5, passes_to_close=4)
+HOURLY = Group("hourly", timedelta(hours=1), timeout_s=5, passes_to_close=1)
+# May take longer: it reads a whole day of positions, or joins whole tables, while few people use the app
+NIGHTLY = Group("nightly", timedelta(days=1), timeout_s=20, passes_to_close=1)
+
+WARNING, CRITICAL = "warning", "critical"  # critical opens an issue after the first failed run, warning after two
+
+
+@dataclass(frozen=True)
+class DataCheck:
+    name: str
+    group: Group
+    severity: str
+    description: str  # plain words, shown in the issue
+    sql: str
+
+
+def _as_sql(condition) -> str:
+    return str(condition.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+# For queries FROM vessels without an alias
+_SHOWN = _as_sql(and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
+_COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
+
+_LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
+_MIN_JUMP_KM = 25
+_MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
+
+# estimate_dwt_from_dimensions() in SQL, for hulls it accepts
+_HULL_LENGTH = "GREATEST(length, beam)"
+_HULL_BEAM = f"CASE WHEN beam > 0 AND LEAST(length, beam) BETWEEN 8 AND 80 THEN LEAST(length, beam) ELSE {_HULL_LENGTH} / 6 END"
+_HULL_FACTOR = " ".join(
+    f"WHEN {_HULL_LENGTH} < {limit} THEN {factor}" for limit, factor in _HULL_DWT_CORRECTION[:-1]
+)
+_HULL_DWT = (
+    f"LEAST(450000, GREATEST(500, 0.045 * {_HULL_LENGTH} ^ 2 * ({_HULL_BEAM}) "
+    f"* CASE {_HULL_FACTOR} ELSE {_HULL_DWT_CORRECTION[-1][1]} END))"
+)
+
+
+def _valid_imo(column: str) -> str:
+    """is_valid_imo() in SQL: garbled numbers such as 20 are shared by ships that have nothing in common."""
+    checksum = " + ".join(f"{column} / {10 ** (6 - i)} % 10 * {7 - i}" for i in range(6))
+    return (
+        f"(({column} BETWEEN 1000000 AND 1999999 OR {column} BETWEEN 5000000 AND 9999999) "
+        f"AND ({checksum}) % 10 = {column} % 10 AND {column} NOT IN (1234567, 5555555))"
+    )
+
+
+# Columns that an sts_events migration adds later read as NULL until then
+_STS_MEETING = "COALESCE(to_jsonb(e)->>'meeting_id', e.id::text)"
+_STS_DRAFT_BASIS = "to_jsonb(e)->>'draft_basis'"
+
+# Last 2 days: an event keeps its flag when the list changes later
+_RECENT_STS_SHIPS = """
+    SELECT e.id AS event_id, e.end_time, e.sanctioned_vessel, ship.mmsi
+    FROM sts_events e, unnest(ARRAY[e.vessel_a_mmsi, e.vessel_b_mmsi]) AS ship(mmsi)
+    WHERE e.end_time > now() - interval '2 days' AND e.status <> 'dismissed'
+"""
+
+# (what, newest value, oldest it may be). Positions, transits, prices, PortWatch and the sanctions list are
+# also watched by /api/system/health, but by the time of the last fetch and not by what it brought.
+_PIPELINES = (
+    # Weekly, published 5 days after the date of the report, or later around holidays
+    ("EIA crude stocks", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_crude_stocks_kbbl IS NOT NULL", "16 days"),
+    ("EIA Cushing stocks", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_cushing_stocks_kbbl IS NOT NULL", "16 days"),
+    ("EIA strategic reserve", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_spr_stocks_kbbl IS NOT NULL", "16 days"),
+    ("EIA refinery use", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_refinery_util_pct IS NOT NULL", "16 days"),
+    ("CFTC positions", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE cftc_mm_net IS NOT NULL", "16 days"),
+    # Trading days, so a long weekend is normal
+    ("Brent price", "SELECT max(price_date) FROM oil_prices WHERE brent_close_usd IS NOT NULL", "6 days"),
+    ("WTI price", "SELECT max(price_date) FROM oil_prices WHERE wti_close_usd IS NOT NULL", "6 days"),
+    ("market indicators", "SELECT max(date) FROM oil_macro_daily WHERE dxy_close IS NOT NULL", "6 days"),
+    ("daily market bars", "SELECT max(bar_date) FROM market_bars_daily", "6 days"),
+    ("strait risk", "SELECT max(date) FROM strait_risk_daily WHERE hormuz_crisis_pressure IS NOT NULL", "3 days"),
+    ("PortWatch straits", "SELECT max(date) FROM portwatch_chokepoint_daily", "18 days"),
+    ("PortWatch ports", "SELECT max(date) FROM portwatch_port_daily", "18 days"),
+    ("news", "SELECT max(fetched_at) FROM news_articles", "12 hours"),
+    ("oil on water", "SELECT max(time) FROM oil_on_water_snapshots", "2 hours"),
+    ("oil flow", "SELECT max(time) FROM oil_flow_estimates", "14 hours"),
+    ("coverage by day", "SELECT max(updated_at) FROM data_coverage_daily", "2 hours"),
+    ("port queues", "SELECT max(updated_at) FROM port_daily_stats", "2 hours"),
+    ("ships heading to ports", "SELECT max(updated_at) FROM port_inbound_daily", "2 hours"),
+    ("AIS coverage map", "SELECT max(updated_at) FROM ais_coverage_cells", "4 hours"),
+    ("ship schedules", "SELECT max(evaluated_at) FROM vessel_schedules", "2 hours"),
+    ("AIS gaps", "SELECT max(created_at) FROM ais_gaps", "6 hours"),
+    ("port calls", "SELECT max(created_at) FROM port_calls", "1 day"),
+    ("cargo events", "SELECT max(created_at) FROM cargo_events", "3 days"),
+    ("STS events", "SELECT max(created_at) FROM sts_events", "3 days"),
+)
+
+# (table, day column, last day that must be there)
+_DAILY_TABLES = (
+    ("oil_market_snapshots", "snapshot_date", "current_date - 1"),
+    ("data_coverage_daily", "stat_date", "current_date - 1"),
+    ("port_daily_stats", "stat_date", "current_date - 1"),
+    ("port_inbound_daily", "stat_date", "current_date - 1"),
+    ("strait_risk_daily", "date", "current_date - 1"),
+    ("oil_on_water_snapshots", "time::date", "current_date - 1"),
+    # Published a week or more late, so only holes count
+    ("portwatch_chokepoint_daily", "date", "(SELECT max(date) FROM portwatch_chokepoint_daily)"),
+    ("portwatch_port_daily", "date", "(SELECT max(date) FROM portwatch_port_daily)"),
+)
+
+# (table, its column that holds the MMSI of a ship)
+_SHIP_REFERENCES = (
+    ("ais_gaps", "mmsi"),
+    ("sts_events", "vessel_a_mmsi"),
+    ("sts_events", "vessel_b_mmsi"),
+    ("cargo_events", "mmsi"),
+    ("port_calls", "mmsi"),
+    ("port_berthings", "mmsi"),
+    ("vessel_state_history", "mmsi"),
+    ("vessel_schedules", "mmsi"),
+)
+
+CHECKS: tuple[DataCheck, ...] = (
+    DataCheck(
+        "positions_impossible_place", NEW_ROWS, CRITICAL,
+        "A stored ship position is off the globe, or exactly at 0, 0. Such reports should be refused on arrival.",
+        f"""
+        SELECT mmsi, time, latitude, longitude, source FROM vessel_positions
+        WHERE time > :since AND time <= :until
+          AND (latitude NOT BETWEEN -90 AND 90 OR longitude NOT BETWEEN -180 AND 180
+               OR (abs(latitude) < {NULL_ISLAND_EPSILON_DEG} AND abs(longitude) < {NULL_ISLAND_EPSILON_DEG}))
+        """,
+    ),
+    DataCheck(
+        "positions_in_the_future", HOURLY, WARNING,
+        "A stored ship position has a time that has not come yet, so it hides the real last position of the ship.",
+        """
+        SELECT mmsi, time, latitude, longitude, source FROM vessel_positions
+        WHERE time > now() + interval '10 minutes'
+        """,
+    ),
+    DataCheck(
+        "positions_impossible_speed", NEW_ROWS, WARNING,
+        f"A stored speed is below 0 or above {MAX_PLAUSIBLE_TANKER_SPEED_KNOTS:.0f} knots, which no tanker reaches. "
+        "102.3 is the AIS code for 'speed not available' and is not a speed.",
+        f"""
+        SELECT mmsi, time, speed, source FROM vessel_positions
+        WHERE time > :since AND time <= :until AND speed NOT BETWEEN 0 AND {MAX_PLAUSIBLE_TANKER_SPEED_KNOTS}
+        """,
+    ),
+    DataCheck(
+        "positions_impossible_jump", NEW_ROWS, WARNING,
+        f"More than {_MAX_SHIPS_JUMPING} ships moved over {_MIN_JUMP_KM} km faster than "
+        f"{MAX_PLAUSIBLE_TANKER_SPEED_KNOTS:.0f} knots between two stored positions. A few are normal, because of GPS "
+        "jamming. Many mean that wrong positions get past the filter, or that two ships share one MMSI.",
+        f"""
+        WITH moves AS (
+            SELECT new.mmsi, new.time, old.time AS time_before, new.latitude, new.longitude, new.source,
+                   2 * {EARTH_RADIUS_KM} * asin(sqrt(LEAST(1.0,
+                       sin(radians(new.latitude - old.latitude) / 2) ^ 2
+                       + cos(radians(old.latitude)) * cos(radians(new.latitude))
+                         * sin(radians(new.longitude - old.longitude) / 2) ^ 2))) AS km,
+                   GREATEST(extract(epoch FROM new.time - old.time), 1) / 3600 AS hours
+            FROM vessel_positions new
+            CROSS JOIN LATERAL (
+                SELECT time, latitude, longitude FROM vessel_positions
+                WHERE mmsi = new.mmsi AND time < new.time AND time > new.time - interval '1 day'
+                  AND time > CAST(:since AS timestamptz) - interval '1 day'
+                ORDER BY time DESC LIMIT 1
+            ) old
+            WHERE new.time > :since AND new.time <= :until
+        ), jumps AS (
+            SELECT DISTINCT ON (mmsi) mmsi, time, time_before, round(km::numeric) AS km,
+                   round((km / {NAUTICAL_MILE_KM} / hours)::numeric) AS knots, latitude, longitude, source
+            FROM moves
+            WHERE km > {_MIN_JUMP_KM} AND km / {NAUTICAL_MILE_KM} / hours > {MAX_PLAUSIBLE_TANKER_SPEED_KNOTS}
+            ORDER BY mmsi, time
+        )
+        SELECT * FROM jumps WHERE (SELECT count(*) FROM jumps) > {_MAX_SHIPS_JUMPING}
+        """,
+    ),
+    DataCheck(
+        "ship_counted_twice", HOURLY, WARNING,
+        "Two records with the same IMO number, so one ship, are both counted in the fleet and in the oil on water. "
+        "The older one should point to the newer one (superseded_by_mmsi). Rarely two ships send the same number.",
+        f"""
+        SELECT imo, count(*) AS records, array_agg(mmsi ORDER BY last_seen DESC) AS mmsis,
+               array_agg(name ORDER BY last_seen DESC) AS names, array_agg(length ORDER BY last_seen DESC) AS lengths
+        FROM vessels
+        WHERE {_valid_imo("imo")} AND last_seen > now() - interval '7 days' AND {_COUNTED}
+        GROUP BY imo HAVING count(*) > 1
+        """,
+    ),
+    DataCheck(
+        "replaced_record_points_wrong", HOURLY, WARNING,
+        "A ship record says it was replaced by a record that does not exist, is itself, or was replaced too. "
+        "Such a ship can drop out of every count.",
+        """
+        SELECT old.mmsi, old.name, old.superseded_by_mmsi, new.superseded_by_mmsi AS which_was_replaced_by
+        FROM vessels old LEFT JOIN vessels new ON new.mmsi = old.superseded_by_mmsi
+        WHERE old.superseded_by_mmsi IS NOT NULL AND (new.mmsi IS NULL OR new.superseded_by_mmsi IS NOT NULL)
+        """,
+    ),
+    DataCheck(
+        "sts_same_pair_twice", HOURLY, WARNING,
+        "Two ship-to-ship events of the same two ships overlap in time, so one meeting is listed and counted twice.",
+        f"""
+        WITH pairs AS (
+            SELECT e.id, {_STS_MEETING} AS meeting, e.start_time, COALESCE(e.end_time, e.start_time) AS end_time,
+                   LEAST(ship.a, ship.b) AS ship_1, GREATEST(ship.a, ship.b) AS ship_2
+            FROM sts_events e
+            LEFT JOIN vessels old_a ON old_a.mmsi = e.vessel_a_mmsi AND old_a.superseded_surely
+            LEFT JOIN vessels old_b ON old_b.mmsi = e.vessel_b_mmsi AND old_b.superseded_surely
+            CROSS JOIN LATERAL (SELECT COALESCE(old_a.superseded_by_mmsi, e.vessel_a_mmsi) AS a,
+                                       COALESCE(old_b.superseded_by_mmsi, e.vessel_b_mmsi) AS b) ship
+            WHERE e.start_time > now() - interval '30 days' AND e.status <> 'dismissed'
+        )
+        SELECT x.ship_1, x.ship_2, x.start_time, x.end_time, y.start_time AS other_start, y.end_time AS other_end,
+               x.id, y.id AS other_id
+        FROM pairs x JOIN pairs y ON y.ship_1 = x.ship_1 AND y.ship_2 = x.ship_2 AND y.id > x.id
+            AND y.meeting <> x.meeting AND y.start_time <= x.end_time AND x.start_time <= y.end_time
+        """,
+    ),
+    DataCheck(
+        "sts_ship_with_itself", HOURLY, WARNING,
+        "A ship-to-ship event of the last 30 days is between two records of one ship, so no oil can have moved.",
+        f"""
+        SELECT e.id, e.vessel_a_mmsi, e.vessel_b_mmsi, a.name AS name_a, b.name AS name_b, a.imo, e.start_time
+        FROM sts_events e
+        LEFT JOIN vessels a ON a.mmsi = e.vessel_a_mmsi
+        LEFT JOIN vessels b ON b.mmsi = e.vessel_b_mmsi
+        WHERE e.start_time > now() - interval '30 days' AND e.status <> 'dismissed'
+          AND (e.vessel_a_mmsi = e.vessel_b_mmsi OR (a.imo = b.imo AND {_valid_imo("a.imo")})
+               OR (a.superseded_by_mmsi = b.mmsi AND a.superseded_surely)
+               OR (b.superseded_by_mmsi = a.mmsi AND b.superseded_surely))
+        """,
+    ),
+    DataCheck(
+        "sts_draft_counted_twice", HOURLY, WARNING,
+        "One draft change of a ship gave barrels to two different meetings within 48 hours, or a meeting whose draft "
+        "change is shared with another one still has its own barrels. Two equal real changes are possible, but rare.",
+        f"""
+        WITH ships AS (
+            SELECT e.id, {_STS_MEETING} AS meeting, {_STS_DRAFT_BASIS} AS basis, e.start_time,
+                   e.estimated_volume_barrels AS barrels, ship.mmsi, ship.change
+            FROM sts_events e, LATERAL (VALUES (e.vessel_a_mmsi, e.vessel_a_draft_change),
+                                               (e.vessel_b_mmsi, e.vessel_b_draft_change)) AS ship(mmsi, change)
+            WHERE e.start_time > now() - interval '30 days' AND e.status <> 'dismissed'
+              AND e.estimated_volume_barrels > 0
+        )
+        SELECT x.mmsi, x.change, x.start_time, y.start_time AS other_start, x.barrels, y.barrels AS other_barrels,
+               x.id, y.id AS other_id
+        FROM ships x JOIN ships y ON y.mmsi = x.mmsi AND y.change = x.change AND y.id > x.id
+            AND y.start_time BETWEEN x.start_time - interval '48 hours' AND x.start_time + interval '48 hours'
+        WHERE abs(x.change) >= {settings.STS_MIN_DRAFT_CHANGE_M} AND x.basis = 'own' AND y.basis = 'own'
+          AND x.meeting = x.id::text AND y.meeting = y.id::text
+        UNION ALL
+        SELECT mmsi, change, start_time, NULL, barrels, NULL, id, NULL FROM ships WHERE basis = 'shared'
+        """,
+    ),
+    DataCheck(
+        "sanctions_flag_without_listing", HOURLY, CRITICAL,
+        "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US list under any "
+        "of its known IMO numbers or MMSIs. That accuses a ship without a reason.",
+        f"""
+        WITH ships AS ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel),
+        numbers AS (
+            SELECT ships.event_id, known.imo FROM ships
+            CROSS JOIN LATERAL (SELECT imo FROM vessels WHERE mmsi = ships.mmsi AND imo > 0
+                                UNION SELECT imo FROM vessel_identities WHERE mmsi = ships.mmsi AND imo > 0) known
+        ),
+        listed AS (
+            SELECT n.event_id FROM numbers n JOIN ofac_sanctioned_vessels l ON l.imo = n.imo
+            UNION SELECT s.event_id FROM ships s JOIN ofac_sanctioned_vessels l ON l.mmsi = s.mmsi
+            UNION SELECT n.event_id FROM numbers n JOIN vessel_identities i ON i.imo = n.imo
+                  JOIN ofac_sanctioned_vessels l ON l.mmsi = i.mmsi
+        )
+        SELECT event_id, array_agg(mmsi) AS mmsis, max(end_time) AS end_time FROM ships
+        WHERE event_id NOT IN (SELECT event_id FROM listed)
+        GROUP BY event_id
+        """,
+    ),
+    DataCheck(
+        "sanctions_listing_without_flag", HOURLY, WARNING,
+        "The IMO number of a ship in a ship-to-ship event is on the US sanctions list, but the event is not marked.",
+        f"""
+        SELECT s.event_id, s.mmsi, v.name, v.imo, l.name AS listed_name, s.end_time
+        FROM ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel IS FALSE) s
+        JOIN vessels v ON v.mmsi = s.mmsi
+        JOIN ofac_sanctioned_vessels l ON l.imo = v.imo
+        """,
+    ),
+    DataCheck(
+        "deadweight_without_source", HOURLY, WARNING,
+        "A ship's deadweight is shown as a known figure, but its source is not one we use, or the figure is missing.",
+        """
+        SELECT mmsi, name, dwt, dwt_source FROM vessels
+        WHERE dwt_source IS NOT NULL
+          AND (dwt IS NULL OR dwt <= 0
+               OR dwt_source NOT IN ('registry', 'us_fleet_list', 'hormuz_now', 'gross_tonnage'))
+        """,
+    ),
+    DataCheck(
+        "deadweight_does_not_fit_hull", HOURLY, WARNING,
+        f"The deadweight shown for a ship seen in the last 30 days is more than {_MAX_HULL_MISMATCH} times larger or "
+        "smaller than a hull of its size can carry. Usually it belongs to another ship with the same name.",
+        f"""
+        SELECT mmsi, name, length, beam, dwt, dwt_source, round(({_HULL_DWT})::numeric, -2) AS hull_can_carry
+        FROM vessels
+        WHERE dwt_source IS NOT NULL AND dwt > 0 AND length > 0 AND last_seen > now() - interval '30 days'
+          AND {_HULL_LENGTH} BETWEEN 60 AND {_LONGEST_TANKER_M}
+          AND GREATEST(dwt, {_HULL_DWT}) / LEAST(dwt, {_HULL_DWT}) > {_MAX_HULL_MISMATCH}
+        """,
+    ),
+    DataCheck(
+        "other_ships_shown_as_tankers", HOURLY, WARNING,
+        "A ship on the map does not look like a tanker: it has another ship type, is longer than any tanker ever "
+        "built (often a cruise or container ship), or its MMSI is not a ship's number.",
+        f"""
+        SELECT mmsi, name, ship_type, length, beam, last_seen, last_source FROM vessels
+        WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
+          AND (ship_type IS NULL OR ship_type NOT BETWEEN 80 AND 89 OR length > {_LONGEST_TANKER_M}
+               OR NOT (mmsi BETWEEN 200000000 AND 799999999
+                       OR mmsi BETWEEN {SYNTHETIC_MMSI_BASE} AND {SYNTHETIC_MMSI_BASE + 9_999_999}))
+        """,
+    ),
+    DataCheck(
+        "fishing_boats_shown_as_tankers", NIGHTLY, WARNING,
+        "A ship on the map said 'engaged in fishing' in most of its reports of the last day, so it is no tanker.",
+        f"""
+        SELECT vessels.mmsi, vessels.name, vessels.ship_type, vessels.length, p.fishing, p.reports
+        FROM (
+            SELECT mmsi, count(*) FILTER (WHERE nav_status = 7) AS fishing, count(*) AS reports
+            FROM vessel_positions WHERE time > now() - interval '1 day' AND time <= now()
+            GROUP BY mmsi
+        ) p JOIN vessels ON vessels.mmsi = p.mmsi
+        WHERE p.fishing >= 5 AND p.fishing * 2 > p.reports AND {_SHOWN}
+        """,
+    ),
+    DataCheck(
+        "pipeline_brings_nothing_new", HOURLY, WARNING,
+        "A data source has stored nothing new for longer than it should, even if its job says it ran well.",
+        "SELECT * FROM (" + " UNION ALL ".join(
+            f"SELECT '{what}' AS source, ({newest})::timestamptz AS newest, '{allowed}' AS allowed_age"
+            for what, newest, allowed in _PIPELINES
+        ) + ") sources WHERE newest IS NULL OR newest < now() - allowed_age::interval",
+    ),
+    DataCheck(
+        "fleet_or_oil_sudden_jump", NIGHTLY, WARNING,
+        "The number of ships counted, or the oil on water, was more than 20% away from the days before. The real "
+        "fleet does not change that fast, so look for a new or lost data source, or ships counted twice.",
+        """
+        WITH days AS (
+            SELECT time::date AS day, percentile_cont(0.5) WITHIN GROUP (ORDER BY ships_counted) AS ships,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY total_bbl) AS oil_bbl
+            FROM oil_on_water_snapshots
+            WHERE time >= current_date - 8 AND time < current_date
+            GROUP BY 1
+        ), before AS (
+            SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY ships) AS ships,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY oil_bbl) AS oil_bbl
+            FROM days WHERE day < current_date - 1 HAVING count(*) >= 3
+        )
+        SELECT days.day, m.what, m.value, m.usual FROM days, before,
+            LATERAL (VALUES ('ships counted', days.ships, before.ships),
+                            ('oil on water (barrels)', days.oil_bbl, before.oil_bbl)) AS m(what, value, usual)
+        WHERE days.day = current_date - 1 AND abs(m.value - m.usual) > 0.2 * m.usual
+        """,
+    ),
+    DataCheck(
+        "rows_without_their_ship", NIGHTLY, WARNING,
+        "A row belongs to a ship that is not in the database, or an STS event says its oil came from a third ship.",
+        " UNION ALL ".join(
+            f"SELECT '{table}.{column}' AS place, t.{column} AS mmsi, count(*) AS rows FROM {table} t "
+            f"WHERE NOT EXISTS (SELECT 1 FROM vessels v WHERE v.mmsi = t.{column}) GROUP BY t.{column}"
+            for table, column in _SHIP_REFERENCES
+        ) + """
+        UNION ALL
+        SELECT 'vessel_positions.mmsi', p.mmsi, count(*) FROM vessel_positions p
+        WHERE p.time > now() - interval '1 day' AND p.time <= now()
+          AND NOT EXISTS (SELECT 1 FROM vessels v WHERE v.mmsi = p.mmsi)
+        GROUP BY p.mmsi
+        UNION ALL
+        SELECT 'sts_events.cargo_from_mmsi', cargo_from_mmsi, count(*) FROM sts_events
+        WHERE cargo_from_mmsi NOT IN (vessel_a_mmsi, vessel_b_mmsi) GROUP BY cargo_from_mmsi
+        """,
+    ),
+    DataCheck(
+        "missing_days", NIGHTLY, WARNING,
+        "A daily table has no rows for a day of the last 30, so charts and forecasts have a hole there.",
+        " UNION ALL ".join(
+            f"""
+            SELECT '{table}' AS daily_table, day::date AS missing_day
+            FROM (SELECT GREATEST(min({day}), current_date - 30) AS first_day FROM {table}) t,
+                 generate_series(t.first_day, {last_day}, interval '1 day') AS day
+            WHERE day::date NOT IN (SELECT {day} FROM {table} WHERE {day} >= current_date - 30)
+            """
+            for table, day, last_day in _DAILY_TABLES
+        ),
+    ),
+)
