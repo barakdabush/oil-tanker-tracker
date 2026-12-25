@@ -36,6 +36,11 @@ AIS does not send deadweight. `vessels.dwt_source` says where each one came from
 (`app/utils/vessel_registry.py` decides what to accept) and refreshes the guesses. Values that do not fit
 the ship's AIS size are ignored: usually a wrong IMO, or a pusher tug whose AIS length includes its barge.
 
+A deadweight more than 3.5 times larger or smaller than the hull can carry (`contradicts_hull`) belongs to
+another ship. hormuz.now sends no IMO or MMSI number, so its rows are matched by name, position, flag and
+size, and small barges once got the figure of a big tanker with the same name. Such a value is refused, and
+the daily job removes stored ones. One found in a register by IMO number stays: there the AIS size is wrong.
+
 Source: Kim, Hyoungchul (2026), *Vessels: Vessel Identifiers and Characteristics*,
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels, Wikidata
 and others. It is downloaded at run time, not copied into this repository.

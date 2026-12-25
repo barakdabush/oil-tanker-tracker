@@ -202,7 +202,9 @@ _GO_TIME_RE = re.compile(
 from app.utils.dimensions import DimensionGuard, dwt_fit, would_correct
 from app.utils.cargo import (
     DWT_SOURCE_HORMUZ_NOW,
+    contradicts_hull,
     estimate_dwt_from_dimensions,
+    is_another_ships_dwt,
     is_draft_physically_valid,
 )
 
@@ -545,7 +547,9 @@ async def start_ais_ingestion():
             imo_best_rank: dict[int, tuple[int, float, int]] = {}
             hormuz_mid_mismatch_mmsis: list[int] = []
             for row in result.all():
-                if row.dwt is not None and row.dwt > 0:
+                if row.dwt is not None and row.dwt > 0 and not is_another_ships_dwt(
+                    row.dwt, row.dwt_source, row.length, row.beam
+                ):
                     _known_dwts[row.mmsi] = row.dwt
                     if row.dwt_source:
                         _sourced_dwts.add(row.mmsi)
@@ -1114,7 +1118,11 @@ def _resolve_hormuz_mmsi(
                 geo_ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
                 if not geo_ok:
                     continue
-                if dist_km == float("inf") and not mid_match:
+                if dist_km == float("inf") and not (rec_flag and mid_match):
+                    continue  # Many ships share a name, so without a position the flags must agree
+                if dist_km > HORMUZ_SAME_HULL_RADIUS_KM and contradicts_hull(
+                    rec_dwt, _known_lengths.get(cand), _known_beams.get(cand)
+                ):
                     continue
                 if not mid_match:
                     # Same hull despite a flag/MID disagreement (flags of convenience, stale feed

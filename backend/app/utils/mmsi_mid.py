@@ -356,6 +356,9 @@ def is_valid_imo(imo: Optional[int]) -> bool:
     return checksum == digits[6]
 
 
+MIN_ASPECT_RATIO, MAX_ASPECT_RATIO = 3.6, 11.8  # Length / beam
+
+
 def is_plausible_tanker_aspect_ratio(
     length: Optional[float],
     beam: Optional[float],
@@ -364,7 +367,7 @@ def is_plausible_tanker_aspect_ratio(
     if length is None or beam is None or length <= 0 or beam <= 0:
         return True
     ratio = length / beam
-    return 3.6 <= ratio <= 11.8
+    return MIN_ASPECT_RATIO <= ratio <= MAX_ASPECT_RATIO
 
 
 def is_in_hormuz_region(lat: Optional[float], lon: Optional[float]) -> bool:
