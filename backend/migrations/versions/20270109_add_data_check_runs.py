@@ -1,7 +1,7 @@
 """Keep the results of the data checks (app/services/data_checks).
 
 Revision ID: add_data_check_runs
-Revises: add_vessel_tanker_type
+Revises: add_sts_meeting_id
 Create Date: 2026-12-25
 """
 
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "add_data_check_runs"
-down_revision: Union[str, None] = "add_vessel_tanker_type"
+down_revision: Union[str, None] = "add_sts_meeting_id"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

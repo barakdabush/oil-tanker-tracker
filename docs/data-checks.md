@@ -70,6 +70,5 @@ cd backend
 TEST_DATABASE_URL=postgresql://admin:secret@localhost:5432/postgres python -m pytest tests/data_checks
 ```
 
-`sts_draft_counted_twice` and `sts_recordings_not_joined` need the columns `meeting_id` and `draft_basis` of
-`sts_events`. Until the change that adds them is live, they find nothing. In the first night after it,
-`sts_recordings_not_joined` can fail once, while old recordings are still being checked.
+In the first night after the STS meetings change (#288) goes live, `sts_recordings_not_joined` can fail once, while
+old recordings are still being checked. That opens no issue.
