@@ -8,6 +8,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## 2026-12-25
 
+- Fill port cargo, dark ships and Brent on the oil flow chart (#293)
 - Remove deadweights that belonged to another ship with the same name (#291)
 - Treat an impossible speed (102.3 knots) as unknown (#290)
 - Look for wrong data in the live database, automatically (#289)
