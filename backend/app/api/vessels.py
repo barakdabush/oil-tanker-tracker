@@ -60,6 +60,7 @@ from app.utils.cargo import CargoWeight, estimate_cargo_weight, sourced_dwt
 from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
+from app.utils.tanker_types import size_class
 
 router = APIRouter()
 
@@ -165,6 +166,7 @@ def _to_vessel_response(
 ) -> VesselResponse:
     resp = VesselResponse.model_validate(v)
     resp.dwt = sourced_dwt(v.dwt, v.dwt_source)
+    resp.size_class = size_class(v.dwt, v.dwt_source, v.length, v.beam)
     resp.sanction = sanction
     if sanction and sanction.certain:
         resp.is_sanctioned = True

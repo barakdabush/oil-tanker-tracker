@@ -40,7 +40,7 @@ from app.services.vessel_state_classifier import (
     classify_vessel_state_with_reason,
     compute_stationary_kinematics,
 )
-from app.utils.geo import haversine_km
+from app.utils.geo import KNOWN_SPEED_SQL, haversine_km
 from app.utils.port_zones import is_small_barge_or_harbor_craft, parse_geojson_zone, point_in_zone
 
 logger = logging.getLogger(__name__)
@@ -163,8 +163,8 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
     latest = (
         await session.execute(
             text(
-                """
-                SELECT DISTINCT ON (mmsi) mmsi, time, latitude, longitude, speed, nav_status
+                f"""
+                SELECT DISTINCT ON (mmsi) mmsi, time, latitude, longitude, {KNOWN_SPEED_SQL} AS speed, nav_status
                 FROM vessel_positions
                 WHERE time >= :a AND time < :t
                 ORDER BY mmsi, time DESC
@@ -179,7 +179,8 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
     # Cheap pre-pass (no kinematics) to find vessels that could be in a port area.
     candidates = []
     for r in latest:
-        state, pid = classify_position(zones, r.latitude, r.longitude, r.speed, r.nav_status)
+        # An unknown speed could be a stopped ship: the full check below decides
+        state, pid = classify_position(zones, r.latitude, r.longitude, r.speed or 0.0, r.nav_status)
         if state in IN_PORT_STATES and pid is not None:
             candidates.append(r)
     if not candidates:
@@ -197,8 +198,8 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
     hist_rows = (
         await session.execute(
             text(
-                """
-                SELECT mmsi, time, latitude, longitude, speed, nav_status, heading, course
+                f"""
+                SELECT mmsi, time, latitude, longitude, {KNOWN_SPEED_SQL} AS speed, nav_status, heading, course
                 FROM vessel_positions
                 WHERE mmsi = ANY(:ids) AND time >= :a AND time < :t
                 ORDER BY mmsi, time
@@ -237,7 +238,7 @@ async def replay_day(session, zones: ZoneIndex, day: date) -> dict[int, dict]:
 
         seq = []
         for h in rows:
-            st, spid = classify_position(zones, h.latitude, h.longitude, h.speed, h.nav_status, small)
+            st, spid = classify_position(zones, h.latitude, h.longitude, h.speed or 0.0, h.nav_status, small)
             seq.append((h.time.timestamp(), spid if st in IN_PORT_STATES else None))
         start = presence_start(seq, pid)
         wait_h = max(0.0, (t_end.timestamp() - start) / 3600.0) if start is not None else 0.0

@@ -3,6 +3,11 @@
 /** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
 export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
 
+export type TankerType = "crude" | "product" | "chemical" | "lng" | "lpg" | "special";
+/** How the type is known, best first; "size" is only probable. */
+export type TankerTypeSource = "registry" | "name" | "hull" | "hormuz_now" | "size";
+export type SizeClass = "VLCC" | "Suezmax" | "Aframax" | "Panamax" | "MR" | "Handy" | "Small";
+
 /** Why a ship is, or may be, on the US (OFAC) list. */
 export interface SanctionMatch {
   /** False: only possibly the listed ship, so never shown as sanctioned. */
@@ -29,6 +34,13 @@ export interface Vessel {
   draft: number | null;
   dwt: number | null;
   dwt_source?: DwtSource | null;
+  /** What the ship is built to carry; null = unknown */
+  tanker_type?: TankerType | null;
+  tanker_type_source?: TankerTypeSource | null;
+  /** By deadweight, or by length when dwt is null */
+  size_class?: SizeClass | null;
+  /** Where the bow points, in degrees */
+  last_heading?: number | null;
   /** Estimated oil on board in tonnes; 0 = empty, null = no sourced deadweight, or a gas carrier */
   cargo_tonnes?: number | null;
   cargo_tonnes_low?: number | null;
@@ -380,6 +392,7 @@ export interface JourneyEncounter {
   verdict: "transfer" | "possible" | "supply" | "moored";
   cargo_from_mmsi: number | null;
   estimated_volume_barrels: number | null;
+  draft_basis?: DraftBasis | null;
   draft_change: number | null;
   partner_draft_change: number | null;
   confidence: number;
@@ -488,12 +501,24 @@ export interface STSJourney {
     flow: STSFlow;
     estimated_volume_barrels: number | null;
     confidence: number | null;
+    /** Missing in answers from an older backend. */
+    recordings?: STSMeetingTime[];
+    draft_basis?: DraftBasis | null;
+    draft_shared_mmsi?: number | null;
   };
   ships: STSJourneyShip[];
   separation: STSSeparation[];
   /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
   silence?: { mmsi: number; since: string; assumed_until: string | null } | null;
 }
+
+export interface STSMeetingTime {
+  start_time: string;
+  end_time: string | null;
+}
+
+/** own: this meeting alone. split: divided between several meetings. shared: the parts are unknown. */
+export type DraftBasis = "own" | "split" | "shared";
 
 export interface STSEvent {
   id: string;
@@ -518,6 +543,11 @@ export interface STSEvent {
   sts_type?: STSType | null;
   /** Who gave oil according to the type; null when unclear. */
   oil_from_mmsi?: number | null;
+  /** Recorded meetings joined into this event; empty when there was only one. */
+  meetings?: STSMeetingTime[];
+  draft_basis?: DraftBasis | null;
+  /** The ship whose draft change covers several meetings. */
+  draft_shared_mmsi?: number | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────

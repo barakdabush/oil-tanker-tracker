@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AISGapResponse(BaseModel):
@@ -33,6 +33,17 @@ class AISGapResponse(BaseModel):
 STSType = Literal["cargo", "possible_cargo", "gas", "small_visit", "fuel_supply", "storage", "unknown"]
 
 
+class STSMeetingTime(BaseModel):
+    start_time: datetime
+    end_time: Optional[datetime] = None
+
+
+# own: the draft changes belong to this meeting alone
+# split: one ship met others before it reported a new draft, so its change was divided by theirs
+# shared: the same, but the parts are not known, so there is no amount
+DraftBasis = Literal["own", "split", "shared"]
+
+
 class STSEventResponse(BaseModel):
     id: UUID
     vessel_a_mmsi: int
@@ -55,6 +66,10 @@ class STSEventResponse(BaseModel):
     sanctioned_vessel: Optional[bool] = None
     sts_type: Optional[STSType] = None  # rules in app.utils.sts_flow
     oil_from_mmsi: Optional[int] = None  # who gave oil according to that type; None when unclear
+    meetings: list[STSMeetingTime] = []  # recorded meetings joined into this event; empty when only one
+    draft_basis: Optional[DraftBasis] = None
+    draft_shared_mmsi: Optional[int] = None  # the ship whose draft change covers several meetings
+    meeting_id: Optional[UUID] = Field(default=None, exclude=True)
 
     class Config:
         from_attributes = True

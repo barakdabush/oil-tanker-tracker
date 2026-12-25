@@ -22,7 +22,7 @@ from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
 )
 from app.services.vessel_writer import flush_vessels_and_positions, run_with_deadlock_retry
-from app.utils.geo import _ensure_utc, haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.geo import _ensure_utc, bow_direction, haversine_km, is_plausible_move, is_valid_coordinate, known_speed
 from app.utils.mmsi_mid import (
     flag_from_mmsi,
     is_mmsi_flag_compatible,
@@ -31,6 +31,7 @@ from app.utils.mmsi_mid import (
     normalize_flag_code,
 )
 from app.utils.port_zones import is_small_barge_or_harbor_craft, port_zone_boxes
+from app.utils.tanker_types import SOURCE_HORMUZ_NOW
 from app.services import openwaters_boxes, openwaters_list
 from app.services.ais_coverage import (
     AISCoverageController,
@@ -1246,6 +1247,12 @@ def _resolve_hormuz_mmsi(
     return synth_probe
 
 
+def _set_feed_tanker_type(v_data: dict, rec: dict) -> None:
+    """Take the tanker type from the feed's own wording; the writer never lets it replace a better source."""
+    if rec.get("tanker_type"):
+        v_data["tanker_type"], v_data["tanker_type_source"] = rec["tanker_type"], SOURCE_HORMUZ_NOW
+
+
 async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
     """Ingest a batch of tanker rows from hormuz.now into the shared AIS pipeline."""
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -1361,6 +1368,7 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
             mid_flag = flag_from_mmsi(mmsi)
             async with _batch_lock:
                 v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
+                _set_feed_tanker_type(v_data, rec)
                 if name and not v_data.get("name"):
                     v_data["name"] = name
                 if mid_flag:
@@ -1391,6 +1399,7 @@ async def _ingest_hormuz_now_snapshot(tankers: list[dict]) -> None:
 
             async with _batch_lock:
                 v_data = _vessel_batch.setdefault(mmsi, {"mmsi": mmsi})
+                _set_feed_tanker_type(v_data, rec)
                 if name and not v_data.get("name"):
                     v_data["name"] = name
                 if rec.get("flag") and not v_data.get("flag"):
@@ -1575,7 +1584,7 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     lat = position.get("Latitude")
     lon = position.get("Longitude")
-    speed = position.get("Sog", None)  # Speed over ground
+    speed = known_speed(position.get("Sog", None))  # Speed over ground, from every feed
     course = position.get("Cog", None)  # Course over ground
     heading = position.get("TrueHeading", None)
     nav_status = position.get("NavigationalStatus", None)
@@ -1678,6 +1687,7 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         if dist_km > 10.0 or time_diff > 30.0 or time_diff < 0: # time_diff < 0 handles clock skew/resets
             save_position = True
 
+    bow = bow_direction(heading, course, speed)
     # Throttle DB updates to vessels table (update when position is saved or at least every 60s)
     last_v_update = _last_vessel_db_updates.get(mmsi)
     should_update_vessel_db = (
@@ -1698,6 +1708,8 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
             v_data["last_lon"] = lon
             v_data["last_speed"] = speed
             v_data["last_course"] = course
+            if bow is not None:  # A stopped ship without a heading keeps its last known direction
+                v_data["last_heading"] = bow
             if source:
                 v_data["last_source"] = source[:64]
             name_val = meta.get("ShipName", "").strip()
@@ -1742,7 +1754,7 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
         "lon": lon,
         "speed": speed,
         "course": course,
-        "heading": heading,
+        "heading": bow,
         "nav_status": nav_status,
         "source": source,
         "timestamp": timestamp.isoformat(),

@@ -28,6 +28,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"([?&](?:api_?key|key|token|access_token|secret|auth)=)[^&\s'\"`<>]+", re.IGNORECASE), r"\1[REDACTED]"),
     # Authorization headers
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-~+/=]{8,}", re.IGNORECASE), r"\1[REDACTED]"),
+    # Passwords in connection strings: postgresql://user:password@host
+    (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1[REDACTED]@"),
     # Common provider key prefixes (Google AI/Cloud, OpenAI, GitHub)
     (re.compile(r"\b(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z_\-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b"), "[REDACTED_KEY]"),
 )

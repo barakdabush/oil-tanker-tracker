@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import VesselVoyageChart from "../VesselVoyageChart";
 import { CargoWeightCell } from "./CargoWeightCell";
-import { DeadweightValue } from "./DeadweightValue";
+import { ShipTypeCells } from "./ShipTypeCells";
 import { SanctionBadge, SanctionReason } from "../Sanction";
 import { VesselJourneyButton } from "../journey/VesselJourneyModal";
 import Link from "next/link";
@@ -258,30 +258,7 @@ export function VesselDetailPanel({
             <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Length × Beam</div>
             <div style={{ fontWeight: 600 }}>{selectedVessel.length || "—"} × {selectedVessel.beam || "—"} m</div>
           </div>
-          <div>
-            <div style={{ color: "var(--text-muted)", fontSize: 11 }}>DWT / Class</div>
-            <div style={{ fontWeight: 600 }}>
-              <DeadweightValue dwt={selectedVessel.dwt} source={selectedVessel.dwt_source} />
-              {(() => {
-                const L = Math.max(selectedVessel.length || 0, selectedVessel.beam || 0);
-                const cls =
-                  L >= 350 ? "ULCC"
-                  : L >= 300 ? "VLCC"
-                  : L >= 260 ? "Suezmax"
-                  : L >= 230 ? "Aframax"
-                  : L >= 210 ? "LR1"
-                  : L >= 170 ? "MR"
-                  : L >= 120 ? "Handy"
-                  : L >= 60 ? "Coastal"
-                  : null;
-                return cls ? (
-                  <span style={{ color: "var(--text-muted)", fontWeight: 500, fontSize: 11 }}>
-                    {" "}· {cls}
-                  </span>
-                ) : null;
-              })()}
-            </div>
-          </div>
+          <ShipTypeCells vessel={selectedVessel} />
           {(isStationary || selectedVessel.current_port_name) && (
             <div>
               <div style={{ color: "var(--text-muted)", fontSize: 11 }}>

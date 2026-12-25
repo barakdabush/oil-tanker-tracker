@@ -17,8 +17,21 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
+from sqlalchemy.types import TypeDecorator
 
 from app.database import Base
+from app.utils.geo import known_speed
+
+
+class StoredSpeed(TypeDecorator):
+    """Reads an impossible speed as None. Rows from before 2026-12-25 can hold 102.3, and changing them
+    all would mean unpacking compressed history."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        return known_speed(value)
 
 
 class Vessel(Base):
@@ -38,6 +51,9 @@ class Vessel(Base):
     # for totals and rules only: show a ship's own figure through app.utils.cargo.sourced_dwt
     dwt_source = Column(String(16), nullable=True)
     is_gas_carrier = Column(Boolean, nullable=True)  # NULL = not in the ship register
+    # crude | product | chemical | lng | lpg | special; NULL = unknown (app/utils/tanker_types.py)
+    tanker_type = Column(String(8), nullable=True)
+    tanker_type_source = Column(String(12), nullable=True)  # registry | name | hull | hormuz_now | size
     destination = Column(String(255), nullable=True)
     eta = Column(DateTime(timezone=True), nullable=True)
     eta_updated_at = Column(DateTime(timezone=True), nullable=True)
@@ -46,6 +62,7 @@ class Vessel(Base):
     last_lon = Column(Float, nullable=True)
     last_speed = Column(Float, nullable=True)
     last_course = Column(Float, nullable=True)
+    last_heading = Column(Float, nullable=True)  # Where the bow points: app.utils.geo.bow_direction
     last_source = Column(String(64), nullable=True)
     operational_state = Column(String(32), nullable=True, index=True)
     state_reason = Column(String(48), nullable=True)
@@ -97,7 +114,7 @@ class VesselPosition(Base):
     mmsi = Column(BigInteger, ForeignKey("vessels.mmsi"), primary_key=True)
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
-    speed = Column(Float, nullable=True)  # Speed over ground (knots)
+    speed = Column(StoredSpeed, nullable=True)  # Speed over ground (knots)
     course = Column(Float, nullable=True)  # Course over ground (degrees)
     heading = Column(Float, nullable=True)  # True heading (degrees)
     draft = Column(Float, nullable=True)

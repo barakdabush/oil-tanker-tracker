@@ -55,6 +55,20 @@ def is_valid_coordinate(lat: Optional[float], lon: Optional[float]) -> bool:
     return True
 
 
+def known_speed(speed: Optional[float]) -> Optional[float]:
+    """The speed over ground, or None when the report has none that can be true.
+
+    AIS sends 102.3 for "not available", and some feeds pass that on as if it were a speed.
+    """
+    if speed is None or not 0.0 <= speed <= MAX_PLAUSIBLE_TANKER_SPEED_KNOTS:  # Also false for NaN
+        return None
+    return speed
+
+
+# The same for a raw SELECT from vessel_positions, whose old rows still hold such values
+KNOWN_SPEED_SQL = f"CASE WHEN speed BETWEEN 0 AND {MAX_PLAUSIBLE_TANKER_SPEED_KNOTS} THEN speed END"
+
+
 def is_plausible_move(
     prev_lat: float,
     prev_lon: float,
@@ -358,6 +372,24 @@ def initial_bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> f
     x = math.sin(dlon) * math.cos(phi2)
     y = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlon)
     return (math.degrees(math.atan2(x, y)) + 360.0) % 360.0
+
+
+# Slower than this, the course over ground is mostly GPS noise
+MIN_SPEED_FOR_COURSE_KN = 2.0
+
+
+def bow_direction(
+    heading: Optional[float], course: Optional[float], speed: Optional[float]
+) -> Optional[float]:
+    """Where the bow points, in degrees: the true heading, else the course of a moving ship.
+
+    None when the report does not tell (AIS sends 511 for no heading and 360 for no course).
+    """
+    if heading is not None and 0 <= heading < 360:
+        return float(heading)
+    if course is not None and 0 <= course < 360 and (speed or 0) >= MIN_SPEED_FOR_COURSE_KN:
+        return round(float(course))
+    return None
 
 
 def bearing_to_direction(course: Optional[float]) -> str:

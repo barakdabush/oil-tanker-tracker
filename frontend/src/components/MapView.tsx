@@ -11,7 +11,7 @@ import { getApiUrl, getWsUrl } from "@/lib/config";
 // Sub-components
 import { useMobileNav } from "./AppShell";
 import { NavigationControls, KeyboardNavigation, MapUpdater } from "./map/MapControls";
-import { VesselLayer, AnimatedTrail, type VesselMarkerEntry } from "./map/VesselLayer";
+import { VesselLayer, AnimatedTrail, type VesselLayerHandle } from "./map/VesselLayer";
 import { ViewportFetcher, type ViewportBounds } from "./map/ViewportFetcher";
 import { PortLayer } from "./map/PortLayer";
 import { ChokepointLayer } from "./map/ChokepointLayer";
@@ -24,7 +24,10 @@ import { PortFocus } from "./map/PortFocus";
 import { PortGraphPanel } from "./map/PortGraphPanel";
 import { usePortOverview } from "./map/usePortOverview";
 import { SearchBar, MapLayerControls, MapLegend, SarPassBar } from "./map/MapUI";
-import { getVesselColor, getVesselStateKey, type STSContactAnalysis } from "./map/utils";
+import { getVesselStateKey, type STSContactAnalysis } from "./map/utils";
+import { kindOf, type ShipKind } from "./map/shipTypes";
+import { useShipColour } from "./map/useShipColour";
+import { useShipFilter } from "./map/useShipFilter";
 import { STSLayer } from "./map/STSLayer";
 import { STSTypePicker } from "./sts/STSTypePicker";
 import { useSTSTypeFilter } from "./sts/useSTSTypeFilter";
@@ -155,6 +158,9 @@ export default function MapView() {
   const measurePointCounterRef = useRef(0);
   const [mobileLegendOpen, setMobileLegendOpen] = useState(false);
   const [dockSize, setDockSize] = useState<DockSize>("compact");
+  const [shipColour, setShipColour] = useShipColour();
+  const shipFilter = useShipFilter();
+  const shipLayerRef = useRef<VesselLayerHandle | null>(null);
   const { isOpen: mobileNavOpen, toggle: toggleMobileNav } = useMobileNav();
 
   // Area Vessel Movement Replay state
@@ -208,12 +214,19 @@ export default function MapView() {
     portOverview?.vessels.forEach((v) => allVesselsRef.current.set(v.mmsi, v));
   }, [portOverview]);
 
-  const shownVessels = useMemo(() => {
+  const portOrAllVessels = useMemo(() => {
     if (!selectedPort) return vessels;
     const portVessels = portOverview?.vessels ?? [];
     if (!selectedVessel || portVessels.some((v) => v.mmsi === selectedVessel.mmsi)) return portVessels;
     return [...portVessels, selectedVessel];
   }, [selectedPort, portOverview, vessels, selectedVessel]);
+  // The selected ship and a highlighted STS pair are never filtered out
+  const shownVessels = useMemo(() => {
+    if (!shipFilter.isActive) return portOrAllVessels;
+    return portOrAllVessels.filter(
+      (v) => shipFilter.isShown(v) || v.mmsi === selectedVessel?.mmsi || stsHighlightedMmsis?.includes(v.mmsi)
+    );
+  }, [portOrAllVessels, shipFilter, selectedVessel?.mmsi, stsHighlightedMmsis]);
 
   const selectedVesselRef = useRef(selectedVessel);
   const stsHighlightedMmsisRef = useRef(stsHighlightedMmsis);
@@ -559,9 +572,7 @@ export default function MapView() {
         const batch = Array.from(pendingUpdates.values());
         pendingUpdates.clear();
 
-        const markersMap: Map<number, VesselMarkerEntry> | undefined = (window as any).__vesselMarkersMap;
         const selectedMmsi = selectedVesselRef.current?.mmsi;
-        const activeHighlight = stsHighlightedMmsisRef.current;
         let selectedUpdate: any = null;
 
         for (let i = 0; i < batch.length; i++) {
@@ -569,10 +580,9 @@ export default function MapView() {
           vesselsRef.current.set(data.mmsi, data);
 
           const existing = allVesselsRef.current.get(data.mmsi);
-          let updated: Vessel | undefined;
           if (existing) {
             const clearedState = existing.operational_state === "dark" || existing.operational_state === "out_of_range" ? null : existing.operational_state;
-            updated = {
+            const updated: Vessel = {
               ...existing,
               operational_state: clearedState,
               last_seen: data.timestamp,
@@ -580,52 +590,11 @@ export default function MapView() {
               last_lat: data.lat,
               last_lon: data.lon,
               last_course: data.course,
+              last_heading: data.heading ?? existing.last_heading,
               last_source: data.source ?? existing.last_source,
             };
             allVesselsRef.current.set(data.mmsi, updated);
-          }
-
-          if (markersMap) {
-            const entry = markersMap.get(data.mmsi);
-            if (entry) {
-              entry.layer.setLatLng([data.lat, data.lon]);
-              entry.lat = data.lat;
-              entry.lon = data.lon;
-
-              if (!entry.isIcon && updated) {
-                const cm = entry.layer as L.CircleMarker;
-                const color = getVesselColor(updated);
-                const isSelected = selectedMmsi === data.mmsi;
-                if (activeHighlight && activeHighlight.length > 0) {
-                  const hIdx = activeHighlight.indexOf(data.mmsi);
-                  if (hIdx !== -1 || isSelected) {
-                    const fill = hIdx !== -1 ? (hIdx === 0 ? "#3b82f6" : "#10b981") : color;
-                    const stroke = hIdx !== -1 && updated.is_sanctioned ? "#ef4444" : "#ffffff";
-                    const nextKey = `hl:${stroke}:${fill}:4:11`;
-                    if (entry.styleKey !== nextKey) {
-                      cm.setStyle({ color: stroke, fillColor: fill, opacity: 1, fillOpacity: 1, weight: 4 });
-                      cm.setRadius(11);
-                      entry.styleKey = nextKey;
-                    }
-                    cm.bringToFront();
-                  } else if (entry.styleKey !== "dim") {
-                    cm.setStyle({ color: "#475569", fillColor: "#334155", opacity: 0.25, fillOpacity: 0.15, weight: 1 });
-                    cm.setRadius(4);
-                    entry.styleKey = "dim";
-                  }
-                } else {
-                  const stroke = isSelected ? "#ffffff" : color;
-                  const weight = isSelected ? 3 : 2;
-                  const radius = isSelected ? 10 : 7;
-                  const nextKey = `${stroke}:${color}:0.9:${weight}:${radius}`;
-                  if (entry.styleKey !== nextKey) {
-                    cm.setStyle({ color: stroke, fillColor: color, opacity: 1, fillOpacity: 0.9, weight });
-                    cm.setRadius(radius);
-                    entry.styleKey = nextKey;
-                  }
-                }
-              }
-            }
+            shipLayerRef.current?.updateShip(updated);
           }
 
           if (selectedMmsi === data.mmsi) {
@@ -643,6 +612,7 @@ export default function MapView() {
                   last_lon: selectedUpdate.lon,
                   last_speed: selectedUpdate.speed,
                   last_course: selectedUpdate.course,
+                  last_heading: selectedUpdate.heading ?? prev.last_heading,
                   last_seen: selectedUpdate.timestamp,
                   last_source: selectedUpdate.source ?? prev.last_source,
                 }
@@ -1045,6 +1015,15 @@ export default function MapView() {
     return counts;
   }, [shownVessels]);
 
+  const shipKindCounts = useMemo(() => {
+    const counts: Partial<Record<ShipKind, number>> = {};
+    for (const v of portOrAllVessels) {
+      const { id } = kindOf(v);
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
+  }, [portOrAllVessels]);
+
   const satelliteMatchedCount = useMemo(
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
     [satelliteDetections.length, satelliteDarkCount]
@@ -1248,7 +1227,9 @@ export default function MapView() {
                 vessels={shownVessels}
                 selectedVessel={selectedVessel}
                 highlightedMmsis={stsHighlightedMmsis}
+                colour={shipColour}
                 handleVesselClick={handleVesselClick}
+                handleRef={shipLayerRef}
               />
             )}
             {replayMode && (
@@ -1292,6 +1273,11 @@ export default function MapView() {
             showChokepoints={showChokepoints}
             showSatellite={showSatellite}
             vesselStateCounts={vesselStateCounts}
+            shipKindCounts={shipKindCounts}
+            shipColour={shipColour}
+            setShipColour={setShipColour}
+            shipFilter={shipFilter}
+            hiddenShips={portOrAllVessels.length - shownVessels.length}
             portsCount={ports.length}
             satelliteDarkCount={satelliteDarkCount}
             satelliteMatchedCount={satelliteMatchedCount}

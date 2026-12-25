@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Vessel, VesselPosition
+from app.utils.tanker_types import SOURCES_ABOVE_FEED
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,11 @@ def _vessel_upsert(rows: list[dict], all_keys: set[str]):
                 # The register job writes these from another process, so the feeds may not know yet
                 # that a deadweight has a source. A sourced one is never replaced here.
                 newest = case((Vessel.dwt_source.isnot(None), stored), else_=newest)
+            elif col_name == "last_speed" and "last_lat" in all_keys:
+                # A new position without a speed: the speed at the old position says nothing about it
+                newest = case((v_stmt.excluded.last_lat.isnot(None), v_stmt.excluded.last_speed), else_=stored)
+            elif col_name in ("tanker_type", "tanker_type_source"):
+                newest = case((Vessel.tanker_type_source.in_(SOURCES_ABOVE_FEED), stored), else_=newest)
             set_clause[col_name] = newest
 
     return v_stmt.on_conflict_do_update(

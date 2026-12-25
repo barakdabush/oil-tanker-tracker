@@ -126,6 +126,15 @@ test.describe("Map STS Close-Contact Area Highlight", () => {
     await expect(legend).toContainText("Vessel B");
     await expect(legend).toContainText("STS Contact");
 
+    const pairLooks = () =>
+      page.evaluate(() =>
+        [750907000, 996928383].map((mmsi) => {
+          const { emphasis, color } = (window as any).__vesselMarkersMap.get(mmsi)?.layer.look ?? {};
+          return [emphasis, color];
+        })
+      );
+    await expect.poll(pairLooks).toEqual([["pair", "#f97316"], ["pair", "#d946ef"]]);
+
     const closeContactStat = page.getByTestId("sts-close-contact-stat");
     await expect(closeContactStat).toBeVisible();
     await expect(closeContactStat).toContainText("2h");
