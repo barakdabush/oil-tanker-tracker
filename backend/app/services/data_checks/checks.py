@@ -381,6 +381,20 @@ CHECKS: tuple[DataCheck, ...] = (
             for what, newest, allowed in _PIPELINES
         ) + ") sources WHERE newest IS NULL OR newest < now() - allowed_age::interval",
     ),
+    # At night on purpose: right after its first deploy the scan has thousands of old recordings to check, which
+    # takes up to about 14 hours. That can fail one night, but not two in a row, so it opens no issue.
+    DataCheck(
+        "sts_recordings_not_joined", NIGHTLY, WARNING,
+        "A ship-to-ship recording ended over 6 hours ago, but nobody checked if it continues an earlier meeting of "
+        "the same two ships. The STS scan does that every 10 minutes, so it stopped working. Until it works again, "
+        "one long meeting can be listed and counted as several.",
+        """
+        SELECT e.id, e.vessel_a_mmsi, e.vessel_b_mmsi, e.start_time, e.end_time FROM sts_events e
+        WHERE e.end_time < now() - interval '6 hours' AND e.status <> 'dismissed'
+          AND to_jsonb(e)->'meeting_id' = 'null'  -- Not true while the column does not exist
+        ORDER BY e.start_time
+        """,
+    ),
     DataCheck(
         "fleet_or_oil_sudden_jump", NIGHTLY, WARNING,
         "The number of ships counted, or the oil on water, was more than 20% away from the days before. The real "

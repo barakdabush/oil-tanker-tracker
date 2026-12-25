@@ -13,7 +13,7 @@ from app.services.data_checks import runner
 from app.services.data_checks.checks import _HULL_DWT, CHECKS, HOURLY, NEW_ROWS, WARNING, DataCheck, _valid_imo
 from app.utils.cargo import estimate_dwt_from_dimensions
 from app.utils.mmsi_mid import is_valid_imo
-from tests.data_checks.cases import CASES, ship
+from tests.data_checks.cases import CASES, ship, sts
 
 BY_NAME = {check.name: check for check in CHECKS}
 
@@ -43,6 +43,17 @@ async def test_check_passes_good_data_and_finds_bad_data(db, name):
         db.execute(sql)
     result = await run(BY_NAME[name])
     assert (result["status"], result["error"], result["bad_rows"]) == ("failed", None, case.found)
+
+
+async def test_unjoined_recordings_are_no_problem_before_the_column_exists(db):
+    db.execute("ALTER TABLE sts_events DROP COLUMN IF EXISTS meeting_id")
+    try:
+        for sql in (ship(211000001), ship(211000002), sts(211000001, 211000002, hours_ago=40)):
+            db.execute(sql)
+        result = await run(BY_NAME["sts_recordings_not_joined"])
+        assert (result["status"], result["error"]) == ("passed", None)
+    finally:
+        db.execute("ALTER TABLE sts_events ADD COLUMN meeting_id UUID")
 
 
 async def test_hull_formula_is_the_one_of_the_app(db):

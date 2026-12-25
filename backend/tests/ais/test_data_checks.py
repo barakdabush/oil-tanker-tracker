@@ -87,6 +87,14 @@ def test_alarm_needs_two_failed_runs_in_a_row():
     assert _alarms(_check(), ["passed", "failed", "failed"])[1].failing_since == NOW + timedelta(hours=1)
 
 
+def test_first_backlog_of_the_sts_scan_opens_no_issue():
+    """It takes less than a day, so it can fail one night but not two."""
+    check = next(check for check in CHECKS if check.name == "sts_recordings_not_joined")
+    assert check.group is NIGHTLY and check.severity == WARNING
+    assert _alarms(check, ["failed", "passed"])[0] == [False, False]
+    assert _alarms(check, ["failed", "failed"])[0] == [False, True]
+
+
 def test_broken_counts_as_not_passed():
     assert _alarms(_check(), ["broken", "failed"])[0] == [False, True]
     assert _alarms(_check(severity=CRITICAL), ["broken", "broken"])[0] == [False, True]

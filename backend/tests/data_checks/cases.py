@@ -184,6 +184,18 @@ CASES: dict[str, Case] = {
         ),
         found=2,
     ),
+    "sts_recordings_not_joined": Case(
+        good=(
+            *SHIPS, *STS_MEETING_COLUMNS,
+            sts(211000001, 211000002, 60, id=UUID_1, meeting_id=UUID_1), sts(211000001, 211000002, 40, meeting_id=UUID_1),
+            sts(211000001, 211000003, hours_ago=5),  # Just ended
+            sts(211000001, 211000003, 40, end_time="NULL"),  # Still going on
+            sts(211000001, 211000003, 40, status="'dismissed'"),
+        ),
+        # Two recordings of one meeting, hours apart
+        bad=(sts(211000002, 211000003, 40), sts(211000003, 211000002, 30)),
+        found=2,
+    ),
     "sts_ship_with_itself": Case(
         good=(
             ship(211000001, imo=9308065), ship(211000002, imo=9280885), ship(211000003), ship(211000004),
