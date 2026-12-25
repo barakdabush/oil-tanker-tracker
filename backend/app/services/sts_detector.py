@@ -22,10 +22,9 @@ from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.sanctions import is_surely_sanctioned
 from app.services.sts_evidence import (
     assess_event,
-    backfill_draft_evidence,
     headings_between,
     latest_headings,
-    reassess_recent_events,
+    refresh_evidence,
 )
 from app.types.sts import HullFix
 from app.utils.geo import haversine_km
@@ -817,8 +816,7 @@ class STSDetector:
                     f"duration={duration:.0f}min, confidence={confidence:.2f}"
                 )
 
-            stats["confirmed"] += await reassess_recent_events(session)
-            await backfill_draft_evidence(session)
+            stats["confirmed"] += await refresh_evidence(session)
             await session.commit()
 
         duration = time.time() - start_time

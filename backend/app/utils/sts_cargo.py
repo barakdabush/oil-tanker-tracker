@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Optional
 
 from app.config import settings
@@ -13,12 +14,12 @@ def _moved(change: Optional[float]) -> bool:
     return change is not None and abs(change) >= settings.STS_MIN_DRAFT_CHANGE_M
 
 
-def _barrels(vessels: list, changes: list[Optional[float]]) -> Optional[float]:
+def _barrels(vessels: list, changes: list[Optional[float]], shares: Sequence[Optional[float]]) -> Optional[float]:
     """Mean of what each changed hull implies, capped at what the smaller ship can carry."""
     estimates = [
-        estimate_cargo_volume(v.length, v.beam, change)
-        for v, change in zip(vessels, changes)
-        if _moved(change) and v.length and v.beam
+        estimate_cargo_volume(v.length, v.beam, change) * share
+        for v, change, share in zip(vessels, changes, shares)
+        if share and _moved(change) and v.length and v.beam
     ]
     if not estimates:
         return None
@@ -29,8 +30,12 @@ def _barrels(vessels: list, changes: list[Optional[float]]) -> Optional[float]:
     return round(min([mean, *capacities]), 0)
 
 
-def assess_cargo(vessel_a, vessel_b, change_a: Optional[float], change_b: Optional[float]) -> CargoAssessment:
+def assess_cargo(
+    vessel_a, vessel_b, change_a: Optional[float], change_b: Optional[float], shares: Sequence[Optional[float]] = (1.0, 1.0)
+) -> CargoAssessment:
     """``change_*`` is draft after minus draft before, in metres; None when unreported.
+
+    ``shares`` says which part of each change belongs to this meeting; None when unknown.
 
     Drafts are typed in by the crew, so "no change" is not proof that nothing moved.
     """
@@ -49,4 +54,4 @@ def assess_cargo(vessel_a, vessel_b, change_a: Optional[float], change_b: Option
         return CargoAssessment("unknown")
 
     giver = vessel_a if (_moved(change_a) and change_a < 0) or (_moved(change_b) and change_b > 0) else vessel_b
-    return CargoAssessment(transfer, giver.mmsi, _barrels(vessels, changes))
+    return CargoAssessment(transfer, giver.mmsi, _barrels(vessels, changes, shares))

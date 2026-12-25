@@ -11,7 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Port, PortCall, STSEvent, UnlocodePort, Vessel, VesselSchedule
+from app.models import Port, PortCall, UnlocodePort, Vessel, VesselSchedule
+from app.schemas import STSEventResponse
 from app.services.ais_tracks import load_track
 from app.services.hull_identity import load_hull
 from app.services.journey_analysis import build_steps, load_port_places, place_name
@@ -33,7 +34,7 @@ _DECLARED_AFTER_STOP_MAX_AGE = timedelta(days=7)  # The AIS destination is today
 _SAME_AREA_KM = 50.0  # Stops this close to the transfer say nothing about where a ship came from
 
 
-def _meeting_place(event: STSEvent, tracks: Sequence, window: tuple) -> Optional[tuple[float, float]]:
+def _meeting_place(event: STSEventResponse, tracks: Sequence, window: tuple) -> Optional[tuple[float, float]]:
     """Where the event was recorded, or for old rows without a position, where the ships lay."""
     if event.lat is not None and event.lon is not None:
         return event.lat, event.lon
@@ -41,7 +42,7 @@ def _meeting_place(event: STSEvent, tracks: Sequence, window: tuple) -> Optional
     return (fix.latitude, fix.longitude) if fix else None
 
 
-def _event_cargo(event: STSEvent, vessels: Sequence, drafts: Sequence) -> CargoAssessment:
+def _event_cargo(event: STSEventResponse, vessels: Sequence, drafts: Sequence) -> CargoAssessment:
     """What the detector stored, or a fresh assessment for events older than that feature."""
     if event.cargo_transfer:
         return CargoAssessment(event.cargo_transfer, event.cargo_from_mmsi, event.estimated_volume_barrels)
@@ -183,7 +184,7 @@ async def _describe_ship(
     }
 
 
-async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -> dict:
+async def build_sts_journey(session: AsyncSession, event: STSEventResponse, days: int) -> dict:
     """Both ships from ``days`` before the transfer to ``days`` after it (or now)."""
     now = datetime.now(timezone.utc)
     recorded_end = event.end_time or now
@@ -211,6 +212,9 @@ async def build_sts_journey(session: AsyncSession, event: STSEvent, days: int) -
             "flow": asdict(flow),
             "estimated_volume_barrels": cargo.barrels if flow.from_mmsi == cargo.from_mmsi else None,
             "confidence": event.confidence,
+            "recordings": event.meetings,
+            "draft_basis": event.draft_basis,
+            "draft_shared_mmsi": event.draft_shared_mmsi,
         },
         "ships": [
             await _describe_ship(session, v, hull, track, window, place, place_label, ports, flow.from_mmsi, now, draft_before)

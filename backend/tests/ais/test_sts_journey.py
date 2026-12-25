@@ -37,7 +37,7 @@ def _event(**extra):
     return SimpleNamespace(**{
         "id": uuid.uuid4(), "vessel_a_mmsi": 1, "vessel_b_mmsi": 2, "start_time": START + timedelta(hours=4),
         "end_time": START + timedelta(hours=5), "lat": 2.16, "lon": 102.18, "confidence": 0.8, "status": "confirmed",
-        "cargo_transfer": None, "cargo_from_mmsi": None, "estimated_volume_barrels": None,
+        "cargo_transfer": None, "cargo_from_mmsi": None, "meetings": [], "draft_basis": None, "draft_shared_mmsi": None, "estimated_volume_barrels": None,
         "vessel_a_draft_change": None, "vessel_b_draft_change": None, **extra,
     })
 

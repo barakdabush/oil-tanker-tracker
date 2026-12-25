@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services import sts_detector as sts_mod
-from app.services import sts_evidence
+from app.services import draft_sharing, sts_evidence
 
 
 def _rows(values):
@@ -66,10 +66,15 @@ def _track(mmsi, phases):
 
 async def _changes(monkeypatch, *phases):
     tracks = {mmsi: _track(mmsi, own) for mmsi, own in enumerate(phases, start=1)}
-    monkeypatch.setattr(sts_evidence, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
-    vessels = [SimpleNamespace(mmsi=mmsi, **HULL) for mmsi in tracks]
-    recorded = (START + timedelta(hours=10), START + timedelta(hours=11))
-    return await sts_evidence.meeting_draft_changes(MagicMock(), vessels, *recorded)
+    monkeypatch.setattr(draft_sharing, "load_track", AsyncMock(side_effect=lambda _s, mmsis, *_: tracks[mmsis[0]]))
+    vessels = {mmsi: SimpleNamespace(mmsi=mmsi, dwt=150000.0, **HULL) for mmsi in tracks}
+    session = MagicMock(get=AsyncMock(side_effect=lambda _m, mmsi: vessels[mmsi]))
+    event = SimpleNamespace(
+        id=1, meeting_id=None, start_time=START + timedelta(hours=10), end_time=START + timedelta(hours=11),
+        vessel_a_draft_change=None, vessel_b_draft_change=None,
+    )
+    await sts_evidence.assess_event(session, event, vessels[1], vessels[2])
+    return [event.vessel_a_draft_change, event.vessel_b_draft_change]
 
 
 @pytest.mark.asyncio
@@ -126,8 +131,7 @@ async def _run_scan(monkeypatch, *, rule, sanctioned=False, swing_headings=()):
     monkeypatch.setattr(sts_mod, "headings_between", AsyncMock(return_value=list(swing_headings)))
     monkeypatch.setattr(sts_mod, "assess_event", AsyncMock())
     monkeypatch.setattr(sts_mod, "is_surely_sanctioned", AsyncMock(return_value=sanctioned))
-    monkeypatch.setattr(sts_mod, "reassess_recent_events", AsyncMock(return_value=0))
-    monkeypatch.setattr(sts_mod, "backfill_draft_evidence", AsyncMock(return_value=0))
+    monkeypatch.setattr(sts_mod, "refresh_evidence", AsyncMock(return_value=0))
     await sts_mod.STSDetector().detect()
     return [call.args[0] for call in session.add.call_args_list]
 

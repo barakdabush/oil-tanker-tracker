@@ -392,6 +392,7 @@ export interface JourneyEncounter {
   verdict: "transfer" | "possible" | "supply" | "moored";
   cargo_from_mmsi: number | null;
   estimated_volume_barrels: number | null;
+  draft_basis?: DraftBasis | null;
   draft_change: number | null;
   partner_draft_change: number | null;
   confidence: number;
@@ -500,12 +501,24 @@ export interface STSJourney {
     flow: STSFlow;
     estimated_volume_barrels: number | null;
     confidence: number | null;
+    /** Missing in answers from an older backend. */
+    recordings?: STSMeetingTime[];
+    draft_basis?: DraftBasis | null;
+    draft_shared_mmsi?: number | null;
   };
   ships: STSJourneyShip[];
   separation: STSSeparation[];
   /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
   silence?: { mmsi: number; since: string; assumed_until: string | null } | null;
 }
+
+export interface STSMeetingTime {
+  start_time: string;
+  end_time: string | null;
+}
+
+/** own: this meeting alone. split: divided between several meetings. shared: the parts are unknown. */
+export type DraftBasis = "own" | "split" | "shared";
 
 export interface STSEvent {
   id: string;
@@ -530,6 +543,11 @@ export interface STSEvent {
   sts_type?: STSType | null;
   /** Who gave oil according to the type; null when unclear. */
   oil_from_mmsi?: number | null;
+  /** Recorded meetings joined into this event; empty when there was only one. */
+  meetings?: STSMeetingTime[];
+  draft_basis?: DraftBasis | null;
+  /** The ship whose draft change covers several meetings. */
+  draft_shared_mmsi?: number | null;
 }
 
 // ─── Chokepoint Types ───────────────────────────────────────────────────────

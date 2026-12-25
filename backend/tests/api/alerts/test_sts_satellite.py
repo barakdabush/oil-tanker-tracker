@@ -143,7 +143,7 @@ EVENT_ID = uuid.uuid4()
 
 def _event(end=END):
     return SimpleNamespace(
-        id=EVENT_ID, vessel_a_mmsi=111, vessel_b_mmsi=222,
+        id=EVENT_ID, status="detected", vessel_a_mmsi=111, vessel_b_mmsi=222,
         start_time=START, end_time=end, lat=26.0, lon=56.0,
     )
 

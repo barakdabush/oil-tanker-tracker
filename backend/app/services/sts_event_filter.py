@@ -9,7 +9,8 @@ every reader must apply the same read-time filters:
    except large pairs the detector saw swinging at anchor (``detection_rule="anchorage"``),
 3. no self-pairs (two MMSIs on one hull) or retired synthetic IDs,
 4. no GNSS spoofing-sink bursts,
-5. one event per vessel pair per 24h (optional).
+5. one event per meeting: repeat recordings of one pair are joined (optional), see
+   ``app.services.sts_meetings``. Rows not compared yet: one per pair per 24h.
 
 The alerts API and the daily market snapshot both use :func:`load_valid_sts_events`, so the
 Alerts page, the Market correlations and the forecast all see the same counts.
@@ -20,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Optional
+from uuid import UUID
 
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -332,21 +334,45 @@ async def load_valid_sts_events(
         if spoofing_ids:
             offshore_events = [item for item in offshore_events if item.id not in spoofing_ids]
 
-    # Step 4: Apply 24h pair deduplication and slice to limit.
-    filtered_events: list[STSEventResponse] = []
-    seen_pairs: dict[frozenset[int], datetime] = {}
-    for item in offshore_events:
-        if deduplicate:
-            pair = frozenset((item.vessel_a_mmsi, item.vessel_b_mmsi))
-            prev_time = seen_pairs.get(pair)
-            if prev_time and abs((prev_time - item.start_time).total_seconds()) < 86400:
-                continue
-            seen_pairs[pair] = item.start_time
-        filtered_events.append(item)
-        if limit is not None and len(filtered_events) >= limit:
-            break
+    # Step 4: One event per meeting, then slice to limit.
+    if deduplicate:
+        offshore_events = await _join_meetings(db, offshore_events, start, allowed_statuses)
+    return offshore_events if limit is None else offshore_events[:limit]
 
-    return filtered_events
+
+async def _join_meetings(
+    db: AsyncSession, events: Sequence[STSEventResponse], since: datetime, statuses: Optional[Sequence[str]]
+) -> list[STSEventResponse]:
+    """Replace the recordings of one meeting by a single event; newest first, like ``events``."""
+    from app.services.sts_meetings import combine_recordings, load_recordings
+
+    recordings = await load_recordings(db, {e.meeting_id for e in events if e.meeting_id})
+    joined: dict[UUID, STSEventResponse] = {}
+    unchecked: dict[frozenset[int], datetime] = {}
+    for item in events:
+        first_id = item.meeting_id or item.id
+        if first_id in joined:
+            continue
+        pair = frozenset((item.vessel_a_mmsi, item.vessel_b_mmsi))
+        if item.meeting_id is None:
+            # Not compared with earlier recordings yet, so any repeat within 24h counts as the same
+            seen = unchecked.get(pair)
+            if seen and abs((seen - item.start_time).total_seconds()) < 86400:
+                continue
+            unchecked[pair] = item.start_time
+        rows = recordings.get(first_id, ())
+        if len(rows) > 1:
+            if rows[0].start_time <= since:
+                continue  # The meeting began before this period
+            whole = combine_recordings(first_id, rows)
+            whole.distance_from_port_km = item.distance_from_port_km
+            names = {item.vessel_a_mmsi: item.vessel_a_name, item.vessel_b_mmsi: item.vessel_b_name}
+            whole.vessel_a_name = names.get(whole.vessel_a_mmsi)
+            whole.vessel_b_name = names.get(whole.vessel_b_mmsi)
+            item = whole
+        if not statuses or item.status in statuses:
+            joined[first_id] = item
+    return sorted(joined.values(), key=lambda e: e.start_time, reverse=True)
 
 
 def count_sts_by_day(events: Sequence[STSEventResponse], first: date, last: date) -> dict[date, tuple[int, int]]:
