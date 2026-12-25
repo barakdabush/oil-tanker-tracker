@@ -146,14 +146,14 @@ def _cargo_weight(v: Vessel) -> Optional[CargoWeight]:
     return estimate_cargo_weight(
         v.draft,
         cargo_status=v.cargo_status,
-        min_draft=v.min_draft,
-        max_draft=v.max_draft,
+        own_empty_draft=v.own_empty_draft,
+        own_full_draft=v.own_full_draft,
         length_m=v.length,
         beam_m=v.beam,
         dwt=v.dwt,
         dwt_source=v.dwt_source,
         is_gas_carrier=bool(v.is_gas_carrier)
-        or gas_carrier_reason(v.name, v.length, v.beam, v.deepest_draft) is not None,
+        or gas_carrier_reason(v.name, v.length, v.beam, v.max_draft) is not None,
     )
 
 

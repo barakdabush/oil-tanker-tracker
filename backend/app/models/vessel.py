@@ -4,9 +4,10 @@ from datetime import datetime
 import uuid
 
 from sqlalchemy import (
-    Date, BigInteger,
+    BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -69,10 +70,12 @@ class Vessel(Base):
     state_since = Column(DateTime(timezone=True), nullable=True)
     current_port_id = Column(Integer, ForeignKey("ports.id", ondelete="SET NULL"), nullable=True, index=True)
     cargo_status = Column(String(16), nullable=True)  # laden, ballast, unknown
-    # The ship's own lightest draft and own full draft, NULL when not known (app/services/draft_history.py)
+    # Lightest and deepest draft ever reported, typing errors included. Decide laden or ballast.
     min_draft = Column(Float, nullable=True)
     max_draft = Column(Float, nullable=True)
-    deepest_draft = Column(Float, nullable=True)  # Deepest one it surely had, full or not
+    # The ship's own empty and full draft, NULL when not known (app/services/draft_history.py). Decide the weight.
+    own_empty_draft = Column(Float, nullable=True)
+    own_full_draft = Column(Float, nullable=True)
     registered_draft = Column(Float, nullable=True)  # Maximum draught from the ship register
     # The MMSI this ship was heard under later (app/services/ship_records.py); such a record is not counted
     superseded_by_mmsi = Column(BigInteger, nullable=True)

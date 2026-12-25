@@ -27,7 +27,7 @@ from app.config import settings
 from app.database import async_session
 from app.models import ChokepointTransit, Vessel
 from app.services.vessel_state_classifier import determine_cargo_status
-from app.utils.cargo import estimate_cargo_on_board, recorded_draft_m
+from app.utils.cargo import estimate_cargo_on_board
 from app.utils.geo import (
     bearing_to_direction,
     haversine_km,
@@ -66,8 +66,8 @@ def _resolve_transit_cargo(
     if status == "laden":
         estimate = estimate_cargo_on_board(
             draft_on_entry if draft_on_entry is not None else getattr(vessel, "draft", None),
-            min_draft=min_draft,
-            max_draft=max_draft,
+            own_empty_draft=getattr(vessel, "own_empty_draft", None),
+            own_full_draft=getattr(vessel, "own_full_draft", None),
             length_m=length_m,
             beam_m=beam_m,
             dwt=dwt,
@@ -1229,7 +1229,7 @@ class ChokepointMonitor:
                 tanker_rows = (
                     await session.execute(
                         text(f"""
-                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.length, v.beam, v.dwt, v.cargo_status,
+                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.own_empty_draft, v.own_full_draft, v.length, v.beam, v.dwt, v.cargo_status,
                                    v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
@@ -1253,7 +1253,7 @@ class ChokepointMonitor:
                 tanker_rows = (
                     await session.execute(
                         text(f"""
-                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.length, v.beam, v.dwt, v.cargo_status,
+                            SELECT v.mmsi, v.draft, v.min_draft, v.max_draft, v.own_empty_draft, v.own_full_draft, v.length, v.beam, v.dwt, v.cargo_status,
                                    v.last_seen, v.last_lat, v.last_lon, v.last_course
                             FROM vessels v
                             WHERE v.ship_type = ANY(:tanker_types)
@@ -1342,7 +1342,7 @@ class ChokepointMonitor:
                             lat=row.latitude,
                             lon=row.longitude,
                             course=row.course,
-                            draft=recorded_draft_m(row.draft, row.time, vessel_meta[row.mmsi].length),
+                            draft=row.draft,
                         )
                     )
 

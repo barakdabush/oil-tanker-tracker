@@ -23,7 +23,7 @@ def vessel(mmsi=1, *, draft=None, status=None, age=1.0, gap=None, eta=None, stat
     d = dict(VLCC)
     d.update(dims)
     return FleetVessel(
-        mmsi=mmsi, draft_m=draft, min_draft=None, max_draft=None, cargo_status=status,
+        mmsi=mmsi, draft_m=draft, own_empty_draft=None, own_full_draft=None, cargo_status=status,
         operational_state=state, age_hours=age, gap_status=gap, eta_hours_ahead=eta, **d,
     )
 

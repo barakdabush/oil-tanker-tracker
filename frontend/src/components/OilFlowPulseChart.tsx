@@ -73,6 +73,8 @@ interface OilFlowPulseResponse {
   headline: OilFlowHeadline;
   chokepoints: ChokepointFlowRow[];
   daily_series: DailyFeaturePoint[];
+  /** The first day with the present cargo calculation; null when the series has no such step. */
+  calculation_changed_at?: string | null;
 }
 
 type FeatureKey =
@@ -259,6 +261,7 @@ export default function OilFlowPulseChart() {
   );
 
   const headline = data?.headline;
+  const changedAt = selectedFeature === "laden_mbbl" ? data?.calculation_changed_at : null;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
   const selectedCpName =
     chokepointId == null
@@ -595,6 +598,9 @@ export default function OilFlowPulseChart() {
                       strokeOpacity={0.7}
                     />
                   )}
+                  {changedAt && (
+                    <ReferenceLine yAxisId="left" x={changedAt.slice(0, 10)} stroke="#94a3b8" strokeDasharray="2 3" />
+                  )}
                   {featureDef.chartType === "bar" ? (
                     <Bar
                       yAxisId="left"
@@ -633,6 +639,14 @@ export default function OilFlowPulseChart() {
             )
           )}
         </div>
+
+        {changedAt && (
+          <p data-testid="oil-flow-pulse-changed" style={{ margin: "8px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
+            Dotted line, {new Date(changedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}: from here we
+            work out the cargo of a loaded ship in a new way. Earlier passages keep their old numbers, so a jump at this line,
+            and a difference from the 30-day average soon after it, can come from the new calculation.
+          </p>
+        )}
 
         {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (

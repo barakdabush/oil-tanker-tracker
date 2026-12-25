@@ -10,6 +10,9 @@ simpler rule is used only when it is not known whether the ship is loaded. This 
 source of real cargo weights was found to check it against.
 
 - `ballast` ships carry 0. Laden ships with no usable draft count as full, with a wide range.
+- **In doubt:** a ship marked laden that sits no more than 40% of the way from its empty to its full draft has
+  a wrong status or a wrong draft. It gets the simpler rule, with a range from 0 to the weight a loaded ship
+  would have at that draft. A ship marked ballast always counts as 0, however deep it sits.
 - No weight is shown for gas carriers (gas is so light that draft says little about it), or for loaded
   ships whose deadweight has no source.
 - API fields: `cargo_tonnes`, `cargo_tonnes_low`, `cargo_tonnes_high`, `cargo_fill`, `dwt`, `dwt_source`.
@@ -26,16 +29,18 @@ its size. For a loaded ship the ± range is 15% when the full draft is its own, 
 - **A draft counts only if** the ship was at least that deep (or that light) for 12 hours in 3 reports. Of the
   jumps of 1 m or more on 240 live ships, 80% of those under 3 hours went straight back without a port call,
   against 6% of those of 12–24 hours. An error that lasted longer is forgotten after 180 days.
-- **Full** (`max_draft`) is, in this order:
+- **Full** (`own_full_draft`) is, in this order:
   1. The maximum draught in the ship register (`registered_draft`). The register mixes these with drafts read
      from AIS on a day the ship was not full, so the value must fit the ship's deadweight and size
      (`fits_full_load`). It is dropped when the ship itself sat over 3% deeper.
   2. The deepest draft seen, if it is at least 95% of the typical full draft for its length.
   3. The typical full draft for its length: medians of 689 registered draughts (typical error 1–8%, 13% under 80 m).
-- **Empty** (`min_draft`) is the lightest draft seen, if the ship was then really light for its size.
-- **Loaded or empty** (`cargo_status`) uses this range when at least one side is its own, else the last cargo event
-  or typical limits for the size.
-- `deepest_draft` is the deepest draft it surely had, full or not. It tells oil tankers from LNG carriers.
+- **Empty** (`own_empty_draft`) is the lightest draft seen, if the ship was then really light for its size.
+- **Loaded or empty** (`cargo_status`) does not use these drafts. It still comes from `min_draft` and `max_draft`,
+  the lightest and deepest draft ever reported: on 141 port calls the own drafts were no better at it.
+
+`CARGO_CALCULATION` is stored with every oil-on-water estimate. When it changes, the oil charts mark the day of the
+first estimate with the new number. Stored estimates and chokepoint passages keep the figures they got at the time.
 
 ## Deadweight
 
@@ -61,6 +66,11 @@ AIS does not send deadweight. `vessels.dwt_source` says where each one came from
 `vessel_registry_fetcher.py` runs once a day: it matches the fleet by IMO number
 (`app/utils/vessel_registry.py` decides what to accept) and refreshes the guesses. Values that do not fit
 the ship's AIS size are ignored: usually a wrong IMO, or a pusher tug whose AIS length includes its barge.
+
+A deadweight more than 3.5 times larger or smaller than the hull can carry (`contradicts_hull`) belongs to
+another ship. hormuz.now sends no IMO or MMSI number, so its rows are matched by name, position, flag and
+size, and small barges once got the figure of a big tanker with the same name. Such a value is refused, and
+the daily job removes stored ones. One found in a register by IMO number stays: there the AIS size is wrong.
 
 Source: Kim, Hyoungchul (2026), *Vessels: Vessel Identifiers and Characteristics*,
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels, Wikidata

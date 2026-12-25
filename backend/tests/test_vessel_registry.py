@@ -27,13 +27,13 @@ NO_TYPE = {"tanker_type": None, "tanker_type_source": None}
 
 def _ship(**overrides):
     ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None,
-                registered_draft=None, deepest_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
+                registered_draft=None, max_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
     return SimpleNamespace(**(ship | overrides))
 
 
 def _match(entry, **overrides):
     ship = vars(_ship(**overrides))
-    for column in ("is_gas_carrier", "registered_draft", "dwt", "deepest_draft", "tanker_type", "tanker_type_source", "last_seen"):
+    for column in ("is_gas_carrier", "registered_draft", "dwt", "max_draft", "tanker_type", "tanker_type_source", "last_seen"):
         ship.pop(column)
     return match_registry(entry, **ship)
 
@@ -95,7 +95,7 @@ def test_ship_already_up_to_date_is_not_written_again():
 
 
 def _weight(draft=22.5, status="laden", **overrides):
-    hull = dict(min_draft=None, max_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0, dwt_source="registry")
+    hull = dict(own_empty_draft=None, own_full_draft=None, length_m=333.0, beam_m=60.0, dwt=300_000.0, dwt_source="registry")
     return estimate_cargo_weight(draft, cargo_status=status, **(hull | overrides))
 
 

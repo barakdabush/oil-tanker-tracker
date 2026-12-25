@@ -1,4 +1,4 @@
-"""Give every ship its own lightest and deepest draft, from months of reports.
+"""Give every ship its own empty and full draft, from months of reports.
 
 Reading all of vessel_positions each time would be too heavy, so each UTC day is summed up once in
 vessel_draft_days. Missing days are read one at a time, each in its own short transaction, with a pause
@@ -69,8 +69,8 @@ async def _sum_up(day: date) -> None:
 async def _load_ships() -> dict[int, list]:
     """``{MMSI heard last: every record that is surely the same ship}``."""
     columns = (
-        Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.min_draft, Vessel.max_draft, Vessel.deepest_draft,
-        Vessel.registered_draft, Vessel.superseded_by_mmsi, Vessel.superseded_surely,
+        Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.own_empty_draft, Vessel.own_full_draft, Vessel.registered_draft,
+        Vessel.superseded_by_mmsi, Vessel.superseded_surely,
     )
     async with async_session() as session:
         records = (await session.execute(select(*columns).order_by(Vessel.mmsi))).all()
@@ -84,9 +84,8 @@ async def _load_ships() -> dict[int, list]:
 class OwnDrafts(NamedTuple):
     """The columns of ``vessels`` this job writes."""
 
-    min_draft: Optional[float]
-    max_draft: Optional[float]
-    deepest_draft: Optional[float]
+    own_empty_draft: Optional[float]
+    own_full_draft: Optional[float]
 
 
 def _own_drafts(records: list, reported: dict[int, list]) -> OwnDrafts:
@@ -99,8 +98,7 @@ def _own_drafts(records: list, reported: dict[int, list]) -> OwnDrafts:
     lightest, deepest = trusted_extremes(sightings)
     registered = next((r.registered_draft for r in records if r.registered_draft is not None), None)
     typical = next((t for r in records if (t := typical_full_draft(r.length, r.beam))), None)
-    known = [draft for draft in (deepest, registered) if draft is not None]
-    return OwnDrafts(lightest, full_draft(deepest, registered, typical), max(known, default=None))
+    return OwnDrafts(lightest, full_draft(deepest, registered, typical))
 
 
 async def _write(changes: list[tuple[int, OwnDrafts]]) -> None:
@@ -134,7 +132,7 @@ async def update_ranges() -> int:
             reported[row.mmsi].append(row)
         for records in batch:
             own = _own_drafts(records, reported)
-            changes += [(r.mmsi, own) for r in records if (r.min_draft, r.max_draft, r.deepest_draft) != own]
+            changes += [(r.mmsi, own) for r in records if (r.own_empty_draft, r.own_full_draft) != own]
     changes.sort(key=lambda change: change[0])  # In the order other writers lock rows
     for start in range(0, len(changes), SHIPS_PER_WRITE):
         await _write(changes[start : start + SHIPS_PER_WRITE])

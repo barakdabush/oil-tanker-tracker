@@ -39,6 +39,7 @@ from app.services.position_cleanup import (
     _is_compressed_chunk_error,
 )
 from app.services.vessel_writer import run_with_deadlock_retry
+from app.utils.cargo import contradicts_hull
 from app.utils.geo import haversine_km, is_valid_coordinate
 from app.utils.mmsi_mid import (
     flag_from_mmsi,
@@ -628,7 +629,8 @@ def _backfill_winner_metadata(winner: Vessel, loser: Vessel) -> None:
     flag_ok = (not is_real_winner) or is_mmsi_flag_compatible(winner.mmsi, loser_flag)
     if not getattr(winner, "flag", None) and loser_flag and flag_ok:
         winner.flag = loser_flag
-    if not getattr(winner, "dwt", None) and getattr(loser, "dwt", None) and flag_ok:
+    fits = not contradicts_hull(getattr(loser, "dwt", None), getattr(winner, "length", None), getattr(winner, "beam", None))
+    if not getattr(winner, "dwt", None) and getattr(loser, "dwt", None) and flag_ok and fits:
         winner.dwt = loser.dwt
         winner.dwt_source = getattr(loser, "dwt_source", None)
     if not getattr(winner, "tanker_type", None) and getattr(loser, "tanker_type", None):

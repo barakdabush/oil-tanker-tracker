@@ -22,7 +22,7 @@ from sqlalchemy import select, update
 from app.database import async_session
 from app.models import Vessel
 from app.services.vessel_writer import run_with_deadlock_retry
-from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions
+from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions, is_another_ships_dwt
 from app.utils.tanker_types import SOURCE_HORMUZ_NOW, classify_tanker, is_other_ship_kind, size_class
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
@@ -95,7 +95,10 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
     """The columns to write for one ship, or None when it is already up to date."""
     source = known_source(vessel)
     changes: dict = {"dwt_source": source, "registered_draft": None}
-    if source is None:
+    if is_another_ships_dwt(vessel.dwt, source, vessel.length, vessel.beam):
+        source = None
+        changes |= {"dwt": estimate_dwt_from_dimensions(vessel.length, vessel.beam), "dwt_source": None}
+    elif source is None:
         changes["dwt"] = estimate_dwt_from_dimensions(vessel.length, vessel.beam) or vessel.dwt
     match = entry and match_registry(
         entry,
@@ -115,7 +118,7 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
         name=vessel.name,
         length=vessel.length,
         beam=vessel.beam,
-        max_draft=vessel.deepest_draft,
+        max_draft=vessel.max_draft,
         size=size_class(changes.get("dwt", vessel.dwt), changes["dwt_source"], vessel.length, vessel.beam),
     )
     if all(getattr(vessel, column) == value for column, value in changes.items()):
@@ -155,7 +158,7 @@ class VesselRegistryFetcher:
                     select(
                         Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.length, Vessel.beam,
                         Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier, Vessel.registered_draft,
-                        Vessel.deepest_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
+                        Vessel.max_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
                     )
                     .order_by(Vessel.mmsi)
                 )

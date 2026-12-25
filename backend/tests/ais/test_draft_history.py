@@ -5,10 +5,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.chokepoint_monitor import _resolve_transit_cargo
 from app.services.draft_history import _own_drafts
 from app.services.vessel_state_classifier import determine_cargo_status
 from app.services.voyage_profile import build_profile
-from app.utils.cargo import CRUDE_BARRELS_PER_TONNE, draft_range, estimate_cargo_on_board, fits_full_load
+from app.utils.cargo import (
+    CRUDE_BARRELS_PER_TONNE,
+    draft_range,
+    estimate_cargo_on_board,
+    estimate_cargo_weight,
+    fits_full_load,
+)
 from app.utils.draft_evidence import DraftSighting, full_draft, trusted_extremes
 
 T0 = datetime(2026, 12, 10, tzinfo=timezone.utc)
@@ -71,13 +78,13 @@ def test_each_side_is_judged_alone():
 
 def test_ship_never_seen_full_is_measured_against_the_typical_full_draft():
     kwargs = dict(length_m=244.0, beam_m=42.0, dwt=105_000.0)
-    estimate = estimate_cargo_on_board(11.0, min_draft=7.5, max_draft=None, **kwargs)
+    estimate = estimate_cargo_on_board(11.0, own_empty_draft=7.5, own_full_draft=None, **kwargs)
     assert estimate.fill_fraction < 0.5 and estimate.basis == "mixed"
     assert (estimate.high - estimate.low) / estimate.barrels == pytest.approx(0.4, rel=1e-3)
 
 
 def test_loaded_ship_loses_only_the_weight_of_the_water_it_no_longer_pushes_aside():
-    vlcc = dict(min_draft=10.0, max_draft=22.5, length_m=333.0, beam_m=60.0, dwt=300_000.0)
+    vlcc = dict(own_empty_draft=10.0, own_full_draft=22.5, length_m=333.0, beam_m=60.0, dwt=300_000.0)
     full = estimate_cargo_on_board(22.5, assume_laden=True, **vlcc)
     higher = estimate_cargo_on_board(20.5, assume_laden=True, **vlcc)
     lost_tonnes = (full.barrels - higher.barrels) / CRUDE_BARRELS_PER_TONNE
@@ -85,13 +92,28 @@ def test_loaded_ship_loses_only_the_weight_of_the_water_it_no_longer_pushes_asid
     assert estimate_cargo_on_board(20.5, **vlcc).barrels < higher.barrels  # Perhaps ballast water
 
 
-def test_a_ship_seen_only_loaded_is_not_called_empty():
-    assert determine_cargo_status(13.0, 12.7, 13.8, None, length_m=244.0) == "laden"
+def test_laden_ship_as_high_as_an_empty_one_is_weighed_with_doubt():
+    aframax = dict(own_empty_draft=7.5, own_full_draft=14.5, length_m=244.0, beam_m=42.0, dwt=105_000.0)
+    doubt = estimate_cargo_on_board(8.3, assume_laden=True, **aframax)
+    assert doubt.basis == "laden_in_doubt" and doubt.low == 0 < doubt.barrels < doubt.high
+    loaded = estimate_cargo_on_board(11.0, assume_laden=True, **aframax)
+    assert loaded.basis == "vessel_history" and loaded.barrels > doubt.high
+    weight = estimate_cargo_weight(8.3, cargo_status="laden", dwt_source="registry", **aframax)
+    assert weight.low == 0 < weight.tonnes < weight.high
+    assert estimate_cargo_weight(14.0, cargo_status="ballast", dwt_source="registry", **aframax).tonnes == 0
 
 
-def test_own_range_settles_a_draft_that_is_ambiguous_for_the_size():
-    assert determine_cargo_status(11.8, None, None, None, length_m=244.0) == "unknown"
-    assert determine_cargo_status(11.8, 6.5, 14.0, None, length_m=244.0) == "laden"
+def test_the_own_drafts_do_not_decide_laden_or_ballast():
+    """The status comes from min_draft and max_draft alone, so the new columns cannot move it."""
+    ship = SimpleNamespace(
+        length=244.0, beam=42.0, dwt=105_000.0, draft=11.0, min_draft=10.8, max_draft=13.8, cargo_status=None,
+        own_empty_draft=None, own_full_draft=None,
+    )
+    status, without = _resolve_transit_cargo(draft_on_entry=13.0, vessel=ship)
+    ship.own_empty_draft, ship.own_full_draft = 7.5, 16.0
+    assert _resolve_transit_cargo(draft_on_entry=13.0, vessel=ship) == (status, pytest.approx(without, rel=0.3))
+    assert status == determine_cargo_status(13.0, 10.8, 13.8, None, length_m=244.0) == "laden"
+    assert _resolve_transit_cargo(draft_on_entry=11.0, vessel=ship) == ("ballast", 0.0)
 
 
 def test_registered_draught_must_fit_the_deadweight():
@@ -110,7 +132,7 @@ def _row(draft, when, hours=20):
 
 def test_old_mmsi_and_old_divided_drafts_count():
     reported = {1: [_row(1.45, datetime(2026, 11, 28, tzinfo=timezone.utc))], 2: [_row(7.5, T0)]}
-    assert _own_drafts([_record(1), _record(2)], reported) == (7.5, 14.5, 14.5)
+    assert _own_drafts([_record(1), _record(2)], reported) == (7.5, 14.5)
 
 
 def test_chart_shows_old_drafts_in_metres():
@@ -118,9 +140,3 @@ def test_chart_shows_old_drafts_in_metres():
         time=datetime(2026, 11, 29, tzinfo=timezone.utc), latitude=30.0, longitude=-40.0, speed=12.6, draft=1.27
     )
     assert build_profile([fix], [], None, None, 244.0)[0]["draft_m"] == 12.7
-
-
-def test_deepest_draft_is_kept_for_a_ship_never_seen_full():
-    """The rule that tells LNG carriers from oil tankers needs it."""
-    suezmax = _record(1, length=285.0, beam=46.0)
-    assert _own_drafts([suezmax], {1: [_row(14.2, T0)]}) == (14.2, None, 14.2)

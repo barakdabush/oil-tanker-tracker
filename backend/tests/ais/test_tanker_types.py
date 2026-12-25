@@ -17,7 +17,7 @@ from app.utils.vessel_registry import RegistryEntry
 def _ship(**overrides):
     ship = dict(
         mmsi=1, imo=9000001, name="ATLAS", length=183.0, beam=32.0, dwt=None, dwt_source=None, is_gas_carrier=None,
-        registered_draft=None, deepest_draft=None, tanker_type=None, tanker_type_source=None,
+        max_draft=None, registered_draft=None, tanker_type=None, tanker_type_source=None,
     )
     return SimpleNamespace(**(ship | overrides))
 

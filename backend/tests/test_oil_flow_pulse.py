@@ -27,6 +27,8 @@ def test_resolve_transit_cargo_uses_entry_draft_and_computes_barrels():
         dwt=300_000.0,
         min_draft=10.5,
         max_draft=20.5,
+        own_empty_draft=10.5,
+        own_full_draft=20.5,
         draft=11.0,
         cargo_status="ballast",
     )

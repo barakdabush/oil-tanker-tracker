@@ -1,7 +1,6 @@
 """Keep a small daily record of reported drafts, and the maximum draught from the ship register.
 
-The worker fills the new table in small steps. deepest_draft starts from the old max_draft, because the rule that
-tells LNG carriers from oil tankers needs a value from the first minute.
+The worker fills the new table in small steps, and then each ship's own empty and full draft from it.
 
 Revision ID: add_vessel_draft_history
 Revises: add_data_check_runs
@@ -20,8 +19,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS registered_draft DOUBLE PRECISION")
-    op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS deepest_draft DOUBLE PRECISION")
-    op.execute("UPDATE vessels SET deepest_draft = max_draft WHERE deepest_draft IS NULL AND max_draft IS NOT NULL")
+    op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS own_empty_draft DOUBLE PRECISION")
+    op.execute("ALTER TABLE vessels ADD COLUMN IF NOT EXISTS own_full_draft DOUBLE PRECISION")
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS vessel_draft_days (
@@ -40,5 +39,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP TABLE IF EXISTS vessel_draft_days")
-    op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS deepest_draft")
+    op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS own_full_draft")
+    op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS own_empty_draft")
     op.execute("ALTER TABLE vessels DROP COLUMN IF EXISTS registered_draft")
