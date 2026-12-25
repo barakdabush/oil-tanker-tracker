@@ -22,7 +22,7 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
       wait_hours: { value: 25, median: 50, pct_of_median: 50, samples: 4 },
       daily: Array.from({ length: 30 }, (_, i) => ({
         date: new Date(Date.UTC(2026, 10, 1 + i)).toISOString().slice(0, 10),
-        inside: 3 + (i % 3),
+        inside: 3.4 + (i % 3) * 10,
         waiting: 1 + (i % 4),
         inbound: i < 20 ? null : 2 + (i % 3),
         time_in_port_hours: 50 + (i % 5) * 6,
@@ -56,12 +56,12 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   for (const metric of ['Inside', 'Waiting', 'Coming']) {
     await expect(graph).toContainText(metric);
   }
-  // Everything is read against one "Normal" line, today last
-  await expect(graph.locator('svg text', { hasText: 'Today' })).toBeVisible();
+  // Everything is read against one "Normal" line, the ships now last
+  await expect(graph.locator('svg text', { hasText: 'Now' })).toBeVisible();
   await expect(graph.locator('svg text', { hasText: 'Normal' })).toBeVisible();
   await expect(graph).toContainText('Normal: median of last 30 days');
-  // Ship numbers are a count, only the times are averages
-  await expect(graph).toContainText('Ships: count at end of day (UTC), today: now');
+  // Ships are an average over the day, and the last point is live
+  await expect(graph).toContainText('Ships: average over the day (UTC), last point: now');
   await expect(graph).toContainText('Times only: average that day (none: last 7 days)');
   // The waiting line is thicker on a long-wait day than on a short one
   const widths = await graph.getByTestId('port-line-waiting').locator('polyline').evaluateAll(
@@ -72,7 +72,7 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
   await page.mouse.move(plot.x + plot.width - 12, plot.y + plot.height / 2);
   const hoverBox = graph.locator('.port-graph-hover');
-  await expect(hoverBox).toContainText('Today');
+  await expect(hoverBox).toContainText('Now');
   await expect(hoverBox).toContainText('Wait time');
   // Today has no wait of its own, so the 7-day average stands in and says so
   await expect(hoverBox).toContainText('45.0h (7d avg)');
@@ -80,7 +80,7 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
   await page.mouse.click(plot.x + 46 + (plot.width - 54) / 29, plot.y + plot.height / 2);
   await expect(hoverBox).toContainText('02 Nov');
   // Inside, time in port, waiting, wait time, coming
-  await expect(hoverBox.locator('.port-graph-track em')).toHaveText(['4', '2.3d (56h)', '2', '39.0h', 'No data']);
+  await expect(hoverBox.locator('.port-graph-track em')).toHaveText(['13', '2.3d (56h)', '2', '39.0h', 'No data']);
   // No figures card on the map
   await expect(page.locator('.leaflet-popup')).toHaveCount(0);
   await expect(legendButton).toContainText('3');
@@ -91,7 +91,7 @@ test('Clicking a port shows only its vessels and its graph', async ({ page }) =>
 });
 
 /** Opens the map and the graph of a port with five days of data. */
-async function openAugusta(page: Page) {
+async function openAugusta(page: Page, { coming = 9, normal = null }: { coming?: number | null; normal?: number | null } = {}) {
   const none = { value: 2, median: null, pct_of_median: null };
   await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
   await page.route('**/api/ports*', (route) => route.fulfill({
@@ -101,9 +101,9 @@ async function openAugusta(page: Page) {
     json: {
       port_id: 28,
       name: 'Augusta',
-      inside: none,
-      waiting: none,
-      inbound: none,
+      inside: { ...none, median: normal },
+      waiting: { ...none, median: normal },
+      inbound: { ...none, value: coming },
       time_in_port_hours: { ...none, samples: 4 },
       wait_hours: { ...none, samples: 4 },
       daily: Array.from({ length: 31 }, (_, i) => {
@@ -112,7 +112,7 @@ async function openAugusta(page: Page) {
           date: new Date(Date.UTC(2026, 10, 22 + i)).toISOString().slice(0, 10),
           inside: tracked ? 8 + (i % 3) : null,
           waiting: tracked ? i % 3 : null,
-          inbound: i === 30 ? 9 : null,
+          inbound: i === 30 ? coming : null,
           time_in_port_hours: tracked ? 10 + (i % 4) * 8 : null,
           wait_hours: tracked ? 0.5 : null,
           time_in_port_hours_7d: tracked ? 17 : null,
@@ -149,6 +149,15 @@ test.describe('On a phone', () => {
     const plot = (await graph.locator('.recharts-wrapper').boundingBox())!;
     expect(plot.height).toBeGreaterThan(80);
   });
+
+  test('Coming shows the ships now while it has no line yet', async ({ page }) => {
+    await openAugusta(page, { normal: 8 });
+    const legend = page.getByTestId('port-graph-panel').locator('.port-graph-legend');
+    await expect(legend).toContainText('Coming: 9 now, line after 7 days');
+    const box = (await legend.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(await legend.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  });
 });
 
 test('A port in its first week shows plain ship numbers', async ({ page }) => {
@@ -160,4 +169,11 @@ test('A port in its first week shows plain ship numbers', async ({ page }) => {
   // Coming has a single day so far: drawn as a dot
   await expect(graph.getByTestId('port-line-inbound').locator('circle')).toHaveCount(1);
   await expect(graph.locator('svg text', { hasText: 'Normal' })).toHaveCount(0);
+});
+
+test('A port without a destination code says that the ships on their way are unknown', async ({ page }) => {
+  await openAugusta(page, { coming: null });
+  const graph = page.getByTestId('port-graph-panel');
+  await expect(graph.locator('.port-graph-legend')).toContainText('Coming: no data');
+  await expect(graph.getByTestId('port-line-inbound').locator('circle, polyline')).toHaveCount(0);
 });

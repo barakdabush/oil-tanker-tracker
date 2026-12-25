@@ -15,6 +15,7 @@ from sqlalchemy.dialects import postgresql
 from app.config import settings
 from app.models import Vessel
 from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
+from app.services.port_code_links import PORTS_WITHOUT_A_CODE
 from app.services.ship_records import is_latest_record
 from app.utils.cargo import _HULL_DWT_CORRECTION, MAX_HULL_MISMATCH
 from app.utils.mmsi_mid import MAX_ASPECT_RATIO, MIN_ASPECT_RATIO
@@ -142,6 +143,7 @@ _DAILY_TABLES = (
     ("data_coverage_daily", "stat_date", "current_date - 1"),
     ("port_daily_stats", "stat_date", "current_date - 1"),
     ("port_inbound_daily", "stat_date", "current_date - 1"),
+    ("port_presence_daily", "stat_date", "current_date - 1"),
     ("strait_risk_daily", "date", "current_date - 1"),
     ("oil_on_water_snapshots", "time::date", "current_date - 1"),
     # Published a week or more late, so only holes count
@@ -453,5 +455,16 @@ CHECKS: tuple[DataCheck, ...] = (
             """
             for table, day, last_day in _DAILY_TABLES
         ),
+    ),
+    DataCheck(
+        "ports_without_destination_code", HOURLY, WARNING,
+        "A port is linked to no destination code, so the number of ships on their way to it is unknown. Add its code "
+        "in app/services/port_code_links.py.",
+        f"""
+        SELECT p.id, p.name FROM ports p
+        WHERE EXISTS (SELECT 1 FROM unlocode_ports)
+          AND NOT EXISTS (SELECT 1 FROM unlocode_ports u WHERE u.oil_port_id = p.id)
+          AND p.name NOT IN ({", ".join(f"'{name}'" for name in PORTS_WITHOUT_A_CODE)})
+        """,
     ),
 )

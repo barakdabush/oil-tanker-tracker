@@ -48,10 +48,12 @@ class HoursComparison(MedianComparison):
 
 
 class PortDayPoint(BaseModel):
+    """One UTC day. Ships: the average over the day, or the ships now for today. None: unknown."""
+
     date: datetime.date
-    inside: Optional[int] = None
-    waiting: Optional[int] = None
-    inbound: Optional[int] = None
+    inside: Optional[float] = None
+    waiting: Optional[float] = None
+    inbound: Optional[float] = None
     time_in_port_hours: Optional[float] = None
     wait_hours: Optional[float] = None
     time_in_port_hours_7d: Optional[float] = None

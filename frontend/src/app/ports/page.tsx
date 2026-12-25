@@ -831,6 +831,7 @@ export default function PortsPage() {
                     </div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6 }}>
                       Finished wait: each tanker that berthed that UTC day, counted once, from arrival in the port area to its first berth.
+                      Ships are counted at midnight UTC (today: now); the graph on the map shows the average over the day.
                     </div>
                     {!portHistory || drilldownHistorySeries.length === 0 ? (
                       <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
@@ -857,7 +858,7 @@ export default function PortsPage() {
                               yAxisId="left"
                               type="monotone"
                               dataKey="anchored_waiting_count"
-                              name="Anchored (Waiting)"
+                              name="Waiting at midnight (UTC)"
                               stroke="#f97316"
                               fill="rgba(249, 115, 22, 0.22)"
                               strokeWidth={2}
@@ -866,7 +867,7 @@ export default function PortsPage() {
                               yAxisId="left"
                               type="monotone"
                               dataKey="berthed_count"
-                              name="Berthed"
+                              name="Berthed at midnight (UTC)"
                               stroke="#38bdf8"
                               fill="rgba(56, 189, 248, 0.16)"
                               strokeWidth={2}

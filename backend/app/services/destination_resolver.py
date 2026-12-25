@@ -15,7 +15,7 @@ import math
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -23,13 +23,14 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.port import Port
 from app.models.schedule import UnlocodePort
+from app.services.port_code_links import link_codes_to_ports
 from app.utils.geo import haversine_km
 
 logger = logging.getLogger(__name__)
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "unlocode_maritime_ports.json.gz"
+_SEED_BATCH = 1000
 
 # Trailing noise tokens that are not part of the place name ("KFK OPL", "SHINAS OMAN",
 # "FUJ ANCHORAGE"). Only stripped as a retry when the raw string did not resolve.
@@ -516,49 +517,16 @@ def get_destination_resolver() -> DestinationResolver:
 
 
 async def ensure_unlocode_ports_seeded(session: AsyncSession) -> int:
-    """Idempotently seed ``unlocode_ports`` from the bundled dataset and link oil ``ports``."""
-    existing_count = (await session.execute(select(func.count()).select_from(UnlocodePort))).scalar() or 0
+    """Idempotently fill ``unlocode_ports`` from the bundled dataset, and link its codes to our own ports."""
     ports = load_ports_from_file()
-    if not ports:
-        return existing_count
-    if existing_count >= len(ports):
-        return existing_count
-
-    # Load curated oil ports to optionally link nearby UN/LOCODEs (< 15 km)
-    oil_ports = list((await session.execute(select(Port))).scalars().all())
-
-    batch_size = 1000
-    for i in range(0, len(ports), batch_size):
-        chunk = ports[i : i + batch_size]
-        values = []
-        for p in chunk:
-            oil_port_id = None
-            if oil_ports:
-                best_dist = 15.0
-                for op in oil_ports:
-                    if abs(op.latitude - p.latitude) > 0.2 or abs(op.longitude - p.longitude) > 0.2:
-                        continue
-                    d = haversine_km(p.latitude, p.longitude, op.latitude, op.longitude)
-                    if d < best_dist:
-                        best_dist = d
-                        oil_port_id = op.id
-            values.append(
-                {
-                    "locode": p.locode,
-                    "name": p.name,
-                    "normalized_name": p.normalized_name,
-                    "country_code": p.country_code,
-                    "region": p.region,
-                    "latitude": p.latitude,
-                    "longitude": p.longitude,
-                    "is_anchorage": p.is_anchorage,
-                    "oil_port_id": oil_port_id,
-                }
-            )
-        stmt = pg_insert(UnlocodePort).values(values).on_conflict_do_nothing(index_elements=["locode"])
-        await session.execute(stmt)
-
-    await session.commit()
     total = (await session.execute(select(func.count()).select_from(UnlocodePort))).scalar() or 0
-    logger.info("Seeded unlocode_ports table (%d rows)", total)
+    if total < len(ports):
+        for i in range(0, len(ports), _SEED_BATCH):
+            values = [asdict(port) for port in ports[i : i + _SEED_BATCH]]
+            stmt = pg_insert(UnlocodePort).values(values).on_conflict_do_nothing(index_elements=["locode"])
+            await session.execute(stmt)
+        await session.commit()
+        total = (await session.execute(select(func.count()).select_from(UnlocodePort))).scalar() or 0
+        logger.info("Seeded unlocode_ports table (%d rows)", total)
+    await link_codes_to_ports(session)
     return total

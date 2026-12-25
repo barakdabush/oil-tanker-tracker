@@ -36,6 +36,7 @@ from app.services.vessel_registry_fetcher import VesselRegistryFetcher
 from app.services.vessel_state_classifier import VesselStateClassifier
 from app.services.port_wait_tracker import PortWaitTracker
 from app.services.port_inbound import PortInboundRecorder
+from app.services.port_presence import PortPresenceRecorder
 from app.services.data_coverage import DataCoverageTracker
 from app.services.strait_risk_fetcher import StraitRiskFetcher
 from app.services.news_fetcher import NewsFetcher
@@ -116,6 +117,7 @@ async def run_workers():
     state_task = asyncio.create_task(vessel_state_classifier.run_periodic())
     port_wait_task = asyncio.create_task(port_wait_tracker.run_periodic())
     port_inbound_task = asyncio.create_task(port_inbound_recorder.run_periodic())
+    port_presence_task = asyncio.create_task(PortPresenceRecorder().run_periodic())
     coverage_task = asyncio.create_task(data_coverage_tracker.run_periodic())
     strait_risk_task = asyncio.create_task(strait_risk_fetcher.run_periodic())
     news_fetch_task = asyncio.create_task(news_fetcher.run_periodic())
@@ -142,7 +144,7 @@ async def run_workers():
             feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, spike_forecast_task, ofac_task, log_flush_task,
             state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
-            coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, alert_rules_task, vessel_registry_task, ship_records_task,
+            coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, port_presence_task, alert_rules_task, vessel_registry_task, ship_records_task,
             speed_cleanup_task, draft_repair_task,
         )
     except asyncio.CancelledError:

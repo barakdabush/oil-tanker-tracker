@@ -6,7 +6,7 @@ All models are re-exported here so existing imports like
 
 from app.models.vessel import Vessel, VesselPosition, VesselStateHistory  # noqa: F401
 from app.models.vessel_identity import VesselIdentity  # noqa: F401
-from app.models.port import Port, PortDailyStat, PortInboundDaily, PortWatchPortDaily  # noqa: F401
+from app.models.port import Port, PortDailyStat, PortInboundDaily, PortPresenceDaily, PortWatchPortDaily  # noqa: F401
 from app.models.data_coverage import DataCoverageDaily  # noqa: F401
 from app.models.cargo import CargoEvent, PortBerthing, PortCall, VoyageLeg  # noqa: F401
 from app.models.alert import AISCoverageCell, AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
@@ -40,6 +40,7 @@ __all__ = [
     "Port",
     "PortDailyStat",
     "PortInboundDaily",
+    "PortPresenceDaily",
     "DataCoverageDaily",
     "CargoEvent",
     "PortCall",

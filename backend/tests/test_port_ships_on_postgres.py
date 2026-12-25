@@ -1,0 +1,212 @@
+"""Ships inside, waiting at and coming to a port, on a real PostgreSQL (TEST_DATABASE_URL; no PostGIS needed)."""
+
+import os
+from datetime import datetime, timedelta, timezone
+
+import psycopg2
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.database import Base
+from app.services.port_code_links import link_codes_to_ports
+from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
+from app.services.port_presence import missing_days, record_port_day
+
+_SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
+_URL = _SERVER.set(database="port_ships_test")
+_TABLES = (
+    "vessels", "vessel_state_history", "port_daily_stats", "port_presence_daily", "port_inbound_daily",
+    "unlocode_ports", "vessel_schedules",
+)
+DAY = datetime(2026, 12, 20, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+ROTTERDAM, SOHAR, BONNY = 25, 11, 12
+
+
+def _connect(url):
+    conn = psycopg2.connect(url.render_as_string(hide_password=False))
+    conn.autocommit = True
+    return conn
+
+
+@pytest.fixture(scope="module")
+def _database():
+    try:
+        admin = _connect(_SERVER)
+    except psycopg2.OperationalError as e:
+        pytest.skip(f"needs a PostgreSQL server (TEST_DATABASE_URL): {e}")
+    with admin.cursor() as cursor:
+        cursor.execute(f"DROP DATABASE IF EXISTS {_URL.database} WITH (FORCE)")
+        cursor.execute(f"CREATE DATABASE {_URL.database}")
+    admin.close()
+    conn = _connect(_URL)
+    # The model has PostGIS columns, which these queries do not use
+    conn.cursor().execute("CREATE TABLE ports (id INT PRIMARY KEY, name TEXT, latitude FLOAT, longitude FLOAT)")
+    engine = create_engine(_URL)
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in _TABLES])
+    engine.dispose()
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def db(_database):
+    cursor = _database.cursor()
+    cursor.execute(f"TRUNCATE ports, {', '.join(_TABLES)} CASCADE")
+    cursor.execute(
+        "INSERT INTO ports VALUES (25, 'Rotterdam', 51.9, 4.48), (11, 'Sohar', 24.367, 56.748), (12, 'Bonny', 4.4, 7.2)"
+    )
+    return cursor
+
+
+@pytest.fixture
+async def session(db):
+    engine = create_async_engine(_URL.set(drivername="postgresql+asyncpg"), poolclass=NullPool)
+    async with AsyncSession(engine, expire_on_commit=False) as opened:
+        yield opened
+    await engine.dispose()
+
+
+def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_record=None):
+    db.execute(
+        "INSERT INTO vessels (mmsi, length, operational_state, last_speed, last_seen, superseded_by_mmsi) "
+        "VALUES (%s, 250, %s, %s, %s, %s)", (mmsi, state, speed, seen, newer_record),
+    )
+
+
+def _stay(db, mmsi, start_hour, end_hour, *, state="at_port", port=ROTTERDAM):
+    """Hours from the start of DAY; no end: still there."""
+    end = None if end_hour is None else DAY + timedelta(hours=end_hour)
+    db.execute(
+        "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at, ended_at) "
+        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s)", (mmsi, state, port, DAY + timedelta(hours=start_hour), end),
+    )
+
+
+def _midnight_count(db, inside, waiting, *, days_ago=0, port=ROTTERDAM):
+    db.execute(
+        "INSERT INTO port_daily_stats (port_id, stat_date, berthed_count, anchored_waiting_count) VALUES (%s, %s, %s, %s)",
+        (port, (DAY - timedelta(days=days_ago)).date(), inside, waiting),
+    )
+
+
+def _voyage(db, mmsi, status, *, code="NLRTM", miles=500.0):
+    db.execute(
+        "INSERT INTO vessel_schedules (mmsi, resolved_locode, schedule_status, remaining_distance_nm) VALUES (%s, %s, %s, %s)",
+        (mmsi, code, status, miles),
+    )
+
+
+async def test_a_ship_counts_for_the_part_of_the_day_that_it_was_there(db, session):
+    for mmsi in (1, 2, 3):
+        _ship(db, mmsi)
+    _stay(db, 1, -30, 12)  # Left at noon
+    _stay(db, 2, 6, 12, state="anchored_waiting")
+    _stay(db, 2, 12, 30)  # Waited 6 hours, then at berth
+    _stay(db, 3, 1, 4)  # Came and left: the count at midnight never saw it
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 1, 0)
+
+    (day,) = await record_port_day(session, DAY.date())
+    assert day.inside_avg == round((12 + 12 + 3) / 24, 2)
+    assert day.waiting_avg == 0.25
+    assert day.at_midnight == day.stored == (1, 0)
+
+
+async def test_two_records_of_one_ship_count_once_on_past_days(db, session):
+    _ship(db, 1, state="out_of_range", newer_record=2)
+    _ship(db, 2, state="at_port")
+    _stay(db, 1, -10, 18)  # Closed 6 hours after its last report at noon
+    _stay(db, 2, 12, None)
+    _midnight_count(db, 1, 0, days_ago=3)
+    _midnight_count(db, 1, 0)
+
+    (day,) = await record_port_day(session, DAY.date())
+    assert day.inside_avg == 1.0
+
+
+async def test_a_stay_left_open_by_a_stop_of_the_tracker_ends_with_the_last_report(db, session):
+    _ship(db, 1, state="at_port", seen=DAY + timedelta(hours=6))
+    _stay(db, 1, -10, None)
+    _midnight_count(db, 0, 0, days_ago=3)
+
+    (day,) = await record_port_day(session, DAY.date())
+    assert day.inside_avg == 0.5
+
+
+async def test_a_day_that_differs_from_the_stored_count_is_unknown(db, session):
+    _ship(db, 1)
+    _stay(db, 1, -10, 30)
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 20, 0)
+
+    (day,) = await record_port_day(session, DAY.date())
+    assert day.inside_avg is None and day.waiting_avg is None
+    db.execute("SELECT inside_avg FROM port_presence_daily")
+    assert db.fetchall() == [(None,)]
+
+
+async def test_days_are_filled_once_and_only_when_the_history_covers_them(db, session):
+    _ship(db, 1)
+    _stay(db, 1, 5, 30)  # The history starts at 5:00 on DAY
+    _midnight_count(db, 0, 0, days_ago=3)
+    today = (DAY + timedelta(days=3)).date()
+    days = [(DAY + timedelta(days=n)).date() for n in (2, 1)]
+    assert await missing_days(session, today) == days
+    await record_port_day(session, days[0])
+    assert await missing_days(session, today) == days[1:]
+
+
+async def _link(db, session):
+    db.execute(
+        "INSERT INTO unlocode_ports (locode, name, normalized_name, country_code, region, latitude, longitude, is_anchorage) "
+        "VALUES ('NLRTM', 'Rotterdam', 'ROTTERDAM', 'NL', 'x', 51.9167, 4.5, false), "
+        "('OMSOH', 'Sohar', 'SOHAR', 'OM', 'x', 24.4833, 56.6167, false)"
+    )
+    return await link_codes_to_ports(session)
+
+
+async def test_ports_added_after_the_codes_are_linked_at_the_next_start(db, session):
+    assert await _link(db, session) == 2
+    assert await link_codes_to_ports(session) == 0
+    db.execute("SELECT locode, oil_port_id FROM unlocode_ports ORDER BY 1")
+    assert db.fetchall() == [("NLRTM", ROTTERDAM), ("OMSOH", SOHAR)]
+    assert await has_destination_code(session, SOHAR)
+    assert not await has_destination_code(session, BONNY)
+
+
+async def test_who_is_on_the_way(db, session):
+    await _link(db, session)
+    coming = {1: ("on_time", {}, {}), 2: ("unmapped", {}, {}), 3: ("stale_eta", {}, {}), 4: ("overdue", {"state": "dark"}, {}),
+              5: ("on_time", {"speed": 0.0}, {}), 6: ("on_time", {"speed": None}, {"miles": 5.0})}
+    not_coming = {
+        11: ("arrived", {"speed": 0.0}, {"miles": 5.0}),
+        12: ("stale_eta", {"speed": 0.1}, {}),
+        13: ("stale_eta", {"speed": None}, {}),
+        14: ("on_time", {"state": "at_port", "speed": 0.0}, {}),  # Still in another port
+        15: ("unmapped", {"state": "dark", "speed": 0.1}, {"miles": 5.0}),  # Went silent at the port
+        16: ("on_time", {"seen": NOW - timedelta(hours=49)}, {}),
+        17: ("on_time", {"newer_record": 1}, {}),
+    }
+    for mmsi, (status, ship, voyage) in (coming | not_coming).items():
+        _ship(db, mmsi, **ship)
+        _voyage(db, mmsi, status, **voyage)
+    assert {ship.mmsi for ship in await vessels_inbound(session, ROTTERDAM, NOW)} == set(coming)
+
+
+async def test_every_run_adds_to_the_day_and_a_port_without_a_code_has_no_row(db, session):
+    await _link(db, session)
+    # The last count of an earlier version, on the day of the change
+    db.execute("INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count) VALUES (25, %s, 99)", (NOW.date(),))
+    _ship(db, 1)
+    _voyage(db, 1, "on_time")
+    assert await record_inbound_counts(session, NOW) == 2
+    _ship(db, 2)
+    _voyage(db, 2, "unmapped")
+    await record_inbound_counts(session, NOW + timedelta(minutes=10))
+    db.execute("SELECT port_id, inbound_count, inbound_sum, run_count FROM port_inbound_daily ORDER BY port_id")
+    assert db.fetchall() == [(SOHAR, 0, 0, 2), (ROTTERDAM, 2, 3, 2)]

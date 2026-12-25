@@ -8,6 +8,10 @@ from typing import Iterable, Optional
 COUNT_WINDOW_DAYS = 30
 MIN_COUNT_DAYS = 7
 PERIOD_DAYS = 7
+# A run every 10 minutes makes 144 a day. With fewer than three quarters it is a part of a day, not a day
+MIN_RUNS_PER_DAY = 108
+MAX_COUNT_DIFFERENCE = 3
+MAX_COUNT_DIFFERENCE_SHARE = 0.25
 
 
 def percent_of_median(value: Optional[float], baseline: Optional[float]) -> Optional[int]:
@@ -24,43 +28,39 @@ def compare_to_median(value: Optional[float], baseline: Optional[float]) -> dict
     }
 
 
-def median_daily_count(
-    counts_by_day: dict[date, int],
-    blind_days: set[date],
-    tracked_since: Optional[date],
-    today: date,
-) -> Optional[float]:
-    """Median of the finished days in the window. A tracked day with no row means an empty port."""
-    if tracked_since is None:
-        return None
-    day = max(tracked_since, today - timedelta(days=COUNT_WINDOW_DAYS))
-    counts = []
-    while day < today:
-        if day not in blind_days:
-            counts.append(counts_by_day.get(day, 0))
-        day += timedelta(days=1)
-    return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
+def average_of_runs(total: int, runs: int) -> Optional[float]:
+    """Average over a day of a number that is counted every 10 minutes. None when too little of the day was counted."""
+    return round(total / runs, 2) if runs >= MIN_RUNS_PER_DAY else None
 
 
-def median_recorded_count(counts_by_day: dict[date, int], blind_days: set[date], today: date) -> Optional[float]:
-    """Like `median_daily_count`, for figures recorded as zero too: a day with no row is unknown."""
+def counts_agree(from_history: int, at_midnight: int) -> bool:
+    """Whether two counts of the ships at a port at the same moment are close enough to trust the history."""
+    allowed = max(MAX_COUNT_DIFFERENCE, MAX_COUNT_DIFFERENCE_SHARE * max(from_history, at_midnight))
+    return abs(from_history - at_midnight) <= allowed
+
+
+def median_of_days(ships_by_day: dict[date, Optional[float]], blind_days: set[date], today: date) -> Optional[float]:
+    """Median of the finished days in the window. A day with no value is unknown, not empty."""
     start = today - timedelta(days=COUNT_WINDOW_DAYS)
-    counts = [n for day, n in counts_by_day.items() if start <= day < today and day not in blind_days]
-    return float(median(counts)) if len(counts) >= MIN_COUNT_DAYS else None
+    ships = [
+        value for day, value in ships_by_day.items()
+        if start <= day < today and day not in blind_days and value is not None
+    ]
+    return float(median(ships)) if len(ships) >= MIN_COUNT_DAYS else None
 
 
 def daily_series(
-    berthed: dict[date, int],
-    waiting: dict[date, int],
-    inbound: dict[date, int],
+    inside: dict[date, Optional[float]],
+    waiting: dict[date, Optional[float]],
+    inbound: dict[date, Optional[float]],
     blind_days: set[date],
-    tracked_since: Optional[date],
     stays: Iterable[tuple[datetime, float]],
     waits: Iterable[tuple[datetime, float]],
     today: date,
-    live_counts: dict[str, int],
+    live_counts: dict[str, Optional[int]],
 ) -> list[dict]:
-    """One point per finished UTC day, then today: live counts and the hours finished so far.
+    """One point per finished UTC day (ships: the average over the day), then today: the ships now and the
+    hours finished so far.
 
     None where the tracker was blind or has nothing to average.
     """
@@ -88,11 +88,10 @@ def daily_series(
     for age in range(COUNT_WINDOW_DAYS, -1, -1):
         day = today - timedelta(days=age)
         seen = day not in blind_days
-        counted = seen and tracked_since is not None and day >= tracked_since
         points.append({
             "date": day,
-            "inside": berthed.get(day, 0) if counted else None,
-            "waiting": waiting.get(day, 0) if counted else None,
+            "inside": inside.get(day) if seen else None,
+            "waiting": waiting.get(day) if seen else None,
             "inbound": inbound.get(day) if seen else None,
             "time_in_port_hours": stay_hours.get(day) if seen else None,
             "wait_hours": wait_hours.get(day) if seen else None,

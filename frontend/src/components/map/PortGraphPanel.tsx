@@ -46,6 +46,10 @@ interface Row {
 /** A port in its first week has no normal yet: its lines then show plain numbers of ships. */
 const isLearning = (overview: PortOverview) => !overview.inside.median && !overview.waiting.median;
 
+/** An average below 10 ships needs its decimal: 1.4 is not 1. */
+const formatShips = (ships: number) =>
+  ships < 9.95 && !Number.isInteger(ships) ? ships.toFixed(1) : String(Math.round(ships));
+
 const middle = (values: (number | null)[]) => {
   const sorted = values.filter((value) => value != null).sort((a, b) => a - b);
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
@@ -73,7 +77,7 @@ function toRows(overview: PortOverview): Row[] {
     }
     // The figures written on the hover card's bars
     for (const { key, time } of SERIES) {
-      row[`${key}Text`] = day[key] == null ? "No data" : String(day[key]);
+      row[`${key}Text`] = day[key] == null ? "No data" : formatShips(day[key]);
       if (!time) continue;
       const value = hours(day, time.key);
       row[`${time.key}Text`] =
@@ -158,7 +162,7 @@ function Chart({ overview }: { overview: PortOverview }) {
     ? Math.max(1, ...rows.flatMap((row) => SERIES.map(({ key }) => Number(row[key] ?? 0))))
     : null;
   const today = rows.at(-1)?.date;
-  const dayName = (day: string) => (day === today ? "Today" : formatDay(day));
+  const dayName = (day: string) => (day === today ? "Now" : formatDay(day));
   const tick = { fill: "#94a3b8", fontSize: 10 };
 
   return (
@@ -198,6 +202,15 @@ function Chart({ overview }: { overview: PortOverview }) {
       </LineChart>
     </ResponsiveContainer>
   );
+}
+
+const hasLine = (overview: PortOverview, key: CountMetric) =>
+  isLearning(overview) ? overview.daily.some((day) => day[key] != null) : Boolean(overview[key].median);
+
+/** The ships now, and why there is no line yet. */
+function NoLineReason({ ships, median }: { ships: number | null; median: number | null }) {
+  if (ships == null) return <>: no data</>;
+  return <>{median === 0 ? `: ${ships} now` : `: ${ships} now, line after 7 days`}</>;
 }
 
 /** The selected port's last 30 days, docked under the map. */
@@ -257,10 +270,11 @@ export function PortGraphPanel({
           <>
             <div className="port-graph-legend">
               {SERIES.map(({ key, label, color, time }) => (
-                // Faded: not enough history yet to know what is normal, so there is no line
-                <span key={key} style={{ opacity: isLearning(overview) || overview[key].median ? 1 : 0.35 }}>
+                // Faded: there is no line, and the label says why
+                <span key={key} style={{ opacity: hasLine(overview, key) ? 1 : 0.6 }}>
                   <i style={{ borderTop: `3px solid ${color}` }} />
                   {label}
+                  {!hasLine(overview, key) && <NoLineReason ships={overview[key].value} median={overview[key].median} />}
                   {time && <span className="visually-hidden">, thicker is longer {time.label.toLowerCase()}</span>}
                 </span>
               ))}
@@ -273,7 +287,7 @@ export function PortGraphPanel({
               </span>
             </div>
             <div className="port-graph-note">
-              <span>Ships: count at end of day (UTC), today: now</span>
+              <span>Ships: average over the day (UTC), last point: now</span>
               <span>⏱ Times only: average that day (none: last 7 days)</span>
               <span>{isLearning(overview) ? "Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
             </div>

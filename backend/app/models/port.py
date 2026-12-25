@@ -62,13 +62,35 @@ class PortDailyStat(Base):
 
 
 class PortInboundDaily(Base):
-    """Ships heading to a port, last recorded count of each UTC day."""
+    """Ships heading to a port, counted every 10 minutes. No row: not recorded.
+
+    The average of a UTC day is ``inbound_sum / run_count``. Rows with ``run_count`` 0 are from before
+    2026-12-26: only the last count of the day, by a rule that left out ships without an ETA.
+    """
 
     __tablename__ = "port_inbound_daily"
 
     port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), primary_key=True)
     stat_date = Column(Date, primary_key=True)
-    inbound_count = Column(Integer, nullable=False)
+    inbound_count = Column(Integer, nullable=False)  # last count of the day
+    inbound_sum = Column(Integer, nullable=False, default=0, server_default="0")
+    run_count = Column(Integer, nullable=False, default=0, server_default="0")
+    updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
+
+
+class PortPresenceDaily(Base):
+    """Average number of ships at berth and waiting over a finished UTC day (app/services/port_presence.py).
+
+    NULL: the history of that day did not agree with the count stored at midnight, so it is unknown.
+    ``port_daily_stats`` holds the count at midnight itself.
+    """
+
+    __tablename__ = "port_presence_daily"
+
+    port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), primary_key=True)
+    stat_date = Column(Date, primary_key=True)
+    inside_avg = Column(Float, nullable=True)
+    waiting_avg = Column(Float, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
 
 

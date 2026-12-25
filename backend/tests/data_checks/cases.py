@@ -104,6 +104,7 @@ _FULL_DAILY_TABLES = (
     f"SELECT d::date, 'ok', 1, 1, 1, 1 FROM {_DAYS}",
     f"INSERT INTO port_daily_stats (port_id, stat_date, berthed_count, anchored_waiting_count) SELECT 1, d::date, 1, 1 FROM {_DAYS}",
     f"INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count, updated_at) SELECT 1, d::date, 1, now() FROM {_DAYS}",
+    f"INSERT INTO port_presence_daily (port_id, stat_date) SELECT 1, d::date FROM {_DAYS}",
     f"INSERT INTO strait_risk_daily (date) SELECT d::date FROM {_DAYS}",
     *(snapshot(days_ago) for days_ago in range(11)),
     f"INSERT INTO portwatch_chokepoint_daily (portid, date, portname, n_total, n_tanker, n_cargo, n_container) "
@@ -317,5 +318,14 @@ CASES: dict[str, Case] = {
         good=_FULL_DAILY_TABLES,
         bad=tuple(f"DELETE FROM {table} WHERE {day} = {_DAY} - 7" for table, day, _ in _DAILY_TABLES),
         found=len(_DAILY_TABLES),
+    ),
+    "ports_without_destination_code": Case(
+        good=(
+            _PORT, "INSERT INTO ports (id, name, latitude, longitude) VALUES (12, 'Bonny', 4.4, 7.2)",  # Known: no code
+            "INSERT INTO unlocode_ports (locode, name, normalized_name, country_code, region, latitude, longitude, "
+            "is_anchorage, oil_port_id) VALUES ('XXAAA', 'Port', 'PORT', 'XX', 'x', 1, 1, false, 1)",
+        ),
+        bad=("INSERT INTO ports (id, name, latitude, longitude) VALUES (2, 'New port', 2, 2)",),
+        found=1,
     ),
 }

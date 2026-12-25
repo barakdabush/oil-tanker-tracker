@@ -10,21 +10,21 @@ from app.models import (
     DataCoverageDaily,
     PortBerthing,
     PortCall,
-    PortDailyStat,
     PortInboundDaily,
+    PortPresenceDaily,
     Vessel,
 )
-from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_inbound import LIVE_RECENCY, has_destination_code
 from app.services.ship_records import is_latest_record
 from app.utils.port_calls import IN_PORT_STATES
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
     PERIOD_DAYS,
+    average_of_runs,
     compare_hours,
     compare_to_median,
     daily_series,
-    median_daily_count,
-    median_recorded_count,
+    median_of_days,
 )
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -40,24 +40,22 @@ async def vessels_in_port(db: AsyncSession, port_id: int, now: datetime) -> list
     return list((await db.execute(query)).scalars().all())
 
 
-async def _daily_counts(db: AsyncSession, port_id: int, today: date) -> tuple[list, set[date], Optional[date]]:
-    since = today - timedelta(days=COUNT_WINDOW_DAYS)
-    tracked_since = (
-        await db.execute(select(func.min(PortDailyStat.stat_date)).where(PortDailyStat.port_id == port_id))
-    ).scalar()
-    rows = (
-        await db.execute(
-            select(PortDailyStat.stat_date, PortDailyStat.berthed_count, PortDailyStat.anchored_waiting_count)
-            .where(PortDailyStat.port_id == port_id, PortDailyStat.stat_date >= since)
-        )
-    ).all()
-    blind_days = (
-        await db.execute(
-            select(DataCoverageDaily.stat_date)
-            .where(DataCoverageDaily.stat_date >= since, DataCoverageDaily.status == "blind")
-        )
-    ).scalars().all()
-    return rows, set(blind_days), tracked_since
+async def _blind_days(db: AsyncSession, since: date) -> set[date]:
+    query = select(DataCoverageDaily.stat_date).where(
+        DataCoverageDaily.stat_date >= since, DataCoverageDaily.status == "blind"
+    )
+    return set((await db.execute(query)).scalars().all())
+
+
+async def _ships_in_port_by_day(
+    db: AsyncSession, port_id: int, since: date
+) -> tuple[dict[date, Optional[float]], dict[date, Optional[float]]]:
+    """Average number of ships (inside, waiting) by finished UTC day."""
+    query = select(PortPresenceDaily.stat_date, PortPresenceDaily.inside_avg, PortPresenceDaily.waiting_avg).where(
+        PortPresenceDaily.port_id == port_id, PortPresenceDaily.stat_date >= since
+    )
+    rows = (await db.execute(query)).all()
+    return {day: inside for day, inside, _ in rows}, {day: waiting for day, _, waiting in rows}
 
 
 async def _stay_samples(db: AsyncSession, port_id: int, since: datetime) -> list[tuple[datetime, float]]:
@@ -86,24 +84,21 @@ async def _wait_samples(db: AsyncSession, port_id: int, since: datetime) -> list
     return [(berth_start, wait_hours) for berth_start, wait_hours in rows]
 
 
-async def _inbound_by_day(db: AsyncSession, port_id: int, since: date) -> dict[date, int]:
-    rows = (
-        await db.execute(
-            select(PortInboundDaily.stat_date, PortInboundDaily.inbound_count)
-            .where(PortInboundDaily.port_id == port_id, PortInboundDaily.stat_date >= since)
-        )
-    ).all()
-    return {day: count for day, count in rows}
+async def _inbound_by_day(db: AsyncSession, port_id: int, since: date) -> dict[date, Optional[float]]:
+    query = select(PortInboundDaily.stat_date, PortInboundDaily.inbound_sum, PortInboundDaily.run_count).where(
+        PortInboundDaily.port_id == port_id, PortInboundDaily.stat_date >= since
+    )
+    return {day: average_of_runs(total, runs) for day, total, runs in (await db.execute(query)).all()}
 
 
 async def port_figures(
     db: AsyncSession, port_id: int, in_port: list[Vessel], inbound_count: int, now: datetime
 ) -> dict:
     today = now.astimezone(timezone.utc).date()
-    rows, blind_days, tracked_since = await _daily_counts(db, port_id, today)
-    berthed = {day: count for day, count, _ in rows}
-    waiting = {day: count for day, _, count in rows}
-    inbound = await _inbound_by_day(db, port_id, today - timedelta(days=COUNT_WINDOW_DAYS))
+    since = today - timedelta(days=COUNT_WINDOW_DAYS)
+    blind_days = await _blind_days(db, since)
+    inside, waiting = await _ships_in_port_by_day(db, port_id, since)
+    inbound = await _inbound_by_day(db, port_id, since)
     # Far enough back for the 7-day average of the graph's first day
     history_start = now - timedelta(days=COUNT_WINDOW_DAYS + PERIOD_DAYS)
 
@@ -113,13 +108,16 @@ async def port_figures(
     stays = await _stay_samples(db, port_id, history_start)
     waits = await _wait_samples(db, port_id, history_start)
 
-    live = {"inside": live_count("at_port"), "waiting": live_count("anchored_waiting"), "inbound": inbound_count}
+    live = {
+        "inside": live_count("at_port"),
+        "waiting": live_count("anchored_waiting"),
+        "inbound": inbound_count if await has_destination_code(db, port_id) else None,
+    }
+    by_day = {"inside": inside, "waiting": waiting, "inbound": inbound}
 
     return {
-        "daily": daily_series(berthed, waiting, inbound, blind_days, tracked_since, stays, waits, today, live),
-        "inside": compare_to_median(live["inside"], median_daily_count(berthed, blind_days, tracked_since, today)),
-        "waiting": compare_to_median(live["waiting"], median_daily_count(waiting, blind_days, tracked_since, today)),
-        "inbound": compare_to_median(inbound_count, median_recorded_count(inbound, blind_days, today)),
+        "daily": daily_series(inside, waiting, inbound, blind_days, stays, waits, today, live),
+        **{key: compare_to_median(live[key], median_of_days(by_day[key], blind_days, today)) for key in live},
         "time_in_port_hours": compare_hours(stays, blind_days, now),
         "wait_hours": compare_hours(waits, blind_days, now),
     }

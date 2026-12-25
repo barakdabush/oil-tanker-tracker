@@ -4,7 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
-- Port graph says ship numbers are end-of-day counts; only times are averages
+- Port graph shows daily averages, and counts ships on their way to every port
 - Repair drafts that were stored ten times too small, and stop new ones (#292)
 - Rules for every pull request, and this changelog
 
