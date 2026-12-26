@@ -9,22 +9,31 @@ from app.api.analytics import get_dashboard, get_fleet_status
 from app.api.global_oil_features import get_global_oil_snapshots
 from app.api.ports import get_port_vessels
 from app.models import Vessel
-from app.services.data_checks.checks import _as_sql
+from app.services.data_checks.checks import _MAX_RIVER_CALLSIGNS, _as_sql
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter
-from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, COLUMNS, is_shown
 from tests.data_checks.cases import ship, snapshot
+from tests.data_checks.test_checks_on_postgres import BY_NAME, run
 
 
 def test_rule_is_the_same_in_postgresql_and_python(db):
-    assert len({combination[4] for combination in ALL_COMBINATIONS}) == len(ALL_COMBINATIONS)
-    psycopg2.extras.execute_values(db, "INSERT INTO vessels (length, beam, dwt, imo, mmsi) VALUES %s", ALL_COMBINATIONS)
-    expected = {combination[4] for combination in ALL_COMBINATIONS if is_shown(*combination)}
+    assert len({combination[-1] for combination in ALL_COMBINATIONS}) == len(ALL_COMBINATIONS)
+    psycopg2.extras.execute_values(db, f"INSERT INTO vessels ({', '.join(COLUMNS)}) VALUES %s", ALL_COMBINATIONS)
+    expected = {combination[-1] for combination in ALL_COMBINATIONS if is_shown(*combination)}
     for query in (
         f"SELECT mmsi FROM vessels WHERE {_as_sql(commercial_tanker_filter(Vessel))}",
         f"SELECT mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}",
     ):
         db.execute(query)
         assert {row[0] for row in db.fetchall()} == expected
+
+
+async def test_river_barges_are_found_by_their_call_sign(db):
+    """In a sea port their place does not give them away."""
+    for i in range(_MAX_RIVER_CALLSIGNS + 1):
+        db.execute(ship(246000000 + i, length=136, beam=18, callsign="'PH6149'", last_lat=51.9, last_lon=4.2))
+    result = await run(BY_NAME["river_barges_shown"])
+    assert (result["status"], result["bad_rows"]) == ("failed", _MAX_RIVER_CALLSIGNS + 1)
 
 
 async def test_charts_mark_the_first_day_without_barges(db, session):

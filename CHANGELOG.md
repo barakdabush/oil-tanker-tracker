@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Hide the largest river barges too, which our own weight estimate kept visible
 - Read and repair IMO numbers that ships send with two extra zeros
 - Port graph shows daily averages, and counts ships on their way to every port
 - Hide river barges that were counted as sea-going tankers

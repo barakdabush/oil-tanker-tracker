@@ -53,7 +53,7 @@ Worked out once per finished day and stored in `port_presence_daily`, with its s
 3. **`unknown`**: neither can be trusted. The graph shows "No data". A count at midnight is never mixed in.
 
 **River barges are left out** of the averages, as in the live count (`inland-barges.md`). `port_daily_stats` includes them
-(on 26 December 2026 Rotterdam had 64 ships at berth without them, and about 200 with them), so the history is checked at midnight with barges, and averaged without.
+(on 26 December 2026 Rotterdam had 66 ships at berth without them, and about 200 with them), so the history is checked at midnight with barges, and averaged without.
 
 **A day on which we could not hear the port is unknown, not low.** On 19 December 2026 the ships at many ports went silent
 and the count at midnight was 0. A ship that went silent in a port is therefore followed until it is heard again, for at most
@@ -74,8 +74,8 @@ the Ports page, which say so.
 the Ports page and the alert on waiting ships use it. With fewer than 7 known days the average and the berths are unknown.
 
 **The graph needs no mark for the new method.** Inside and Waiting are worked out again for all days that are shown, so old and new numbers
-never meet in one line. Coming starts again. When the rule for barges changes, the stored days must be worked out again
-too: empty `port_presence_daily`, and the worker fills it.
+never meet in one line. Coming starts again. Each stored day holds the rule for barges
+that it was made with. When `SHOWN_SHIPS_RULE` is raised, the worker does the days of the older rule again.
 
 ## Coming
 
