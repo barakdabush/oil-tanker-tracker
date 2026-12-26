@@ -2,7 +2,7 @@
 
 from itertools import product
 
-from app.utils.port_zones import is_inland_tank_barge, is_small_barge_or_harbor_craft
+from app.utils.port_zones import is_commercial_tanker
 
 _LENGTHS = (None, 0, 12, 59.9, 60, 135, 135.1)
 _BEAMS = (None, 0, 9, 12, 23, 23.1, 63)
@@ -21,4 +21,4 @@ ALL_COMBINATIONS = [
 
 
 def is_shown(length, beam, dwt, imo, mmsi) -> bool:
-    return not is_small_barge_or_harbor_craft(length, dwt, beam) and not is_inland_tank_barge(length, beam, dwt, imo=imo, mmsi=mmsi)
+    return is_commercial_tanker(length, beam, dwt, imo=imo, mmsi=mmsi)
