@@ -6,6 +6,8 @@ import psycopg2
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 import app.models  # noqa: F401  every table
 from app.config import settings
@@ -48,3 +50,11 @@ def db(_database, monkeypatch):
     tables = ", ".join(f'"{table.name}"' for table in Base.metadata.sorted_tables)
     cursor.execute(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
     return cursor
+
+
+@pytest.fixture
+async def session(db):
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    async with AsyncSession(engine) as session:
+        yield session
+    await engine.dispose()

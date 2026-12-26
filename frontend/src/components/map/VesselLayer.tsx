@@ -15,7 +15,8 @@ import {
 } from "./utils";
 import { isTrailBreak, splitTrailSegments } from "./trailGaps";
 import { shipCanvas, shipMarker, type ShipLook, type ShipMarker } from "./ShipMarker";
-import { bowOf, fillOf, kindOf, sizeOf } from "./shipTypes";
+import { bindShipTooltip, hullLook } from "./shipLook";
+import { bowOf, fillOf, kindOf } from "./shipTypes";
 import type { ShipColour } from "./useShipColour";
 
 export interface VesselMarkerEntry {
@@ -35,12 +36,11 @@ function lookOf(v: Vessel, colour: ShipColour, selectedMmsi: number | undefined,
   const pairIndex = highlightedMmsis.indexOf(v.mmsi);
   const isSelected = selectedMmsi === v.mmsi;
   const isDim = highlightedMmsis.length > 0 && pairIndex === -1 && !isSelected;
-  const kind = kindOf(v);
-  const size = sizeOf(v);
+  const hull = hullLook(v);
   const stateKey = getVesselStateKey(v);
   const hoursSilent = v.last_seen ? (Date.now() - Date.parse(v.last_seen)) / 3600000 : 999;
 
-  let color = colour === "type" ? kind.color : getVesselColor(v);
+  let color = colour === "type" ? kindOf(v).color : getVesselColor(v);
   if (pairIndex !== -1) color = pairIndex === 0 ? STS_COLOR_A : STS_COLOR_B;
   if (isDim) color = "#475569";
   let opacity = hoursSilent > 24 ? 0.45 : hoursSilent > 6 ? 0.65 : 1;
@@ -48,34 +48,16 @@ function lookOf(v: Vessel, colour: ShipColour, selectedMmsi: number | undefined,
   else if (isSelected || pairIndex !== -1) opacity = 1;
 
   return {
-    kind: kind.id,
+    ...hull,
     color,
-    length: size.length,
-    dot: size.dot,
-    rank: size.rank,
     fill: fillOf(v),
     bow: bowOf(v),
     opacity,
-    sanction: isDim ? null : v.is_sanctioned ? "certain" : v.sanction ? "possible" : null,
+    sanction: isDim ? null : hull.sanction,
     badge: stateKey === "at_port" ? "berth" : stateKey === "anchored_waiting" ? "anchor" : null,
     anomaly: Boolean(v.state_reason?.endsWith("_anomaly")),
     emphasis: isSelected ? "selected" : pairIndex !== -1 ? "pair" : isDim ? "dim" : null,
   };
-}
-
-/** Built when the tooltip opens. As text nodes, because ship names come from outside. */
-function tooltipFor(v: Vessel): HTMLElement {
-  const root = document.createElement("div");
-  root.style.cssText = "color:#111;font-size:12px;font-family:sans-serif";
-  root.append(v.name || `MMSI ${v.mmsi}`);
-  const facts = [v.tanker_type ? kindOf(v).label : null, v.size_class].filter(Boolean).join(" · ");
-  if (facts) {
-    const line = document.createElement("div");
-    line.style.cssText = "color:#475569;font-size:11px";
-    line.append(facts);
-    root.append(line);
-  }
-  return root;
 }
 
 const SILENT_AFTER_MS = 6 * 3600_000;
@@ -156,11 +138,7 @@ export const VesselLayer = React.memo(function VesselLayer({
     const addShip = (v: Vessel, look: ShipLook, lookKey: string) => {
       const { mmsi } = v;
       const layer = shipMarker([v.last_lat!, v.last_lon!], look, { pane: "vesselPane", renderer: rendererRef.current! });
-      layer.bindTooltip(() => tooltipFor(vesselByMmsi.get(mmsi) ?? v), { direction: "top" });
-      layer.on("tooltipopen", ({ tooltip }) => {
-        tooltip.options.offset = [0, -layer.reach() - 4];
-        tooltip.update();
-      });
+      bindShipTooltip(layer, () => ({ ship: vesselByMmsi.get(mmsi) ?? v }));
       layer.on("click", (e) => {
         L.DomEvent.stopPropagation(e);
         const latest = vesselByMmsi.get(mmsi);

@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import AdminKeyForm from "@/components/admin/AdminKeyForm";
 import type { Chokepoint } from "@/lib/types";
-import AdminKeyForm from "./AdminKeyForm";
 import AlertRuleForm from "./AlertRuleForm";
 import AlertRuleList from "./AlertRuleList";
 import TriggeredAlertRow from "./TriggeredAlertRow";

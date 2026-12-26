@@ -370,7 +370,7 @@ async def get_news_summary(db: AsyncSession = Depends(get_db)):
     )
 
 
-@router.post("/refresh")
+@router.post("/refresh", dependencies=[Depends(require_debug_token)])
 async def trigger_news_refresh(
     timespan: str = Query("7d", pattern="^(1d|3d|7d|30d)$"),
 ):
@@ -394,7 +394,7 @@ async def trigger_news_refresh(
     }
 
 
-@router.post("/recompute")
+@router.post("/recompute", dependencies=[Depends(require_debug_token)])
 async def recompute_news_pipeline(
     days: Optional[int] = Query(
         None,
@@ -492,7 +492,7 @@ async def backfill_historical_news(
     }
 
 
-@router.post("/score-impacts")
+@router.post("/score-impacts", dependencies=[Depends(require_debug_token)])
 async def score_historical_impacts(
     days: int = Query(1825, ge=30, le=3650, description="Lookback days of existing news_events to score against Brent/WTI prices."),
 ):

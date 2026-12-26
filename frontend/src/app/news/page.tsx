@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import ForecastReplayChart from "@/components/ForecastReplayChart";
 import CalcInfoBadge from "@/components/CalcInfoBadge";
+import AdminKeyPrompt from "@/components/admin/AdminKeyPrompt";
+import { useAdminKey } from "@/components/admin/useAdminKey";
+import { startAdminJob } from "@/lib/api";
 import { groupNearDuplicateStories } from "@/lib/newsGrouping";
 import { getApiUrl } from "@/lib/config";
 import type {
@@ -280,6 +283,7 @@ export default function NewsIntelligencePage() {
   const [showAllBrief, setShowAllBrief] = useState<boolean>(false);
   const [showPlaybook, setShowPlaybook] = useState<boolean>(false);
   const [showAdminMenu, setShowAdminMenu] = useState<boolean>(false);
+  const admin = useAdminKey();
   const [loading, setLoading] = useState<boolean>(true);
   const [forecastLoading, setForecastLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -358,30 +362,22 @@ export default function NewsIntelligencePage() {
   }, [symbol]);
 
   const handleRefresh = async () => {
-    const API = getApiUrl();
     setRefreshing(true);
-    try {
-      await fetch(`${API}/api/news/refresh?timespan=7d`, { method: "POST" });
-      await loadData();
-    } catch (err) {
-      console.error("News refresh failed:", err);
-    } finally {
-      setRefreshing(false);
-    }
+    await loadData();
+    setRefreshing(false);
   };
 
-  const handleRecompute = async () => {
-    const API = getApiUrl();
-    setRecomputing(true);
+  const handleRecompute = () => {
     setShowAdminMenu(false);
-    try {
-      await fetch(`${API}/api/news/recompute?recalculate_snapshots=true`, { method: "POST" });
-      await loadData();
-    } catch (err) {
-      console.error("News full recompute failed:", err);
-    } finally {
-      setRecomputing(false);
-    }
+    void admin.runWithKey(async (adminKey) => {
+      setRecomputing(true);
+      try {
+        await startAdminJob("/api/news/recompute?recalculate_snapshots=true", adminKey);
+        await loadData();
+      } finally {
+        setRecomputing(false);
+      }
+    });
   };
 
   const categoryOptions = useMemo(() => {
@@ -498,7 +494,7 @@ export default function NewsIntelligencePage() {
             type="button"
             onClick={handleRefresh}
             disabled={refreshing || recomputing}
-            title="Fetch latest news feeds"
+            title="Load the latest news"
             style={{
               padding: "7px 12px",
               borderRadius: 8,
@@ -573,6 +569,8 @@ export default function NewsIntelligencePage() {
           )}
         </div>
       </div>
+
+      <AdminKeyPrompt admin={admin} />
 
       {/* 1. HERO: Bottom-Line Verdict + 3 Clear Gauges with Explicit Units & Ranges */}
       <div
