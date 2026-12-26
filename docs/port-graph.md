@@ -66,7 +66,16 @@ days that would lose the ship, as then only the old record saw it. So both recor
 
 Blind days (`data_coverage_daily`) are not shown.
 
-`port_daily_stats` keeps its meaning, the count at midnight. Alerts, forecasts and the Ports page use it, and the Ports page says so.
+`port_daily_stats` keeps its meaning: the count at midnight, inland barges included. Forecasts use it, and the charts of past days on
+the Ports page, which say so.
+
+**Never compare a live count with it.** The live count leaves barges out, so a port on a river would look quiet. What is usual at a port
+(`port_usual.py`: average, berths in use on a busy day, median of the last 7 days) comes from `port_presence_daily`. The map, the list on
+the Ports page and the alert on waiting ships use it. With fewer than 7 known days the average and the berths are unknown.
+
+**The graph needs no mark for the new method.** Inside and Waiting are worked out again for all days that are shown, so old and new numbers
+never meet in one line. Coming starts again. When the rule for barges changes, the stored days must be worked out again
+too: empty `port_presence_daily`, and the worker fills it.
 
 ## Coming
 

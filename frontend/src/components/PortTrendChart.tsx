@@ -182,7 +182,7 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
         <div>
           <h3 style={{ margin: 0 }}>📈 Port Trends Over Time</h3>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            One line per port · pick a metric and toggle ports on/off · shaded bands = dates we were blind or partially blind
+            One line per port · pick a metric and toggle ports on/off · shaded bands = dates we were blind or partially blind · ships at midnight UTC, river barges included
           </span>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>

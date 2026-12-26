@@ -30,3 +30,15 @@ class PortDay(NamedTuple):
     port_id: int
     average: Optional[ShipsInPort]
     source: str
+
+
+class UsualShips(NamedTuple):
+    """What is usual at one port, from its known finished days. None: too little history."""
+
+    days: int  # Known days in the last 90
+    average_inside: Optional[float]  # Last 30 days
+    berth_capacity: Optional[int]  # Ships inside on a busy day
+    most_ships: Optional[float]  # Inside and waiting together, on the busiest day
+    recent_days: int  # Known days in the last 7
+    recent_inside: Optional[float]  # Median of those days
+    recent_waiting: Optional[float]

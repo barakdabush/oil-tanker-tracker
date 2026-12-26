@@ -189,7 +189,7 @@ async def _load_candidates(session, zones: ZoneIndex, moment: datetime) -> list:
 
 async def _load_attributes(session, ids: list[int]) -> dict:
     rows = await session.execute(
-        text("SELECT mmsi, length, beam, dwt, superseded_by_mmsi FROM vessels WHERE mmsi = ANY(:ids)"), {"ids": ids}
+        text("SELECT mmsi, imo, length, beam, dwt, superseded_by_mmsi FROM vessels WHERE mmsi = ANY(:ids)"), {"ids": ids}
     )
     return {a.mmsi: a for a in rows}
 
@@ -295,7 +295,7 @@ async def count_ships_at(session, zones: ZoneIndex, moment: datetime) -> Counter
         latest_by_ship: dict[int, object] = {}
         for r in sorted(candidates, key=lambda row: row.time):
             a = attrs.get(r.mmsi)
-            if a is not None and is_commercial_tanker(a.length, a.beam, a.dwt):
+            if a is not None and is_commercial_tanker(a.length, a.beam, a.dwt, imo=a.imo):
                 latest_by_ship[a.superseded_by_mmsi or r.mmsi] = r
         ships: Counter = Counter()
         for r in latest_by_ship.values():

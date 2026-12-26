@@ -589,7 +589,7 @@ export default function PortsPage() {
                 <div>
                   <h3 style={{ margin: 0 }}>🌍 Worldwide Queue: Today vs. Past 14 Days</h3>
                   <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    Daily global anchored queue, berthed tankers, and median port wait time
+                    Daily global anchored queue, berthed tankers, and median port wait time. Ships at midnight UTC, river barges included
                   </span>
                   {(() => {
                     const counts = summary.global_trend
@@ -831,7 +831,7 @@ export default function PortsPage() {
                     </div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6 }}>
                       Finished wait: each tanker that berthed that UTC day, counted once, from arrival in the port area to its first berth.
-                      Ships are counted at midnight UTC (today: now); the graph on the map shows the average over the day.
+                      Ships are counted at midnight UTC (today: now), river barges included. The graph on the map shows the average over the day, without barges.
                     </div>
                     {!portHistory || drilldownHistorySeries.length === 0 ? (
                       <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
