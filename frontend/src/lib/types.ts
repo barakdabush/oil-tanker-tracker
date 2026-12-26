@@ -320,6 +320,7 @@ export interface MedianComparison {
   pct_of_median: number | null;
 }
 
+/** One UTC day. Ships: the average over the day, or the ships now for today (the last point). */
 export interface PortDayPoint {
   date: string;
   inside: number | null;
