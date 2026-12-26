@@ -695,6 +695,7 @@ export interface PositionSourceStat {
 
 export interface MarketSnapshotResponse {
   snapshot_date: string;
+  is_first_day_without_barges?: boolean;
   total_active_vessels: number;
   vessels_in_transit: number;
   vessels_at_port: number;

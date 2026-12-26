@@ -1,0 +1,24 @@
+"""Ships around every limit of the barge rule, for comparing its SQL and Python forms."""
+
+from itertools import product
+
+from app.utils.port_zones import is_inland_tank_barge, is_small_barge_or_harbor_craft
+
+_LENGTHS = (None, 0, 12, 59.9, 60, 135, 135.1)
+_BEAMS = (None, 0, 9, 12, 23, 23.1, 63)
+_DEADWEIGHTS = (None, 0, 2999, 3000, 7999, 8000)
+# None, garbled ones seen live, wrong check digit, placeholders, and valid ones of both ranges
+_IMOS = (None, 0, 20, 1310720, 9308066, 3000003, 1234567, 5555555, 903823200, 9308065, 1000019)
+_MIDS = (244, 245, 205, 211, 218, 269, 253, 226, 228, 203, 243, 267, 270, 279, 206, 219, 243, 247, 431, 990)
+
+_SIZES_AND_NUMBERS = list(product(_LENGTHS, _BEAMS, _DEADWEIGHTS, _IMOS))
+# Every size and number with one country, and every country with a barge
+ALL_COMBINATIONS = [
+    (*ship, _MIDS[i % len(_MIDS)] * 1_000_000 + 1000 + i) for i, ship in enumerate(_SIZES_AND_NUMBERS)
+] + [(*ship, 244_500_000 + i) for i, ship in enumerate(_SIZES_AND_NUMBERS)] + [
+    (110, 12, None, None, mid * 1_000_000 + rest) for mid in range(200, 800) for rest in (0, 999_999)
+]
+
+
+def is_shown(length, beam, dwt, imo, mmsi) -> bool:
+    return not is_small_barge_or_harbor_craft(length, dwt, beam) and not is_inland_tank_barge(length, beam, dwt, imo=imo, mmsi=mmsi)

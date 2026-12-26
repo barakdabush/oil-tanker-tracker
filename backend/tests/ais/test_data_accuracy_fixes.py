@@ -4,61 +4,64 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import Column, Float, Integer, MetaData, Table, create_engine, select, text
+from sqlalchemy import BigInteger, Column, Float, Integer, MetaData, Table, create_engine, select, text
 
 from app.api.system import _volume_status
 from app.services import dark_fleet_detector as dfd
 from app.utils.port_zones import (
     COMMERCIAL_TANKER_SQL_PREDICATE,
-    MIN_COMMERCIAL_TANKER_DWT,
-    MIN_COMMERCIAL_TANKER_LENGTH_M,
     commercial_tanker_filter,
     is_inland_tank_barge,
 )
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
 
-# (id, length, beam, dwt, expected_kept)
+IMO = 9308065  # Passes the check digit
+NL, JP = 244000001, 431000001
+# (length, beam, dwt, imo, mmsi, shown)
 VESSELS = [
-    (1, 110.0, 11.45, 3500.0, False),   # Rhine tank barge with DWT above the old 3000 override
-    (2, 86.0, 9.5, None, False),         # small inland barge, no DWT
-    (3, 330.0, 60.0, 300000.0, True),    # VLCC
-    (4, 90.0, 14.0, 4000.0, True),       # small seagoing coastal tanker (beam too wide for barge)
-    (5, 120.0, 11.0, 12000.0, True),     # narrow but DWT says seagoing -> keep (bad AIS beam)
-    (6, None, None, None, True),         # unknown dimensions are never excluded
-    (7, 110.0, None, None, True),        # missing beam never matches the barge rule
-    (8, 40.0, 8.0, None, False),         # harbor craft (< 60 m), excluded as before
+    (110.0, 12.0, None, None, 205505590, False),   # BANCO, a Belgian barge: 11.45 m arrives as 12 m
+    (110.0, 11.45, 3500.0, None, NL, False),       # Rhine tank barge with DWT above the old 3000 override
+    (86.0, 9.5, None, None, NL, False),            # small inland barge, no DWT
+    (135.0, 23.0, None, None, 211000001, False),   # the widest on the Rhine
+    (110.0, 12.0, None, 1310720, NL, False),       # NADUAH: sends a number that is no IMO number
+    (110.0, 12.0, None, 0, NL, False),
+    (110.0, 12.0, None, None, 267130710, False),   # DARINA, on the Danube
+    (100.0, 11.0, 2600.0, 9424754, NL, True),      # TEMPEST: a valid IMO number protects at every width
+    (65.0, 10.0, None, 9852901, JP, True),
+    (64.0, 10.0, None, None, 431009162, True),     # EIHO: a Japanese coastal tanker without an IMO number
+    (74.0, 12.0, None, 903823200, 240897000, True),  # AEGEAN ACE: Greek, sends its IMO number with two zeros
+    (330.0, 60.0, 300000.0, None, NL, True),       # VLCC
+    (110.0, 23.5, None, None, NL, True),
+    (136.0, 12.0, None, None, NL, True),
+    (120.0, 11.0, 12000.0, None, NL, True),        # narrow but DWT says seagoing -> keep (bad AIS beam)
+    (None, None, None, None, NL, True),            # unknown dimensions are never excluded
+    (110.0, None, None, None, NL, True),           # missing beam never matches the barge rule
+    (None, 12.0, None, None, NL, True),            # nor a missing length
+    (40.0, 8.0, None, IMO, JP, False),             # harbor craft (< 60 m), excluded as before
 ]
 
 
-@pytest.mark.parametrize("vid,length,beam,dwt,kept", VESSELS)
-def test_is_inland_tank_barge(vid, length, beam, dwt, kept):
+@pytest.mark.parametrize("length,beam,dwt,imo,mmsi,shown", VESSELS)
+def test_is_inland_tank_barge(length, beam, dwt, imo, mmsi, shown):
     if length is not None and length < 60:
         return  # harbor craft is handled by the length rule, not the barge rule
-    assert is_inland_tank_barge(length, beam, dwt) is (not kept)
+    assert is_inland_tank_barge(length, beam, dwt, imo=imo, mmsi=mmsi) is (not shown)
 
 
-@pytest.fixture()
-def vessel_table():
+def test_sql_filters_agree_with_python():
+    """The filter, its raw SQL form and the Python rule, over many sizes, numbers and countries."""
     engine = create_engine("sqlite://")
-    meta = MetaData()
-    table = Table("v", meta, Column("id", Integer, primary_key=True),
-                  Column("length", Float), Column("beam", Float), Column("dwt", Float))
-    meta.create_all(engine)
+    table = Table("v", MetaData(), Column("id", Integer, primary_key=True), Column("length", Float), Column("beam", Float),
+                  Column("dwt", Float), Column("imo", BigInteger), Column("mmsi", BigInteger))
+    table.metadata.create_all(engine)
+    ships = [ship[:5] for ship in VESSELS] + ALL_COMBINATIONS
+    columns = ("length", "beam", "dwt", "imo", "mmsi")
     with engine.begin() as conn:
-        conn.execute(table.insert(), [dict(id=v[0], length=v[1], beam=v[2], dwt=v[3]) for v in VESSELS])
-    return engine, table
-
-
-def test_sqlalchemy_and_raw_sql_filters_agree(vessel_table):
-    engine, table = vessel_table
-    expected = {v[0] for v in VESSELS if v[4]}
-    with engine.connect() as conn:
-        orm_ids = set(conn.execute(select(table.c.id).where(commercial_tanker_filter(table.c))).scalars())
-        raw_ids = set(conn.execute(
-            text(f"SELECT id FROM v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}"),
-            {"min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M, "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT},
-        ).scalars())
-    assert orm_ids == expected
-    assert raw_ids == expected
+        conn.execute(table.insert(), [{"id": i} | dict(zip(columns, ship)) for i, ship in enumerate(ships)])
+        in_filter = set(conn.execute(select(table.c.id).where(commercial_tanker_filter(table.c))).scalars())
+        in_raw_sql = set(conn.execute(text(f"SELECT id FROM v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}")).scalars())
+    assert in_filter == in_raw_sql == {i for i, ship in enumerate(ships) if is_shown(*ship)}
+    assert {i for i, ship in enumerate(VESSELS) if ship[5]} == {i for i in in_filter if i < len(VESSELS)}
 
 
 @pytest.mark.parametrize("fresh,c24,prev,expected", [
