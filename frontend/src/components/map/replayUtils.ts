@@ -1,4 +1,5 @@
 import type { ReplayPointTuple, VesselReplayTrack } from "@/lib/types";
+import { MIN_SPEED_FOR_COURSE_KN, courseOfMovingShip } from "./shipTypes";
 import { haversineKm } from "./utils";
 
 /** Maximum time gap (seconds) across which we interpolate a vessel smoothly (6 hours). */
@@ -31,7 +32,57 @@ export interface InterpolatedVesselState {
   lon: number;
   speed: number | null;
   course: number | null;
-  moving: boolean;
+  /** null = it sent no speed, and there is no next position to tell. */
+  moving: boolean | null;
+  /** Where the bow points in degrees; null = not known up to this moment. */
+  bow: number | null;
+}
+
+const MOVING_MIN_KN = 1.5;
+// A shorter step can be GPS noise, so it says nothing about the direction
+const MIN_TRACK_STEP_KM = 0.3;
+
+const isMoving = (speed: number | null) => (speed == null ? null : speed > MOVING_MIN_KN);
+
+function bearingDeg(from: ReplayPointTuple, to: ReplayPointTuple): number {
+  const rad = Math.PI / 180;
+  const dLon = (to[2] - from[2]) * rad;
+  const y = Math.sin(dLon) * Math.cos(to[1] * rad);
+  const x =
+    Math.cos(from[1] * rad) * Math.sin(to[1] * rad) - Math.sin(from[1] * rad) * Math.cos(to[1] * rad) * Math.cos(dLon);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
+
+/** Direction of the track from one position to the next; null when the ship lay still or fell silent between them. */
+function trackDirection(from: ReplayPointTuple, to: ReplayPointTuple | undefined): number | null {
+  if (!to) return null;
+  const hours = (to[0] - from[0]) / 3600;
+  const km = haversineKm(from[1], from[2], to[1], to[2]);
+  if (hours <= 0 || hours * 3600 > MAX_INTERP_GAP_SEC || km < MIN_TRACK_STEP_KM || km > MAX_INTERP_JUMP_KM) return null;
+  return km / 1.852 / hours >= MIN_SPEED_FOR_COURSE_KN ? bearingDeg(from, to) : null;
+}
+
+const bowsByTrack = new WeakMap<ReplayPointTuple[], (number | null)[]>();
+
+/** The bow at each position: the course while moving, else the track, else the last known direction. */
+function trackBows(points: ReplayPointTuple[]): (number | null)[] {
+  let bows = bowsByTrack.get(points);
+  if (!bows) {
+    let last: number | null = null;
+    bows = points.map((point, i) => {
+      // A ship that says it is stopped is not turned towards its next position
+      const track = point[3] != null && point[3] < MIN_SPEED_FOR_COURSE_KN ? null : trackDirection(point, points[i + 1]);
+      last = courseOfMovingShip(point[3], point[4]) ?? track ?? last;
+      return last;
+    });
+    bowsByTrack.set(points, bows);
+  }
+  return bows;
+}
+
+function stateAtPoint(points: ReplayPointTuple[], index: number): InterpolatedVesselState {
+  const [, lat, lon, speed, course] = points[index];
+  return { lat, lon, speed, course, moving: isMoving(speed), bow: trackBows(points)[index] };
 }
 
 function interpolateCourse(c0: number | null, c1: number | null, ratio: number): number | null {
@@ -90,14 +141,7 @@ export function interpolateTrackAt(
   if (idx === -1) {
     const first = pts[0];
     if (first[0] - targetSec <= SINGLE_FIX_VISIBLE_SEC) {
-      const spd = first[3];
-      return {
-        lat: first[1],
-        lon: first[2],
-        speed: spd,
-        course: first[4],
-        moving: spd != null && spd > 1.5,
-      };
+      return stateAtPoint(pts, 0);
     }
     return null;
   }
@@ -106,14 +150,7 @@ export function interpolateTrackAt(
   if (idx === pts.length - 1) {
     const last = pts[idx];
     if (targetSec - last[0] <= SINGLE_FIX_VISIBLE_SEC) {
-      const spd = last[3];
-      return {
-        lat: last[1],
-        lon: last[2],
-        speed: spd,
-        course: last[4],
-        moving: spd != null && spd > 1.5,
-      };
+      return stateAtPoint(pts, idx);
     }
     return null;
   }
@@ -126,22 +163,10 @@ export function interpolateTrackAt(
   // Break interpolation across dark gaps or sudden spatial jumps
   if (dt <= 0 || dt > MAX_INTERP_GAP_SEC || distKm > MAX_INTERP_JUMP_KM) {
     if (targetSec - p0[0] <= SINGLE_FIX_VISIBLE_SEC) {
-      return {
-        lat: p0[1],
-        lon: p0[2],
-        speed: p0[3],
-        course: p0[4],
-        moving: p0[3] != null && p0[3] > 1.5,
-      };
+      return stateAtPoint(pts, idx);
     }
     if (p1[0] - targetSec <= SINGLE_FIX_VISIBLE_SEC) {
-      return {
-        lat: p1[1],
-        lon: p1[2],
-        speed: p1[3],
-        course: p1[4],
-        moving: p1[3] != null && p1[3] > 1.5,
-      };
+      return stateAtPoint(pts, idx + 1);
     }
     return null;
   }
@@ -155,9 +180,13 @@ export function interpolateTrackAt(
       : (p0[3] ?? p1[3]);
   const course = interpolateCourse(p0[4], p1[4], ratio);
   const impliedKnots = dt > 0 ? (distKm / 1.852) / (dt / 3600) : 0;
-  const moving = (speed != null ? speed > 1.5 : impliedKnots > 1.5);
+  // A missing speed is not a stop: the distance sailed tells
+  const moving = isMoving(p0[3] != null && p1[3] != null ? speed : impliedKnots);
+  // Between a stop and the first course under way the ship turns towards that course, the short way round
+  const bows = trackBows(pts);
+  const bow = bows[idx] == null && !moving ? null : interpolateCourse(bows[idx], bows[idx + 1], ratio);
 
-  return { lat, lon, speed, course, moving };
+  return { lat, lon, speed, course, moving, bow };
 }
 
 /**
@@ -215,13 +244,12 @@ export function extractWakeTail(
   return [segment];
 }
 
-export function getReplayMarkerColor(
-  track: VesselReplayTrack,
-  state: InterpolatedVesselState
-): string {
-  if (track.is_sanctioned) return "#ef4444";
-  if (state.moving) return "#10b981";
-  return "#f59e0b";
+export const REPLAY_MOTION_COLORS = { moving: "#10b981", stopped: "#f59e0b", unknown: "#64748b" };
+
+/** Only what is known of that moment: moving, stopped or no speed sent. A sanctioned ship has a red edge. */
+export function getReplayMotionColor({ moving }: InterpolatedVesselState): string {
+  if (moving == null) return REPLAY_MOTION_COLORS.unknown;
+  return moving ? REPLAY_MOTION_COLORS.moving : REPLAY_MOTION_COLORS.stopped;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
