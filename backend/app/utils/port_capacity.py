@@ -1,7 +1,7 @@
 """Berth capacity derived from each port's own history (no hand-typed constants).
 
-Capacity is the 95th percentile of the daily berthed count over the past 90 days,
-computed with the same counting definition as the live number, so live ÷ capacity
+Capacity is the 95th percentile of the average number of ships inside per day over the past 90 days
+(app/services/port_usual.py), computed with the same counting definition as the live number, so live ÷ capacity
 is a like-for-like ratio. Ports without enough history report no capacity rather
 than a guess.
 """
@@ -17,12 +17,12 @@ MIN_HISTORY_DAYS = 7
 
 
 def derive_berth_capacity(
-    daily_berthed: Sequence[int],
+    daily_berthed: Sequence[Optional[float]],
     *,
     min_days: int = MIN_HISTORY_DAYS,
 ) -> Optional[int]:
-    """Nearest-rank percentile of daily berthed counts, or ``None`` with too little history."""
-    vals = sorted(int(v) for v in daily_berthed if v is not None)
+    """Nearest-rank percentile of the daily ships inside, or ``None`` with too little history."""
+    vals = sorted(round(v) for v in daily_berthed if v is not None)
     if len(vals) < min_days:
         return None
     rank = max(1, math.ceil(CAPACITY_PERCENTILE * len(vals)))

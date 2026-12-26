@@ -8,7 +8,7 @@ vessel_identities joins the records of one ship, also of ships that no longer se
 numbers too, in place of the wrong ones. Old values are kept in data_repair_undo.
 
 Revision ID: repair_imo_extra_zeros
-Revises: add_vessel_draft_history
+Revises: add_port_presence_daily
 Create Date: 2026-12-26
 """
 
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "repair_imo_extra_zeros"
-down_revision: Union[str, None] = "add_vessel_draft_history"
+down_revision: Union[str, None] = "add_port_presence_daily"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

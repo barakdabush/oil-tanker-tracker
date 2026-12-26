@@ -13,7 +13,7 @@ from app.config import settings
 from app.services import ship_records
 from app.utils.mmsi_mid import is_valid_imo, read_imo
 
-_FILE = Path(__file__).parents[2] / "migrations/versions/20270112_repair_imo_extra_zeros.py"
+_FILE = Path(__file__).parents[2] / "migrations/versions/20270113_repair_imo_extra_zeros.py"
 NOW = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
 MAY = datetime(2026, 5, 4, tzinfo=timezone.utc)
 
