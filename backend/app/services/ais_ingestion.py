@@ -22,7 +22,7 @@ from app.services.vessel_dedup_audit import (
     cleanup_duplicate_vessels,
 )
 from app.services.vessel_writer import flush_vessels_and_positions, run_with_deadlock_retry
-from app.utils.geo import _ensure_utc, bow_direction, haversine_km, is_plausible_move, is_valid_coordinate
+from app.utils.geo import _ensure_utc, bow_direction, haversine_km, is_plausible_move, is_valid_coordinate, known_speed
 from app.utils.mmsi_mid import (
     flag_from_mmsi,
     is_mmsi_flag_compatible,
@@ -202,13 +202,11 @@ _GO_TIME_RE = re.compile(
 from app.utils.dimensions import DimensionGuard, dwt_fit, would_correct
 from app.utils.cargo import (
     DWT_SOURCE_HORMUZ_NOW,
+    contradicts_hull,
     estimate_dwt_from_dimensions,
+    is_another_ships_dwt,
     is_draft_physically_valid,
 )
-
-# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m; 25.5 is sentinel)
-MIN_VALID_TANKER_DRAFT_M = 1.0
-MAX_VALID_TANKER_DRAFT_M = 25.3
 
 
 def sanitize_ais_draft(raw_draft: object, length_m: Optional[float] = None) -> Optional[float]:
@@ -545,7 +543,9 @@ async def start_ais_ingestion():
             imo_best_rank: dict[int, tuple[int, float, int]] = {}
             hormuz_mid_mismatch_mmsis: list[int] = []
             for row in result.all():
-                if row.dwt is not None and row.dwt > 0:
+                if row.dwt is not None and row.dwt > 0 and not is_another_ships_dwt(
+                    row.dwt, row.dwt_source, row.length, row.beam
+                ):
                     _known_dwts[row.mmsi] = row.dwt
                     if row.dwt_source:
                         _sourced_dwts.add(row.mmsi)
@@ -559,7 +559,7 @@ async def start_ais_ingestion():
                     excluded_short += 1
                     continue
                 _known_tankers.add(row.mmsi)
-                if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
+                if is_draft_physically_valid(row.draft, length_m=row.length):
                     _known_drafts[row.mmsi] = row.draft
 
                 raw_flag = getattr(row, "flag", None)
@@ -718,6 +718,8 @@ async def _coverage_monitor_tick(loop) -> None:
 
 
 AIS_STREAM_STABLE_SECONDS = 60.0
+# A stream normally brings dozens of messages a second, so this long without any means that it is dead
+AIS_STREAM_SILENCE_SECONDS = 180.0
 
 
 async def _run_stream_loop(
@@ -774,6 +776,17 @@ async def _run_stream_loop(
             backoff = min(backoff * 1.5, 60)
 
 
+async def _messages(ws, source_name: str):
+    """The messages of a stream. Raises TimeoutError when it stays open but sends nothing, so that we reconnect."""
+    while True:
+        try:
+            raw_msg = await asyncio.wait_for(ws.recv(), timeout=AIS_STREAM_SILENCE_SECONDS)
+        except TimeoutError:
+            logger.warning(f"AIS ({source_name}) is connected but sent nothing for {AIS_STREAM_SILENCE_SECONDS:.0f}s")
+            raise
+        yield raw_msg
+
+
 async def _connect_and_consume_aisstream():
     """Connect to aisstream.io WebSocket and consume messages."""
     # aisstream.io expects [[top-left lat, top-left lon], [bottom-right lat, bottom-right lon]]
@@ -806,7 +819,7 @@ async def _connect_and_consume_aisstream():
                 f"{len(TERMINAL_BBOXES)} oil terminals)"
             )
 
-        async for raw_msg in ws:
+        async for raw_msg in _messages(ws, "aisstream"):
             try:
                 msg = json.loads(raw_msg)
                 _source_stats["aisstream"]["messages_received"] += 1
@@ -1021,7 +1034,7 @@ async def _connect_and_consume_openwaters(east: bool):
         await ws.send(json.dumps(subscribe_msg))
         logger.info(f"✅ Connected to Open Waters AIS — subscribed to {len(boxes)} bounding box(es)")
 
-        async for raw_msg in ws:
+        async for raw_msg in _messages(ws, "openwaters"):
             try:
                 event = json.loads(raw_msg)
                 msg = _normalize_openwaters_event(event)
@@ -1114,7 +1127,11 @@ def _resolve_hormuz_mmsi(
                 geo_ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
                 if not geo_ok:
                     continue
-                if dist_km == float("inf") and not mid_match:
+                if dist_km == float("inf") and not (rec_flag and mid_match):
+                    continue  # Many ships share a name, so without a position the flags must agree
+                if dist_km > HORMUZ_SAME_HULL_RADIUS_KM and contradicts_hull(
+                    rec_dwt, _known_lengths.get(cand), _known_beams.get(cand)
+                ):
                     continue
                 if not mid_match:
                     # Same hull despite a flag/MID disagreement (flags of convenience, stale feed
@@ -1584,7 +1601,7 @@ async def _handle_position_report(msg: AISMessage, pos_key: str = "PositionRepor
 
     lat = position.get("Latitude")
     lon = position.get("Longitude")
-    speed = position.get("Sog", None)  # Speed over ground
+    speed = known_speed(position.get("Sog", None))  # Speed over ground, from every feed
     course = position.get("Cog", None)  # Course over ground
     heading = position.get("TrueHeading", None)
     nav_status = position.get("NavigationalStatus", None)
@@ -2005,6 +2022,8 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         if draft is not None:
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft
+        elif mmsi in _known_drafts and not is_draft_physically_valid(_known_drafts[mmsi], length_m=effective_len):
+            del _known_drafts[mmsi]  # Accepted before the length was known. It must not go into new positions
         if destination: v_data["destination"] = destination
         if eta is not None:
             v_data["eta"] = eta

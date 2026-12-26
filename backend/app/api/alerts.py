@@ -9,7 +9,7 @@ from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AISGap, STSEvent, Chokepoint, ChokepointTransit, Vessel
+from app.models import AISGap, Chokepoint, ChokepointTransit, Vessel
 from app.schemas import (
     AISGapResponse, STSEventResponse,
     ChokepointResponse, ChokepointTransitResponse,
@@ -19,6 +19,7 @@ from app.schemas.journey import STSJourneyResponse
 from app.services.gnss_spoofing_detector import build_spoofing_overview
 from app.services.hull_identity import load_hull
 from app.services.sts_journey import build_sts_journey
+from app.services.sts_meetings import load_joined_event
 
 router = APIRouter()
 
@@ -129,15 +130,14 @@ async def list_sts_events(
 
 
 @router.get("/sts-events/{event_id}", response_model=STSEventResponse)
-async def get_sts_event(event_id: str, db: AsyncSession = Depends(get_db)):
-    """Get detail of a specific STS encounter."""
-    result = await db.execute(select(STSEvent).where(STSEvent.id == event_id))
-    event = result.scalar_one_or_none()
+async def get_sts_event(event_id: UUID, db: AsyncSession = Depends(get_db)):
+    """Get detail of an STS meeting, by the id of any of its recordings."""
+    event = await load_joined_event(db, event_id)
     if not event:
         raise HTTPException(status_code=404, detail="STS event not found")
     from app.services.sts_classification import add_event_types
 
-    [response] = await add_event_types(db, [STSEventResponse.model_validate(event)])
+    [response] = await add_event_types(db, [event])
     return response
 
 
@@ -148,7 +148,7 @@ async def get_sts_event_journey(
     db: AsyncSession = Depends(get_db),
 ):
     """Both tankers' voyages on one timeline: source, transfer and destination."""
-    event = await db.get(STSEvent, event_id)
+    event = await load_joined_event(db, event_id)
     if not event:
         raise HTTPException(status_code=404, detail="STS event not found")
     return await build_sts_journey(db, event, days)

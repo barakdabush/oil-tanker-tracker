@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.services.ais_ingestion import fit_openwaters_boxes
 from app.models.system_log import SystemLog
@@ -501,6 +502,32 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
         "services": services,
         "pipelines": pipelines,
     }
+
+
+@router.get("/data-checks")
+async def get_data_checks(db: AsyncSession = Depends(get_db)):
+    """The last result of every data check (docs/data-checks.md). ``last_run_at`` is null before its first run."""
+    from app.services.data_checks.checks import CHECKS  # local import avoids circular deps
+    from app.services.data_checks.runner import load_latest_runs
+
+    runs = await load_latest_runs(db)
+    checks = []
+    for check in CHECKS:
+        run = runs.get(check.name)
+        checks.append({
+            "name": check.name,
+            "description": check.description,
+            "schedule": check.group.name,
+            "severity": check.severity,
+            "status": run.status if run else "not_run_yet",
+            "last_run_at": run and run.started_at,
+            "duration_ms": run and run.duration_ms,
+            "bad_rows": run and run.bad_rows,
+            "examples": run.examples if run else [],
+            "error": run and run.error,
+            "failing_since": run and run.failing_since,
+        })
+    return {"observe_only": settings.DATA_CHECKS_OBSERVE_ONLY, "checks": checks}
 
 
 @router.get("/openwaters-boxes", response_model=list[tuple[float, float, float, float]])

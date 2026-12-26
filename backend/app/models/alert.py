@@ -90,6 +90,10 @@ class STSEvent(Base):
     cargo_transfer = Column(String(16), nullable=True)  # confirmed, possible, unlikely, unknown
     cargo_from_mmsi = Column(BigInteger, nullable=True)
     sanctioned_vessel = Column(Boolean, nullable=True)
+    # The first meeting of the same pair that this row belongs to, or its own id; NULL = not checked yet
+    meeting_id = Column(UUID(as_uuid=True), ForeignKey("sts_events.id", ondelete="SET NULL"), nullable=True, index=True)
+    draft_basis = Column(String(8), nullable=True)  # own, split, shared; see app.services.draft_sharing
+    draft_shared_mmsi = Column(BigInteger, nullable=True)  # the ship whose draft change covers several meetings
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
 

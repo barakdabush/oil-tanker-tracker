@@ -13,7 +13,7 @@ from typing import Optional
 
 from app.config import settings
 from app.types.sts import HullFix
-from app.utils.cargo import get_class_laden_ballast_thresholds, recorded_draft_m
+from app.utils.cargo import get_class_laden_ballast_thresholds, is_draft_physically_valid
 from app.utils.geo import haversine_km
 from app.utils.sts_geometry import distance_m, is_alongside, max_alongside_distance_m
 
@@ -29,7 +29,7 @@ _MEETING_MIN_FIXES = 4
 _MEETING_MIN_SHARE = 0.6
 _STATIONARY_KNOTS = 1.0
 PAIR_SEARCH = timedelta(hours=72)  # The live detector often records only part of a long meeting
-_DRAFT_EDGE = timedelta(hours=1)
+DRAFT_EDGE = timedelta(hours=1)
 
 
 def _km(a, b) -> float:
@@ -84,8 +84,7 @@ def sailing_leg(fixes: Sequence) -> Optional[dict]:
 
 
 def valid_drafts(fixes: Sequence, length: Optional[float]) -> list[float]:
-    drafts = (recorded_draft_m(f.draft, f.time, length) for f in fixes)
-    return [draft for draft in drafts if draft is not None]
+    return [f.draft for f in fixes if is_draft_physically_valid(f.draft, length)]
 
 
 def load_state(draft: Optional[float], length: Optional[float]) -> str:
@@ -147,7 +146,7 @@ def full_meeting(start: datetime, end: datetime, tracks: Sequence, vessels: Sequ
     return min(start, window[0]), max(end, window[1])
 
 
-def _until_next_stop(fixes: Sequence) -> Sequence:
+def until_next_stop(fixes: Sequence) -> Sequence:
     """``fixes`` up to the first stop away from where they begin; oil may be handled there too."""
     for first, _ in find_stops(fixes):
         if _km(fixes[0], fixes[first]) > _MERGE_RADIUS_KM:
@@ -161,8 +160,8 @@ def drafts_around(
     """Last draft reported before a meeting, and the newest one after it but before the next stop."""
     lead = timedelta(hours=settings.STS_DRAFT_LOOKBACK_HOURS)
     lag = timedelta(hours=settings.STS_DRAFT_FOLLOWUP_HOURS)
-    before = valid_drafts(between(track, start - lead, start + _DRAFT_EDGE), length)
-    after = valid_drafts(_until_next_stop(between(track, end - _DRAFT_EDGE, end + lag)), length)
+    before = valid_drafts(between(track, start - lead, start + DRAFT_EDGE), length)
+    after = valid_drafts(until_next_stop(between(track, end - DRAFT_EDGE, end + lag)), length)
     return (before[-1] if before else None, after[-1] if after else None)
 
 

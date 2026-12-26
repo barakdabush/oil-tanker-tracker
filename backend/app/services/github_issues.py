@@ -83,14 +83,16 @@ class GitHubIssuesClient:
                 return False
             return True
 
-    async def find_open_issue_by_fingerprint(self, fingerprint: str) -> Optional[int]:
-        """Return an open auto-incident issue number matching fingerprint, if any."""
+    async def find_open_issue_by_fingerprint(
+        self, fingerprint: str, label: str = "auto-incident"
+    ) -> Optional[int]:
+        """Return an open issue number with this label matching fingerprint, if any."""
         if not fingerprint:
             return None
         async with httpx.AsyncClient(timeout=self._timeout, headers=self._headers) as client:
             resp = await client.get(
                 f"{GITHUB_API}/repos/{self.repo}/issues",
-                params={"state": "open", "labels": "auto-incident", "per_page": 100},
+                params={"state": "open", "labels": label, "per_page": 100},
             )
             if resp.status_code >= 300:
                 logger.warning(f"GitHub list_issues failed: HTTP {resp.status_code}")

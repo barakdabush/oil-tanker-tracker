@@ -131,6 +131,9 @@ services:
       GITHUB_INCIDENT_TOKEN: ${GITHUB_INCIDENT_TOKEN:-}
       GITHUB_REPO: ${GITHUB_REPO:-barakdabush/oil-tanker-tracker}
       AUTO_INCIDENTS_ENABLED: ${AUTO_INCIDENTS_ENABLED:-true}
+      DATA_CHECKS_ENABLED: ${DATA_CHECKS_ENABLED:-true}
+      # true: only store and log the results; false: also open GitHub issues
+      DATA_CHECKS_OBSERVE_ONLY: ${DATA_CHECKS_OBSERVE_ONLY:-true}
       DASHBOARD_URL: ${DASHBOARD_URL:-http://${SERVER_IP}:3000}
     command: python incident_worker.py
 
