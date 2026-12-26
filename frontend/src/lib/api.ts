@@ -249,20 +249,26 @@ export const getSTSSatelliteImageUrl = (eventId: string, productId: string, incl
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);
 
-// ─── Alert rules ────────────────────────────────────────────────────────────
+// ─── Admin actions and alert rules ──────────────────────────────────────────
 
 export class AdminKeyRejectedError extends Error {}
 
-async function changeAlertRules(path: string, method: string, adminKey: string, body?: object): Promise<void> {
-  const res = await fetch(`${getApiUrl()}/api/alerts/rules${path}`, {
+/** A request that only the owner may make: it changes data or starts a heavy job. */
+async function adminRequest(path: string, method: string, adminKey: string, body?: object): Promise<void> {
+  const res = await fetch(`${getApiUrl()}${path}`, {
     method,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminKey}` },
     body: body && JSON.stringify(body),
   });
   if (res.status === 401) throw new AdminKeyRejectedError();
   if (res.status === 503) throw new Error("The admin key is not set up on the server");
-  if (!res.ok) throw new Error(`Could not save (error ${res.status})`);
+  if (!res.ok) throw new Error(`The server refused (error ${res.status})`);
 }
+
+export const startAdminJob = (path: string, adminKey: string) => adminRequest(path, "POST", adminKey);
+
+const changeAlertRules = (path: string, method: string, adminKey: string, body?: object) =>
+  adminRequest(`/api/alerts/rules${path}`, method, adminKey, body);
 
 export const getAlertRules = () => fetchJSON<AlertRule[]>("/api/alerts/rules");
 

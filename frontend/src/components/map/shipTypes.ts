@@ -56,11 +56,13 @@ export function fillOf(v: Vessel): number | null {
 }
 
 // Slower than this, the course is mostly GPS noise (same rule as bow_direction in the backend)
-const MIN_SPEED_FOR_COURSE_KN = 2;
+export const MIN_SPEED_FOR_COURSE_KN = 2;
+
+/** The course as a direction of the bow; null for a slow ship or no course (AIS sends 360 for that). */
+export function courseOfMovingShip(speed: number | null | undefined, course: number | null | undefined): number | null {
+  return (speed ?? 0) >= MIN_SPEED_FOR_COURSE_KN && course != null && course >= 0 && course < 360 ? course : null;
+}
 
 /** Where the bow points. A stopped ship keeps its last known direction; null when there is none. */
-export function bowOf(v: Pick<Vessel, "last_heading" | "last_course" | "last_speed">): number | null {
-  if (v.last_heading != null) return v.last_heading;
-  const moving = (v.last_speed ?? 0) >= MIN_SPEED_FOR_COURSE_KN;
-  return moving && v.last_course != null && v.last_course < 360 ? v.last_course : null;
-}
+export const bowOf = (v: Pick<Vessel, "last_heading" | "last_course" | "last_speed">): number | null =>
+  v.last_heading ?? courseOfMovingShip(v.last_speed, v.last_course);

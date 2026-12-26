@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, desc, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.debug import require_debug_token
 from app.database import get_db
 from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily
 from app.schemas.global_oil_features import MarketSnapshotResponse
@@ -161,7 +162,7 @@ async def get_global_oil_snapshots(
     return out
 
 
-@router.post("/recalculate")
+@router.post("/recalculate", dependencies=[Depends(require_debug_token)])
 async def recalculate_global_oil_snapshots(
     days: int = Query(90, ge=1, le=730, description="Recalculate existing snapshots within the last N days"),
     db: AsyncSession = Depends(get_db),
