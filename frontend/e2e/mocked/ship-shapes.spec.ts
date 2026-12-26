@@ -240,3 +240,20 @@ test("a ship without a known speed is not shown as stopped in port", async ({ pa
   await expect(panel).toContainText("Speed Unknown");
   await expect(panel).toContainText("— kn");
 });
+
+test("crude ships carry an oil drop, not a cross, and it stays whole on a half full hull", async ({ page }) => {
+  const crude = { tanker_type: "crude", size_class: "VLCC", cargo_status: "laden" };
+  await openMap(page, [ship(1, -100, { ...crude, cargo_fill: 1 }), ship(2, 0, { ...crude, cargo_fill: 0.5 }), ship(3, 100, { ...crude, cargo_fill: 0 })]);
+  const isGreen = ([r, g]: number[]) => g > 130 && r < 60;
+  // Round part of the drop, on both sides of its middle line
+  for (const dx of [-3, 0, 3]) {
+    expect(isGreen(await pixel(page, 1, dx, 3))).toBe(false);
+    expect(isGreen(await pixel(page, 2, dx, 3))).toBe(false);
+    expect(isGreen(await pixel(page, 3, dx, 3))).toBe(true);
+  }
+  // Beside its point, and towards the bow, there is no bar and no pipe
+  for (const [dx, dy] of [[-4, -6], [4, -6], [0, -14]]) {
+    expect(isGreen(await pixel(page, 1, dx, dy))).toBe(true);
+    expect(isGreen(await pixel(page, 3, dx, dy))).toBe(false);
+  }
+});

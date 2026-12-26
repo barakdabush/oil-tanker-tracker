@@ -725,6 +725,26 @@ html, body {
   overflow-y: auto;
 }
 
+@media (min-width: 769px) {
+  .map-legend {
+    min-width: 240px;
+  }
+
+  /* On a short screen it scrolls, instead of covering the last layer buttons (Replay) */
+  .map-legend:not(.with-shapes, .in-replay) {
+    max-height: max(150px, calc(100% - 480px));
+    overflow-y: auto;
+  }
+
+  /* Above the replay controls */
+  .map-legend.in-replay {
+    bottom: 185px;
+    left: 158px;
+    max-height: calc(100% - 205px);
+    overflow-y: auto;
+  }
+}
+
 .ship-colour-switch {
   display: flex;
   align-items: center;

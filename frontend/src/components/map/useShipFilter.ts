@@ -8,7 +8,7 @@ export interface ShipFilter {
   toggleKind: (kind: ShipKind) => void;
   toggleSize: (size: SizeClass) => void;
   reset: () => void;
-  isShown: (vessel: Vessel) => boolean;
+  isShown: (ship: Pick<Vessel, "tanker_type" | "size_class">) => boolean;
   isActive: boolean;
 }
 
@@ -32,7 +32,7 @@ export function useShipFilter(): ShipFilter {
     setHiddenSizes(NOTHING);
   }, []);
   const isShown = useCallback(
-    (v: Vessel) => !hiddenKinds.has(kindOf(v).id) && !hiddenSizes.has(sizeOf(v).id),
+    (ship: Pick<Vessel, "tanker_type" | "size_class">) => !hiddenKinds.has(kindOf(ship).id) && !hiddenSizes.has(sizeOf(ship).id),
     [hiddenKinds, hiddenSizes],
   );
   const isActive = hiddenKinds.size + hiddenSizes.size > 0;

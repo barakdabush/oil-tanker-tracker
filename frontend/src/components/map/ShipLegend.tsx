@@ -46,12 +46,16 @@ export function ShipShapeLegend({
   counts,
   filter,
   hiddenShips,
+  replayMode,
 }: {
   colour: ShipColour;
   counts: Partial<Record<ShipKind, number>>;
   filter: ShipFilter;
   hiddenShips: number;
+  replayMode: boolean;
 }) {
+  // The load at a past moment is not known
+  const fills = replayMode ? FILLS.filter(({ fill }) => fill === null) : FILLS;
   return (
     <div className="ship-legend" data-testid="ship-shape-legend">
       <div className="ship-legend-title">Shape = cargo type · tap to hide</div>
@@ -95,7 +99,7 @@ export function ShipShapeLegend({
       )}
       <div className="ship-legend-title">Fill = cargo on board</div>
       <div className="ship-legend-row">
-        {FILLS.map(({ label, fill }) => (
+        {fills.map(({ label, fill }) => (
           <span key={label}>
             <ShipIcon kind="product" color={NEUTRAL} fill={fill} />
             {label}

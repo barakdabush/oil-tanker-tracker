@@ -125,6 +125,8 @@ function paint(ctx: CanvasRenderingContext2D, look: ShipLook, x: number, y: numb
 export interface ShipMarker extends L.CircleMarker {
   look: ShipLook;
   setLook(look: ShipLook): void;
+  /** New look and place with a single redraw, for the replay. */
+  moveTo(latlng: L.LatLngExpression, look: ShipLook): void;
   /** Px from the centre to the end of the drawn ship. */
   reach(): number;
 }
@@ -138,6 +140,11 @@ const ShipMarkerClass = L.CircleMarker.extend({
   setLook(this: any, look: ShipLook) {
     this.look = look;
     this.redraw();
+  },
+
+  moveTo(this: any, latlng: L.LatLngExpression, look: ShipLook) {
+    this.look = look;
+    this.setLatLng(latlng);
   },
 
   reach(this: any) {
