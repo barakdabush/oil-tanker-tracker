@@ -128,6 +128,13 @@ export default function BarrelsMovedCard() {
           discharged ({c.observed_loads.toLocaleString()} loads, {c.observed_discharges.toLocaleString()} discharges
           seen as draft jumps). That is a floor: it counts only ships we heard before and after.
         </p>
+        {data.calculation_changed_at && (
+          <p data-testid="barrels-moved-changed" style={{ margin: "4px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
+            Since {new Date(data.calculation_changed_at).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })} we
+            work out cargo in a new way, so the numbers on this card differ from the ones shown before. All days in the chart
+            use the new way.
+          </p>
+        )}
       </div>
 
       <div style={{ padding: "12px 16px 16px" }}>

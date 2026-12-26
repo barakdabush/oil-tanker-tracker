@@ -60,7 +60,7 @@ class OilFlowEstimator:
         vessels = (
             await session.execute(
                 select(
-                    Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.dwt, Vessel.min_draft, Vessel.max_draft,
+                    Vessel.mmsi, Vessel.length, Vessel.beam, Vessel.dwt, Vessel.own_empty_draft, Vessel.own_full_draft,
                     Vessel.superseded_by_mmsi,
                 ).where(
                     and_(
@@ -72,7 +72,7 @@ class OilFlowEstimator:
             )
         ).all()
         specs = {
-            r.mmsi: ShipSpec(r.mmsi, r.length, r.beam, r.dwt, r.min_draft, r.max_draft)
+            r.mmsi: ShipSpec(r.mmsi, r.length, r.beam, r.dwt, r.own_empty_draft, r.own_full_draft)
             for r in vessels
             if (r.length or 0) >= OCEAN_MIN_LENGTH_M or (r.dwt or 0) >= OCEAN_MIN_DWT
         }

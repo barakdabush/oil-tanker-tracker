@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from app.utils.cargo import DWT_SOURCE_GROSS_TONNAGE, DWT_SOURCE_REGISTRY, contradicts_hull
+from app.utils.cargo import DWT_SOURCE_GROSS_TONNAGE, DWT_SOURCE_REGISTRY, contradicts_hull, fits_full_load
 from app.utils.gas_carriers import gas_carrier_reason
 
 # (gross tonnage below, tonnes of deadweight per GT): medians per size band
@@ -32,6 +32,7 @@ class RegistryEntry:
     deadweight: Optional[float]
     gross_tonnage: Optional[float]
     deadweight_source: str = DWT_SOURCE_REGISTRY
+    draught: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class RegistryMatch:
     dwt: Optional[float]
     dwt_source: Optional[str]
     is_gas_carrier: bool
+    full_draft: Optional[float] = None  # registered maximum draught, checked against the deadweight
     ship_type: str = ""  # the register's wording, read by app.utils.tanker_types
 
 
@@ -75,16 +77,18 @@ def match_registry(
         low, high = _PLAUSIBLE_DWT_PER_GT
         fits_tonnage = not gross_tonnage or low <= registered / gross_tonnage <= high
         if fits_tonnage and _fits_hull(registered, length, beam):
-            return RegistryMatch(registered, entry.deadweight_source, is_gas, entry.ship_type)
+            # The register mixes maximum draughts with ones read from AIS on a day the ship was not full
+            full = entry.draught if entry.draught and fits_full_load(entry.draught, registered, length, beam) else None
+            return RegistryMatch(registered, entry.deadweight_source, is_gas, full, entry.ship_type)
 
     if entry.ship_type and not _has_word(entry.ship_type, _TANKER_TYPE_WORDS):
         return None
     if not gross_tonnage:
         # A row without any tonnage can only tell the type
-        return None if registered else RegistryMatch(None, None, is_gas, entry.ship_type)
+        return None if registered else RegistryMatch(None, None, is_gas, ship_type=entry.ship_type)
     estimated = _dwt_from_gross_tonnage(gross_tonnage, is_gas)
     if contradicts_hull(estimated, length, beam):
         return None
     if dwt_source not in (None, DWT_SOURCE_GROSS_TONNAGE):
-        return RegistryMatch(None, None, is_gas, entry.ship_type)
-    return RegistryMatch(estimated, DWT_SOURCE_GROSS_TONNAGE, is_gas, entry.ship_type)
+        return RegistryMatch(None, None, is_gas, ship_type=entry.ship_type)
+    return RegistryMatch(estimated, DWT_SOURCE_GROSS_TONNAGE, is_gas, ship_type=entry.ship_type)
