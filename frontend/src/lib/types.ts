@@ -1548,6 +1548,8 @@ export interface OilOnWaterResponse {
   current: OilOnWaterCurrent;
   /** The first estimate that counts a ship with several MMSIs once; null when the history has no such step. */
   counted_once_since?: { time: string; ships: number; bbl: number } | null;
+  /** The first estimate with the present cargo calculation; null when the history has no such step. */
+  calculation_changed_at?: string | null;
   history: OilOnWaterPoint[];
 }
 
@@ -1611,6 +1613,8 @@ export interface OilFlowPoint {
 export interface OilFlowResponse {
   as_of: string | null;
   method: string;
+  /** When the present cargo calculation was first used; null when it is older than the days asked for. */
+  calculation_changed_at?: string | null;
   current: OilFlowCurrent | null;
   history: OilFlowPoint[];
 }

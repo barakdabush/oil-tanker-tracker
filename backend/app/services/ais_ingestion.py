@@ -718,6 +718,8 @@ async def _coverage_monitor_tick(loop) -> None:
 
 
 AIS_STREAM_STABLE_SECONDS = 60.0
+# A stream normally brings dozens of messages a second, so this long without any means that it is dead
+AIS_STREAM_SILENCE_SECONDS = 180.0
 
 
 async def _run_stream_loop(
@@ -774,6 +776,17 @@ async def _run_stream_loop(
             backoff = min(backoff * 1.5, 60)
 
 
+async def _messages(ws, source_name: str):
+    """The messages of a stream. Raises TimeoutError when it stays open but sends nothing, so that we reconnect."""
+    while True:
+        try:
+            raw_msg = await asyncio.wait_for(ws.recv(), timeout=AIS_STREAM_SILENCE_SECONDS)
+        except TimeoutError:
+            logger.warning(f"AIS ({source_name}) is connected but sent nothing for {AIS_STREAM_SILENCE_SECONDS:.0f}s")
+            raise
+        yield raw_msg
+
+
 async def _connect_and_consume_aisstream():
     """Connect to aisstream.io WebSocket and consume messages."""
     # aisstream.io expects [[top-left lat, top-left lon], [bottom-right lat, bottom-right lon]]
@@ -806,7 +819,7 @@ async def _connect_and_consume_aisstream():
                 f"{len(TERMINAL_BBOXES)} oil terminals)"
             )
 
-        async for raw_msg in ws:
+        async for raw_msg in _messages(ws, "aisstream"):
             try:
                 msg = json.loads(raw_msg)
                 _source_stats["aisstream"]["messages_received"] += 1
@@ -1021,7 +1034,7 @@ async def _connect_and_consume_openwaters(east: bool):
         await ws.send(json.dumps(subscribe_msg))
         logger.info(f"✅ Connected to Open Waters AIS — subscribed to {len(boxes)} bounding box(es)")
 
-        async for raw_msg in ws:
+        async for raw_msg in _messages(ws, "openwaters"):
             try:
                 event = json.loads(raw_msg)
                 msg = _normalize_openwaters_event(event)

@@ -6,7 +6,7 @@
   number is unknown. The deleted rows are kept in data_repair_undo.
 
 Revision ID: add_port_presence_daily
-Revises: repair_vessel_drafts
+Revises: add_vessel_draft_history
 Create Date: 2026-12-25
 """
 
@@ -15,7 +15,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "add_port_presence_daily"
-down_revision: Union[str, None] = "repair_vessel_drafts"
+down_revision: Union[str, None] = "add_vessel_draft_history"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
