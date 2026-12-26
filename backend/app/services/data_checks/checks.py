@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_
+from sqlalchemy import BigInteger, and_, literal_column
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import aliased
 
@@ -25,6 +25,7 @@ from app.utils.geo import (
     NAUTICAL_MILE_KM,
     NULL_ISLAND_EPSILON_DEG,
 )
+from app.utils.mmsi_mid import has_valid_imo
 from app.utils.port_zones import commercial_tanker_filter
 
 
@@ -68,6 +69,7 @@ _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commerc
 _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
 _FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
+_MAX_SHIPS_FAR_INLAND = 10  # 4 barges with a wrong size or none on 26 December 2026
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
 # estimate_dwt_from_dimensions() in SQL, for hulls it accepts
@@ -87,13 +89,9 @@ _JUDGED_HULL_DWT = (
 )
 
 
-def _valid_imo(column: str) -> str:
-    """is_valid_imo() in SQL: garbled numbers such as 20 are shared by ships that have nothing in common."""
-    checksum = " + ".join(f"{column} / {10 ** (6 - i)} % 10 * {7 - i}" for i in range(6))
-    return (
-        f"(({column} BETWEEN 1000000 AND 1999999 OR {column} BETWEEN 5000000 AND 9999999) "
-        f"AND ({checksum}) % 10 = {column} % 10 AND {column} NOT IN (1234567, 5555555))"
-    )
+def _valid_imo(imo_column: str) -> str:
+    """Garbled numbers such as 20 are shared by ships that have nothing in common."""
+    return f"({_as_sql(has_valid_imo(literal_column(imo_column, BigInteger)))})"
 
 
 def _km(lat: str, lon: str, other_lat: str, other_lon: str) -> str:
@@ -423,6 +421,20 @@ CHECKS: tuple[DataCheck, ...] = (
             f"SELECT '{what}' AS source, ({newest})::timestamptz AS newest, '{allowed}' AS allowed_age"
             for what, newest, allowed in _PIPELINES
         ) + ") sources WHERE newest IS NULL OR newest < now() - allowed_age::interval",
+    ),
+    DataCheck(
+        "river_barges_shown", NIGHTLY, WARNING,
+        f"More than {_MAX_SHIPS_FAR_INLAND} ships on the map lie on the Rhine above Duisburg or on the upper Danube, where "
+        "sea-going tankers do not come. So river barges are shown and counted as tankers again.",
+        f"""
+        WITH inland AS (
+            SELECT mmsi, name, imo, callsign, length, beam, last_lat, last_lon FROM vessels
+            WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
+              AND ((last_lat BETWEEN 47.4 AND 51.3 AND last_lon BETWEEN 6.3 AND 9)
+                   OR (last_lat BETWEEN 47.4 AND 49 AND last_lon BETWEEN 12.5 AND 19.2))
+        )
+        SELECT * FROM inland WHERE (SELECT count(*) FROM inland) > {_MAX_SHIPS_FAR_INLAND}
+        """,
     ),
     # At night on purpose: right after its first deploy the scan has thousands of old recordings to check, which
     # takes up to about 14 hours. That can fail one night, but not two in a row, so it opens no issue.

@@ -43,6 +43,12 @@ def is_latest_record(vessel_model: Any):
     return vessel_model.superseded_by_mmsi.is_(None)
 
 
+def of_shown_ship(mmsi_column: Any):
+    """SQLAlchemy WHERE predicate for rows about a ship that is shown. The detectors no longer look at a
+    ship that is not, so a row such as an open AIS gap would stay as it was."""
+    return mmsi_column.in_(select(Vessel.mmsi).where(commercial_tanker_filter(Vessel)))
+
+
 async def _find_tracked(session: AsyncSession, mmsis: list[int]) -> set[int]:
     """Those that the counts would include."""
     query = select(Vessel.mmsi).where(

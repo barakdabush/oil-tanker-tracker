@@ -862,6 +862,7 @@ async def get_port_vessels(
         Vessel.current_port_id == port_id,
         Vessel.operational_state.in_(["anchored_waiting", "at_port"]),
         Vessel.last_seen >= cutoff,
+        commercial_tanker_filter(Vessel),
         is_latest_record(Vessel),
     )
 
