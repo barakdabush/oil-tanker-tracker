@@ -3,28 +3,16 @@
 from datetime import datetime, timedelta, timezone
 
 import psycopg2.extras
-import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app.api.alerts import list_dark_fleet
 from app.api.analytics import get_dashboard, get_fleet_status
 from app.api.global_oil_features import get_global_oil_snapshots
 from app.api.ports import get_port_vessels
-from app.config import settings
 from app.models import Vessel
 from app.services.data_checks.checks import _as_sql
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter
 from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
 from tests.data_checks.cases import ship, snapshot
-
-
-@pytest.fixture
-async def session(db):
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
-    async with AsyncSession(engine) as session:
-        yield session
-    await engine.dispose()
 
 
 def test_rule_is_the_same_in_postgresql_and_python(db):

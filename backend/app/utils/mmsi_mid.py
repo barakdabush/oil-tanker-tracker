@@ -359,6 +359,16 @@ def is_valid_imo(imo: Optional[int]) -> bool:
     return checksum == digits[6]
 
 
+def read_imo(sent: Any) -> Any:
+    """The IMO number a ship meant. Some ships add two zeros: 921525600 is 9215256.
+
+    Only when the first seven digits pass the check digit. Any other number is returned as it was sent.
+    """
+    if isinstance(sent, int) and 100_000_000 <= sent <= 999_999_999 and sent % 100 == 0 and is_valid_imo(sent // 100):
+        return sent // 100
+    return sent
+
+
 MIN_ASPECT_RATIO, MAX_ASPECT_RATIO = 3.6, 11.8  # Length / beam
 
 
