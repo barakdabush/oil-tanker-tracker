@@ -50,6 +50,7 @@ Worked out once per finished day and stored in `port_presence_daily`, with its s
 2. **`replay`**: where it does not agree, and before 18 December 2026 when the port areas last changed, the stored
    positions are replayed with the areas of today, at eight moments of the day (1:30, 4:30 ... 22:30 UTC). A replay is used only
    when it is at most 15% from the history, at the ports where the history is sure.
+   The big ports got their mapped areas in the evening of 3 December 2026; others followed on 9 and 18 December.
 3. **`unknown`**: neither can be trusted. The graph shows "No data". A count at midnight is never mixed in.
 
 **River barges are left out** of the averages, as in the live count (`inland-barges.md`). `port_daily_stats` includes them
@@ -60,6 +61,11 @@ and the count at midnight was 0. A ship that went silent in a port is therefore 
 48 hours. A port and day are unknown when such ships are over 20% of all, or outnumber the ships heard at midnight. At the ports we
 hear well this share was 16% or less on 25 December, and 25% or more at nine others, such as Corpus Christi, Milford Haven and Mumbai.
 Those can stay without a line. Limits: a day can still be up to 20% low, and a silence of more than 48 hours is no longer seen.
+
+**The graph starts at 4 December 2026.** Days before it show "No data". Until the evening of 3 December everything within 25 km
+of a big port counted as waiting, and eight ports that were added that evening (such as Istanbul, Balboa and Shinas) had 0
+ships. A replay cannot repair those days, as there is no sure history to judge it by. 4 December is the first full day in the
+new areas: they were live by 19:53 UTC the evening before, and a replay with the areas of today differs by 4%.
 
 **One ship counts once.** After a change of MMSI a ship has two records. The live count leaves out the old one. For past
 days that would lose the ship, as then only the old record saw it. So both records are joined into one ship.
@@ -117,8 +123,12 @@ busy. Opening a port reads about 60 stored rows, and no positions.
 
 In the same test the replay was 0.8% from the exact average, and agreed at all 74 ports.
 
-## Not proven
+## Checked on production
 
-Nothing was compared with production: there was no access to its database. After a deploy, look in `/api/system/logs` for
-"Ships per port": one line per day with the differences, and a "summary" line with the port-days from history, replayed and
-unknown, and the ports that have no normal.
+On 26 December 2026, the first run: for 4 to 18 December the replay was within 4% of the history at the sure ports. For 26 November to
+25 December 638 port-days came from the history, 7 were replayed and 307 were unknown. 18 of 47 ports had no normal yet, most because
+they were followed for less than 9 days. The log shows this again after each deploy: search "Ships per port" in `/api/system/logs`. There is
+one line per day, with the differences and the share of silent ships per port, and one "summary" line.
+
+**Not solved:** a port where we hear no ship at all shows 0 and not "No data", also in the live count. On that day this was so at Ras
+Tanura and Ain Sukhna, for example.

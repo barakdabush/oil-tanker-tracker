@@ -1,7 +1,7 @@
 """Ships inside, waiting at and coming to a port, on a real PostgreSQL (TEST_DATABASE_URL; no PostGIS needed)."""
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import psycopg2
 import psycopg2.extras
@@ -286,6 +286,17 @@ async def test_a_day_that_differs_and_cannot_be_replayed_is_unknown(db, session,
     assert day.source == UNKNOWN
     db.execute("SELECT inside_avg, waiting_avg, data_source FROM port_presence_daily")
     assert db.fetchall() == [(None, None, UNKNOWN)]
+
+
+async def test_days_in_the_old_port_areas_are_never_filled(db, session):
+    """Until the evening of 3 December 2026 ports had no mapped areas, or were not followed: 8 of them showed a false 0."""
+    _ship(db, 1)
+    db.execute(
+        "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at) "
+        "VALUES (gen_random_uuid(), 1, 'at_port', 25, '2026-11-18')"
+    )
+    assert await missing_days(session, date(2026, 12, 7)) == [date(2026, 12, 6), date(2026, 12, 5), date(2026, 12, 4)]
+    assert await missing_days(session, date(2026, 12, 4)) == []
 
 
 async def test_days_are_filled_once_and_only_when_the_history_covers_them(db, session):
