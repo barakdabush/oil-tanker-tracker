@@ -17,10 +17,11 @@ import json
 import re
 from typing import Any, Optional
 
-from sqlalchemy import BigInteger, Float, and_, column, func, not_, or_, table
+from sqlalchemy import BigInteger, Float, String, and_, column, func, not_, or_, table
 from sqlalchemy.dialects import postgresql
 
 from app.config import settings
+from app.utils.cargo import sourced_dwt
 from app.utils.mmsi_mid import MID_TO_ISO2, has_valid_imo, is_valid_imo
 
 # Type alias: (bbox=(min_lon, min_lat, max_lon, max_lat), polygons=[rings...])
@@ -67,11 +68,18 @@ def is_small_barge_or_harbor_craft(
 
 
 def is_inland_tank_barge(
-    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None, *, imo: Optional[int], mmsi: int
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float] = None,
+    *,
+    dwt_source: Optional[str],
+    imo: Optional[int],
+    mmsi: int,
 ) -> bool:
     """True for a ship of river size, from a country with rivers, without a valid IMO number.
 
-    Missing beam or length never matches, so vessels with incomplete static data are kept.
+    Missing beam or length never matches, so vessels with incomplete static data are kept. A deadweight without a
+    source is our own guess from the size (9,000 t for 135 x 14 m), so it says nothing more about the ship.
     ``commercial_tanker_filter`` is the same rule in SQL.
     """
     if not beam_m or beam_m <= 0 or not length_m or length_m <= 0:
@@ -79,18 +87,24 @@ def is_inland_tank_barge(
     return (
         beam_m <= INLAND_BARGE_MAX_BEAM_M
         and length_m <= INLAND_BARGE_MAX_LENGTH_M
-        and (dwt or 0.0) < INLAND_BARGE_MAX_DWT
+        and (sourced_dwt(dwt, dwt_source) or 0.0) < INLAND_BARGE_MAX_DWT
         and mmsi // _MMSI_AFTER_MID in RIVER_MIDS
         and not is_valid_imo(imo)
     )
 
 
 def is_commercial_tanker(
-    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float], *, imo: Optional[int], mmsi: int
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    *,
+    dwt_source: Optional[str],
+    imo: Optional[int],
+    mmsi: int,
 ) -> bool:
     """The same rule as `commercial_tanker_filter`, for a ship that is already loaded."""
     return not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
-        length_m, beam_m, dwt, imo=imo, mmsi=mmsi
+        length_m, beam_m, dwt, dwt_source=dwt_source, imo=imo, mmsi=mmsi
     )
 
 
@@ -102,7 +116,7 @@ def commercial_tanker_filter(vessel_model: Any):
         beam <= INLAND_BARGE_MAX_BEAM_M,
         length > 0,
         length <= INLAND_BARGE_MAX_LENGTH_M,
-        func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT,
+        or_(vessel_model.dwt_source.is_(None), func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT),
         or_(*(vessel_model.mmsi.between(mid * _MMSI_AFTER_MID, (mid + 1) * _MMSI_AFTER_MID - 1) for mid in RIVER_MIDS)),
         not_(has_valid_imo(vessel_model.imo)),
     )
@@ -121,8 +135,8 @@ def commercial_tanker_filter(vessel_model: Any):
 # The same filter for raw SQL that calls the vessels table ``v``. Only numbers from settings, so no bind parameters
 COMMERCIAL_TANKER_SQL_PREDICATE = str(
     commercial_tanker_filter(
-        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("imo", BigInteger),
-              column("mmsi", BigInteger)).c
+        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("dwt_source", String),
+              column("imo", BigInteger), column("mmsi", BigInteger)).c
     ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
 )
 

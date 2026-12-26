@@ -37,7 +37,7 @@ from app.services.vessel_state_classifier import DARK_AGE_HOURS
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
 from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, SILENT_STATES
 from app.utils.port_overview import COUNT_WINDOW_DAYS, MIN_COUNT_DAYS, counts_agree
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import SHOWN_SHIPS_RULE, commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
@@ -288,10 +288,11 @@ async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
         now = datetime.now(timezone.utc)
         stmt = pg_insert(PortPresenceDaily).values([
             {"port_id": r.port_id, "stat_date": day, "inside_avg": r.average and r.average.inside,
-             "waiting_avg": r.average and r.average.waiting, "data_source": r.source, "updated_at": now}
+             "waiting_avg": r.average and r.average.waiting, "data_source": r.source,
+             "shown_ships_rule": SHOWN_SHIPS_RULE, "updated_at": now}
             for r in results
         ])
-        columns = ("inside_avg", "waiting_avg", "data_source", "updated_at")
+        columns = ("inside_avg", "waiting_avg", "data_source", "shown_ships_rule", "updated_at")
         await session.execute(stmt.on_conflict_do_update(
             index_elements=["port_id", "stat_date"], set_={name: getattr(stmt.excluded, name) for name in columns},
         ))
@@ -329,12 +330,14 @@ async def log_summary(session: AsyncSession, today: date) -> None:
 
 
 async def missing_days(session: AsyncSession, today: date) -> list[date]:
-    """Finished days of the graph that are not stored yet, newest first. The history must cover the whole day."""
+    """Finished days of the graph that are not stored yet with the present rule for barges, newest first. The history must cover the whole day."""
     history_start = (await session.execute(select(func.min(VesselStateHistory.started_at)))).scalar()
     if history_start is None:
         return []
     first = max(today - timedelta(days=COUNT_WINDOW_DAYS), history_start.astimezone(timezone.utc).date() + timedelta(days=1))
-    query = select(PortPresenceDaily.stat_date).where(PortPresenceDaily.stat_date >= first).distinct()
+    query = select(PortPresenceDaily.stat_date).where(
+        PortPresenceDaily.stat_date >= first, PortPresenceDaily.shown_ships_rule == SHOWN_SHIPS_RULE
+    ).distinct()
     stored = set((await session.execute(query)).scalars().all())
     days = (today - timedelta(days=age) for age in range(1, (today - first).days + 1))
     return [day for day in days if day not in stored]
