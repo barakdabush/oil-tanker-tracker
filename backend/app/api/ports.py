@@ -25,8 +25,6 @@ from app.utils.port_status import (
 from app.utils.port_capacity import berth_utilization
 from app.utils.port_zones import (
     COMMERCIAL_TANKER_SQL_PREDICATE,
-    MIN_COMMERCIAL_TANKER_DWT,
-    MIN_COMMERCIAL_TANKER_LENGTH_M,
     classify_berth_usage_level,
     commercial_tanker_filter,
 )
@@ -202,8 +200,6 @@ async def get_port_congestion(
     params: dict = {
         "limit": limit,
         "long_stay_hours": LONG_STAY_HOURS,
-        "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
-        "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
         "waited_min_hours": WAITED_MIN_HOURS,
     }
     if region:
@@ -454,11 +450,7 @@ async def get_ports_summary(
                   AND last_seen >= NOW() - INTERVAL '48 hours'
                   AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - state_since)) / 3600.0) < :long_stay_hours
             """),
-            {
-                "long_stay_hours": LONG_STAY_HOURS,
-                "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
-                "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
-            },
+            {"long_stay_hours": LONG_STAY_HOURS},
         )
     ).one_or_none()
     global_active_med = (
@@ -787,6 +779,7 @@ async def get_port_vessels(
         Vessel.current_port_id == port_id,
         Vessel.operational_state.in_(["anchored_waiting", "at_port"]),
         Vessel.last_seen >= cutoff,
+        commercial_tanker_filter(Vessel),
         is_latest_record(Vessel),
     )
 

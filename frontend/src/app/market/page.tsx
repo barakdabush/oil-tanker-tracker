@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { getApiUrl } from "@/lib/config";
 import type { MarketSnapshotResponse } from "@/lib/types";
+import BargesHiddenNote from "@/components/BargesHiddenNote";
 import BottomLineCard from "@/components/BottomLineCard";
 import SpikeOutlookCard from "@/components/SpikeOutlookCard";
 
@@ -11,6 +12,7 @@ import SpikeOutlookCard from "@/components/SpikeOutlookCard";
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
 const Line = dynamic(() => import("recharts").then((m) => m.Line), { ssr: false });
 const Bar = dynamic(() => import("recharts").then((m) => m.Bar), { ssr: false });
+const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: false });
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
@@ -19,6 +21,10 @@ const Legend = dynamic(() => import("recharts").then((m) => m.Legend), { ssr: fa
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
 type FeatureKey = Exclude<keyof MarketSnapshotResponse, "snapshot_date" | "brent_close_usd" | "wti_close_usd">;
+// Counts of silent and idle ships, where river barges made up a part
+const FEATURES_WITH_BARGES: FeatureKey[] = [
+  "dark_vessels_count", "new_ais_gaps_24h", "resolved_gaps_24h", "avg_gap_duration_hours", "vessels_idle_gt_48h",
+];
 type TargetMode = "level" | "pct_change";
 type LagDays = 0 | 1 | 3 | 7;
 
@@ -431,6 +437,9 @@ export default function MarketIntelligencePage() {
     ? groupCorrelationRows
     : groupCorrelationRows.slice(0, CORRELATION_PREVIEW_ROWS);
 
+  const bargesHiddenFrom = FEATURES_WITH_BARGES.includes(selectedFeature)
+    ? data.find((d) => d.is_first_day_without_barges)?.snapshot_date
+    : null;
   const activeFeatureConfig = FEATURE_OPTIONS.find((o) => o.key === selectedFeature) || FEATURE_OPTIONS[0];
 
   return (
@@ -702,6 +711,9 @@ export default function MarketIntelligencePage() {
                     />
                     <Legend wrapperStyle={{ fontSize: '13px', paddingTop: '10px' }} />
 
+                    {bargesHiddenFrom && (
+                      <ReferenceLine yAxisId="right" x={bargesHiddenFrom} stroke="#94a3b8" strokeDasharray="2 3" />
+                    )}
                     {/* Plot the Selected Feature on the Right Axis as a Bar */}
                     <Bar 
                       yAxisId="right" 
@@ -740,6 +752,7 @@ export default function MarketIntelligencePage() {
                 </ResponsiveContainer>
               </div>
             )}
+            <BargesHiddenNote from={bargesHiddenFrom} />
           </div>
         </div>
 

@@ -1219,11 +1219,7 @@ class ChokepointMonitor:
             # Find all commercial tankers that have positions in the target window using an EXISTS
             # semi-join on (mmsi, time) so Postgres stops at the first matching row per tanker
             # instead of scanning and deduplicating millions of vessel_positions rows.
-            from app.utils.port_zones import (
-                COMMERCIAL_TANKER_SQL_PREDICATE,
-                MIN_COMMERCIAL_TANKER_DWT,
-                MIN_COMMERCIAL_TANKER_LENGTH_M,
-            )
+            from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
             if pos_fetch_start is not None:
                 tanker_rows = (
@@ -1243,8 +1239,6 @@ class ChokepointMonitor:
                         """),
                         {
                             "tanker_types": list(settings.AIS_TANKER_TYPES),
-                            "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
-                            "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
                             "pos_fetch_start": pos_fetch_start,
                         },
                     )
@@ -1266,8 +1260,6 @@ class ChokepointMonitor:
                         """),
                         {
                             "tanker_types": list(settings.AIS_TANKER_TYPES),
-                            "min_tanker_length_m": MIN_COMMERCIAL_TANKER_LENGTH_M,
-                            "min_tanker_dwt": MIN_COMMERCIAL_TANKER_DWT,
                         },
                     )
                 ).all()

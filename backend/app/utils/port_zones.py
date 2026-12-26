@@ -17,9 +17,11 @@ import json
 import re
 from typing import Any, Optional
 
-from sqlalchemy import and_, func, not_, or_
+from sqlalchemy import BigInteger, Float, and_, column, func, not_, or_, table
+from sqlalchemy.dialects import postgresql
 
 from app.config import settings
+from app.utils.mmsi_mid import MID_TO_ISO2, has_valid_imo, is_valid_imo
 
 # Type alias: (bbox=(min_lon, min_lat, max_lon, max_lat), polygons=[rings...])
 ParsedZone = tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]
@@ -34,22 +36,14 @@ MIN_COMMERCIAL_TANKER_DWT = settings.MIN_TANKER_DWT
 INLAND_BARGE_MAX_BEAM_M = settings.INLAND_BARGE_MAX_BEAM_M
 INLAND_BARGE_MAX_LENGTH_M = settings.INLAND_BARGE_MAX_LENGTH_M
 INLAND_BARGE_MAX_DWT = settings.INLAND_BARGE_MAX_DWT
+# Countries of the Rhine, Scheldt, Rhone and upper Danube, by the first three digits of an MMSI
+_RIVER_COUNTRIES = ("NL", "BE", "DE", "CH", "LU", "FR", "AT", "HU", "SK", "CZ", "RS")
+RIVER_MIDS = tuple(sorted(mid for mid, country in MID_TO_ISO2.items() if country in _RIVER_COUNTRIES))
+_MMSI_AFTER_MID = 1_000_000
 
-# Numeric literals from settings (not user input), so the predicate needs no extra bind params.
-_INLAND_BARGE_SQL = (
-    f"(COALESCE(v.beam, 0) > 0 AND COALESCE(v.beam, 0) <= {float(INLAND_BARGE_MAX_BEAM_M)} "
-    f"AND COALESCE(v.length, 0) > 0 AND COALESCE(v.length, 0) <= {float(INLAND_BARGE_MAX_LENGTH_M)} "
-    f"AND COALESCE(v.dwt, 0) < {float(INLAND_BARGE_MAX_DWT)})"
-)
-
-COMMERCIAL_TANKER_SQL_PREDICATE = (
-    "((v.length IS NULL OR v.length <= 0 "
-    "OR v.length >= :min_tanker_length_m "
-    "OR v.beam >= :min_tanker_length_m "
-    "OR v.dwt >= :min_tanker_dwt) "
-    f"AND NOT {_INLAND_BARGE_SQL})"
-)
-
+# Stored with each oil-on-water snapshot. Raise it when a change of who is shown moves the lines of a chart,
+# so that the chart can mark the day (app/services/method_changes.py)
+SHOWN_SHIPS_RULE = 2  # 2: river barges hidden by country and IMO number, not by width alone
 
 def is_small_barge_or_harbor_craft(
     length_m: Optional[float],
@@ -73,11 +67,12 @@ def is_small_barge_or_harbor_craft(
 
 
 def is_inland_tank_barge(
-    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None
+    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None, *, imo: Optional[int], mmsi: int
 ) -> bool:
-    """True when known dimensions match an inland tank barge (narrow, <=135 m, small DWT).
+    """True for a ship of river size, from a country with rivers, without a valid IMO number.
 
     Missing beam or length never matches, so vessels with incomplete static data are kept.
+    ``commercial_tanker_filter`` is the same rule in SQL.
     """
     if not beam_m or beam_m <= 0 or not length_m or length_m <= 0:
         return False
@@ -85,24 +80,31 @@ def is_inland_tank_barge(
         beam_m <= INLAND_BARGE_MAX_BEAM_M
         and length_m <= INLAND_BARGE_MAX_LENGTH_M
         and (dwt or 0.0) < INLAND_BARGE_MAX_DWT
+        and mmsi // _MMSI_AFTER_MID in RIVER_MIDS
+        and not is_valid_imo(imo)
     )
 
 
 def is_commercial_tanker(
-    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float], *, imo: Optional[int]
+    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float], *, imo: Optional[int], mmsi: int
 ) -> bool:
     """The same rule as `commercial_tanker_filter`, for a ship that is already loaded."""
-    return not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(length_m, beam_m, dwt)
+    return not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
+        length_m, beam_m, dwt, imo=imo, mmsi=mmsi
+    )
 
 
 def commercial_tanker_filter(vessel_model: Any):
     """SQLAlchemy WHERE predicate excluding small harbor craft (<60m) and inland tank barges."""
+    beam, length = func.coalesce(vessel_model.beam, 0), func.coalesce(vessel_model.length, 0)
     is_barge = and_(
-        func.coalesce(vessel_model.beam, 0) > 0,
-        func.coalesce(vessel_model.beam, 0) <= INLAND_BARGE_MAX_BEAM_M,
-        func.coalesce(vessel_model.length, 0) > 0,
-        func.coalesce(vessel_model.length, 0) <= INLAND_BARGE_MAX_LENGTH_M,
+        beam > 0,
+        beam <= INLAND_BARGE_MAX_BEAM_M,
+        length > 0,
+        length <= INLAND_BARGE_MAX_LENGTH_M,
         func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT,
+        or_(*(vessel_model.mmsi.between(mid * _MMSI_AFTER_MID, (mid + 1) * _MMSI_AFTER_MID - 1) for mid in RIVER_MIDS)),
+        not_(has_valid_imo(vessel_model.imo)),
     )
     return and_(
         or_(
@@ -114,6 +116,15 @@ def commercial_tanker_filter(vessel_model: Any):
         ),
         not_(is_barge),
     )
+
+
+# The same filter for raw SQL that calls the vessels table ``v``. Only numbers from settings, so no bind parameters
+COMMERCIAL_TANKER_SQL_PREDICATE = str(
+    commercial_tanker_filter(
+        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("imo", BigInteger),
+              column("mmsi", BigInteger)).c
+    ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+)
 
 
 def _point_in_ring(lon: float, lat: float, ring: list[tuple[float, float]]) -> bool:

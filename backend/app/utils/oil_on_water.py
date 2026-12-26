@@ -31,6 +31,7 @@ from app.utils.cargo import (
     estimate_cargo_on_board,
     estimate_laden_barrels_from_dwt,
 )
+from app.utils.port_zones import SHOWN_SHIPS_RULE
 
 LIVE_MAX_AGE_H = 6.0
 MAX_CARRY_DAYS = 30.0          # longest plausible laden voyage without a usable ETA
@@ -115,6 +116,7 @@ class OilOnWaterEstimate:
     def as_dict(self) -> dict:
         return {
             "cargo_calculation": CARGO_CALCULATION,
+            "shown_ships_rule": SHOWN_SHIPS_RULE,
             "total_bbl": round(self.total_bbl),
             "low_bbl": round(self.low_bbl),
             "high_bbl": round(self.high_bbl),

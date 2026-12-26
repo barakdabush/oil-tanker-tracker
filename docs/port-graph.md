@@ -52,8 +52,8 @@ Worked out once per finished day and stored in `port_presence_daily`, with its s
    when it is at most 15% from the history, at the ports where the history is sure.
 3. **`unknown`**: neither can be trusted. The graph shows "No data". A count at midnight is never mixed in.
 
-**Inland tank barges are left out** of the averages, as in the live count. `port_daily_stats` includes them (on 25 December 2026
-about 29 of 237 at Rotterdam), so the history is checked at midnight with barges, and averaged without.
+**River barges are left out** of the averages, as in the live count (`inland-barges.md`). `port_daily_stats` includes them
+(on 26 December 2026 Rotterdam had 64 ships at berth without them, and about 200 with them), so the history is checked at midnight with barges, and averaged without.
 
 **A day on which we could not hear the port is unknown, not low.** On 19 December 2026 the ships at many ports went silent
 and the count at midnight was 0. A ship that went silent in a port is therefore followed until it is heard again, for at most
@@ -83,8 +83,12 @@ Counted every 10 minutes. `port_inbound_daily` keeps the sum and the number of r
 runs is "No data".
 
 **The line starts again on the first full day after this change.** Earlier days had one count, by a rule that left out ships
-without an ETA. Destinations of the past are not stored, so those days cannot be rebuilt, and mixing the two would look like
+without an ETA and included river barges. Destinations of the past are not stored, so those days cannot be rebuilt, and mixing the two would look like
 a jump in the market. The line appears after 7 days. Until then the graph shows the number of now.
+
+## Time in port and wait time
+
+These still include river barges, on every day and in their normal. At river ports they describe other ships than the three lines do.
 
 ## Destination codes
 

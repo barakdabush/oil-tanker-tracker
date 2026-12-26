@@ -2,12 +2,11 @@
 
 import os
 from datetime import datetime, timedelta, timezone
-from itertools import product
 
 import psycopg2
 import psycopg2.extras
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -24,7 +23,8 @@ from app.services.port_presence import missing_days, record_port_day
 from app.services.port_stats_backfill import ZoneIndex
 from app.types.alert_rules import Measurement
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
-from app.utils.port_zones import commercial_tanker_filter, is_commercial_tanker
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
 
 _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
 _URL = _SERVER.set(database="port_ships_test")
@@ -89,7 +89,7 @@ def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_rec
 
 
 def _barge(db, mmsi):
-    """An inland tank barge. The count stored at midnight includes it, the live count of the port does not."""
+    """A river barge, with a Dutch MMSI and no IMO number. The count stored at midnight includes it, the live count of the port does not."""
     _ship(db, mmsi, length=110, beam=11.4)
 
 
@@ -197,7 +197,7 @@ async def test_a_port_that_does_not_match_is_replayed_from_positions(db, session
 
 
 async def test_barges_are_left_out_of_the_history_but_not_of_its_check(db, session):
-    for mmsi in range(1, 31):
+    for mmsi in (*range(1, 21), *range(244000021, 244000031)):
         (_barge if mmsi > 20 else _ship)(db, mmsi)
         _stay(db, mmsi, -10, 30)
     _midnight_count(db, 0, 0, days_ago=3)
@@ -208,7 +208,7 @@ async def test_barges_are_left_out_of_the_history_but_not_of_its_check(db, sessi
 
 async def test_barges_are_left_out_of_a_replay(db, session, zones):
     _port_with_sure_history(db)
-    for mmsi in range(1, 31):
+    for mmsi in (*range(1, 21), *range(244000021, 244000031)):
         (_barge if mmsi > 20 else _ship)(db, mmsi)
         _lies_at(db, mmsi, 51.9, 4.48, -3, 24)
     _midnight_count(db, 0, 0, days_ago=3)
@@ -217,15 +217,17 @@ async def test_barges_are_left_out_of_a_replay(db, session, zones):
     assert (days[ROTTERDAM].source, days[ROTTERDAM].average) == (REPLAY, (20, 0))
 
 
-async def test_the_two_forms_of_the_rule_for_barges_agree(db, session):
-    sizes = (None, 0, 11.4, 17.5, 40, 59.9, 60, 110, 135, 136, 250)
-    tonnes = (None, 0, 2999, 3000, 9999, 10000, 50000)
-    ships = list(product(sizes, sizes, tonnes))
+async def test_the_rule_for_barges_is_the_same_in_postgresql_and_python(db, session):
+    """Of ships with the same MMSI, one is enough: the test on SQLite has them all."""
+    ships = {ship[-1]: ship for ship in ALL_COMBINATIONS}
     psycopg2.extras.execute_values(
-        db, "INSERT INTO vessels (mmsi, length, beam, dwt) VALUES %s", [(n, *ship) for n, ship in enumerate(ships, 1)],
+        db, "INSERT INTO vessels (length, beam, dwt, imo, mmsi) VALUES %s", list(ships.values()), page_size=5000,
     )
-    passed = set((await session.execute(select(Vessel.mmsi).where(commercial_tanker_filter(Vessel)))).scalars())
-    assert passed == {n for n, ship in enumerate(ships, 1) if is_commercial_tanker(*ship, imo=None)}
+    expected = {mmsi for mmsi, ship in ships.items() if is_shown(*ship)}
+    assert 0 < len(expected) < len(ships)
+    assert set((await session.execute(select(Vessel.mmsi).where(commercial_tanker_filter(Vessel)))).scalars()) == expected
+    in_raw_sql = await session.execute(text(f"SELECT mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}"))
+    assert set(in_raw_sql.scalars()) == expected
 
 
 async def test_a_day_without_reception_is_unknown_and_not_empty(db, session, zones):
@@ -350,9 +352,10 @@ async def test_every_run_adds_to_the_day_and_a_port_without_a_code_has_no_row(db
 async def test_live_counts_are_compared_without_barges(db, session):
     """A port full of barges is not "quiet" because the live count leaves them out."""
     now = datetime.now(timezone.utc)
-    for mmsi in range(1, 9):  # 4 at berth and 4 waiting, half of them barges
-        (_barge if mmsi % 2 else _ship)(db, mmsi)
-        state = "at_port" if mmsi > 4 else "anchored_waiting"
+    for number in range(1, 9):  # 4 at berth and 4 waiting, half of them barges
+        mmsi = 244000000 + number
+        (_barge if number % 2 else _ship)(db, mmsi)
+        state = "at_port" if number > 4 else "anchored_waiting"
         db.execute("UPDATE vessels SET last_seen = %s, current_port_id = 25, operational_state = %s WHERE mmsi = %s", (now, state, mmsi))
     for age in range(1, 11):
         day = now.date() - timedelta(days=age)

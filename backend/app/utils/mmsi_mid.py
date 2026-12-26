@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
+
+from sqlalchemy import BigInteger, ColumnElement, and_, func, literal_column, or_
+from sqlalchemy.sql.elements import Grouping
 
 # Standard ITU Table of Maritime Identification Digits (MIDs) -> ISO 3166-1 alpha-2 country code.
 MID_TO_ISO2: dict[int, str] = {
@@ -357,6 +360,23 @@ def is_valid_imo(imo: Optional[int]) -> bool:
 
 
 MIN_ASPECT_RATIO, MAX_ASPECT_RATIO = 3.6, 11.8  # Length / beam
+
+
+def has_valid_imo(imo_column: Any) -> ColumnElement[bool]:
+    """``is_valid_imo`` as an SQL condition. False, never NULL, for a missing number."""
+    imo = func.coalesce(imo_column, 0)
+
+    def whole_part(value: Any, divisor: int) -> ColumnElement:
+        return value.op("/", return_type=BigInteger)(literal_column(str(divisor), BigInteger)).self_group()
+
+    # The check digit is the last digit of the sum, and 123 counts like its last digit 3 there
+    total = sum(whole_part(imo, 10 ** (6 - i)) * literal_column(str(7 - i), BigInteger) for i in range(6))
+    rest = Grouping(total - imo)
+    return and_(
+        or_(imo.between(1_000_000, 1_999_999), imo.between(5_000_000, 9_999_999)),
+        whole_part(rest, 10) * literal_column("10", BigInteger) == rest,
+        imo.not_in((1_234_567, 5_555_555)),  # Placeholders that pass the check digit
+    )
 
 
 def is_plausible_tanker_aspect_ratio(

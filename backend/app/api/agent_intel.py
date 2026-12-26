@@ -37,7 +37,7 @@ from app.models import (
     StraitRiskDaily,
     Vessel,
 )
-from app.services.ship_records import is_latest_record
+from app.services.ship_records import is_latest_record, of_shown_ship
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
     AgentIntelContextResponse,
@@ -86,7 +86,7 @@ async def get_agent_intel_context(
         await db.execute(
             select(func.count())
             .select_from(AISGap)
-            .where(and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None)))
+            .where(and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi)))
         )
     ).scalar() or 0
     ongoing_sts = (

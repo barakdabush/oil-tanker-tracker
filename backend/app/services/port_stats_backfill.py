@@ -295,7 +295,7 @@ async def count_ships_at(session, zones: ZoneIndex, moment: datetime) -> Counter
         latest_by_ship: dict[int, object] = {}
         for r in sorted(candidates, key=lambda row: row.time):
             a = attrs.get(r.mmsi)
-            if a is not None and is_commercial_tanker(a.length, a.beam, a.dwt, imo=a.imo):
+            if a is not None and is_commercial_tanker(a.length, a.beam, a.dwt, imo=a.imo, mmsi=a.mmsi):
                 latest_by_ship[a.superseded_by_mmsi or r.mmsi] = r
         ships: Counter = Counter()
         for r in latest_by_ship.values():

@@ -197,7 +197,7 @@ class GlobalOilFeatureBuilder:
             vessels_at_port = int(fleet_row.at_port or 0)
             avg_fleet_speed = round(float(fleet_row.avg_speed), 2) if fleet_row.avg_speed is not None else None
 
-            from app.services.ship_records import is_latest_record
+            from app.services.ship_records import is_latest_record, of_shown_ship
             from app.utils.port_zones import commercial_tanker_filter
 
             # On a past day the old record still stood for its ship until the new MMSI was heard
@@ -241,6 +241,7 @@ class GlobalOilFeatureBuilder:
                         AISGap.gap_start < day_end,
                         AISGap.gap_start >= day_start - timedelta(days=30),
                         or_(AISGap.gap_end.is_(None), AISGap.gap_end >= day_start),
+                        of_shown_ship(AISGap.mmsi),
                     )
                 )
             )).scalar() or 0

@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily
 from app.schemas.global_oil_features import MarketSnapshotResponse
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
+from app.services.method_changes import barges_hidden_from
 
 router = APIRouter()
 
@@ -77,6 +78,7 @@ async def get_global_oil_snapshots(
         reverse=True,
     )
 
+    no_barges_from = await barges_hidden_from(db, datetime.now(timezone.utc) - timedelta(days=days))
     out: list[MarketSnapshotResponse] = []
     for d in all_dates:
         s = snaps_by_date.get(d)
@@ -96,6 +98,7 @@ async def get_global_oil_snapshots(
         out.append(
             MarketSnapshotResponse(
                 snapshot_date=d,
+                is_first_day_without_barges=d == no_barges_from,
                 total_active_vessels=s.total_active_vessels if s else None,
                 vessels_in_transit=s.vessels_in_transit if s else None,
                 vessels_at_port=s.vessels_at_port if s else None,
