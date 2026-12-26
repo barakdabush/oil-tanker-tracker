@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.config import settings
 from app.services import passage_history, passage_monitor
 from app.services.alert_measurements import measure_chokepoint_transits
-from app.services.chokepoint_traffic import get_chokepoint_history, get_chokepoint_traffic, load_counted_days
+from app.services.chokepoint_traffic import (
+    get_chokepoint_history,
+    get_chokepoint_statuses,
+    get_chokepoint_traffic,
+    load_counted_days,
+)
 
 _NOW = datetime.now(timezone.utc).replace(microsecond=0)
 _TRACK = ((10, 50.80, 1.10), (8, 50.95, 1.40), (6, 51.20, 1.75), (4, 51.40, 2.00))  # hours ago, into the North Sea
@@ -150,6 +155,38 @@ def test_history_never_loads_all_positions_at_once(db, monkeypatch):
 
     _run(monkeypatch, work)
     assert max(sizes) == 7 and len(_passages_per_ship(db)) == 10
+
+
+def test_river_barges_are_in_no_count(db, monkeypatch):
+    """Not in the recount, not live, and not when a stored ship turns out to be one."""
+    _fill(db)
+    _pass_dover_daily(db, 9)
+    _ready_for_history(db, monkeypatch)
+    river_size = "length = 110, beam = 11.4, dwt = 2500"
+    db.execute(f"UPDATE vessels SET {river_size} WHERE mmsi = 1")  # Not from a country with rivers, so it stays
+    db.execute("INSERT INTO vessels (mmsi, ship_type, last_seen) VALUES (244000001, 80, %s)", (_NOW,))
+    db.execute(f"UPDATE vessels SET {river_size} WHERE mmsi = 244000001")
+    db.execute("INSERT INTO vessel_positions (mmsi, time, latitude, longitude) "
+               "SELECT 244000001, time, latitude, longitude FROM vessel_positions WHERE mmsi = 1")
+
+    async def passed_today(sessions):
+        async with sessions() as session:
+            return {c.name: c.gate_line_geojson and c.current_vessel_count for c in await get_chokepoint_statuses(session, 0)}
+
+    async def work(sessions):
+        await passage_monitor.PassageMonitor().scan(_NOW)
+        await passage_history.PassageHistory().count()
+        stored = _passages_per_ship(db)
+        db.execute("INSERT INTO chokepoint_hearing_daily SELECT id, %s::date - n, 50 FROM chokepoints, generate_series(0, 8) n "
+                   "ON CONFLICT (chokepoint_id, day) DO UPDATE SET tankers_heard = 50", (_NOW,))
+        before = (await passed_today(sessions))["Dover Strait"]
+        db.execute("INSERT INTO vessels (mmsi, ship_type, length, beam, dwt) VALUES (244000002, 80, 110, 11.4, 2500)")
+        db.execute("UPDATE chokepoint_passages SET mmsi = 244000002 WHERE mmsi = 102")
+        return stored, before, (await passed_today(sessions))["Dover Strait"]
+
+    stored, before, after = _run(monkeypatch, work)
+    assert 244000001 not in stored and len(stored) == 10
+    assert (before, after) == (10, 9)
 
 
 def test_strait_alerts_wait_for_the_recount(db, monkeypatch):

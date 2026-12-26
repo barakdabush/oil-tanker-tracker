@@ -10,6 +10,8 @@ class MarketSnapshotResponse(BaseModel):
     """Combined market snapshot + oil price data for ML analysis."""
 
     snapshot_date: date
+    # The counts of silent and idle ships step down here (docs/inland-barges.md)
+    is_first_day_without_barges: bool = False
 
     # Fleet Activity
     total_active_vessels: Optional[int] = None

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
+import BargesHiddenNote from "@/components/BargesHiddenNote";
 import { getApiUrl } from "@/lib/config";
 
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
@@ -74,7 +75,8 @@ interface OilFlowPulseResponse {
   headline: OilFlowHeadline;
   chokepoints: ChokepointFlowRow[];
   daily_series: DailyFeaturePoint[];
-  /** The first day with the present cargo calculation; null when the series has no such step. */
+  /** The first day without river barges; null when the series has no such step. */
+  barges_hidden_from?: string | null;
 }
 
 type FeatureKey =
@@ -263,6 +265,7 @@ export default function OilFlowPulseChart() {
   const hasNoDataDays = Boolean(data?.daily_series?.some((d) => d[selectedFeature] == null));
 
   const headline = data?.headline;
+  const bargesHiddenFrom = selectedFeature === "dark_vessels" ? data?.barges_hidden_from : null;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
   const selectedCpName =
     chokepointId == null
@@ -599,6 +602,9 @@ export default function OilFlowPulseChart() {
                       strokeOpacity={0.7}
                     />
                   )}
+                  {bargesHiddenFrom && (
+                    <ReferenceLine yAxisId="left" x={bargesHiddenFrom} stroke="#94a3b8" strokeDasharray="2 3" />
+                  )}
                   {featureDef.chartType === "bar" ? (
                     <Bar
                       yAxisId="left"
@@ -646,6 +652,8 @@ export default function OilFlowPulseChart() {
             Empty days: no data. It does not mean that no ships passed.
           </div>
         )}
+
+        <BargesHiddenNote from={bargesHiddenFrom} />
 
         {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (

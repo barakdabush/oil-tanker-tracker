@@ -16,14 +16,15 @@ from app.models import (
     DataCoverageDaily, MarketBarDaily, OilMarketSnapshot,
 )
 from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
+from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
-from app.services.ship_records import is_latest_record
+from app.services.ship_records import is_latest_record, of_shown_ship
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
     FleetStatus, DashboardStats, CargoEventResponse,
     IngestionDataPoint, PositionSourceStat,
 )
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
@@ -56,12 +57,12 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     # Dark vessels
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
+            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
     out_of_range = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
 
@@ -250,12 +251,12 @@ async def get_fleet_status(db: AsyncSession = Depends(get_db)):
     )).scalar() or 0
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
+            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
     out_of_range = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
 
@@ -503,6 +504,7 @@ async def get_oil_flow_pulse(
     since_ts = now_utc - timedelta(days=series_days + 1)
     since_24h = now_utc - timedelta(hours=24)
     # Asked first: a query below that fails is skipped, but no later one works in the same transaction
+    no_barges_from = await barges_hidden_from(db, now_utc - timedelta(days=days))
 
     params_base = {
         "since_ts": since_ts,
@@ -535,6 +537,7 @@ async def get_oil_flow_pulse(
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
                     WHERE ct.passed_at >= :since_ts AND ct.silence_hours <= :max_silence
+                      AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
                     ORDER BY DATE(ct.passed_at AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
@@ -565,7 +568,7 @@ async def get_oil_flow_pulse(
     # 2. Rolling last-24h deduplicated transits (avoids partial-day bias)
     rolling_24h_rows = (
         await db.execute(
-            text("""
+            text(f"""
                 WITH dedup24 AS (
                     SELECT DISTINCT ON (ct.chokepoint_id, ct.mmsi)
                         ct.chokepoint_id,
@@ -585,6 +588,7 @@ async def get_oil_flow_pulse(
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
                     WHERE ct.passed_at >= :since_24h AND ct.silence_hours <= :max_silence
+                      AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
                     ORDER BY ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
@@ -888,26 +892,10 @@ async def get_oil_flow_pulse(
         },
         "chokepoints": chokepoints_out,
         "daily_series": daily_series,
+        "barges_hidden_from": no_barges_from,
     }
 
 
-
-
-async def _cargo_calculation_changed_at(db: AsyncSession, since: datetime) -> Optional[str]:
-    """When estimates began to use the present cargo calculation; None if the time shown has no such step."""
-    from app.models import OilOnWaterSnapshot
-    from app.utils.cargo import CARGO_CALCULATION
-
-    # Older snapshots have no number, which reads as NULL
-    is_present = OilOnWaterSnapshot.detail["cargo_calculation"].as_integer() == CARGO_CALCULATION
-    first_shown, first_present = (
-        await db.execute(
-            select(func.min(OilOnWaterSnapshot.time), func.min(OilOnWaterSnapshot.time).filter(is_present)).where(
-                OilOnWaterSnapshot.time >= since
-            )
-        )
-    ).one()
-    return first_present.isoformat() if first_present is not None and first_present > first_shown else None
 
 
 @router.get("/oil-on-water")
@@ -961,7 +949,7 @@ async def get_oil_on_water(
             "ships": first_deduplicated.ships_superseded,
             "bbl": round(first_deduplicated.superseded_bbl),
         } if has_step else None,
-        "calculation_changed_at": await _cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
+        "calculation_changed_at": await cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
         "history": [
             {
                 "time": r.time.isoformat(),
@@ -1015,7 +1003,7 @@ async def get_barrels_moved(
     return {
         "as_of": latest.time.isoformat() if latest else None,
         "method": "own_ais_draft_steps_littles_law",
-        "calculation_changed_at": await _cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
+        "calculation_changed_at": await cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
         "current": dict(latest.detail) if latest else None,
         "history": [
             {

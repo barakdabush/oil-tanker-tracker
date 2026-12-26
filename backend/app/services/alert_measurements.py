@@ -5,19 +5,19 @@ history, or the tracker itself was blind. An outage must not look like a quiet p
 """
 
 from datetime import date, datetime, timedelta, timezone
-from statistics import median
 from typing import Optional
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import DataCoverageDaily, OilPriceIntraday, Port, PortDailyStat, Vessel
+from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
 
 BASELINE_DAYS = 7
 MIN_BASELINE_DAYS = 5
@@ -42,13 +42,14 @@ _PORT_WAIT_SQL = text("""
 """)
 
 # days_ago 0 is the last 24 h, 1 the 24 h before that, and so on
-_CHOKEPOINT_TRANSITS_SQL = text("""
+_CHOKEPOINT_TRANSITS_SQL = text(f"""
     SELECT c.id, c.name,
            FLOOR(EXTRACT(EPOCH FROM (CAST(:now AS timestamptz) - p.passed_at)) / 86400)::int AS days_ago,
            COUNT(*) AS tankers
     FROM chokepoint_passages p
     JOIN chokepoints c ON c.id = p.chokepoint_id
-    WHERE p.passed_at > :since AND p.passed_at <= :now AND p.silence_hours <= :max_silence
+    JOIN vessels v ON v.mmsi = p.mmsi
+    WHERE {COMMERCIAL_TANKER_SQL_PREDICATE} AND p.passed_at > :since AND p.passed_at <= :now AND p.silence_hours <= :max_silence
     GROUP BY c.id, c.name, days_ago
 """)
 
@@ -98,33 +99,17 @@ async def _waiting_now(db: AsyncSession, now: datetime) -> dict[int, int]:
 
 async def measure_port_queues(db: AsyncSession, now: datetime) -> list[Measurement]:
     today = now.date()
-    window = [today - timedelta(days=age) for age in range(1, BASELINE_DAYS + 1)]
-    blind_days = await _blind_days(db, window[-1], now)
-    if today in blind_days:
+    if today in await _blind_days(db, today, now):
         return []
 
     waiting_now = await _waiting_now(db, now)
-    ports = await db.execute(
-        select(Port.id, Port.name, func.min(PortDailyStat.stat_date).label("tracked_since"))
-        .join(PortDailyStat, PortDailyStat.port_id == Port.id)
-        .group_by(Port.id, Port.name)
-    )
-    daily = await db.execute(
-        select(PortDailyStat.port_id, PortDailyStat.stat_date, PortDailyStat.anchored_waiting_count).where(
-            PortDailyStat.stat_date >= window[-1], PortDailyStat.stat_date < today
-        )
-    )
-    counts = {(port_id, day): count for port_id, day, count in daily}
-
-    measurements = []
-    for port_id, name, tracked_since in ports:
-        # A tracked day with no row means nobody was waiting
-        history = [counts.get((port_id, d), 0) for d in window if d >= tracked_since and d not in blind_days]
-        if len(history) >= MIN_BASELINE_DAYS:
-            measurements.append(
-                Measurement(port_id, name, float(waiting_now.get(port_id, 0)), float(median(history)))
-            )
-    return measurements
+    usual = await load_usual_ships(db, today)
+    ports = await db.execute(select(Port.id, Port.name).where(Port.id.in_(usual)))
+    return [
+        Measurement(port_id, name, float(waiting_now.get(port_id, 0)), float(usual[port_id].recent_waiting))
+        for port_id, name in ports
+        if usual[port_id].recent_days >= MIN_BASELINE_DAYS
+    ]
 
 
 async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[Measurement]:

@@ -320,6 +320,7 @@ export interface MedianComparison {
   pct_of_median: number | null;
 }
 
+/** One UTC day. Ships: the average over the day, or the ships now for today (the last point). */
 export interface PortDayPoint {
   date: string;
   inside: number | null;
@@ -725,6 +726,7 @@ export interface PositionSourceStat {
 
 export interface MarketSnapshotResponse {
   snapshot_date: string;
+  is_first_day_without_barges?: boolean;
   total_active_vessels: number;
   vessels_in_transit: number;
   vessels_at_port: number;

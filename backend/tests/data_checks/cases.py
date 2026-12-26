@@ -6,7 +6,7 @@ database and run in test_checks_on_postgres.py. SQL is used so that a case reads
 
 from dataclasses import dataclass
 
-from app.services.data_checks.checks import _DAILY_TABLES, _MAX_SHIPS_JUMPING
+from app.services.data_checks.checks import _DAILY_TABLES, _MAX_SHIPS_FAR_INLAND, _MAX_SHIPS_JUMPING
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,7 @@ _FULL_DAILY_TABLES = (
     f"SELECT d::date, 'ok', 1, 1, 1, 1 FROM {_DAYS}",
     f"INSERT INTO port_daily_stats (port_id, stat_date, berthed_count, anchored_waiting_count) SELECT 1, d::date, 1, 1 FROM {_DAYS}",
     f"INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count, updated_at) SELECT 1, d::date, 1, now() FROM {_DAYS}",
+    f"INSERT INTO port_presence_daily (port_id, stat_date, data_source) SELECT 1, d::date, 'unknown' FROM {_DAYS}",
     f"INSERT INTO strait_risk_daily (date) SELECT d::date FROM {_DAYS}",
     *(snapshot(days_ago) for days_ago in range(11)),
     f"INSERT INTO portwatch_chokepoint_daily (portid, date, portname, n_total, n_tanker, n_cargo, n_container) "
@@ -181,6 +182,16 @@ CASES: dict[str, Case] = {
             ship(211000004, superseded_by_mmsi=211000003, superseded_surely="true"), sts(211000004, 211000001, 29),
         ),
         found=2,
+    ),
+    "river_barges_shown": Case(
+        good=(
+            *(ship(244000000 + i, length=110, beam=12, last_lat=50, last_lon=8) for i in range(20)),  # Hidden by the rule
+            ship(205378590, length=511, beam=63, last_lat=50.29, last_lon=7.61),  # One with a wrong size, seen live
+            *(ship(211000000 + i, last_lat=51.9, last_lon=4.2) for i in range(20)),  # Rotterdam
+        ),
+        # As if the rule stopped working: another width
+        bad=tuple(ship(269000000 + i, length=110, beam=24, last_lat=48.2, last_lon=16.4) for i in range(_MAX_SHIPS_FAR_INLAND)),
+        found=_MAX_SHIPS_FAR_INLAND + 1,
     ),
     "sts_recordings_not_joined": Case(
         good=(
@@ -318,5 +329,14 @@ CASES: dict[str, Case] = {
         good=_FULL_DAILY_TABLES,
         bad=tuple(f"DELETE FROM {table} WHERE {day} = {_DAY} - 7" for table, day, _ in _DAILY_TABLES),
         found=len(_DAILY_TABLES),
+    ),
+    "ports_without_destination_code": Case(
+        good=(
+            _PORT, "INSERT INTO ports (id, name, latitude, longitude) VALUES (12, 'Bonny', 4.4, 7.2)",  # Known: no code
+            "INSERT INTO unlocode_ports (locode, name, normalized_name, country_code, region, latitude, longitude, "
+            "is_anchorage, oil_port_id) VALUES ('XXAAA', 'Port', 'PORT', 'XX', 'x', 1, 1, false, 1)",
+        ),
+        bad=("INSERT INTO ports (id, name, latitude, longitude) VALUES (2, 'New port', 2, 2)",),
+        found=1,
     ),
 }

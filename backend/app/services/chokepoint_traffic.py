@@ -32,7 +32,9 @@ from app.schemas.chokepoint import (
 )
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
+from app.services.ship_records import of_shown_ship
 from app.types.chokepoints import TrafficComparison, Verdict
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 DailyCounts = Mapping[date, Optional[int]]  # None or missing: no data that day
 
@@ -118,6 +120,7 @@ async def _load_own_days(db: AsyncSession, since: date) -> dict[int, dict[date, 
         .where(
             ChokepointPassage.passed_at >= datetime.combine(since, datetime.min.time(), timezone.utc),
             ChokepointPassage.silence_hours <= DAY_KNOWN_MAX_SILENCE_HOURS,
+            of_shown_ship(ChokepointPassage.mmsi),
         )
         .group_by(ChokepointPassage.chokepoint_id, day, ChokepointPassage.inward)
     )
@@ -141,15 +144,15 @@ async def _load_portwatch_days(db: AsyncSession, since: date) -> dict[str, dict[
 
 async def _load_last_24_hours(db: AsyncSession, now: datetime) -> dict[int, Last24Hours]:
     rows = await db.execute(
-        text("""
+        text(f"""
             SELECT chokepoint_id,
                    COUNT(*) FILTER (WHERE inward) AS inward,
                    COUNT(*) FILTER (WHERE NOT inward) AS outward,
-                   COUNT(*) FILTER (WHERE cargo_status = 'laden') AS loaded,
-                   COUNT(*) FILTER (WHERE cargo_status = 'ballast') AS empty,
-                   COUNT(*) FILTER (WHERE cargo_status NOT IN ('laden', 'ballast')) AS cargo_unknown
-            FROM chokepoint_passages
-            WHERE passed_at > :since AND passed_at <= :now AND silence_hours <= :max_silence
+                   COUNT(*) FILTER (WHERE p.cargo_status = 'laden') AS loaded,
+                   COUNT(*) FILTER (WHERE p.cargo_status = 'ballast') AS empty,
+                   COUNT(*) FILTER (WHERE p.cargo_status NOT IN ('laden', 'ballast')) AS cargo_unknown
+            FROM chokepoint_passages p JOIN vessels v USING (mmsi)
+            WHERE {COMMERCIAL_TANKER_SQL_PREDICATE} AND passed_at > :since AND passed_at <= :now AND silence_hours <= :max_silence
             GROUP BY chokepoint_id
         """),
         {"since": now - timedelta(hours=24), "now": now, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS},
@@ -288,6 +291,7 @@ async def get_chokepoint_statuses(db: AsyncSession, hours: int = 24) -> list[Cho
     """For the map and the short lists: the line, the ships that passed in the last hours, and the verdict."""
     now = datetime.now(timezone.utc)
     passed = select(ChokepointPassage.chokepoint_id, func.count()).group_by(ChokepointPassage.chokepoint_id)
+    passed = passed.where(of_shown_ship(ChokepointPassage.mmsi))
     if hours:
         passed = passed.where(
             ChokepointPassage.passed_at > now - timedelta(hours=hours),

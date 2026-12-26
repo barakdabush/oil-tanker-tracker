@@ -28,6 +28,7 @@ from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.passage_monitor import limit_time, load_lines, store_hearing, store_passages
 from app.services.passage_tracker import PassageTracker
 from app.types.chokepoints import Passage, PassageLine, ShipPosition
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ _BUSY_WAIT_S = 60
 _RETRY_S = 15 * 60
 
 # Ships heard near a line, or both inside and outside a sea whose only way in is a line
-_SHIPS_THAT_CAN_HAVE_PASSED = text("""
+_SHIPS_THAT_CAN_HAVE_PASSED = text(f"""
     SELECT mmsi FROM (
         SELECT DISTINCT p.mmsi FROM vessel_positions p
         JOIN unnest(CAST(:west AS float8[]), CAST(:south AS float8[]), CAST(:east AS float8[]), CAST(:north AS float8[]))
@@ -62,7 +63,7 @@ _SHIPS_THAT_CAN_HAVE_PASSED = text("""
            AND NOT bool_and(p.longitude BETWEEN sea.west AND sea.east AND p.latitude BETWEEN sea.south AND sea.north)
     ) ships
     JOIN vessels v USING (mmsi)
-    WHERE v.ship_type = ANY(:tanker_types)
+    WHERE v.ship_type = ANY(:tanker_types) AND {COMMERCIAL_TANKER_SQL_PREDICATE}
 """)
 _POSITIONS_IN_ORDER = text("""
     SELECT mmsi, time, latitude, longitude, draft FROM vessel_positions

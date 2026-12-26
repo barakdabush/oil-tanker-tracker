@@ -1,0 +1,36 @@
+# River barges are not shown
+
+River tank barges, such as those on the Rhine, carry oil inland that a sea tanker already brought. They are left out when
+data is read, and stay in the database. On 26 December 2026 they were about 16% of the ships shown in 24 hours and about
+0.2% of the oil on water.
+
+A ship counts as a river barge when all of this is true (`backend/app/utils/port_zones.py`):
+
+| | Limit |
+|---|---|
+| IMO number | none, or one with a wrong check digit. A valid number always protects a ship |
+| Country of the MMSI | Netherlands, Belgium, Germany, Switzerland, Luxembourg, France, Austria, Hungary, Slovakia, Czechia, Serbia |
+| Length and width | up to 135 m and up to 23 m |
+| Deadweight | under 8,000 t, or unknown |
+
+- **Why the IMO number:** sea-going ships have one for life; river barges have another kind of number.
+- **Why the country:** many small coastal tankers, most of them Japanese, have no IMO number either. They stay.
+- **An unknown length or width** never makes a ship a barge.
+- **Countries on the lower Danube with a sea coast** (Romania, Bulgaria, Ukraine, Croatia) are not in the list. We hardly hear that river.
+
+One rule, three forms: `commercial_tanker_filter` for queries, `COMMERCIAL_TANKER_SQL_PREDICATE` (made from it) for raw SQL, and
+`is_inland_tank_barge` in Python. Tests compare them. Counts of rows about ships, such as open AIS gaps, need `of_shown_ship`.
+The check `river_barges_shown` (`data-checks.md`) looks at places instead of sizes: no tanker sails above Duisburg.
+
+## Marked on the charts
+
+The daily counts of dark ships, new and ended AIS gaps and idle ships step down when the rule goes live. A dotted line marks the
+day. It is found in the stored snapshots: raise `SHOWN_SHIPS_RULE` when a later change moves these lines again.
+
+## Known limits
+
+- **Not proven against a register.** Position, call sign and destination of the hidden ships fit river barges, except perhaps
+  DEMI-K (MMSI 244922000), whose call sign looks like that of a sea-going ship.
+- **Shown, but barges:** those that send a wrong size, such as 511 x 63 m.
+- **Still with barges:** `port_daily_stats` and the charts of past days on the Ports page made from it, port calls, cargo events and
+  waiting times.
