@@ -146,8 +146,8 @@ def _cargo_weight(v: Vessel) -> Optional[CargoWeight]:
     return estimate_cargo_weight(
         v.draft,
         cargo_status=v.cargo_status,
-        min_draft=v.min_draft,
-        max_draft=v.max_draft,
+        own_empty_draft=v.own_empty_draft,
+        own_full_draft=v.own_full_draft,
         length_m=v.length,
         beam_m=v.beam,
         dwt=v.dwt,
@@ -732,7 +732,7 @@ async def get_vessel_voyage_profile(
     ]
 
     schedule = await get_vessel_schedule(mmsi, db)
-    profile = build_profile(rows, ports, schedule.destination_lat, schedule.destination_lon)
+    profile = build_profile(rows, ports, schedule.destination_lat, schedule.destination_lon, vessel.length)
 
     return {
         "mmsi": mmsi,

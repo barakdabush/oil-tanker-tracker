@@ -78,6 +78,7 @@ export default function OilOnWaterCard() {
 
   const c = data.current;
   const step = data.counted_once_since;
+  const changed = data.calculation_changed_at;
   const liveShare = c.ships_counted > 0 ? Math.round((100 * c.ships_live) / c.ships_counted) : 0;
 
   return (
@@ -148,6 +149,9 @@ export default function OilOnWaterCard() {
                 {step && (
                   <ReferenceLine x={new Date(step.time).getTime()} stroke="var(--text-muted)" strokeDasharray="4 4" />
                 )}
+                {changed && (
+                  <ReferenceLine x={new Date(changed).getTime()} stroke="var(--text-secondary)" strokeDasharray="2 3" />
+                )}
                 <Area
                   dataKey="band"
                   name="Range"
@@ -177,6 +181,13 @@ export default function OilOnWaterCard() {
             Dashed line, {new Date(step.time).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}: from
             here a ship that changed its MMSI counts once. Earlier points counted {step.ships.toLocaleString()} old records too,
             about {mbblStep(step.bbl)} bbl.
+          </p>
+        )}
+        {changed && (
+          <p data-testid="oil-on-water-changed" style={{ margin: "8px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
+            Dotted line, {new Date(changed).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}: from here
+            we work out the cargo of a loaded ship in a new way, from how deep it sits compared with its own full draft. A
+            jump at this line comes from the new calculation, not from the oil market.
           </p>
         )}
       </div>

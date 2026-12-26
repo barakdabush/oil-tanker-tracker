@@ -3,13 +3,44 @@
 No free source publishes the cargo weight of each ship. Sites that show one estimate it, or sell
 bill-of-lading data. We estimate it too: `estimate_cargo_weight` in `backend/app/utils/cargo.py`.
 
-`weight = deadweight × 0.9 × fill`, where `fill` is how deep the ship sits between its empty and full
-drafts (its own history when known, else typical drafts of its size class).
+`weight = deadweight × 0.9 × fill`. For a loaded ship, `fill` is a full cargo less the weight of the water it
+no longer pushes aside: `length × beam × 0.9 × 1.025` tonnes per metre above its full draft. It is not the
+way from the empty to the full draft: an empty ship sits as deep as it does because of ballast water. That
+simpler rule is used only when it is not known whether the ship is loaded. This is ship physics; no free
+source of real cargo weights was found to check it against.
 
 - `ballast` ships carry 0. Laden ships with no usable draft count as full, with a wide range.
+- **In doubt:** a ship marked laden that sits no more than 40% of the way from its empty to its full draft has
+  a wrong status or a wrong draft. It gets the simpler rule, with a range from 0 to the weight a loaded ship
+  would have at that draft. A ship marked ballast always counts as 0, however deep it sits.
 - No weight is shown for gas carriers (gas is so light that draft says little about it), or for loaded
   ships whose deadweight has no source.
 - API fields: `cargo_tonnes`, `cargo_tonnes_low`, `cargo_tonnes_high`, `cargo_fill`, `dwt`, `dwt_source`.
+
+## Empty and full drafts
+
+`draft_range()` gives both. Each side is the ship's own value when it can be trusted, else the typical one for
+its size. For a loaded ship the ± range is 15% when the full draft is its own, else 25%.
+
+- **Own drafts** come from `services/draft_history.py`, every 6 hours. It sums up `vessel_positions` once per
+  UTC day in the small table `vessel_draft_days`, one day per transaction, and keeps 180 days. All MMSIs that
+  are surely the same ship count together. It waits until the drafts stored before 3 December 2026 are repaired
+  (`services/draft_repair.py`), as a day is summed up only once.
+- **A draft counts only if** the ship was at least that deep (or that light) for 12 hours in 3 reports. Of the
+  jumps of 1 m or more on 240 live ships, 80% of those under 3 hours went straight back without a port call,
+  against 6% of those of 12–24 hours. An error that lasted longer is forgotten after 180 days.
+- **Full** (`own_full_draft`) is, in this order:
+  1. The maximum draught in the ship register (`registered_draft`). The register mixes these with drafts read
+     from AIS on a day the ship was not full, so the value must fit the ship's deadweight and size
+     (`fits_full_load`). It is dropped when the ship itself sat over 3% deeper.
+  2. The deepest draft seen, if it is at least 95% of the typical full draft for its length.
+  3. The typical full draft for its length: medians of 689 registered draughts (typical error 1–8%, 13% under 80 m).
+- **Empty** (`own_empty_draft`) is the lightest draft seen, if the ship was then really light for its size.
+- **Loaded or empty** (`cargo_status`) does not use these drafts. It still comes from `min_draft` and `max_draft`,
+  the lightest and deepest draft ever reported: on 141 port calls the own drafts were no better at it.
+
+`CARGO_CALCULATION` is stored with every oil-on-water estimate. When it changes, the oil charts mark the day of the
+first estimate with the new number. Stored estimates and chokepoint passages keep the figures they got at the time.
 
 ## Deadweight
 

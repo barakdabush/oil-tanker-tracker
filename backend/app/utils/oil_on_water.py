@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from app.utils.cargo import (
+    CARGO_CALCULATION,
     FILL_BASIS_REL_ERROR,
+    LADEN_IN_DOUBT,
     classify_tanker_hull,
     estimate_cargo_on_board,
     estimate_laden_barrels_from_dwt,
@@ -65,8 +67,8 @@ class FleetVessel:
     beam_m: Optional[float]
     dwt: Optional[float]
     draft_m: Optional[float]
-    min_draft: Optional[float]
-    max_draft: Optional[float]
+    own_empty_draft: Optional[float]
+    own_full_draft: Optional[float]
     cargo_status: Optional[str]       # laden | ballast | unknown | None
     operational_state: Optional[str]
     age_hours: float                  # since last AIS position
@@ -79,7 +81,7 @@ class FleetVessel:
 class ShipCargo:
     observation: str      # live | out_of_range | dark | expired | excluded
     group: str            # underway | port_or_anchor | floating_storage | out_of_range | dark
-    basis: str            # vessel_history | class_drafts | full_load | ballast | ambiguous_draft | prior
+    basis: str            # vessel_history | class_drafts | full_load | laden_in_doubt | ballast | ambiguous_draft | prior
     barrels: float
     sigma: float
     capacity: float
@@ -112,6 +114,7 @@ class OilOnWaterEstimate:
 
     def as_dict(self) -> dict:
         return {
+            "cargo_calculation": CARGO_CALCULATION,
             "total_bbl": round(self.total_bbl),
             "low_bbl": round(self.low_bbl),
             "high_bbl": round(self.high_bbl),
@@ -192,8 +195,8 @@ def ship_cargo(v: FleetVessel, shares: dict[str, float]) -> Optional[ShipCargo]:
     status = v.cargo_status if v.cargo_status in ("laden", "ballast") else "unknown"
     est = estimate_cargo_on_board(
         v.draft_m,
-        min_draft=v.min_draft,
-        max_draft=v.max_draft,
+        own_empty_draft=v.own_empty_draft,
+        own_full_draft=v.own_full_draft,
         length_m=v.length_m,
         beam_m=v.beam_m,
         dwt=v.dwt,
@@ -202,7 +205,10 @@ def ship_cargo(v: FleetVessel, shares: dict[str, float]) -> Optional[ShipCargo]:
     if status == "ballast":
         return ShipCargo(obs, group, "ballast", 0.0, 0.0, capacity)
     if status == "laden" and est is not None:
-        sigma = est.barrels * FILL_BASIS_REL_ERROR[est.basis] / Z
+        if est.basis == LADEN_IN_DOUBT:
+            sigma = UNKNOWN_DRAFT_SIGMA_OF_CAP * capacity
+        else:
+            sigma = est.barrels * FILL_BASIS_REL_ERROR[est.basis] / Z
         return ShipCargo(obs, group, est.basis, est.barrels, sigma, capacity)
     if est is not None:  # unknown status, draft in the ambiguous middle
         return ShipCargo(obs, group, "ambiguous_draft", est.barrels, UNKNOWN_DRAFT_SIGMA_OF_CAP * capacity, capacity)

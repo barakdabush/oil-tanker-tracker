@@ -23,7 +23,7 @@ def vessel(mmsi=1, *, draft=None, status=None, age=1.0, gap=None, eta=None, stat
     d = dict(VLCC)
     d.update(dims)
     return FleetVessel(
-        mmsi=mmsi, draft_m=draft, min_draft=None, max_draft=None, cargo_status=status,
+        mmsi=mmsi, draft_m=draft, own_empty_draft=None, own_full_draft=None, cargo_status=status,
         operational_state=state, age_hours=age, gap_status=gap, eta_hours_ahead=eta, **d,
     )
 
@@ -51,7 +51,7 @@ def test_ballast_ships_carry_nothing():
 
 
 def test_laden_ship_uses_draft_and_full_load_without_draft():
-    full = ship_cargo(vessel(draft=21.5, status="laden"), {"*": 0.5})
+    full = ship_cargo(vessel(draft=22.5, status="laden"), {"*": 0.5})
     assert full.basis == "class_drafts" and math.isclose(full.barrels, CAP, rel_tol=1e-6)
     no_draft = ship_cargo(vessel(draft=None, status="laden"), {"*": 0.5})
     assert no_draft.basis == "full_load" and no_draft.barrels == CAP
@@ -80,9 +80,9 @@ def test_laden_share_needs_enough_live_ships():
 
 def test_totals_range_and_buckets():
     fleet = (
-        [vessel(i, draft=21.5, status="laden") for i in range(40)]
+        [vessel(i, draft=22.5, status="laden") for i in range(40)]
         + [vessel(100 + i, draft=10.0, status="ballast") for i in range(40)]
-        + [vessel(200 + i, draft=21.5, status="laden", age=20.0, gap="out_of_coverage") for i in range(10)]
+        + [vessel(200 + i, draft=22.5, status="laden", age=20.0, gap="out_of_coverage") for i in range(10)]
         + [vessel(300 + i, status="laden", age=50 * 24.0) for i in range(5)]  # expired
     )
     est = estimate_oil_on_water(fleet)
@@ -102,13 +102,13 @@ def test_totals_range_and_buckets():
 
 
 def test_random_error_shrinks_relative_to_total_as_fleet_grows():
-    small = estimate_oil_on_water([vessel(i, draft=21.5, status="laden") for i in range(10)])
-    big = estimate_oil_on_water([vessel(i, draft=21.5, status="laden") for i in range(1000)])
+    small = estimate_oil_on_water([vessel(i, draft=22.5, status="laden") for i in range(10)])
+    big = estimate_oil_on_water([vessel(i, draft=22.5, status="laden") for i in range(1000)])
     assert big.random_sigma_bbl / big.total_bbl < small.random_sigma_bbl / small.total_bbl / 5
 
 
 def test_by_class_breakdown_adds_up_to_total():
-    fleet = [vessel(1, draft=21.5, status="laden"), vessel(2, draft=12.0, status="laden", length_m=183.0, beam_m=32.0, dwt=50_000.0)]
+    fleet = [vessel(1, draft=22.5, status="laden"), vessel(2, draft=12.0, status="laden", length_m=183.0, beam_m=32.0, dwt=50_000.0)]
     est = estimate_oil_on_water(fleet)
     d = est.as_dict()
     assert set(d["by_class"]) == {"VLCC", "MR"}
@@ -116,8 +116,8 @@ def test_by_class_breakdown_adds_up_to_total():
 
 
 def test_a_ship_with_two_records_counts_once_under_the_one_heard_last():
-    new = vessel(2, draft=21.5, status="laden")
-    old = replace(vessel(1, draft=21.5, status="laden", age=100.0), superseded=True)
+    new = vessel(2, draft=22.5, status="laden")
+    old = replace(vessel(1, draft=22.5, status="laden", age=100.0), superseded=True)
     long_gone = replace(vessel(3, status="laden", age=40 * 24.0), superseded=True)
     alone, both = estimate_oil_on_water([new]), estimate_oil_on_water([old, new, long_gone])
     assert (both.total_bbl, both.ships_counted, both.ships_expired) == (alone.total_bbl, 1, 0)

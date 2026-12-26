@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from app.api.analytics import _classify_flow_status
 from app.services.chokepoint_monitor import _resolve_transit_cargo
 from app.utils.cargo import LADEN_BARRELS_PER_DWT, estimate_laden_barrels_from_dwt
@@ -25,14 +27,16 @@ def test_resolve_transit_cargo_uses_entry_draft_and_computes_barrels():
         dwt=300_000.0,
         min_draft=10.5,
         max_draft=20.5,
+        own_empty_draft=10.5,
+        own_full_draft=20.5,
         draft=11.0,
         cargo_status="ballast",
     )
-    # Entry draft 19.5m overrides current ballast status -> laden, 90% full on its own
-    # 10.5..20.5m draft range -> 0.9 × ~1.98M bbl
+    # Entry draft 19.5m overrides current ballast status -> laden
     status, bbl = _resolve_transit_cargo(draft_on_entry=19.5, vessel=vlcc)
     assert status == "laden"
-    assert bbl == round(300_000.0 * LADEN_BARRELS_PER_DWT * 0.9, 0)
+    # 1 m above her full draft: 1 x 330 x 60 x 0.9 x 1.025 tonnes less than a full cargo
+    assert bbl == pytest.approx(300_000.0 * 6.6 - 330 * 60 * 0.9 * 1.025 * 7.3137, rel=1e-3)
 
     # Entry draft 11.0m -> ballast + 0 barrels
     status_b, bbl_b = _resolve_transit_cargo(draft_on_entry=11.0, vessel=vlcc)
