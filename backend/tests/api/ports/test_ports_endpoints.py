@@ -59,8 +59,6 @@ async def test_get_port_congestion_returns_enriched_metrics():
         total_dwt_berthed=620000,
         dwt_known_waiting_count=9,
         dwt_known_berthed_count=4,
-        history_days=14,
-        utilization_pct=78.4,
         finished_berthings_7d=9,
         finished_waited_7d=5,
         finished_avg_wait_hours_7d=22.4,
@@ -68,7 +66,9 @@ async def test_get_port_congestion_returns_enriched_metrics():
         finished_p90_wait_hours_7d=55.0,
     )
     db = AsyncMock()
-    db.execute = AsyncMock(return_value=_MockResult(rows=[row]))
+    today = datetime.now(timezone.utc).date()
+    presence = [(42, today - timedelta(days=n), 6.0, 14.0 if n == 9 else 8.0) for n in range(1, 15)]
+    db.execute = AsyncMock(side_effect=[_MockResult(rows=[row]), _MockResult(rows=presence)])
 
     res = await get_port_congestion(limit=50, region="Middle East", search="Fuj", db=db)
 
@@ -89,14 +89,16 @@ async def test_get_port_congestion_returns_enriched_metrics():
     assert item["total_dwt_waiting"] == 1850000.0
     assert item["dwt_known_waiting_count"] == 9
     assert item["history_days"] == 14
-    assert item["utilization_pct"] == 78.4
+    assert item["utilization_pct"] == 75.0  # 15 ships now, 20 on the busiest day
+    assert (item["baseline_days"], item["prev_7d_median_waiting"], item["prev_7d_median_berthed"]) == (7, 8.0, 6.0)
+    assert (item["max_parallel_berths"], item["berth_utilization_pct"]) == (6, 66.7)
     assert item["finished_berthings_7d"] == 9
     assert item["finished_waited_7d"] == 5
     assert item["finished_median_wait_hours_7d"] == 8.5
     assert item["finished_p90_wait_hours_7d"] == 55.0
 
     # Verify SQL truthfulness invariants
-    executed_sql = str(db.execute.call_args[0][0])
+    executed_sql = str(db.execute.call_args_list[0][0][0])
     assert "PERCENTILE_CONT(0.5)" in executed_sql
     assert "GREATEST(0.0," in executed_sql
     assert "HAVING COUNT(v.mmsi) > 0" in executed_sql

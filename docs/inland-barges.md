@@ -32,5 +32,5 @@ day. It is found in the stored snapshots: raise `SHOWN_SHIPS_RULE` when a later 
 - **Not proven against a register.** Position, call sign and destination of the hidden ships fit river barges, except perhaps
   DEMI-K (MMSI 244922000), whose call sign looks like that of a sea-going ship.
 - **Shown, but barges:** those that send a wrong size, such as 511 x 63 m.
-- **Still with barges:** `port_daily_stats` and what is made from it (berth capacity, average berthed), port calls, cargo events and
+- **Still with barges:** `port_daily_stats` and the charts of past days on the Ports page made from it, port calls, cargo events and
   waiting times.

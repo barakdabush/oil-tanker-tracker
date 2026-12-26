@@ -85,6 +85,15 @@ def is_inland_tank_barge(
     )
 
 
+def is_commercial_tanker(
+    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float], *, imo: Optional[int], mmsi: int
+) -> bool:
+    """The same rule as `commercial_tanker_filter`, for a ship that is already loaded."""
+    return not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
+        length_m, beam_m, dwt, imo=imo, mmsi=mmsi
+    )
+
+
 def commercial_tanker_filter(vessel_model: Any):
     """SQLAlchemy WHERE predicate excluding small harbor craft (<60m) and inland tank barges."""
     beam, length = func.coalesce(vessel_model.beam, 0), func.coalesce(vessel_model.length, 0)
