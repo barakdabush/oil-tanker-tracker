@@ -18,6 +18,7 @@ from app.schemas import (
 from app.schemas.journey import STSJourneyResponse
 from app.services.gnss_spoofing_detector import build_spoofing_overview
 from app.services.hull_identity import load_hull
+from app.services.ship_records import of_shown_ship
 from app.services.sts_journey import build_sts_journey
 from app.services.sts_meetings import load_joined_event
 
@@ -50,7 +51,7 @@ async def list_dark_fleet(
     """List vessels currently dark or with recent AIS gaps (prioritizing dark/extended_dark)."""
     query = select(AISGap, Vessel.name.label("vessel_name")).outerjoin(
         Vessel, Vessel.mmsi == AISGap.mmsi
-    )
+    ).where(of_shown_ship(AISGap.mmsi))
 
     if status:
         status_list = [s.strip() for s in status.split(",") if s.strip()]

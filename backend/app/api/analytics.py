@@ -15,7 +15,7 @@ from app.models import (
     AISGap, STSEvent, ChokepointTransit,
     MarketBarDaily, OilMarketSnapshot,
 )
-from app.services.ship_records import is_latest_record
+from app.services.ship_records import is_latest_record, of_shown_ship
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
     FleetStatus, DashboardStats, CargoEventResponse,
@@ -56,12 +56,12 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     # Dark vessels
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
+            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
     out_of_range = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
 
@@ -250,12 +250,12 @@ async def get_fleet_status(db: AsyncSession = Depends(get_db)):
     )).scalar() or 0
     currently_dark = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None))
+            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
     out_of_range = (await db.execute(
         select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None))
+            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
         )
     )).scalar() or 0
 

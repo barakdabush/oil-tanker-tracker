@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_
+from sqlalchemy import BigInteger, and_, literal_column
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import aliased
 
@@ -25,6 +25,7 @@ from app.utils.geo import (
     NAUTICAL_MILE_KM,
     NULL_ISLAND_EPSILON_DEG,
 )
+from app.utils.mmsi_mid import has_valid_imo
 from app.utils.port_zones import commercial_tanker_filter
 
 
@@ -87,13 +88,9 @@ _JUDGED_HULL_DWT = (
 )
 
 
-def _valid_imo(column: str) -> str:
-    """is_valid_imo() in SQL: garbled numbers such as 20 are shared by ships that have nothing in common."""
-    checksum = " + ".join(f"{column} / {10 ** (6 - i)} % 10 * {7 - i}" for i in range(6))
-    return (
-        f"(({column} BETWEEN 1000000 AND 1999999 OR {column} BETWEEN 5000000 AND 9999999) "
-        f"AND ({checksum}) % 10 = {column} % 10 AND {column} NOT IN (1234567, 5555555))"
-    )
+def _valid_imo(imo_column: str) -> str:
+    """Garbled numbers such as 20 are shared by ships that have nothing in common."""
+    return f"({_as_sql(has_valid_imo(literal_column(imo_column, BigInteger)))})"
 
 
 def _km(lat: str, lon: str, other_lat: str, other_lon: str) -> str:

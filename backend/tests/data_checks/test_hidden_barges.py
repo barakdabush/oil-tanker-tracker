@@ -1,0 +1,58 @@
+"""Inland barges on a real PostgreSQL: the rule itself, and the counts that must follow it."""
+
+import psycopg2.extras
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.api.alerts import list_dark_fleet
+from app.api.analytics import get_dashboard, get_fleet_status
+from app.api.ports import get_port_vessels
+from app.config import settings
+from app.models import Vessel
+from app.services.data_checks.checks import _as_sql
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
+from tests.data_checks.cases import ship
+
+
+@pytest.fixture
+async def session(db):
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    async with AsyncSession(engine) as session:
+        yield session
+    await engine.dispose()
+
+
+def test_rule_is_the_same_in_postgresql_and_python(db):
+    psycopg2.extras.execute_values(
+        db, "INSERT INTO vessels (mmsi, length, beam, dwt, imo) VALUES %s",
+        [(200_000_000 + i, *combination) for i, combination in enumerate(ALL_COMBINATIONS)],
+    )
+    expected = {200_000_000 + i for i, combination in enumerate(ALL_COMBINATIONS) if is_shown(*combination)}
+    for query in (
+        f"SELECT mmsi FROM vessels WHERE {_as_sql(commercial_tanker_filter(Vessel))}",
+        f"SELECT mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}",
+    ):
+        db.execute(query)
+        assert {row[0] for row in db.fetchall()} == expected
+
+
+async def test_a_hidden_barge_is_not_dark_and_not_in_the_list_of_its_port(db, session):
+    """Its open gap stays open for good, as the detector no longer looks at it."""
+    db.execute("INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Rotterdam', 51.9, 4.2)")
+    in_port = {"length": 110, "beam": 12, "current_port_id": 1, "operational_state": "'at_port'", "last_speed": 0}
+    db.execute(ship(244000001, **in_port))
+    db.execute(ship(244000002, **in_port, imo=9308065))
+    for mmsi, status in ((244000001, "dark"), (244000002, "dark"), (244000001, "out_of_coverage")):
+        db.execute(
+            "INSERT INTO ais_gaps (id, mmsi, gap_start, status, spoofing_suspected) VALUES (gen_random_uuid(), %s, now(), %s, false)",
+            (mmsi, status),
+        )
+
+    port = await get_port_vessels(1, limit=100, db=session)
+    assert (port["total"], [v["mmsi"] for v in port["vessels"]]) == (1, [244000002])
+    assert [gap.mmsi for gap in await list_dark_fleet(status=None, limit=50, db=session)] == [244000002]
+    fleet = await get_fleet_status(db=session)
+    assert (fleet.total_vessels, fleet.currently_dark, fleet.out_of_range) == (1, 1, 0)
+    assert (await get_dashboard(db=session)).fleet.currently_dark == 1
