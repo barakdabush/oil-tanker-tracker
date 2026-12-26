@@ -2,7 +2,7 @@
 
 `PassageMonitor` follows new positions every few minutes. It keeps the last position of each ship in memory,
 so a round only reads what came in since the last one. `PassageHistory` does the same once for the past
-70 days, a few ships at a time. Both only add rows: a passage that is stored already is skipped.
+180 days, a few ships at a time. Both only add rows: a passage that is stored already is skipped.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from app.utils.port_zones import commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
-HISTORY_DAYS = 70  # Back to October, where the older strait counts start
+HISTORY_DAYS = 180  # The oil flow chart goes back that far
 _HISTORY_NAME = "chokepoint_passages"
 _FINISHED = "finished"
 _SCAN_EVERY_S = 5 * 60

@@ -15,7 +15,9 @@ no waiting time between two passages: a ship can only pass again after it went b
 - Faster than 30 knots is refused.
 
 Until December 2026 every ship that entered an area counted, and again after 12 hours. That was up to 5 times too
-much. Those rows are still in `chokepoint_transits`, only for the price model, which learned from them.
+much. The past 180 days are counted again from the stored positions. Those reach back to 25 March 2026, with a hole from
+the middle of May to the end of August, when nothing was stored. The old rows are still in `chokepoint_transits`, only for the price model, which learned from
+them.
 
 ## Checked against IMF PortWatch
 
@@ -32,6 +34,9 @@ Tankers per day, 13 to 19 December 2026, from our stored positions:
 | Oresund | – | 11 | 11 |
 | Bosporus | 28 | 11 | 16 |
 | Hormuz | 8 | 2.3 | 0.6 |
+
+A second week, 24 to 30 November, ours and PortWatch: Malacca 52 / 73, Dover 49 / 56, Gibraltar 41 / 40, Cape 16 / 15,
+Panama 12 / 12, Oresund 9 / 7, Hormuz 0.9 / 0.4, Bosporus 0.9 / 11. We hardly heard the Bosporus then.
 
 Our count is a minimum. We lose many ships in the Bosporus. In Malacca (190 to East Asia, 288 back) and Gibraltar
 (172 in, 112 out) one direction is heard better, so the two directions there are not proven. In Hormuz ships switch
