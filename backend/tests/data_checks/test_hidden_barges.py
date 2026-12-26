@@ -1,5 +1,7 @@
 """Inland barges on a real PostgreSQL: the rule itself, and the counts that must follow it."""
 
+from datetime import datetime, timedelta, timezone
+
 import psycopg2.extras
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -7,13 +9,14 @@ from sqlalchemy.pool import NullPool
 
 from app.api.alerts import list_dark_fleet
 from app.api.analytics import get_dashboard, get_fleet_status
+from app.api.global_oil_features import get_global_oil_snapshots
 from app.api.ports import get_port_vessels
 from app.config import settings
 from app.models import Vessel
 from app.services.data_checks.checks import _as_sql
-from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter
 from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
-from tests.data_checks.cases import ship
+from tests.data_checks.cases import ship, snapshot
 
 
 @pytest.fixture
@@ -25,17 +28,33 @@ async def session(db):
 
 
 def test_rule_is_the_same_in_postgresql_and_python(db):
-    psycopg2.extras.execute_values(
-        db, "INSERT INTO vessels (mmsi, length, beam, dwt, imo) VALUES %s",
-        [(200_000_000 + i, *combination) for i, combination in enumerate(ALL_COMBINATIONS)],
-    )
-    expected = {200_000_000 + i for i, combination in enumerate(ALL_COMBINATIONS) if is_shown(*combination)}
+    assert len({combination[4] for combination in ALL_COMBINATIONS}) == len(ALL_COMBINATIONS)
+    psycopg2.extras.execute_values(db, "INSERT INTO vessels (length, beam, dwt, imo, mmsi) VALUES %s", ALL_COMBINATIONS)
+    expected = {combination[4] for combination in ALL_COMBINATIONS if is_shown(*combination)}
     for query in (
         f"SELECT mmsi FROM vessels WHERE {_as_sql(commercial_tanker_filter(Vessel))}",
         f"SELECT mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}",
     ):
         db.execute(query)
         assert {row[0] for row in db.fetchall()} == expected
+
+
+async def test_charts_mark_the_first_day_without_barges(db, session):
+    """The day before the first snapshot of the new rule, as that day is counted again."""
+    for days_ago in (3, 2, 1, 0):
+        db.execute(snapshot(days_ago))
+        db.execute(f"INSERT INTO oil_market_snapshots (snapshot_date, dark_vessels_count) VALUES (current_date - {days_ago}, 5)")
+    today = datetime.now(timezone.utc).date()
+
+    async def marked():
+        rows = await get_global_oil_snapshots(days=30, db=session)
+        return [row.snapshot_date for row in rows if row.is_first_day_without_barges]
+
+    assert await marked() == []
+    db.execute("UPDATE oil_on_water_snapshots SET detail = %s WHERE time::date >= current_date - 1", (f'{{"shown_ships_rule": {SHOWN_SHIPS_RULE}}}',))
+    assert await marked() == [today - timedelta(days=2)]
+    db.execute("DELETE FROM oil_on_water_snapshots WHERE time::date < current_date - 1")  # No step left to mark
+    assert await marked() == []
 
 
 async def test_a_hidden_barge_is_not_dark_and_not_in_the_list_of_its_port(db, session):

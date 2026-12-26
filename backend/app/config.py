@@ -54,12 +54,9 @@ class Settings(BaseSettings):
     AIS_TANKER_TYPES: list[int] = list(range(80, 90))  # AIS ship types 80-89
     MIN_TANKER_LENGTH_M: float = 60.0  # Exclude harbor launches/slop boats/small barges (<60m)
     MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad
-    # Inland tank barges (e.g. Rhine: ~110 m x 11.45 m) are not seaborne oil flow. Excluded at read
-    # time only (ingestion still stores them) when beam, length and DWT all fit inland dimensions.
-    INLAND_BARGE_MAX_BEAM_M: float = 11.5
-    # AIS sends the width in whole metres, so an 11.45 m barge arrives as 12 m. Some small sea-going
-    # tankers are that wide too, but those have an IMO number.
-    INLAND_BARGE_MAX_BEAM_WITHOUT_IMO_M: float = 12.0
+    # River tank barges (docs/inland-barges.md) are not seaborne oil flow. Excluded at read time only
+    # (ingestion still stores them).
+    INLAND_BARGE_MAX_BEAM_M: float = 23.0
     INLAND_BARGE_MAX_LENGTH_M: float = 135.0
     INLAND_BARGE_MAX_DWT: float = 8000.0
 

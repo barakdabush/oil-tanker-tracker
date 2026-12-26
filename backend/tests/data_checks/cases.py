@@ -6,7 +6,7 @@ database and run in test_checks_on_postgres.py. SQL is used so that a case reads
 
 from dataclasses import dataclass
 
-from app.services.data_checks.checks import _DAILY_TABLES, _MAX_SHIPS_JUMPING
+from app.services.data_checks.checks import _DAILY_TABLES, _MAX_SHIPS_FAR_INLAND, _MAX_SHIPS_JUMPING
 
 
 @dataclass(frozen=True)
@@ -178,6 +178,16 @@ CASES: dict[str, Case] = {
             ship(211000004, superseded_by_mmsi=211000003, superseded_surely="true"), sts(211000004, 211000001, 29),
         ),
         found=2,
+    ),
+    "river_barges_shown": Case(
+        good=(
+            *(ship(244000000 + i, length=110, beam=12, last_lat=50, last_lon=8) for i in range(20)),  # Hidden by the rule
+            ship(205378590, length=511, beam=63, last_lat=50.29, last_lon=7.61),  # One with a wrong size, seen live
+            *(ship(211000000 + i, last_lat=51.9, last_lon=4.2) for i in range(20)),  # Rotterdam
+        ),
+        # As if the rule stopped working: another width
+        bad=tuple(ship(269000000 + i, length=110, beam=24, last_lat=48.2, last_lon=16.4) for i in range(_MAX_SHIPS_FAR_INLAND)),
+        found=_MAX_SHIPS_FAR_INLAND + 1,
     ),
     "sts_recordings_not_joined": Case(
         good=(

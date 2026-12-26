@@ -21,7 +21,7 @@ from sqlalchemy import BigInteger, Float, and_, column, func, not_, or_, table
 from sqlalchemy.dialects import postgresql
 
 from app.config import settings
-from app.utils.mmsi_mid import has_valid_imo, is_valid_imo
+from app.utils.mmsi_mid import MID_TO_ISO2, has_valid_imo, is_valid_imo
 
 # Type alias: (bbox=(min_lon, min_lat, max_lon, max_lat), polygons=[rings...])
 ParsedZone = tuple[tuple[float, float, float, float], list[list[list[tuple[float, float]]]]]
@@ -34,9 +34,16 @@ MIN_COMMERCIAL_TANKER_LENGTH_M = settings.MIN_TANKER_LENGTH_M
 MIN_COMMERCIAL_TANKER_DWT = settings.MIN_TANKER_DWT
 
 INLAND_BARGE_MAX_BEAM_M = settings.INLAND_BARGE_MAX_BEAM_M
-INLAND_BARGE_MAX_BEAM_WITHOUT_IMO_M = settings.INLAND_BARGE_MAX_BEAM_WITHOUT_IMO_M
 INLAND_BARGE_MAX_LENGTH_M = settings.INLAND_BARGE_MAX_LENGTH_M
 INLAND_BARGE_MAX_DWT = settings.INLAND_BARGE_MAX_DWT
+# Countries of the Rhine, Scheldt, Rhone and upper Danube, by the first three digits of an MMSI
+_RIVER_COUNTRIES = ("NL", "BE", "DE", "CH", "LU", "FR", "AT", "HU", "SK", "CZ", "RS")
+RIVER_MIDS = tuple(sorted(mid for mid, country in MID_TO_ISO2.items() if country in _RIVER_COUNTRIES))
+_MMSI_AFTER_MID = 1_000_000
+
+# Stored with each oil-on-water snapshot. Raise it when a change of who is shown moves the lines of a chart,
+# so that the chart can mark the day (app/services/method_changes.py)
+SHOWN_SHIPS_RULE = 2  # 2: river barges hidden by country and IMO number, not by width alone
 
 def is_small_barge_or_harbor_craft(
     length_m: Optional[float],
@@ -60,29 +67,35 @@ def is_small_barge_or_harbor_craft(
 
 
 def is_inland_tank_barge(
-    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None, *, imo: Optional[int]
+    length_m: Optional[float], beam_m: Optional[float], dwt: Optional[float] = None, *, imo: Optional[int], mmsi: int
 ) -> bool:
-    """True when size and IMO number match an inland tank barge (narrow, <=135 m, small DWT).
+    """True for a ship of river size, from a country with rivers, without a valid IMO number.
 
     Missing beam or length never matches, so vessels with incomplete static data are kept.
     ``commercial_tanker_filter`` is the same rule in SQL.
     """
     if not beam_m or beam_m <= 0 or not length_m or length_m <= 0:
         return False
-    max_beam = INLAND_BARGE_MAX_BEAM_M if is_valid_imo(imo) else INLAND_BARGE_MAX_BEAM_WITHOUT_IMO_M
-    return beam_m <= max_beam and length_m <= INLAND_BARGE_MAX_LENGTH_M and (dwt or 0.0) < INLAND_BARGE_MAX_DWT
+    return (
+        beam_m <= INLAND_BARGE_MAX_BEAM_M
+        and length_m <= INLAND_BARGE_MAX_LENGTH_M
+        and (dwt or 0.0) < INLAND_BARGE_MAX_DWT
+        and mmsi // _MMSI_AFTER_MID in RIVER_MIDS
+        and not is_valid_imo(imo)
+    )
 
 
 def commercial_tanker_filter(vessel_model: Any):
     """SQLAlchemy WHERE predicate excluding small harbor craft (<60m) and inland tank barges."""
-    beam = func.coalesce(vessel_model.beam, 0)
+    beam, length = func.coalesce(vessel_model.beam, 0), func.coalesce(vessel_model.length, 0)
     is_barge = and_(
         beam > 0,
-        beam <= INLAND_BARGE_MAX_BEAM_WITHOUT_IMO_M,
-        or_(beam <= INLAND_BARGE_MAX_BEAM_M, not_(has_valid_imo(vessel_model.imo))),
-        func.coalesce(vessel_model.length, 0) > 0,
-        func.coalesce(vessel_model.length, 0) <= INLAND_BARGE_MAX_LENGTH_M,
+        beam <= INLAND_BARGE_MAX_BEAM_M,
+        length > 0,
+        length <= INLAND_BARGE_MAX_LENGTH_M,
         func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT,
+        or_(*(vessel_model.mmsi.between(mid * _MMSI_AFTER_MID, (mid + 1) * _MMSI_AFTER_MID - 1) for mid in RIVER_MIDS)),
+        not_(has_valid_imo(vessel_model.imo)),
     )
     return and_(
         or_(
@@ -99,7 +112,8 @@ def commercial_tanker_filter(vessel_model: Any):
 # The same filter for raw SQL that calls the vessels table ``v``. Only numbers from settings, so no bind parameters
 COMMERCIAL_TANKER_SQL_PREDICATE = str(
     commercial_tanker_filter(
-        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("imo", BigInteger)).c
+        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("imo", BigInteger),
+              column("mmsi", BigInteger)).c
     ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
 )
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
+import BargesHiddenNote from "@/components/BargesHiddenNote";
 import { getApiUrl } from "@/lib/config";
 import type { STSEvent } from "@/lib/types";
 
@@ -13,6 +14,7 @@ const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: fals
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
+const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
 export const TREND_DAYS = 30;
@@ -21,6 +23,7 @@ const SERIES_COLOR = "#338ced"; // the app's validated first series slot (as in 
 interface SnapshotRow {
   snapshot_date: string;
   dark_vessels_count: number | null;
+  is_first_day_without_barges?: boolean;
 }
 
 const axisTick = { fill: "var(--text-muted)", fontSize: 11 };
@@ -42,11 +45,13 @@ function ChartPanel({
   title,
   subtitle,
   testId,
+  note,
   children,
 }: {
   title: string;
   subtitle: string;
   testId: string;
+  note?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -58,6 +63,7 @@ function ChartPanel({
         </div>
       </div>
       <div style={{ padding: "12px 16px 16px", width: "100%", height: 236 }}>{children}</div>
+      {note && <div style={{ padding: "0 16px 14px" }}>{note}</div>}
     </div>
   );
 }
@@ -90,6 +96,10 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
       .map((d) => ({ date: d, dark: byDate.get(d) as number }));
   }, [snapshots, days]);
 
+  const bargesHiddenFrom = darkSeries.find(
+    ({ date }) => snapshots?.some((r) => r.snapshot_date === date && r.is_first_day_without_barges)
+  )?.date;
+
   const stsSeries = useMemo(() => {
     const counts = new Map(days.map((d) => [d, { total: 0, confirmed: 0 }]));
     for (const ev of stsEvents) {
@@ -115,6 +125,7 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
         testId="dark-trend-chart"
         title="⚫ Dark tankers per day"
         subtitle={`Distinct tankers with AIS off > 6h during each day · last ${TREND_DAYS} days`}
+        note={<BargesHiddenNote from={bargesHiddenFrom} />}
       >
         {snapshots === null ? (
           <Empty text="Loading…" />
@@ -131,6 +142,7 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
                 itemStyle={{ color: "var(--text-primary)" }}
                 formatter={(value) => [`${Number(value).toLocaleString()} tankers`, "Dark"]}
               />
+              {bargesHiddenFrom && <ReferenceLine x={bargesHiddenFrom} stroke="var(--text-secondary)" strokeDasharray="2 3" />}
               <Line
                 dataKey="dark"
                 name="Dark"
