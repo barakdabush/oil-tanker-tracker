@@ -44,6 +44,7 @@ _STARTUP_DELAY_S = 60
 _PAUSE_S = 5.0
 _BUSY_WAIT_S = 60
 _RETRY_S = 15 * 60
+_FAILURES_UNTIL_ERROR = 3
 
 # Ships heard near a line, or both inside and outside a sea whose only way in is a line
 _SHIPS_THAT_CAN_HAVE_PASSED = text(f"""
@@ -154,12 +155,20 @@ async def _wait_for_a_quiet_server() -> None:
 class PassageHistory:
     async def run_once(self) -> None:
         await asyncio.sleep(_STARTUP_DELAY_S)
+        failures = 0
         while True:
             try:
                 if await self.count():
                     return
+                failures = 0
             except Exception as e:
-                logger.warning(f"Past chokepoint passages stopped, will go on later: {type(e).__name__}: {str(e)[:300]}")
+                failures += 1
+                level = logging.ERROR if failures >= _FAILURES_UNTIL_ERROR else logging.WARNING
+                logger.log(
+                    level,
+                    f"Past chokepoint passages stopped, failure {failures} in a row, will be tried again: "
+                    f"{type(e).__name__}: {str(e)[:300]}",
+                )
             await asyncio.sleep(_RETRY_S)
 
     async def count(self) -> bool:

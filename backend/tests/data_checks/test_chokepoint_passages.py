@@ -157,6 +157,23 @@ def test_history_never_loads_all_positions_at_once(db, monkeypatch):
     assert max(sizes) == 7 and len(_passages_per_ship(db)) == 10
 
 
+def test_a_step_can_store_more_passages_than_fit_in_one_statement(db, monkeypatch):
+    """PostgreSQL takes at most 32,767 values, so 4,095 passages of 8 values each."""
+    _fill(db)
+    ships = 4200
+    db.execute("INSERT INTO vessels (mmsi, ship_type, last_seen) SELECT 1000 + n, 80, %s FROM generate_series(1, %s) n", (_NOW, ships))
+    db.execute("INSERT INTO vessel_positions (mmsi, time, latitude, longitude) "
+               "SELECT 1000 + n, time, latitude, longitude FROM vessel_positions, generate_series(1, %s) n WHERE mmsi = 1", (ships,))
+    _ready_for_history(db, monkeypatch, history_days=5)
+
+    async def work(_):
+        await passage_history.PassageHistory().count()
+
+    _run(monkeypatch, work)
+    db.execute("SELECT count(*), count(DISTINCT mmsi) FROM chokepoint_passages")
+    assert db.fetchone() == (ships + 1, ships + 1)
+
+
 def test_river_barges_are_in_no_count(db, monkeypatch):
     """Not in the recount, not live, and not when a stored ship turns out to be one."""
     _fill(db)

@@ -33,6 +33,7 @@ _LATE_ROWS = timedelta(minutes=15)  # Positions are stored some minutes after th
 _LONGEST_FIRST_SCAN = timedelta(hours=72)  # So that a stop of the worker leaves no hole
 _OLDEST_LAST_POSITION = timedelta(days=30)
 _SAME_PASSAGE = timedelta(hours=1)
+_PASSAGES_PER_STATEMENT = 1000  # PostgreSQL takes at most 32,767 values in one statement, and a passage has 8
 _HEARING_EVERY = timedelta(hours=1)
 _NEAR_LINE_DEGREES = 0.5  # About 55 km
 
@@ -102,8 +103,11 @@ def _follow(tracker: PassageTracker, tracks: dict[int, list[ShipPosition]]) -> l
 
 async def store_passages(session: AsyncSession, found: list[tuple[int, Passage]]) -> int:
     """Add the passages that are not stored yet, with what the ship carried. Returns how many were new."""
-    if not found:
-        return 0
+    parts = (found[start : start + _PASSAGES_PER_STATEMENT] for start in range(0, len(found), _PASSAGES_PER_STATEMENT))
+    return sum([await _store_part(session, part) for part in parts])
+
+
+async def _store_part(session: AsyncSession, found: list[tuple[int, Passage]]) -> int:
     mmsis = sorted({mmsi for mmsi, _ in found})
     ships = {v.mmsi: v for v in (await session.execute(select(Vessel).where(Vessel.mmsi.in_(mmsis)))).scalars()}
     stored: dict[tuple[int, int, bool], list[datetime]] = defaultdict(list)
