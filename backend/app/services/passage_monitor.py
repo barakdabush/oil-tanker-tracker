@@ -2,7 +2,7 @@
 
 `PassageMonitor` follows new positions every few minutes. It keeps the last position of each ship in memory,
 so a round only reads what came in since the last one. `PassageHistory` does the same once for the past
-60 days, a few ships at a time. Both only add rows: a passage that is stored already is skipped.
+70 days, a few ships at a time. Both only add rows: a passage that is stored already is skipped.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from app.utils.port_zones import commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
-HISTORY_DAYS = 60
+HISTORY_DAYS = 70  # Back to October, where the older strait counts start
 _HISTORY_NAME = "chokepoint_passages"
 _FINISHED = "finished"
 _SCAN_EVERY_S = 5 * 60
@@ -247,7 +247,7 @@ class PassageHistory:
             done = await self._finished_parts(session)
             if _FINISHED in done:
                 return True
-            if not await drafts_are_repaired(session):  # Loaded or empty is worked out from the draft
+            if not await self._cargo_can_be_known(session):
                 return False
             lines = await load_lines(session)
             ships = select(Vessel.mmsi).where(Vessel.last_seen > since, *_tankers()).order_by(Vessel.mmsi)
@@ -277,6 +277,12 @@ class PassageHistory:
             added = await store_passages(session, found)
             session.add(DataRepair(name=_HISTORY_NAME, part=str(mmsis[-1]), rows_changed=added))
             await session.commit()
+
+    @staticmethod
+    async def _cargo_can_be_known(session: AsyncSession) -> bool:
+        """The past is counted once, so not before the drafts are repaired and ships have their own draft range."""
+        has_ranges = select(Vessel.mmsi).where(Vessel.own_full_draft.isnot(None)).limit(1)
+        return await drafts_are_repaired(session) and await session.scalar(has_ranges) is not None
 
     @staticmethod
     async def _finished_parts(session: AsyncSession) -> set[str]:

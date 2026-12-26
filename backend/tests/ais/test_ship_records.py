@@ -137,7 +137,7 @@ async def test_only_changed_marks_are_written(monkeypatch, case, replaced, marke
 def _tanker(mmsi, hours_ago, superseded_by=None, length=330.0):
     return SimpleNamespace(
         mmsi=mmsi, length=length, beam=60.0 if length else None, dwt=300_000.0 if length else None, draft=21.5,
-        min_draft=None, max_draft=None, cargo_status="laden", operational_state="in_transit_laden",
+        own_empty_draft=None, own_full_draft=None, cargo_status="laden", operational_state="in_transit_laden",
         last_seen=NOW - timedelta(hours=hours_ago), eta=None, superseded_by_mmsi=superseded_by,
     )
 

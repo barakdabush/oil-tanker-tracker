@@ -10,7 +10,7 @@ from app.services.passage_lines import build_passage_line
 from app.services.passage_tracker import PassageTracker
 from app.types.chokepoints import ShipPosition
 
-_MIGRATION = Path(__file__).resolve().parents[2] / "migrations/versions/20270111_add_chokepoint_passages.py"
+_MIGRATION = Path(__file__).resolve().parents[2] / "migrations/versions/20270112_add_chokepoint_passages.py"
 _START = datetime(2026, 12, 14, tzinfo=timezone.utc)
 
 

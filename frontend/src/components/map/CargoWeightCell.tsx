@@ -7,12 +7,14 @@ const formatTonnes = (tonnes: number) =>
 export function CargoWeightCell({ vessel }: { vessel: Vessel }) {
   const { cargo_tonnes: tonnes, cargo_tonnes_low: low, cargo_tonnes_high: high, cargo_fill: fill } = vessel;
   if (tonnes == null) return null;
-  const range = low != null && high != null && tonnes > 0 ? `${formatTonnes(low)}–${formatTonnes(high)} t` : undefined;
+  // A ship that says it is loaded but sits as high as an empty one: 0, with a range above it
+  const unsure = tonnes === 0 && !!high;
+  const range = low != null && high != null && high > 0 ? `${formatTonnes(low)}–${formatTonnes(high)} t` : undefined;
 
   return (
     <div data-testid="cargo-weight" title={range && `Estimate from draft and ship size, likely ${range}`}>
       <div style={{ color: "var(--text-muted)", fontSize: 11 }}>Cargo (est.)</div>
-      <div style={{ fontWeight: 600 }}>{tonnes > 0 ? `≈ ${formatTonnes(tonnes)} t` : "Empty"}</div>
+      <div style={{ fontWeight: 600 }}>{tonnes > 0 ? `≈ ${formatTonnes(tonnes)} t` : unsure ? `Up to ${formatTonnes(high)} t` : "Empty"}</div>
       <div style={{ height: 4, marginTop: 3, borderRadius: 2, background: "rgba(148, 163, 184, 0.25)", overflow: "hidden" }}>
         <div
           style={{

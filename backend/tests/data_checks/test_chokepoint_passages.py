@@ -62,6 +62,7 @@ def test_a_passage_is_stored_once_also_after_a_restart(db, monkeypatch):
 def test_history_and_live_count_the_same_ship_once(db, monkeypatch):
     _fill(db)
     db.execute("INSERT INTO data_repairs (name, part, rows_changed) VALUES ('drafts_divided_by_10', 'finished', 0)")
+    db.execute("UPDATE vessels SET own_full_draft = 14")
     monkeypatch.setattr(passage_monitor, "_PAUSE_S", 0)
     monkeypatch.setattr(passage_monitor, "busy_reason", lambda: None)
     monkeypatch.setattr(passage_monitor, "HISTORY_DAYS", 3)

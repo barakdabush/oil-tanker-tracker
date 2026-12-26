@@ -14,6 +14,7 @@ import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from app.services.cargo_detector import CargoDetector
+from app.services.draft_history import DraftHistoryKeeper
 from app.services.dark_fleet_detector import DarkFleetDetector
 from app.services.draft_repair import DraftRepair
 from app.services.ship_records import ShipRecordMarker
@@ -106,6 +107,7 @@ async def run_workers():
     fundamentals_task = asyncio.create_task(oil_fundamentals_fetcher.run_periodic())
     portwatch_task = asyncio.create_task(portwatch_fetcher.run_periodic())
     portwatch_port_task = asyncio.create_task(portwatch_port_fetcher.run_periodic())
+    draft_history_task = asyncio.create_task(DraftHistoryKeeper().run_periodic())
     ship_records_task = asyncio.create_task(ShipRecordMarker().run_periodic())
     oil_on_water_task = asyncio.create_task(oil_on_water_estimator.run_periodic())
     oil_flow_task = asyncio.create_task(oil_flow_estimator.run_periodic())
@@ -146,7 +148,7 @@ async def run_workers():
             state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
             coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, alert_rules_task, vessel_registry_task, ship_records_task,
-            speed_cleanup_task, draft_repair_task, passage_task, passage_history_task,
+            speed_cleanup_task, draft_repair_task, draft_history_task, passage_task, passage_history_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")

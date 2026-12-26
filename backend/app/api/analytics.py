@@ -502,6 +502,7 @@ async def get_oil_flow_pulse(
     series_days = max(days, 30)  # always fetch >=30d for 30d baseline
     since_ts = now_utc - timedelta(days=series_days + 1)
     since_24h = now_utc - timedelta(hours=24)
+    # Asked first: a query below that fails is skipped, but no later one works in the same transaction
 
     params_base = {
         "since_ts": since_ts,
@@ -879,6 +880,23 @@ async def get_oil_flow_pulse(
 
 
 
+async def _cargo_calculation_changed_at(db: AsyncSession, since: datetime) -> Optional[str]:
+    """When estimates began to use the present cargo calculation; None if the time shown has no such step."""
+    from app.models import OilOnWaterSnapshot
+    from app.utils.cargo import CARGO_CALCULATION
+
+    # Older snapshots have no number, which reads as NULL
+    is_present = OilOnWaterSnapshot.detail["cargo_calculation"].as_integer() == CARGO_CALCULATION
+    first_shown, first_present = (
+        await db.execute(
+            select(func.min(OilOnWaterSnapshot.time), func.min(OilOnWaterSnapshot.time).filter(is_present)).where(
+                OilOnWaterSnapshot.time >= since
+            )
+        )
+    ).one()
+    return first_present.isoformat() if first_present is not None and first_present > first_shown else None
+
+
 @router.get("/oil-on-water")
 async def get_oil_on_water(
     days: int = Query(30, ge=1, le=365),
@@ -930,6 +948,7 @@ async def get_oil_on_water(
             "ships": first_deduplicated.ships_superseded,
             "bbl": round(first_deduplicated.superseded_bbl),
         } if has_step else None,
+        "calculation_changed_at": await _cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
         "history": [
             {
                 "time": r.time.isoformat(),
@@ -983,6 +1002,7 @@ async def get_barrels_moved(
     return {
         "as_of": latest.time.isoformat() if latest else None,
         "method": "own_ais_draft_steps_littles_law",
+        "calculation_changed_at": await _cargo_calculation_changed_at(db, now_utc - timedelta(days=days)),
         "current": dict(latest.detail) if latest else None,
         "history": [
             {

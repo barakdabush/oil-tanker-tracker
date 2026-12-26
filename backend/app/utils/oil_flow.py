@@ -71,8 +71,8 @@ class ShipSpec:
     length_m: Optional[float]
     beam_m: Optional[float]
     dwt: Optional[float]
-    min_draft: Optional[float]
-    max_draft: Optional[float]
+    own_empty_draft: Optional[float]
+    own_full_draft: Optional[float]
 
     @property
     def band(self) -> str:
@@ -192,8 +192,8 @@ def capacity_of(spec: ShipSpec) -> Optional[float]:
 def barrels_at(spec: ShipSpec, draft: float) -> Optional[float]:
     est = estimate_cargo_on_board(
         draft,
-        min_draft=spec.min_draft,
-        max_draft=spec.max_draft,
+        own_empty_draft=spec.own_empty_draft,
+        own_full_draft=spec.own_full_draft,
         length_m=spec.length_m,
         beam_m=spec.beam_m,
         dwt=spec.dwt,

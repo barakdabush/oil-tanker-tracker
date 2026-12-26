@@ -6,7 +6,7 @@ Each line runs from coast to coast (the one of the Cape ends in the open sea) an
 that goes "in" crosses to its left. `portwatch_id` is the id at IMF PortWatch; the Great Belt has none.
 
 Revision ID: add_chokepoint_passages
-Revises: repair_vessel_drafts
+Revises: add_vessel_draft_history
 Create Date: 2026-12-26 21:00:00.000000
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "add_chokepoint_passages"
-down_revision: Union[str, None] = "repair_vessel_drafts"
+down_revision: Union[str, None] = "add_vessel_draft_history"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

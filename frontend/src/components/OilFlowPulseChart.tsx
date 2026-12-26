@@ -73,6 +73,7 @@ interface OilFlowPulseResponse {
   headline: OilFlowHeadline;
   chokepoints: ChokepointFlowRow[];
   daily_series: DailyFeaturePoint[];
+  /** The first day with the present cargo calculation; null when the series has no such step. */
 }
 
 type FeatureKey =
