@@ -522,6 +522,12 @@ html, body {
   font-size: 13px;
 }
 
+.admin-key-prompt {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
 .alert-rule-list {
   list-style: none;
 }

@@ -63,7 +63,7 @@ def require_debug_token(
     authorization: Optional[str] = Header(None),
     x_debug_token: Optional[str] = Header(None),
 ) -> None:
-    """Enforce ADMIN_DEBUG_TOKEN authentication on all /api/debug/* endpoints."""
+    """Only the admin token (ADMIN_DEBUG_TOKEN) may call a route that has this dependency."""
     expected = (settings.ADMIN_DEBUG_TOKEN or "").strip()
     if not expected:
         raise HTTPException(

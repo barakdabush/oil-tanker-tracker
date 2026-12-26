@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.api import news
 from app.config import settings
 
-PROTECTED = ["/api/news/embed-backfill", "/api/news/backfill"]
+PROTECTED = ["/api/news/embed-backfill", "/api/news/backfill", "/api/news/refresh", "/api/news/recompute"]
 
 
 @pytest.fixture
@@ -49,9 +49,3 @@ def test_embed_backfill_runs_with_valid_token(client, monkeypatch, headers):
     assert resp.status_code == 200
     assert resp.json()["embedding_enabled"] is True
     assert client.called["n"] == 1
-
-
-def test_frontend_news_actions_stay_public():
-    routes = {r.path: r for r in news.router.routes}
-    for path in ("/refresh", "/recompute"):
-        assert not routes[path].dependencies
