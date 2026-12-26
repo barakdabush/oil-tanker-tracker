@@ -1,16 +1,19 @@
 """Analytics API endpoints — supply chain analysis and fleet statistics."""
 
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, and_, desc, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
     AISGap, STSEvent, ChokepointTransit,
+    MarketBarDaily, OilMarketSnapshot,
 )
 from app.services.ship_records import is_latest_record
 from app.schemas import (
@@ -19,6 +22,8 @@ from app.schemas import (
     IngestionDataPoint, PositionSourceStat,
 )
 from app.utils.port_zones import commercial_tanker_filter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -467,6 +472,16 @@ def _classify_flow_status(
     return "normal"
 
 
+async def _optional_rows(db: AsyncSession, what: str, query) -> list:
+    """Rows of a series that the chart can do without. In a savepoint, so a failure doesn't break later queries."""
+    try:
+        async with db.begin_nested():
+            return list((await db.execute(query)).all())
+    except SQLAlchemyError as e:
+        logger.error(f"Oil flow chart has no {what}: {type(e).__name__}: {str(e).splitlines()[0]}")
+        return []
+
+
 @router.get("/oil-flow-pulse")
 async def get_oil_flow_pulse(
     days: int = Query(30, ge=7, le=180),
@@ -616,64 +631,36 @@ async def get_oil_flow_pulse(
         )
     ).one()
 
-    # 4. Daily contextual series: CargoEvents volume, OilMarketSnapshot (floating storage + dark), Brent close
-    cargo_daily_map: dict[str, float] = {}
-    try:
-        ce_rows = (
-            await db.execute(
-                text("""
-                    SELECT DATE(time AT TIME ZONE 'UTC') AS day,
-                           COALESCE(SUM(estimated_volume_barrels), 0.0) AS bbl
-                    FROM cargo_events
-                    WHERE time >= :since_ts
-                    GROUP BY 1
-                """),
-                {"since_ts": since_ts},
-            )
-        ).all()
-        cargo_daily_map = {str(r.day): round(float(r.bbl or 0.0) / 1e6, 2) for r in ce_rows}
-    except Exception:
-        cargo_daily_map = {}
+    # 4. Daily contextual series: port cargo, floating storage + dark ships, Brent close
+    cargo_day = func.date(func.timezone("UTC", func.coalesce(CargoEvent.departure_time, CargoEvent.created_at)))
+    cargo_rows = await _optional_rows(
+        db, "port cargo",
+        select(cargo_day.label("day"), func.sum(CargoEvent.estimated_volume_barrels).label("bbl"))
+        .where(func.coalesce(CargoEvent.departure_time, CargoEvent.created_at) >= since_ts)
+        .group_by("day"),
+    )
+    cargo_daily_map = {str(r.day): round(float(r.bbl or 0.0) / 1e6, 2) for r in cargo_rows}
 
-    snap_daily_map: dict[str, dict] = {}
-    try:
-        snap_rows = (
-            await db.execute(
-                text("""
-                    SELECT snapshot_date::text AS day,
-                           floating_storage_count,
-                           dark_vessel_count
-                    FROM oil_market_snapshots
-                    WHERE snapshot_date >= :since_date
-                    ORDER BY snapshot_date ASC
-                """),
-                {"since_date": (now_utc - timedelta(days=days + 1)).date()},
-            )
-        ).all()
-        for r in snap_rows:
-            snap_daily_map[str(r.day)] = {
-                "floating_storage_vessels": int(r.floating_storage_count) if r.floating_storage_count is not None else None,
-                "dark_vessels": int(r.dark_vessel_count) if r.dark_vessel_count is not None else None,
-            }
-    except Exception:
-        snap_daily_map = {}
+    snap_rows = await _optional_rows(
+        db, "daily fleet counts",
+        select(
+            OilMarketSnapshot.snapshot_date.label("day"),
+            OilMarketSnapshot.floating_storage_count.label("floating_storage_vessels"),
+            OilMarketSnapshot.dark_vessels_count.label("dark_vessels"),
+        ).where(OilMarketSnapshot.snapshot_date >= today_utc - timedelta(days=days + 1)),
+    )
+    snap_daily_map = {
+        str(r.day): {"floating_storage_vessels": r.floating_storage_vessels, "dark_vessels": r.dark_vessels}
+        for r in snap_rows
+    }
 
-    brent_daily_map: dict[str, float] = {}
-    try:
-        brent_rows = (
-            await db.execute(
-                text("""
-                    SELECT bar_date::text AS day, close
-                    FROM market_bars_daily
-                    WHERE symbol = 'BZ=F' AND bar_date >= :since_date AND close IS NOT NULL
-                    ORDER BY bar_date ASC
-                """),
-                {"since_date": (now_utc - timedelta(days=days + 5)).date()},
-            )
-        ).all()
-        brent_daily_map = {str(r.day): round(float(r.close), 2) for r in brent_rows}
-    except Exception:
-        brent_daily_map = {}
+    brent_rows = await _optional_rows(
+        db, "Brent price",
+        select(MarketBarDaily.bar_date.label("day"), MarketBarDaily.close).where(
+            MarketBarDaily.symbol == "BZ=F", MarketBarDaily.bar_date >= today_utc - timedelta(days=days + 5)
+        ),
+    )
+    brent_daily_map = {str(r.day): round(float(r.close), 2) for r in brent_rows}
 
     # Aggregate per-chokepoint baselines (completed UTC days in last 30d, excluding today_utc)
     baseline_start = today_utc - timedelta(days=30)

@@ -202,13 +202,11 @@ _GO_TIME_RE = re.compile(
 from app.utils.dimensions import DimensionGuard, dwt_fit, would_correct
 from app.utils.cargo import (
     DWT_SOURCE_HORMUZ_NOW,
+    contradicts_hull,
     estimate_dwt_from_dimensions,
+    is_another_ships_dwt,
     is_draft_physically_valid,
 )
-
-# Physical tanker draft bounds (ITU-R M.1371-5 AIS Message 5 encodes 0.0..25.5 m; 25.5 is sentinel)
-MIN_VALID_TANKER_DRAFT_M = 1.0
-MAX_VALID_TANKER_DRAFT_M = 25.3
 
 
 def sanitize_ais_draft(raw_draft: object, length_m: Optional[float] = None) -> Optional[float]:
@@ -545,7 +543,9 @@ async def start_ais_ingestion():
             imo_best_rank: dict[int, tuple[int, float, int]] = {}
             hormuz_mid_mismatch_mmsis: list[int] = []
             for row in result.all():
-                if row.dwt is not None and row.dwt > 0:
+                if row.dwt is not None and row.dwt > 0 and not is_another_ships_dwt(
+                    row.dwt, row.dwt_source, row.length, row.beam
+                ):
                     _known_dwts[row.mmsi] = row.dwt
                     if row.dwt_source:
                         _sourced_dwts.add(row.mmsi)
@@ -559,7 +559,7 @@ async def start_ais_ingestion():
                     excluded_short += 1
                     continue
                 _known_tankers.add(row.mmsi)
-                if row.draft is not None and MIN_VALID_TANKER_DRAFT_M <= row.draft <= MAX_VALID_TANKER_DRAFT_M:
+                if is_draft_physically_valid(row.draft, length_m=row.length):
                     _known_drafts[row.mmsi] = row.draft
 
                 raw_flag = getattr(row, "flag", None)
@@ -1114,7 +1114,11 @@ def _resolve_hormuz_mmsi(
                 geo_ok, dist_km = _is_geographically_plausible_match(cand, rec_lat, rec_lon, rec_ts)
                 if not geo_ok:
                     continue
-                if dist_km == float("inf") and not mid_match:
+                if dist_km == float("inf") and not (rec_flag and mid_match):
+                    continue  # Many ships share a name, so without a position the flags must agree
+                if dist_km > HORMUZ_SAME_HULL_RADIUS_KM and contradicts_hull(
+                    rec_dwt, _known_lengths.get(cand), _known_beams.get(cand)
+                ):
                     continue
                 if not mid_match:
                     # Same hull despite a flag/MID disagreement (flags of convenience, stale feed
@@ -2005,6 +2009,8 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
         if draft is not None:
             v_data["draft"] = draft
             _known_drafts[mmsi] = draft
+        elif mmsi in _known_drafts and not is_draft_physically_valid(_known_drafts[mmsi], length_m=effective_len):
+            del _known_drafts[mmsi]  # Accepted before the length was known. It must not go into new positions
         if destination: v_data["destination"] = destination
         if eta is not None:
             v_data["eta"] = eta

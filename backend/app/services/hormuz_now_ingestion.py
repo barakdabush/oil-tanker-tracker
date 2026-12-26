@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from app.config import settings
+from app.utils.cargo import contradicts_hull
 from app.utils.mmsi_mid import flag_from_mmsi, normalize_flag_code
 from app.utils.port_zones import is_small_barge_or_harbor_craft
 from app.utils.tanker_types import type_from_text
@@ -249,6 +250,8 @@ def parse_hormuz_snapshot(payload: dict) -> list[dict]:
         except (TypeError, ValueError):
             dwt_f = None
 
+        if contradicts_hull(dwt_f, length_f, beam_f):
+            dwt_f = None  # The feed mixed up two ships, or one of the two numbers is wrong
         if is_small_barge_or_harbor_craft(length_f, dwt_f, beam_f):
             continue
 

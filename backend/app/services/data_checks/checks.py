@@ -17,7 +17,8 @@ from app.config import settings
 from app.models import Vessel
 from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
 from app.services.ship_records import is_latest_record
-from app.utils.cargo import _HULL_DWT_CORRECTION
+from app.utils.cargo import _HULL_DWT_CORRECTION, MAX_HULL_MISMATCH
+from app.utils.mmsi_mid import MAX_ASPECT_RATIO, MIN_ASPECT_RATIO
 from app.utils.geo import (
     EARTH_RADIUS_KM,
     MAX_PLAUSIBLE_TANKER_SPEED_KNOTS,
@@ -25,7 +26,6 @@ from app.utils.geo import (
     NULL_ISLAND_EPSILON_DEG,
 )
 from app.utils.port_zones import commercial_tanker_filter
-from app.utils.vessel_registry import _MAX_HULL_MISMATCH
 
 
 @dataclass(frozen=True)
@@ -78,6 +78,11 @@ _HULL_FACTOR = " ".join(
 _HULL_DWT = (
     f"LEAST(450000, GREATEST(500, 0.045 * {_HULL_LENGTH} ^ 2 * ({_HULL_BEAM}) "
     f"* CASE {_HULL_FACTOR} ELSE {_HULL_DWT_CORRECTION[-1][1]} END))"
+)
+_JUDGED_HULL_DWT = (
+    f"(SELECT {_HULL_DWT} FROM (SELECT vessels.length, CASE WHEN GREATEST(vessels.length, vessels.beam) "
+    f"BETWEEN {MIN_ASPECT_RATIO} * LEAST(vessels.length, vessels.beam) AND {MAX_ASPECT_RATIO} * LEAST(vessels.length, vessels.beam) "
+    "THEN vessels.beam END AS beam) AS size)"
 )
 
 
@@ -372,14 +377,15 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "deadweight_does_not_fit_hull", HOURLY, WARNING,
-        f"The deadweight shown for a ship seen in the last 30 days is more than {_MAX_HULL_MISMATCH} times larger or "
-        "smaller than a hull of its size can carry. Usually it belongs to another ship with the same name.",
+        f"The deadweight shown for a ship seen in the last 30 days is more than {MAX_HULL_MISMATCH} times larger or "
+        "smaller than a hull of its size can carry. Usually it belongs to another ship with the same name. A length "
+        "that is far too long or short for the beam is an AIS error, so then the beam is not used.",
         f"""
         SELECT mmsi, name, length, beam, dwt, dwt_source, round(({_HULL_DWT})::numeric, -2) AS hull_can_carry
         FROM vessels
         WHERE dwt_source IS NOT NULL AND dwt > 0 AND length > 0 AND last_seen > now() - interval '30 days'
           AND {_HULL_LENGTH} BETWEEN 60 AND {_LONGEST_TANKER_M}
-          AND GREATEST(dwt, {_HULL_DWT}) / LEAST(dwt, {_HULL_DWT}) > {_MAX_HULL_MISMATCH}
+          AND GREATEST(dwt, {_JUDGED_HULL_DWT}) / LEAST(dwt, {_JUDGED_HULL_DWT}) > {MAX_HULL_MISMATCH}
         """,
     ),
     DataCheck(

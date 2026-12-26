@@ -258,6 +258,7 @@ CASES: dict[str, Case] = {
             ship(211000004, length=85, beam=11, dwt=162090),  # Our own guess is never shown
             ship(211000005, length=330, beam=60, dwt=300000, dwt_source="'registry'"),
             ship(211000006, length=64, beam="NULL", dwt=915, dwt_source="'hormuz_now'"),
+            ship(211000007, length=68, beam=30, dwt=1266, dwt_source="'hormuz_now'"),  # The beam is a typing error
         ),
         # Seen live on 2026-12-25: a barge with the deadweight of a Suezmax of the same name
         bad=(ship(244719111, length=85, beam=11, dwt=162090, dwt_source="'hormuz_now'"),),

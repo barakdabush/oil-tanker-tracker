@@ -85,3 +85,4 @@ __all__ = [
 
 from app.models.oil_on_water import OilFlowEstimate, OilOnWaterSnapshot  # noqa: F401
 from app.models.data_check import DataCheckRun  # noqa: F401
+from app.models.data_repair import DataRepair, DataRepairUndo  # noqa: F401
