@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from sqlalchemy import and_
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models import Vessel
@@ -65,6 +66,7 @@ _SHOWN = _as_sql(and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel)
 _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
 
 _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
+_FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
@@ -94,9 +96,45 @@ def _valid_imo(column: str) -> str:
     )
 
 
-# Columns that an sts_events migration adds later read as NULL until then
-_STS_MEETING = "COALESCE(to_jsonb(e)->>'meeting_id', e.id::text)"
-_STS_DRAFT_BASIS = "to_jsonb(e)->>'draft_basis'"
+def _km(lat: str, lon: str, other_lat: str, other_lon: str) -> str:
+    """haversine_km() in SQL."""
+    return (
+        f"2 * {EARTH_RADIUS_KM} * asin(sqrt(LEAST(1.0, sin(radians({lat} - {other_lat}) / 2) ^ 2 "
+        f"+ cos(radians({other_lat})) * cos(radians({lat})) * sin(radians({lon} - {other_lon}) / 2) ^ 2)))"
+    )
+
+
+def _near(table: str, km: float) -> str:
+    """Whether STS event ``e`` is closer than this to a port of the table. The latitude is only there for speed."""
+    return (
+        f"EXISTS (SELECT 1 FROM {table} p WHERE p.latitude BETWEEN e.lat - {km / 100} AND e.lat + {km / 100} "
+        f"AND {_km('e.lat', 'e.lon', 'p.latitude', 'p.longitude')} < {km})"
+    )
+
+
+_partner = aliased(Vessel, name="partner")
+# load_valid_sts_events() in SQL for STS event ``e``: stored events that it leaves out are never shown or counted.
+# Not copied, because they compare many events or names: spoofing bursts, and two ships with the same name
+_STS_SHOWN = f"""(
+    (SELECT count(*) FROM vessels AS partner WHERE partner.mmsi IN (e.vessel_a_mmsi, e.vessel_b_mmsi)
+       AND NOT ({_as_sql(commercial_tanker_filter(_partner))}
+                AND NOT (partner.mmsi >= {SYNTHETIC_MMSI_BASE} AND partner.last_lat IS NULL))) = 0
+    AND (e.detection_rule IS NOT DISTINCT FROM 'anchorage' OR e.lat IS NULL OR e.lon IS NULL OR NOT (
+        {_near("(SELECT latitude, longitude FROM unlocode_ports WHERE NOT is_anchorage)", settings.STS_UNLOCODE_PORT_DISTANCE_KM)}
+        OR {_near("ports", settings.STS_PORT_DISTANCE_KM)}
+        OR EXISTS (SELECT 1 FROM ports p, ST_SetSRID(ST_MakePoint(e.lon, e.lat), 4326) AS place
+                   WHERE ST_Contains(p.berth_boundary, place) OR ST_Contains(p.anchorage_boundary, place))))
+)"""
+
+
+def _of_shown_sts_events(query: str, *id_columns: str) -> str:
+    """The rows of ``query`` whose STS events are all shown. Looked up last, for the few rows that were found."""
+    shown = " AND ".join(
+        f"(found.{column} IS NULL OR EXISTS (SELECT 1 FROM sts_events e WHERE e.id = found.{column} AND {_STS_SHOWN}))"
+        for column in id_columns
+    )
+    return f"WITH found AS MATERIALIZED ({query}) SELECT * FROM found WHERE {shown}"
+
 
 # Last 2 days: an event keeps its flag when the list changes later
 _RECENT_STS_SHIPS = """
@@ -197,10 +235,7 @@ CHECKS: tuple[DataCheck, ...] = (
         f"""
         WITH moves AS (
             SELECT new.mmsi, new.time, old.time AS time_before, new.latitude, new.longitude, new.source,
-                   2 * {EARTH_RADIUS_KM} * asin(sqrt(LEAST(1.0,
-                       sin(radians(new.latitude - old.latitude) / 2) ^ 2
-                       + cos(radians(old.latitude)) * cos(radians(new.latitude))
-                         * sin(radians(new.longitude - old.longitude) / 2) ^ 2))) AS km,
+                   {_km("new.latitude", "new.longitude", "old.latitude", "old.longitude")} AS km,
                    GREATEST(extract(epoch FROM new.time - old.time), 1) / 3600 AS hours
             FROM vessel_positions new
             CROSS JOIN LATERAL (
@@ -245,9 +280,9 @@ CHECKS: tuple[DataCheck, ...] = (
     DataCheck(
         "sts_same_pair_twice", HOURLY, WARNING,
         "Two ship-to-ship events of the same two ships overlap in time, so one meeting is listed and counted twice.",
-        f"""
+        _of_shown_sts_events(f"""
         WITH pairs AS (
-            SELECT e.id, {_STS_MEETING} AS meeting, e.start_time, COALESCE(e.end_time, e.start_time) AS end_time,
+            SELECT e.id, COALESCE(e.meeting_id, e.id) AS meeting, e.start_time, COALESCE(e.end_time, e.start_time) AS end_time,
                    LEAST(ship.a, ship.b) AS ship_1, GREATEST(ship.a, ship.b) AS ship_2
             FROM sts_events e
             LEFT JOIN vessels old_a ON old_a.mmsi = e.vessel_a_mmsi AND old_a.superseded_surely
@@ -260,12 +295,12 @@ CHECKS: tuple[DataCheck, ...] = (
                x.id, y.id AS other_id
         FROM pairs x JOIN pairs y ON y.ship_1 = x.ship_1 AND y.ship_2 = x.ship_2 AND y.id > x.id
             AND y.meeting <> x.meeting AND y.start_time <= x.end_time AND x.start_time <= y.end_time
-        """,
+        """, "id", "other_id"),
     ),
     DataCheck(
         "sts_ship_with_itself", HOURLY, WARNING,
         "A ship-to-ship event of the last 30 days is between two records of one ship, so no oil can have moved.",
-        f"""
+        _of_shown_sts_events(f"""
         SELECT e.id, e.vessel_a_mmsi, e.vessel_b_mmsi, a.name AS name_a, b.name AS name_b, a.imo, e.start_time
         FROM sts_events e
         LEFT JOIN vessels a ON a.mmsi = e.vessel_a_mmsi
@@ -274,15 +309,15 @@ CHECKS: tuple[DataCheck, ...] = (
           AND (e.vessel_a_mmsi = e.vessel_b_mmsi OR (a.imo = b.imo AND {_valid_imo("a.imo")})
                OR (a.superseded_by_mmsi = b.mmsi AND a.superseded_surely)
                OR (b.superseded_by_mmsi = a.mmsi AND b.superseded_surely))
-        """,
+        """, "id"),
     ),
     DataCheck(
         "sts_draft_counted_twice", HOURLY, WARNING,
         "One draft change of a ship gave barrels to two different meetings within 48 hours, or a meeting whose draft "
         "change is shared with another one still has its own barrels. Two equal real changes are possible, but rare.",
-        f"""
+        _of_shown_sts_events(f"""
         WITH ships AS (
-            SELECT e.id, {_STS_MEETING} AS meeting, {_STS_DRAFT_BASIS} AS basis, e.start_time,
+            SELECT e.id, COALESCE(e.meeting_id, e.id) AS meeting, e.draft_basis AS basis, e.start_time,
                    e.estimated_volume_barrels AS barrels, ship.mmsi, ship.change
             FROM sts_events e, LATERAL (VALUES (e.vessel_a_mmsi, e.vessel_a_draft_change),
                                                (e.vessel_b_mmsi, e.vessel_b_draft_change)) AS ship(mmsi, change)
@@ -294,16 +329,16 @@ CHECKS: tuple[DataCheck, ...] = (
         FROM ships x JOIN ships y ON y.mmsi = x.mmsi AND y.change = x.change AND y.id > x.id
             AND y.start_time BETWEEN x.start_time - interval '48 hours' AND x.start_time + interval '48 hours'
         WHERE abs(x.change) >= {settings.STS_MIN_DRAFT_CHANGE_M} AND x.basis = 'own' AND y.basis = 'own'
-          AND x.meeting = x.id::text AND y.meeting = y.id::text
+          AND x.meeting = x.id AND y.meeting = y.id
         UNION ALL
         SELECT mmsi, change, start_time, NULL, barrels, NULL, id, NULL FROM ships WHERE basis = 'shared'
-        """,
+        """, "id", "other_id"),
     ),
     DataCheck(
         "sanctions_flag_without_listing", HOURLY, CRITICAL,
         "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US list under any "
         "of its known IMO numbers or MMSIs. That accuses a ship without a reason.",
-        f"""
+        _of_shown_sts_events(f"""
         WITH ships AS ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel),
         numbers AS (
             SELECT ships.event_id, known.imo FROM ships
@@ -319,17 +354,17 @@ CHECKS: tuple[DataCheck, ...] = (
         SELECT event_id, array_agg(mmsi) AS mmsis, max(end_time) AS end_time FROM ships
         WHERE event_id NOT IN (SELECT event_id FROM listed)
         GROUP BY event_id
-        """,
+        """, "event_id"),
     ),
     DataCheck(
         "sanctions_listing_without_flag", HOURLY, WARNING,
         "The IMO number of a ship in a ship-to-ship event is on the US sanctions list, but the event is not marked.",
-        f"""
+        _of_shown_sts_events(f"""
         SELECT s.event_id, s.mmsi, v.name, v.imo, l.name AS listed_name, s.end_time
         FROM ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel IS FALSE) s
         JOIN vessels v ON v.mmsi = s.mmsi
         JOIN ofac_sanctioned_vessels l ON l.imo = v.imo
-        """,
+        """, "event_id"),
     ),
     DataCheck(
         "deadweight_without_source", HOURLY, WARNING,
@@ -368,12 +403,14 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "fishing_boats_shown_as_tankers", NIGHTLY, WARNING,
-        "A ship on the map said 'engaged in fishing' in most of its reports of the last day, so it is no tanker.",
+        "A ship on the map said 'engaged in fishing' while moving at the speed of a fishing boat, in most of its "
+        "reports on the way in the last day, so it is no tanker.",
         f"""
         SELECT vessels.mmsi, vessels.name, vessels.ship_type, vessels.length, p.fishing, p.reports
         FROM (
-            SELECT mmsi, count(*) FILTER (WHERE nav_status = 7) AS fishing, count(*) AS reports
-            FROM vessel_positions WHERE time > now() - interval '1 day' AND time <= now()
+            SELECT mmsi, count(*) FILTER (WHERE nav_status = 7 AND speed <= {_FASTEST_FISHING_KN}) AS fishing,
+                   count(*) AS reports
+            FROM vessel_positions WHERE time > now() - interval '1 day' AND time <= now() AND speed > 1
             GROUP BY mmsi
         ) p JOIN vessels ON vessels.mmsi = p.mmsi
         WHERE p.fishing >= 5 AND p.fishing * 2 > p.reports AND {_SHOWN}
@@ -397,7 +434,7 @@ CHECKS: tuple[DataCheck, ...] = (
         """
         SELECT e.id, e.vessel_a_mmsi, e.vessel_b_mmsi, e.start_time, e.end_time FROM sts_events e
         WHERE e.end_time < now() - interval '6 hours' AND e.status <> 'dismissed'
-          AND to_jsonb(e)->'meeting_id' = 'null'  -- Not true while the column does not exist
+          AND e.meeting_id IS NULL
         ORDER BY e.start_time
         """,
     ),

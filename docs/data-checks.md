@@ -24,6 +24,9 @@ and the log of the container.
 
 Nothing else needs to know about the check.
 
+The database also keeps data that the app never shows, such as STS events near a port. A problem there is a false
+alarm. For STS events, wrap the query in `_of_shown_sts_events(query, "id")`.
+
 ## Schedule
 
 | Group | When | Time limit | Use it for |
