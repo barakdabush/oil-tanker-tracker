@@ -278,8 +278,11 @@ CASES: dict[str, Case] = {
     ),
     "fishing_boats_shown_as_tankers": Case(
         good=(*SHIPS, *(position(211000001, 15 + i, nav_status=7 if i < 4 else 0) for i in range(12)),
-              *(position(211000002, 15 + i, nav_status="NULL") for i in range(12))),
-        bad=tuple(position(211000003, 15 + i, nav_status=7) for i in range(6)),
+              *(position(211000002, 15 + i, nav_status="NULL") for i in range(12)),
+              # Seen live on 2026-12-26: a tank barge with a wrong status, in harbour and then sailing
+              ship(205505590, length=110, beam=12), *(position(205505590, 15 + i, speed="0", nav_status=7) for i in range(20)),
+              *(position(205505590, 40 + i, speed="8.2", nav_status=7) for i in range(8))),
+        bad=tuple(position(211000003, 15 + i, speed="3.5", nav_status=7) for i in range(6)),
         found=1,
     ),
     "pipeline_brings_nothing_new": Case(

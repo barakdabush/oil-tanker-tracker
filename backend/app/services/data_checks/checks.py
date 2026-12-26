@@ -66,6 +66,7 @@ _SHOWN = _as_sql(and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel)
 _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
 
 _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
+_FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
@@ -402,12 +403,14 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "fishing_boats_shown_as_tankers", NIGHTLY, WARNING,
-        "A ship on the map said 'engaged in fishing' in most of its reports of the last day, so it is no tanker.",
+        "A ship on the map said 'engaged in fishing' while moving at the speed of a fishing boat, in most of its "
+        "reports on the way in the last day, so it is no tanker.",
         f"""
         SELECT vessels.mmsi, vessels.name, vessels.ship_type, vessels.length, p.fishing, p.reports
         FROM (
-            SELECT mmsi, count(*) FILTER (WHERE nav_status = 7) AS fishing, count(*) AS reports
-            FROM vessel_positions WHERE time > now() - interval '1 day' AND time <= now()
+            SELECT mmsi, count(*) FILTER (WHERE nav_status = 7 AND speed <= {_FASTEST_FISHING_KN}) AS fishing,
+                   count(*) AS reports
+            FROM vessel_positions WHERE time > now() - interval '1 day' AND time <= now() AND speed > 1
             GROUP BY mmsi
         ) p JOIN vessels ON vessels.mmsi = p.mmsi
         WHERE p.fishing >= 5 AND p.fishing * 2 > p.reports AND {_SHOWN}

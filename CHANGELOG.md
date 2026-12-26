@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Data checks: no alarms for hidden STS events or barges with a wrong status
 - Repair drafts that were stored ten times too small, and stop new ones (#292)
 - Rules for every pull request, and this changelog
 
