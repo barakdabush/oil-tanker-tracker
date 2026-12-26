@@ -5,6 +5,7 @@ import { ShipColourSwitch, ShipShapeLegend } from "./ShipLegend";
 import type { ShipKind } from "./shipTypes";
 import type { ShipColour } from "./useShipColour";
 import type { ShipFilter } from "./useShipFilter";
+import { REPLAY_MOTION_COLORS } from "./replayUtils";
 import { SAR_DARK_COLOR, SAR_MATCHED_COLOR } from "./SatelliteLayer";
 
 interface MapUIProps {
@@ -136,6 +137,13 @@ const VESSEL_LEGEND_GROUPS: Array<{
   { keys: ["out_of_range"], label: "Out of AIS Range", color: "#64748b" },
 ];
 
+/** The replay knows only the motion of that moment, not a port call or the load. */
+const REPLAY_LEGEND_GROUPS: typeof VESSEL_LEGEND_GROUPS = [
+  { keys: [], label: "Moving", color: REPLAY_MOTION_COLORS.moving },
+  { keys: [], label: "Stopped", color: REPLAY_MOTION_COLORS.stopped },
+  { keys: [], label: "Speed unknown", color: REPLAY_MOTION_COLORS.unknown },
+];
+
 export function MapLegend({
   showChokepoints,
   showSatellite,
@@ -145,6 +153,8 @@ export function MapLegend({
   setShipColour,
   shipFilter,
   hiddenShips,
+  shipCount,
+  replayMode,
   portsCount = 0,
   satelliteDarkCount = 0,
   satelliteMatchedCount = 0,
@@ -180,6 +190,9 @@ export function MapLegend({
   setShipColour: (next: ShipColour) => void;
   shipFilter: ShipFilter;
   hiddenShips: number;
+  /** Ships now on the map, or in the replay. */
+  shipCount: number;
+  replayMode: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
@@ -187,11 +200,11 @@ export function MapLegend({
   // The type colours are explained there, and hidden ships are listed there
   const mustShowShapes = shipColour === "type" || shipFilter.isActive;
   const showShapes = shapesOpen || mustShowShapes;
-  const totalVessels = Object.values(vesselStateCounts).reduce((a, b) => a + b, 0);
+  const stateGroups = replayMode ? REPLAY_LEGEND_GROUPS : VESSEL_LEGEND_GROUPS;
 
   return (
     <div
-      className={`map-legend${showShapes ? " with-shapes" : ""}${mobileOpen ? " mobile-legend-open" : ""}`}
+      className={`map-legend${showShapes ? " with-shapes" : ""}${replayMode ? " in-replay" : ""}${mobileOpen ? " mobile-legend-open" : ""}`}
       data-testid="map-legend"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -208,9 +221,9 @@ export function MapLegend({
           color: "var(--text-primary)",
         }}
       >
-        <span>Ships</span>
+        <span>{replayMode ? "Ships in the replay" : "Ships"}</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>{totalVessels}</span>
+          <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>{shipCount}</span>
           {onCloseMobile && (
             <button
               type="button"
@@ -236,7 +249,7 @@ export function MapLegend({
           </button>
         )}
       </ShipColourSwitch>
-      {shipColour === "status" && VESSEL_LEGEND_GROUPS.map((group) => {
+      {shipColour === "status" && stateGroups.map((group) => {
         const count = group.keys.reduce((sum, k) => sum + (vesselStateCounts[k] || 0), 0);
         return (
           <div key={group.label} className="legend-item" style={{ justifyContent: "space-between", gap: 10 }}>
@@ -288,13 +301,19 @@ export function MapLegend({
               {group.label}
             </span>
             <span style={{ fontFamily: "monospace", fontSize: 11, color: "var(--text-muted)" }}>
-              {count}
+              {!replayMode && count}
             </span>
           </div>
         );
       })}
       {showShapes && (
-        <ShipShapeLegend colour={shipColour} counts={shipKindCounts} filter={shipFilter} hiddenShips={hiddenShips} />
+        <ShipShapeLegend
+          colour={shipColour}
+          counts={shipKindCounts}
+          filter={shipFilter}
+          hiddenShips={hiddenShips}
+          replayMode={replayMode}
+        />
       )}
       {showSatellite && (
         <>

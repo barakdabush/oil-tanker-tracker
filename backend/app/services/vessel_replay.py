@@ -16,6 +16,7 @@ from app.services.sanctions import ShipDetails, find_sanctions
 from app.utils.cargo import sourced_dwt
 from app.utils.geo import _ensure_utc, despike_positions, is_valid_coordinate
 from app.utils.port_zones import commercial_tanker_filter
+from app.utils.tanker_types import size_class
 
 MIN_REPLAY_HOURS = 1.0
 MAX_REPLAY_HOURS = 168.0  # 7 days
@@ -25,6 +26,11 @@ BOUNDARY_PAD_HOURS = 2.0
 MAX_POINTS_PER_VESSEL = 400
 DEFAULT_MAX_VESSELS = 250
 HARD_MAX_VESSELS = 500
+# What both queries below read about a ship itself
+_SHIP_COLUMNS = (
+    Vessel.name, Vessel.imo, Vessel.callsign, Vessel.ship_type, Vessel.flag, Vessel.dwt, Vessel.dwt_source,
+    Vessel.length, Vessel.beam, Vessel.tanker_type, Vessel.operational_state,
+)
 
 
 def validate_replay_bbox(
@@ -179,14 +185,7 @@ async def fetch_area_vessel_replay(
             VesselPosition.longitude,
             VesselPosition.speed,
             VesselPosition.course,
-            Vessel.name,
-            Vessel.imo,
-            Vessel.callsign,
-            Vessel.ship_type,
-            Vessel.flag,
-            Vessel.dwt,
-            Vessel.dwt_source,
-            Vessel.operational_state,
+            *_SHIP_COLUMNS,
         )
         .join(Vessel, Vessel.mmsi == VesselPosition.mmsi)
         .where(
@@ -200,7 +199,7 @@ async def fetch_area_vessel_replay(
 
     pos_rows = (await db.execute(pos_stmt)).all()
 
-    meta_by_mmsi: dict[int, dict[str, Any]] = {}
+    meta_by_mmsi: dict[int, Any] = {}
     points_by_mmsi: dict[int, list[Any]] = {}
 
     for r in pos_rows:
@@ -208,17 +207,7 @@ async def fetch_area_vessel_replay(
             continue
         mmsi = int(r.mmsi)
         if mmsi not in meta_by_mmsi:
-            meta_by_mmsi[mmsi] = {
-                "mmsi": mmsi,
-                "name": r.name,
-                "imo": r.imo,
-                "callsign": r.callsign,
-                "ship_type": r.ship_type,
-                "flag": r.flag,
-                "dwt": r.dwt,
-                "dwt_source": r.dwt_source,
-                "operational_state": r.operational_state,
-            }
+            meta_by_mmsi[mmsi] = r
         points_by_mmsi.setdefault(mmsi, []).append(r)
 
     # If the replay window reaches near "now", append latest Vessel.last_* fixes
@@ -226,14 +215,7 @@ async def fetch_area_vessel_replay(
     if utc_end >= utc_now - timedelta(hours=BOUNDARY_PAD_HOURS):
         live_stmt = select(
             Vessel.mmsi,
-            Vessel.name,
-            Vessel.imo,
-            Vessel.callsign,
-            Vessel.ship_type,
-            Vessel.flag,
-            Vessel.dwt,
-            Vessel.dwt_source,
-            Vessel.operational_state,
+            *_SHIP_COLUMNS,
             Vessel.last_seen,
             Vessel.last_lat,
             Vessel.last_lon,
@@ -258,17 +240,7 @@ async def fetch_area_vessel_replay(
             if existing and _ensure_utc(existing[-1].time) >= v_time:
                 continue
             if mmsi not in meta_by_mmsi:
-                meta_by_mmsi[mmsi] = {
-                    "mmsi": mmsi,
-                    "name": v.name,
-                    "imo": v.imo,
-                    "callsign": v.callsign,
-                    "ship_type": v.ship_type,
-                    "flag": v.flag,
-                    "dwt": v.dwt,
-                    "dwt_source": v.dwt_source,
-                    "operational_state": v.operational_state,
-                }
+                meta_by_mmsi[mmsi] = v
             points_by_mmsi.setdefault(mmsi, []).append(
                 SimpleNamespace(
                     mmsi=mmsi,
@@ -313,7 +285,7 @@ async def fetch_area_vessel_replay(
     # Sanctions lookup for selected vessels
     selected_metas = [meta_by_mmsi[mmsi] for _, mmsi, _ in selected]
     sanctions = await find_sanctions(
-        db, [ShipDetails(m["mmsi"], m["imo"], m["name"], m["callsign"]) for m in selected_metas]
+        db, [ShipDetails(int(m.mmsi), m.imo, m.name, m.callsign) for m in selected_metas]
     )
 
     tracks: list[VesselReplayTrack] = []
@@ -326,12 +298,14 @@ async def fetch_area_vessel_replay(
         tracks.append(
             VesselReplayTrack(
                 mmsi=mmsi,
-                name=meta.get("name"),
-                ship_type=meta.get("ship_type"),
-                flag=meta.get("flag"),
-                dwt=sourced_dwt(meta.get("dwt"), meta.get("dwt_source")),
-                dwt_source=meta.get("dwt_source"),
-                operational_state=meta.get("operational_state"),
+                name=meta.name,
+                ship_type=meta.ship_type,
+                flag=meta.flag,
+                dwt=sourced_dwt(meta.dwt, meta.dwt_source),
+                dwt_source=meta.dwt_source,
+                tanker_type=meta.tanker_type,
+                size_class=size_class(meta.dwt, meta.dwt_source, meta.length, meta.beam),
+                operational_state=meta.operational_state,
                 is_sanctioned=bool(sanction and sanction.certain),
                 sanction=sanction,
                 points=serialized,

@@ -50,7 +50,18 @@ function traceHull(ctx: CanvasRenderingContext2D, kind: ShipKind, L: number, w: 
   ctx.closePath();
 }
 
-/** Deck pattern and bridge: `ink` for pipes and tanks, `tank` for the round gas tanks. */
+/** An oil drop in the middle of the deck, its point towards the bow. */
+function traceOilDrop(ctx: CanvasRenderingContext2D, L: number, w: number) {
+  const radius = w * 0.64;
+  const centre = L * 0.07;
+  const side = Math.PI * 0.12; // Where the round part passes into the point
+  ctx.beginPath();
+  ctx.arc(0, centre, radius, -side, Math.PI + side);
+  ctx.quadraticCurveTo(-radius * 0.45, centre - radius * 1.2, 0, centre - radius * 2.5);
+  ctx.quadraticCurveTo(radius * 0.45, centre - radius * 1.2, radius * Math.cos(side), centre - radius * Math.sin(side));
+}
+
+/** Deck sign and bridge: `ink` for the oil drop, pipes and tanks, `tank` for the round gas tanks. */
 function drawDeck(ctx: CanvasRenderingContext2D, kind: ShipKind, L: number, w: number, ink: string, tank: string) {
   const top = -L * 0.24;
   const bottom = L * 0.26;
@@ -62,12 +73,8 @@ function drawDeck(ctx: CanvasRenderingContext2D, kind: ShipKind, L: number, w: n
   ctx.fillRect(-w * 0.62, L * 0.33, w * 1.24, L * 0.09);
 
   if (kind === "crude") {
-    ctx.beginPath();
-    ctx.moveTo(0, -L * 0.34);
-    ctx.lineTo(0, bottom);
-    ctx.moveTo(-w * 0.72, 0);
-    ctx.lineTo(w * 0.72, 0);
-    ctx.stroke();
+    traceOilDrop(ctx, L, w);
+    ctx.fill();
   } else if (kind === "product") {
     for (let i = 0; i < 3; i++) ctx.fillRect(-w * 0.8, top + deck * (0.06 + i * 0.36), w * 1.6, deck * 0.16);
   } else if (kind === "chemical") {
@@ -146,6 +153,15 @@ export function drawShip(ctx: CanvasRenderingContext2D, ship: ShipDrawing) {
     ctx.fillRect(-w, -L / 2, w * 2, L);
     if (detailed) drawDeck(ctx, kind, L, w, INK, CARGO_WHITE);
     ctx.restore();
+    if (detailed && kind === "crude" && fill < 1) {
+      // The edge of the cargo would cut the drop into two colours, so it is drawn whole on top
+      traceOilDrop(ctx, L, w);
+      ctx.fillStyle = INK;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
   }
 
   traceHull(ctx, kind, L, w);

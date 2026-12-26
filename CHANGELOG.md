@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Show the ship shapes in the replay; an oil drop marks crude ships
 - Reconnect a ship position source that stays connected but stops sending
 - Repair drafts that were stored ten times too small, and stop new ones (#292)
 - Rules for every pull request, and this changelog

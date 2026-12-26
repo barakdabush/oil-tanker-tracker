@@ -39,3 +39,9 @@ more. A stopped ship without a heading keeps its last known direction; with none
 
 The hull fills from the stern by `cargo_fill`. Empty ships are only an outline. A loaded ship without a known
 amount is drawn full; gas carriers and ships with an unknown load get a faint fill.
+
+## Replay
+
+The replay draws the same shapes, sizes and sanctions edge. Cargo, berth and anchor of a past moment are not known
+there, so the hull has the faint fill and no sign. The colour says moving, stopped or speed unknown. The bow follows
+the course, else the track between two positions; a ship that lies still keeps its last known direction.

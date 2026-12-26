@@ -140,6 +140,8 @@ class VesselReplayTrack(BaseModel):
     flag: Optional[str] = None
     dwt: Optional[float] = None
     dwt_source: Optional[str] = None
+    tanker_type: Optional[str] = None  # as in VesselResponse, and so is size_class
+    size_class: Optional[str] = None
     operational_state: Optional[str] = None
     is_sanctioned: bool = False
     sanction: Optional[SanctionMatch] = None

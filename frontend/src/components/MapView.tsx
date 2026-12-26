@@ -913,6 +913,8 @@ export default function MapView() {
         draft: null,
         dwt: track.dwt,
         dwt_source: track.dwt_source,
+        tanker_type: track.tanker_type,
+        size_class: track.size_class,
         destination: null,
         eta: null,
         last_seen: new Date(atSec * 1000).toISOString(),
@@ -1015,14 +1017,24 @@ export default function MapView() {
     return counts;
   }, [shownVessels]);
 
+  // The replay has its own ships, so the legend counts those while it is open
+  const legendShips: Pick<Vessel, "tanker_type">[] = replayMode ? replayData?.vessels ?? [] : portOrAllVessels;
   const shipKindCounts = useMemo(() => {
     const counts: Partial<Record<ShipKind, number>> = {};
-    for (const v of portOrAllVessels) {
-      const { id } = kindOf(v);
+    for (const ship of legendShips) {
+      const { id } = kindOf(ship);
       counts[id] = (counts[id] ?? 0) + 1;
     }
     return counts;
-  }, [portOrAllVessels]);
+  }, [legendShips]);
+  const isShownInReplay = useCallback(
+    (track: VesselReplayTrack) =>
+      shipFilter.isShown(track) || track.mmsi === selectedVessel?.mmsi || track.mmsi === replayFocusMmsi,
+    [shipFilter, selectedVessel?.mmsi, replayFocusMmsi]
+  );
+  const shownShipCount = replayMode
+    ? (replayData?.vessels ?? []).filter(isShownInReplay).length
+    : shownVessels.length;
 
   const satelliteMatchedCount = useMemo(
     () => Math.max(satelliteDetections.length - satelliteDarkCount, 0),
@@ -1038,11 +1050,6 @@ export default function MapView() {
     showSatellite && showSarOverlay && selectedSceneId && selectedSceneId !== "all"
       ? `${API}/api/satellite/tile/{z}/{x}/{y}.png?scene_id=${encodeURIComponent(selectedSceneId)}`
       : null;
-
-  const totalVessels = useMemo(
-    () => Object.values(vesselStateCounts).reduce((a, b) => a + b, 0),
-    [vesselStateCounts]
-  );
 
   const showVesselDock = activeDetail === "vessel" && selectedVessel !== null;
   const showStsDock = !showVesselDock && selectedStsEvent !== null;
@@ -1099,7 +1106,7 @@ export default function MapView() {
               data-testid="mobile-legend-btn"
             >
               <span className="legend-dot" style={{ background: "#10b981", width: 8, height: 8 }} />
-              <span>{totalVessels > 0 ? totalVessels : "Legend"}</span>
+              <span>{shownShipCount > 0 ? shownShipCount : "Legend"}</span>
             </button>
           </div>
 
@@ -1244,6 +1251,8 @@ export default function MapView() {
                 showWakeTails={replayShowTails}
                 selectedMmsi={selectedVessel?.mmsi ?? null}
                 focusMmsi={replayFocusMmsi}
+                colour={shipColour}
+                isShown={isShownInReplay}
                 onSelectVessel={handleSelectReplayVessel}
                 onPlaybackEnd={handleReplayPlaybackEnd}
               />
@@ -1277,7 +1286,9 @@ export default function MapView() {
             shipColour={shipColour}
             setShipColour={setShipColour}
             shipFilter={shipFilter}
-            hiddenShips={portOrAllVessels.length - shownVessels.length}
+            hiddenShips={legendShips.length - shownShipCount}
+            shipCount={shownShipCount}
+            replayMode={replayMode}
             portsCount={ports.length}
             satelliteDarkCount={satelliteDarkCount}
             satelliteMatchedCount={satelliteMatchedCount}
