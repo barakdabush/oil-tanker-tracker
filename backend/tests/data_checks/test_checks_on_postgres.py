@@ -4,13 +4,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import psycopg2.extras
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.services.data_checks import runner
-from app.services.data_checks.checks import _HULL_DWT, CHECKS, HOURLY, NEW_ROWS, WARNING, DataCheck, _valid_imo
+from app.services.data_checks.checks import _HULL_DWT, _STS_SHOWN, CHECKS, HOURLY, NEW_ROWS, WARNING, DataCheck, _valid_imo
+from app.services.destination_resolver import load_ports_from_file
+from app.services.sts_event_filter import load_valid_sts_events
 from app.utils.cargo import estimate_dwt_from_dimensions
 from app.utils.mmsi_mid import is_valid_imo
 from tests.data_checks.cases import CASES, ship, sts
@@ -45,15 +48,54 @@ async def test_check_passes_good_data_and_finds_bad_data(db, name):
     assert (result["status"], result["error"], result["bad_rows"]) == ("failed", None, case.found)
 
 
-async def test_unjoined_recordings_are_no_problem_before_the_column_exists(db):
-    db.execute("ALTER TABLE sts_events DROP COLUMN IF EXISTS meeting_id")
-    try:
-        for sql in (ship(211000001), ship(211000002), sts(211000001, 211000002, hours_ago=40)):
-            db.execute(sql)
-        result = await run(BY_NAME["sts_recordings_not_joined"])
-        assert (result["status"], result["error"]) == ("passed", None)
-    finally:
-        db.execute("ALTER TABLE sts_events ADD COLUMN meeting_id UUID")
+async def test_events_that_the_app_hides_are_not_checked(db):
+    """The rule in SQL gives the same answer as load_valid_sts_events()."""
+    ports = load_ports_from_file()
+    psycopg2.extras.execute_values(
+        db, "INSERT INTO unlocode_ports (locode, name, normalized_name, country_code, region, latitude, longitude, is_anchorage) VALUES %s",
+        [(p.locode, p.name, p.name, p.country_code, p.region, p.latitude, p.longitude, p.is_anchorage) for p in ports],
+    )
+    db.execute("""INSERT INTO ports (name, latitude, longitude, berth_boundary) VALUES
+        ('Zone', 10, -31, ST_GeomFromText('MULTIPOLYGON(((-30.5 10, -30.4 10, -30.4 10.1, -30.5 10.1, -30.5 10)))', 4326))""")
+    for sql in (
+        ship(211000001), ship(211000002), ship(211000003, length=40, beam=8), ship(211000004, length=110, beam=11),
+        ship(990000001), ship(990000002, last_lat=1, last_lon=1),
+    ):
+        db.execute(sql)
+    # Seen live near ports on 2026-12-25, then both sides of each distance, and a zone. NULL = unknown place
+    places = [
+        (37.5656, -0.9594), (51.9307, 4.1991), (1.3241, 104.1632), (51.4536, 3.6711), (10, -30), (10, -30.83), (10, -30.80),
+        (10.05, -30.45), ("NULL", "NULL"), (0.05, 179.99), (0.05, -179.99),
+        *((p.latitude + 0.0898 * share, p.longitude) for p in ports[::900] for share in (0.5, 0.98, 1.02, 2)),
+    ]
+    for lat, lon in places:
+        db.execute(sts(211000001, 211000002, lat=lat, lon=lon))
+    db.execute(sts(211000001, 211000002, lat=37.5656, lon=-0.9594, detection_rule="'anchorage'"))
+    # Far apart, as many meetings at one spot are taken for GPS spoofing
+    for i, other in enumerate((211000003, 211000004, 990000001, 990000002)):
+        db.execute(sts(211000001, other, lat=20 + i, lon=-40))
+        db.execute(sts(other, 211000001, lat=20 + i, lon=-45))
+
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    async with AsyncSession(engine) as session:
+        shown = await load_valid_sts_events(session, start=datetime(2020, 1, 1, tzinfo=timezone.utc), deduplicate=False)
+    await engine.dispose()
+    db.execute(f"SELECT e.id FROM sts_events e WHERE {_STS_SHOWN}")
+    in_sql = {row[0] for row in db.fetchall()}
+    assert in_sql == {str(event.id) for event in shown}
+    assert 10 < len(in_sql) < len(places)
+
+
+async def test_sts_check_skips_an_event_in_port(db):
+    for sql in (
+        ship(211000001), ship(211000002, imo=9308065), ship(211000003, imo=9308065),
+        "INSERT INTO ports (name, latitude, longitude) VALUES ('Port', 20, 60)",
+        sts(211000002, 211000003, lat=20.05, lon=60),
+    ):
+        db.execute(sql)
+    assert (await run(BY_NAME["sts_ship_with_itself"]))["status"] == "passed"
+    db.execute(sts(211000002, 211000003, lat=20.5, lon=60))
+    assert (await run(BY_NAME["sts_ship_with_itself"]))["bad_rows"] == 1
 
 
 async def test_hull_formula_is_the_one_of_the_app(db):
