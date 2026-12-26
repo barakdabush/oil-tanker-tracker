@@ -29,6 +29,7 @@ from app.utils.mmsi_mid import (
     is_plausible_tanker_aspect_ratio,
     is_valid_imo,
     normalize_flag_code,
+    read_imo,
 )
 from app.utils.port_zones import is_small_barge_or_harbor_craft, port_zone_boxes
 from app.utils.tanker_types import SOURCE_HORMUZ_NOW
@@ -1903,7 +1904,7 @@ async def _handle_static_data(msg: AISMessage, static_key: str = "ShipStaticData
     effective_beam = beam if (beam is not None and beam > 0) else _known_beams.get(mmsi)
     draft = sanitize_ais_draft(static.get("MaximumStaticDraught", None), length_m=effective_len)
 
-    imo = static.get("ImoNumber", None)
+    imo = read_imo(static.get("ImoNumber"))
     raw_callsign = static.get("CallSign") or (report_b.get("CallSign") if isinstance(report_b, dict) else "") or ""
     callsign = raw_callsign.strip() or None
     destination = (static.get("Destination") or "").strip() or None

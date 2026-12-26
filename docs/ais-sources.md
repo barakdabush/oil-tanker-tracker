@@ -48,3 +48,15 @@ at anchor, or lies in a berth or anchorage zone.
 
 Rows of `vessel_positions` that were already compressed when this came in still hold such values. The
 `VesselPosition.speed` column reads them as `None`; raw SQL must use `KNOWN_SPEED_SQL`.
+
+## IMO numbers with two extra zeros
+
+A few ships send their IMO number as nine digits, with `00` behind it: 921525600 for 9215256. `read_imo()` in
+`backend/app/utils/mmsi_mid.py` takes the first seven digits, only when they pass the check digit of an IMO number.
+All sources go through it. Any other wrong number is kept as it was sent, and is never used as an IMO number.
+
+On 26 December 2026 this was the case for 22 of 12,647 ships. For 18 of them a ship register or the US fleet list has a
+ship of the same type and size under the seven digits; the other 4 are in neither, so they are not proven. The
+migration `repair_imo_extra_zeros` repaired the stored numbers. It leaves a ship as it is when the number already
+belongs to a ship of another size. With the right number a ship gets its deadweight from the register, is checked
+against the sanctions list by IMO number, and is counted once when it changes its MMSI.
