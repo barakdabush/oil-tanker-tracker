@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Ask for the admin key before a server job that changes data starts
 - Hide river barges that were counted as sea-going tankers
 - Weigh each loaded ship against its own empty and full draft
 - Data checks: no alarms for hidden STS events or barges with a wrong status

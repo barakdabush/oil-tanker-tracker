@@ -2,8 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { startAdminJob } from "@/lib/api";
 import { getApiUrl } from "@/lib/config";
 import type { MarketSnapshotResponse } from "@/lib/types";
+import AdminKeyPrompt from "@/components/admin/AdminKeyPrompt";
+import { useAdminKey } from "@/components/admin/useAdminKey";
 import BargesHiddenNote from "@/components/BargesHiddenNote";
 import BottomLineCard from "@/components/BottomLineCard";
 import SpikeOutlookCard from "@/components/SpikeOutlookCard";
@@ -135,6 +138,7 @@ export default function MarketIntelligencePage() {
   const [featureGroupFilter, setFeatureGroupFilter] = useState<"all" | FeatureGroup>("all");
   const [windowDays, setWindowDays] = useState<90 | 180 | 365 | 730>(90);
   const [showToolsMenu, setShowToolsMenu] = useState<boolean>(false);
+  const admin = useAdminKey();
   const [showAllFeatures, setShowAllFeatures] = useState<boolean>(false);
 
   const fetchSnapshots = useCallback(async () => {
@@ -159,22 +163,16 @@ export default function MarketIntelligencePage() {
     fetchSnapshots();
   }, [fetchSnapshots]);
 
-  const handleRecalculate = async () => {
-    setRecalculating(true);
-    const API = getApiUrl();
-    try {
-      const res = await fetch(`${API}/api/global-oil-features/recalculate?days=${windowDays}`, {
-        method: "POST",
-      });
-      if (res.ok) {
+  const handleRecalculate = () =>
+    admin.runWithKey(async (adminKey) => {
+      setRecalculating(true);
+      try {
+        await startAdminJob(`/api/global-oil-features/recalculate?days=${windowDays}`, adminKey);
         await fetchSnapshots();
+      } finally {
+        setRecalculating(false);
       }
-    } catch (err) {
-      console.error("Failed to recalculate market features", err);
-    } finally {
-      setRecalculating(false);
-    }
-  };
+    });
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -308,55 +306,25 @@ export default function MarketIntelligencePage() {
     };
   }, [pollRecalculateStatus, stopPolling]);
 
-  const handleRecalculateChokepoints = async () => {
-    stopPolling();
-    setRecalculatingChokepoints(true);
-    setChokepointRecalcMsg(`Starting chokepoint backfill (${windowDays}d)...`);
-    const API = getApiUrl();
-    try {
-      const res = await fetch(
-        `${API}/api/chokepoints/recalculate?days=${windowDays}&recalculate_snapshots=true&background=true`,
-        { method: "POST" }
-      );
-      if (res.ok) {
-        const payload = await res.json();
-        if (payload.status === "running") {
-          pollTimerRef.current = setTimeout(() => {
-            void pollRecalculateStatus(0);
-          }, 1500);
-        } else if (payload.status === "completed" && payload.result) {
-          setChokepointRecalcMsg(formatChokepointResult(payload.result, payload.days));
-          setRecalculatingChokepoints(false);
-          await fetchSnapshots();
-        } else if (payload.status === "failed") {
-          setChokepointRecalcMsg(
-            `Chokepoint backfill failed: ${payload.error || "Unknown server error"}`
-          );
-          setRecalculatingChokepoints(false);
-        } else {
-          // Backwards-compatible synchronous response fallback
-          setChokepointRecalcMsg(formatChokepointResult(payload, windowDays));
-          setRecalculatingChokepoints(false);
-          await fetchSnapshots();
-        }
-      } else {
-        let detail = `HTTP ${res.status}`;
-        try {
-          const body = await res.json();
-          if (body?.detail) detail = `${detail}: ${body.detail}`;
-        } catch {
-          // Non-JSON error body
-        }
-        setChokepointRecalcMsg(`Chokepoint backfill failed (${detail})`);
+  const handleRecalculateChokepoints = () =>
+    admin.runWithKey(async (adminKey) => {
+      stopPolling();
+      setRecalculatingChokepoints(true);
+      setChokepointRecalcMsg(`Starting chokepoint backfill (${windowDays}d)...`);
+      try {
+        await startAdminJob(
+          `/api/chokepoints/recalculate?days=${windowDays}&recalculate_snapshots=true&background=true`,
+          adminKey
+        );
+      } catch (err) {
         setRecalculatingChokepoints(false);
+        setChokepointRecalcMsg(null);
+        throw err;
       }
-    } catch (err) {
-      console.error("Failed to recalculate chokepoint transits", err);
-      const reason = err instanceof Error && err.message ? ` (${err.message})` : "";
-      setChokepointRecalcMsg(`Failed to recalculate chokepoint transits${reason}`);
-      setRecalculatingChokepoints(false);
-    }
-  };
+      pollTimerRef.current = setTimeout(() => {
+        void pollRecalculateStatus(0);
+      }, 1500);
+    });
 
   if (loading) {
     return <div className="page-body"><div style={{ padding: 40, textAlign: "center", color: "var(--text-muted)" }}>Loading Market Intelligence data...</div></div>;
@@ -629,6 +597,8 @@ export default function MarketIntelligencePage() {
               </select>
             </div>
           </div>
+
+          <AdminKeyPrompt admin={admin} />
 
           {chokepointRecalcMsg && (
             <div

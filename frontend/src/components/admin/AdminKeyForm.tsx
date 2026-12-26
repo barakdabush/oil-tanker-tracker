@@ -3,12 +3,13 @@
 import { useState } from "react";
 
 interface AdminKeyFormProps {
+  submitLabel?: string;
   isSaving: boolean;
   onSubmit: (key: string) => void;
   onCancel: () => void;
 }
 
-export default function AdminKeyForm({ isSaving, onSubmit, onCancel }: AdminKeyFormProps) {
+export default function AdminKeyForm({ submitLabel = "Save", isSaving, onSubmit, onCancel }: AdminKeyFormProps) {
   const [key, setKey] = useState("");
   return (
     <form
@@ -29,7 +30,7 @@ export default function AdminKeyForm({ isSaving, onSubmit, onCancel }: AdminKeyF
         onChange={(e) => setKey(e.target.value)}
       />
       <button type="submit" className="alert-button alert-button-primary" disabled={isSaving || !key.trim()}>
-        Save
+        {submitLabel}
       </button>
       <button type="button" className="alert-button" onClick={onCancel}>Cancel</button>
     </form>
