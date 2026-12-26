@@ -52,6 +52,17 @@ Korea, Taiwan, Bohai, Luzon, Yucatan, Sunda, Lombok, Makassar, Mindoro and Tsuga
 "We hear no ships here". A day counts as heard when at least 5 tankers, and at least a quarter of the usual number,
 were near the line (`chokepoint_hearing_daily`).
 
+## The recount of the past
+
+`passage_history.py` counts the last 180 days once, in steps of 10 days, the newest first. Each step is stored in one
+transaction together with its mark in `data_repairs`, so after a restart it goes on with the next step. A day that the
+recount has not reached, or on which we heard no ships, has no number: charts leave it empty, averages skip it, and
+the strait alerts measure nothing until the days they compare are counted.
+
+Measured on PostgreSQL 16 with 4.56 million positions (28 days at the 163,000 a day of production): 19 to 26 seconds
+per step, about 35 MB more memory in the worker, 69 MB in the largest database process. Not measured: TimescaleDB,
+where days older than 3 days are compressed.
+
 ## Normal
 
 `compare_with_normal()` in `chokepoint_traffic.py`: the average of the last 7 days against the median of the days

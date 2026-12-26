@@ -48,6 +48,18 @@ class _FakeDB:
         return SimpleNamespace(all=lambda: rows, one=lambda: only_row)
 
 
+@pytest.fixture(autouse=True)
+def counted_days(monkeypatch):
+    """{chokepoint id: the days that have a number}"""
+    days = {}
+
+    async def load(_db, _since):
+        return days
+
+    monkeypatch.setattr("app.api.analytics.load_counted_days", load)
+    return days
+
+
 async def _yesterday(db):
     result = await get_oil_flow_pulse(days=30, chokepoint_id=None, db=db)
     return next(day for day in result["daily_series"] if day["date"] == str(YESTERDAY))
@@ -66,3 +78,10 @@ async def test_a_failing_series_leaves_the_others_and_is_logged(caplog):
         day = await _yesterday(_FakeDB(failing="cargo_events"))
     assert (day["cargo_events_mbbl"], day["dark_vessels"], day["brent_close"]) == (0.0, 600, 71.23)
     assert "no port cargo" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_day_without_a_count_is_unknown_and_not_zero(counted_days):
+    assert (await _yesterday(_FakeDB()))["total_transits"] is None
+    counted_days[1] = {YESTERDAY}
+    assert (await _yesterday(_FakeDB()))["total_transits"] == 0

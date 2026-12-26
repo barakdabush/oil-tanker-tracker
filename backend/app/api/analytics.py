@@ -13,9 +13,9 @@ from app.database import get_db
 from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
     AISGap, STSEvent, ChokepointTransit,
-    MarketBarDaily, OilMarketSnapshot,
+    DataCoverageDaily, MarketBarDaily, OilMarketSnapshot,
 )
-from app.services.chokepoint_traffic import get_chokepoint_statuses
+from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import is_latest_record
 from app.schemas import (
@@ -557,6 +557,11 @@ async def get_oil_flow_pulse(
         )
     ).all()
 
+    # Leave out days without a number, so that they pull no average down
+    counted = await load_counted_days(db, since_ts.date())
+    daily_cp_rows = [r for r in daily_cp_rows if r.day == today_utc or r.day in counted.get(r.chokepoint_id, ())]
+    counted_days = set().union(*(d for cp_id, d in counted.items() if chokepoint_id in (None, cp_id)))
+
     # 2. Rolling last-24h deduplicated transits (avoids partial-day bias)
     rolling_24h_rows = (
         await db.execute(
@@ -655,6 +660,14 @@ async def get_oil_flow_pulse(
         str(r.day): {"floating_storage_vessels": r.floating_storage_vessels, "dark_vessels": r.dark_vessels}
         for r in snap_rows
     }
+
+    blind_rows = await _optional_rows(
+        db, "days without positions",
+        select(DataCoverageDaily.stat_date.label("day")).where(
+            DataCoverageDaily.stat_date >= today_utc - timedelta(days=days + 1), DataCoverageDaily.status == "blind"
+        ),
+    )
+    blind_days = {r.day for r in blind_rows}
 
     brent_rows = await _optional_rows(
         db, "Brent price",
@@ -827,7 +840,7 @@ async def get_oil_flow_pulse(
                     "laden_share_pct": laden_share,
                     "coverage_pct": cov,
                     "avg_laden_dwt_kt": avg_dwt_kt,
-                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": fs_val,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
@@ -838,15 +851,15 @@ async def get_oil_flow_pulse(
                 {
                     "date": d_str,
                     "is_partial_day": d == today_utc,
-                    "laden_mbbl": 0.0,
-                    "laden_transits": 0,
-                    "ballast_transits": 0,
-                    "unknown_transits": 0,
-                    "total_transits": 0,
+                    "laden_mbbl": 0.0 if d in counted_days else None,
+                    "laden_transits": 0 if d in counted_days else None,
+                    "ballast_transits": 0 if d in counted_days else None,
+                    "unknown_transits": 0 if d in counted_days else None,
+                    "total_transits": 0 if d in counted_days else None,
                     "laden_share_pct": None,
                     "coverage_pct": None,
                     "avg_laden_dwt_kt": None,
-                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": fs_val,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,

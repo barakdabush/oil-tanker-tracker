@@ -30,6 +30,7 @@ from app.schemas.chokepoint import (
     OwnTraffic,
     PortWatchTraffic,
 )
+from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.types.chokepoints import TrafficComparison, Verdict
 
@@ -93,7 +94,15 @@ def days_we_heard(tankers_heard: Mapping[date, int]) -> set[date]:
     return {day for day, heard in tankers_heard.items() if heard >= limit}
 
 
-async def _load_heard_days(db: AsyncSession, since: date) -> dict[int, set[date]]:
+async def load_counted_days(db: AsyncSession, since: date) -> dict[int, set[date]]:
+    """Per chokepoint the days that have a number: ships were heard near it, and the recount of the past got there.
+
+    Any other day is unknown. It must never be shown, averaged or compared as 0.
+    """
+    counted = await counted_since(db)
+    if counted is None:
+        return {}
+    since = max(since, counted)
     rows = await db.execute(select(ChokepointHearingDaily).where(ChokepointHearingDaily.day >= since))
     heard: dict[int, dict[date, int]] = defaultdict(dict)
     for row in rows.scalars():
@@ -237,7 +246,7 @@ async def get_chokepoint_traffic(db: AsyncSession, now: Optional[datetime] = Non
     now = now or datetime.now(timezone.utc)
     today = now.date()
     own_since = today - timedelta(days=OWN_NORMAL_DAYS + RECENT_DAYS + 1)
-    heard_days = await _load_heard_days(db, own_since)
+    heard_days = await load_counted_days(db, own_since)
     own_days = await _load_own_days(db, own_since)
     portwatch_days = await _load_portwatch_days(db, today - timedelta(days=400))
     last_24_hours = await _load_last_24_hours(db, now)
@@ -314,7 +323,7 @@ async def get_chokepoint_history(
         return None
     today = (now or datetime.now(timezone.utc)).date()
     since = today - timedelta(days=days)
-    heard = (await _load_heard_days(db, since)).get(chokepoint_id, set())
+    heard = (await load_counted_days(db, since)).get(chokepoint_id, set())
     own = (await _load_own_days(db, since)).get(chokepoint_id, {})
     satellite = (await _load_portwatch_days(db, since)).get(chokepoint.portwatch_id, {})
     series = []

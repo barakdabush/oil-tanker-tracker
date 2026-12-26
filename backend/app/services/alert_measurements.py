@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, PortDailyStat, Vessel
+from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
 from app.types.alert_rules import Measurement
@@ -128,6 +129,9 @@ async def measure_port_queues(db: AsyncSession, now: datetime) -> list[Measureme
 
 async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[Measurement]:
     since = now - timedelta(days=BASELINE_DAYS + 1)
+    counted = await counted_since(db)
+    if counted is None or counted > since.date():  # The recount of the past has not reached these days
+        return []
     blind_days = await _blind_days(db, since.date(), now)
 
     def was_blind(days_ago: int) -> bool:

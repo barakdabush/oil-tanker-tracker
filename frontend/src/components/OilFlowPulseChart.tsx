@@ -52,15 +52,16 @@ interface ChokepointFlowRow {
 interface DailyFeaturePoint {
   date: string;
   is_partial_day: boolean;
-  laden_mbbl: number;
-  laden_transits: number;
-  ballast_transits: number;
-  unknown_transits: number;
-  total_transits: number;
+  /** null: we have no ship positions of that day, or it is not counted yet. */
+  laden_mbbl: number | null;
+  laden_transits: number | null;
+  ballast_transits: number | null;
+  unknown_transits: number | null;
+  total_transits: number | null;
   laden_share_pct: number | null;
   coverage_pct: number | null;
   avg_laden_dwt_kt: number | null;
-  cargo_events_mbbl: number;
+  cargo_events_mbbl: number | null;
   floating_storage_vessels: number | null;
   dark_vessels: number | null;
   brent_close: number | null;
@@ -258,6 +259,8 @@ export default function OilFlowPulseChart() {
     () => Boolean(data?.daily_series?.some((d) => d.brent_close != null)),
     [data]
   );
+
+  const hasNoDataDays = Boolean(data?.daily_series?.some((d) => d[selectedFeature] == null));
 
   const headline = data?.headline;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
@@ -581,7 +584,7 @@ export default function OilFlowPulseChart() {
                       return pt?.is_partial_day ? `${d} (Today · Partial UTC day)` : d;
                     }}
                     formatter={(value: unknown, name: unknown) => {
-                      if (value == null) return ["—", String(name)];
+                      if (value == null) return ["no data", String(name)];
                       const num = Number(value);
                       if (String(name) === "Brent ($/bbl)") return [`$${num.toFixed(2)}`, "Brent ($/bbl)"];
                       return [featureDef.format(num), featureDef.shortLabel];
@@ -614,7 +617,6 @@ export default function OilFlowPulseChart() {
                       stroke={featureDef.color}
                       strokeWidth={2.2}
                       fill="url(#featureAreaGrad)"
-                      connectNulls
                     />
                   )}
                   {overlayBrent && hasBrent && (
@@ -639,6 +641,11 @@ export default function OilFlowPulseChart() {
           New way of counting since late December 2026: only ships that really passed a strait. All days are counted this way,
           so the numbers are lower than before.
         </div>
+        {hasNoDataDays && (
+          <div data-testid="oil-flow-no-data" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+            Empty days: no data. It does not mean that no ships passed.
+          </div>
+        )}
 
         {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (

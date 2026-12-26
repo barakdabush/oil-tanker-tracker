@@ -21,7 +21,8 @@ from app.services.ship_records import ShipRecordMarker
 from app.services.speed_cleanup import SpeedCleanup
 from app.services.sts_detector import STSDetector
 from app.services.chokepoint_monitor import ChokepointMonitor
-from app.services.passage_monitor import PassageHistory, PassageMonitor
+from app.services.passage_history import PassageHistory
+from app.services.passage_monitor import PassageMonitor
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.oil_price_fetcher import OilPriceFetcher
 from app.services.macro_market_fetcher import MacroMarketFetcher

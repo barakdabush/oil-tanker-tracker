@@ -1,8 +1,8 @@
 """Store which tankers passed which chokepoint, and how many tankers we heard near it.
 
 `PassageMonitor` follows new positions every few minutes. It keeps the last position of each ship in memory,
-so a round only reads what came in since the last one. `PassageHistory` does the same once for the past
-180 days, a few ships at a time. Both only add rows: a passage that is stored already is skipped.
+so a round only reads what came in since the last one. The past is counted by `passage_history.py`.
+Both only add rows: a passage that is stored already is skipped.
 """
 
 from __future__ import annotations
@@ -19,10 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import async_session
-from app.models import ChokepointHearingDaily, ChokepointPassage, DataRepair, Vessel
+from app.models import ChokepointPassage, Vessel
 from app.services.chokepoint_monitor import _resolve_transit_cargo
-from app.services.data_checks.runner import busy_reason
-from app.services.draft_repair import drafts_are_repaired
 from app.services.passage_lines import build_passage_line
 from app.services.passage_tracker import PassageTracker
 from app.types.chokepoints import Passage, PassageLine, ShipPosition
@@ -30,20 +28,13 @@ from app.utils.port_zones import commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
 
-HISTORY_DAYS = 180  # The oil flow chart goes back that far
-_HISTORY_NAME = "chokepoint_passages"
-_FINISHED = "finished"
 _SCAN_EVERY_S = 5 * 60
 _LATE_ROWS = timedelta(minutes=15)  # Positions are stored some minutes after their own time
-_LONGEST_FIRST_SCAN = timedelta(hours=24)
+_LONGEST_FIRST_SCAN = timedelta(hours=72)  # So that a stop of the worker leaves no hole
 _OLDEST_LAST_POSITION = timedelta(days=30)
 _SAME_PASSAGE = timedelta(hours=1)
 _HEARING_EVERY = timedelta(hours=1)
 _NEAR_LINE_DEGREES = 0.5  # About 55 km
-_SHIPS_PER_STEP = 50
-_PAUSE_S = 1.0
-_BUSY_WAIT_S = 60
-_RETRY_S = 30 * 60
 
 
 async def load_lines(session: AsyncSession) -> list[PassageLine]:
@@ -58,12 +49,12 @@ def _points(wkt: str) -> tuple[tuple[float, float], ...]:
     return tuple((float(lon), float(lat)) for lon, lat in (pair.split() for pair in pairs))
 
 
-async def _limit_time(session: AsyncSession) -> None:
+async def limit_time(session: AsyncSession) -> None:
     """Until the next commit. Better no number for a while than a slow site."""
     await session.execute(text("SET LOCAL statement_timeout = '2min'"))
 
 
-def _tankers():
+def tankers():
     return Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commercial_tanker_filter(Vessel)
 
 
@@ -174,6 +165,7 @@ class PassageMonitor:
         self._lines: list[PassageLine] = []
         self._tracker: Optional[PassageTracker] = None
         self._read_until: Optional[datetime] = None
+        self._first_read: Optional[datetime] = None
         self._hearing_at: Optional[datetime] = None
 
     async def run_periodic(self) -> None:
@@ -189,13 +181,14 @@ class PassageMonitor:
     async def scan(self, now: Optional[datetime] = None) -> int:
         now = now or datetime.now(timezone.utc)
         async with async_session() as session:
-            await _limit_time(session)
+            await limit_time(session)
             if self._tracker is None:
                 self._lines = await load_lines(session)
                 self._tracker = PassageTracker(self._lines)
                 self._read_until = await self._start_of_first_scan(session, now)
+                self._first_read = self._read_until
             since = self._read_until - _LATE_ROWS
-            heard = select(Vessel.mmsi).where(Vessel.last_seen > since, *_tankers())
+            heard = select(Vessel.mmsi).where(Vessel.last_seen > since, *tankers())
             mmsis = list((await session.execute(heard)).scalars())
             added = 0
             for start in range(0, len(mmsis), 500):
@@ -204,13 +197,21 @@ class PassageMonitor:
             self._read_until = now
             self._tracker.forget_silent_since(now - _OLDEST_LAST_POSITION)
             if self._hearing_at is None or now - self._hearing_at >= _HEARING_EVERY:
-                await _limit_time(session)
-                for day in (now.date() - timedelta(days=1), now.date()):
+                await limit_time(session)
+                for day in self._days_to_sum_up(now):
                     await store_hearing(session, self._lines, day)
                 await session.commit()
                 self._hearing_at = now
         logger.info(f"Chokepoints: {added} new passages, {len(mmsis)} tankers heard since {since:%H:%M} UTC")
         return added
+
+    def _days_to_sum_up(self, now: datetime) -> list[date]:
+        """Yesterday and today. In the first round also the days since the last stop, but only full ones."""
+        yesterday = now.date() - timedelta(days=1)
+        first = yesterday
+        if self._hearing_at is None and self._first_read:
+            first = min(yesterday, self._first_read.date() + timedelta(days=1))
+        return [first + timedelta(days=n) for n in range((now.date() - first).days + 1)]
 
     async def _follow_ships(self, session: AsyncSession, mmsis: list[int], since: datetime) -> int:
         new_ships = [mmsi for mmsi in mmsis if not self._tracker.knows(mmsi)]
@@ -227,70 +228,3 @@ class PassageMonitor:
         if last is None:
             return now - _LONGEST_FIRST_SCAN
         return max(min(last, now) - timedelta(hours=3), now - _LONGEST_FIRST_SCAN)
-
-
-class PassageHistory:
-    """Count the past once, so that there is a normal level to compare with."""
-
-    async def run_once(self) -> None:
-        while True:
-            try:
-                if await self._add_history():
-                    return
-            except Exception as e:
-                logger.warning(f"Past chokepoint passages stopped, will be tried again: {type(e).__name__}: {str(e)[:300]}")
-            await asyncio.sleep(_RETRY_S)
-
-    async def _add_history(self) -> bool:
-        since = datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)
-        async with async_session() as session:
-            done = await self._finished_parts(session)
-            if _FINISHED in done:
-                return True
-            if not await self._cargo_can_be_known(session):
-                return False
-            lines = await load_lines(session)
-            ships = select(Vessel.mmsi).where(Vessel.last_seen > since, *_tankers()).order_by(Vessel.mmsi)
-            mmsis = list((await session.execute(ships)).scalars())
-        last_done = max((int(part) for part in done if part.isdigit()), default=0)
-        mmsis = [mmsi for mmsi in mmsis if mmsi > last_done]
-        for start in range(0, len(mmsis), _SHIPS_PER_STEP):
-            await self._add_ships(lines, mmsis[start : start + _SHIPS_PER_STEP], since)
-        for age in range(HISTORY_DAYS, 1, -1):
-            await self._wait_for_a_quiet_server()
-            async with async_session() as session:
-                await _limit_time(session)
-                await store_hearing(session, lines, datetime.now(timezone.utc).date() - timedelta(days=age))
-                await session.commit()
-        async with async_session() as session:
-            session.add(DataRepair(name=_HISTORY_NAME, part=_FINISHED, rows_changed=0))
-            await session.commit()
-        logger.info(f"Past chokepoint passages are complete: {HISTORY_DAYS} days")
-        return True
-
-    async def _add_ships(self, lines: list[PassageLine], mmsis: list[int], since: datetime) -> None:
-        await self._wait_for_a_quiet_server()
-        async with async_session() as session:
-            await _limit_time(session)
-            tracks = await _positions(session, mmsis, since)
-            found = await asyncio.to_thread(_follow, PassageTracker(lines), tracks)
-            added = await store_passages(session, found)
-            session.add(DataRepair(name=_HISTORY_NAME, part=str(mmsis[-1]), rows_changed=added))
-            await session.commit()
-
-    @staticmethod
-    async def _cargo_can_be_known(session: AsyncSession) -> bool:
-        """The past is counted once, so not before the drafts are repaired and ships have their own draft range."""
-        has_ranges = select(Vessel.mmsi).where(Vessel.own_full_draft.isnot(None)).limit(1)
-        return await drafts_are_repaired(session) and await session.scalar(has_ranges) is not None
-
-    @staticmethod
-    async def _finished_parts(session: AsyncSession) -> set[str]:
-        return set((await session.execute(select(DataRepair.part).where(DataRepair.name == _HISTORY_NAME))).scalars())
-
-    @staticmethod
-    async def _wait_for_a_quiet_server() -> None:
-        await asyncio.sleep(_PAUSE_S)
-        while reason := busy_reason():
-            logger.info(f"Past chokepoint passages wait: {reason}")
-            await asyncio.sleep(_BUSY_WAIT_S)

@@ -53,3 +53,23 @@ test("the oil cards say from which day cargo is worked out in a new way", async 
   // Its passages were all counted again, so it has no step on one day
   await expect(page.getByText("only ships that really passed a strait")).toBeVisible();
 });
+
+test("the oil flow chart leaves a day without data empty and says so", async ({ page }) => {
+  const day = (n: number, ships: number | null) => ({
+    date: new Date(Date.now() - n * DAY).toISOString().slice(0, 10), is_partial_day: false, laden_mbbl: ships, laden_transits: ships,
+    ballast_transits: ships, unknown_transits: ships, total_transits: ships, laden_share_pct: null, coverage_pct: null, avg_laden_dwt_kt: null,
+    cargo_events_mbbl: 1, floating_storage_vessels: 1, dark_vessels: 1, brent_close: null,
+  });
+  let series = [day(3, 40), day(2, null), day(1, 50)];
+  await page.route("**/api/**", (r) =>
+    new URL(r.request().url()).pathname.endsWith("/oil-flow-pulse")
+      ? r.fulfill({ json: { as_of: "", days: 30, chokepoint_id: null, headline: null, chokepoints: [], daily_series: series } })
+      : r.fulfill({ status: 404, json: {} })
+  );
+  await page.goto("/analytics");
+  await expect(page.getByTestId("oil-flow-no-data")).toContainText("It does not mean that no ships passed");
+  series = [day(3, 40), day(2, 0), day(1, 50)];
+  await page.reload();
+  await expect(page.getByText("only ships that really passed a strait")).toBeVisible();
+  await expect(page.getByTestId("oil-flow-no-data")).toHaveCount(0);
+});
