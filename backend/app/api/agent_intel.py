@@ -116,9 +116,9 @@ async def get_agent_intel_context(
         await db.execute(
             text("""
                 SELECT c.name, COUNT(*) AS cnt
-                FROM chokepoint_transits ct
-                JOIN chokepoints c ON ct.chokepoint_id = c.id
-                WHERE ct.time >= :cutoff_24h
+                FROM chokepoint_passages cp
+                JOIN chokepoints c ON cp.chokepoint_id = c.id
+                WHERE cp.passed_at >= :cutoff_24h
                 GROUP BY c.name
                 ORDER BY cnt DESC
             """),

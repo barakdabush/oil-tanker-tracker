@@ -768,7 +768,7 @@ class ChokepointMonitor:
                     "SELECT id, name, congestion_threshold, "
                     "ST_AsText(boundary_polygon) AS poly_wkt, "
                     "ST_AsText(gate_line) AS gate_wkt "
-                    "FROM chokepoints"
+                    "FROM chokepoints WHERE boundary_polygon IS NOT NULL"
                 )
             )
         ).all()

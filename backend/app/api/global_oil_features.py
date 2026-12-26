@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily
 from app.schemas.global_oil_features import MarketSnapshotResponse
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
+from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
 router = APIRouter()
 
@@ -53,10 +54,10 @@ async def get_global_oil_snapshots(
                     SUM(n_tanker) FILTER (WHERE portname ILIKE '%Mandeb%') AS pw_bab_tankers,
                     SUM(n_tanker) FILTER (WHERE portname ILIKE '%Suez%') AS pw_suez_tankers
                 FROM portwatch_chokepoint_daily
-                WHERE date >= :cutoff
+                WHERE date >= :cutoff AND portid = ANY(:portids)
                 GROUP BY date
             """),
-            {"cutoff": cutoff},
+            {"cutoff": cutoff, "portids": list(PRICE_MODEL_PORTIDS)},
         )
     ).all()
     risk_rows = (

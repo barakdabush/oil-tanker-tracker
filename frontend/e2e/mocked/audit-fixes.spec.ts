@@ -258,7 +258,7 @@ test.describe("Web App Audit Fixes E2E", () => {
 
     resolveDash();
     await expect(page.getByText("11,065")).toBeVisible();
-    await expect(page.getByText("9 STS · 2 congested · 1,240 dark")).toBeVisible();
+    await expect(page.getByText("9 STS · 2 busy straits · 1,240 dark")).toBeVisible();
     // Cargo-event table and duplicate Alert Summary panel were dropped
     await expect(page.getByText("Recent Cargo Events")).toHaveCount(0);
     await expect(page.getByText("Alert Summary")).toHaveCount(0);
@@ -378,22 +378,7 @@ test.describe("Web App Audit Fixes E2E", () => {
   });
 
   test("Analytics keeps only the flow charts and hides empty Top Routes", async ({ page }) => {
-    await page.route("**/api/chokepoints/portwatch*", (route) =>
-      route.fulfill({
-        json: {
-          portname: "Strait of Hormuz",
-          portid: null,
-          latest_date: null,
-          latest_total: 0,
-          latest_tanker: 0,
-          seven_day_avg_total: 0,
-          seven_day_avg_tanker: 0,
-          baseline_avg_total: 0,
-          throughput_pct: null,
-          series: [],
-        },
-      })
-    );
+    await page.route("**/api/chokepoints/traffic", (route) => route.fulfill({ json: [] }));
     await page.route("**/api/analytics/top-routes*", (route) => route.fulfill({ json: [] }));
 
     await page.goto("/analytics");
@@ -501,7 +486,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     // 30-day trend charts replace the tables
     await expect(page.getByTestId("dark-trend-chart").locator(".recharts-line-curve")).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId("sts-trend-chart").locator(".recharts-bar-rectangle path").first()).toBeVisible();
-    await expect(page.getByText("in zone now").first()).toBeVisible();
+    await expect(page.getByText("passed", { exact: true }).first()).toBeVisible();
   });
 
   test("Market page formats prices cleanly, avoids -0.00 correlations, and hides admin buttons in Tools menu", async ({ page }) => {

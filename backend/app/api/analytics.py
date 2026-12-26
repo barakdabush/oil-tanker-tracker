@@ -15,6 +15,8 @@ from app.models import (
     AISGap, STSEvent, ChokepointTransit,
     MarketBarDaily, OilMarketSnapshot,
 )
+from app.services.chokepoint_traffic import get_chokepoint_statuses
+from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import is_latest_record
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
@@ -31,8 +33,6 @@ router = APIRouter()
 @router.get("/dashboard", response_model=DashboardStats)
 async def get_dashboard(db: AsyncSession = Depends(get_db)):
     """Get dashboard summary stats."""
-    from app.api.alerts import get_chokepoint_statuses
-
     now = datetime.now(timezone.utc)
     tanker_len_filter = and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel))
 
@@ -507,6 +507,7 @@ async def get_oil_flow_pulse(
         "since_ts": since_ts,
         "since_24h": since_24h,
         "bbl_per_dwt": LADEN_BARRELS_PER_DWT,
+        "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS,
     }
 
     # 1. Deduplicated daily chokepoint transits (1 entry per vessel per chokepoint per UTC day)
@@ -514,8 +515,8 @@ async def get_oil_flow_pulse(
         await db.execute(
             text(f"""
                 WITH dedup AS (
-                    SELECT DISTINCT ON (DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi)
-                        DATE(ct.time AT TIME ZONE 'UTC') AS day,
+                    SELECT DISTINCT ON (DATE(ct.passed_at AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi)
+                        DATE(ct.passed_at AT TIME ZONE 'UTC') AS day,
                         ct.chokepoint_id,
                         c.name AS chokepoint_name,
                         ct.mmsi,
@@ -529,12 +530,12 @@ async def get_oil_flow_pulse(
                                 ELSE 0.0
                             END
                         ) AS eff_bbl
-                    FROM chokepoint_transits ct
+                    FROM chokepoint_passages ct
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
-                    WHERE ct.time >= :since_ts
+                    WHERE ct.passed_at >= :since_ts AND ct.silence_hours <= :max_silence
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
-                    ORDER BY DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.time DESC
+                    ORDER BY DATE(ct.passed_at AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
                 SELECT
                     day,
@@ -574,12 +575,12 @@ async def get_oil_flow_pulse(
                                 ELSE 0.0
                             END
                         ) AS eff_bbl
-                    FROM chokepoint_transits ct
+                    FROM chokepoint_passages ct
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
-                    WHERE ct.time >= :since_24h
+                    WHERE ct.passed_at >= :since_24h AND ct.silence_hours <= :max_silence
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
-                    ORDER BY ct.chokepoint_id, ct.mmsi, ct.time DESC
+                    ORDER BY ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
                 SELECT
                     chokepoint_id,
@@ -592,7 +593,7 @@ async def get_oil_flow_pulse(
                 FROM dedup24
                 GROUP BY chokepoint_id, chokepoint_name
             """),
-            {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT},
+            {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS},
         )
     ).all()
 

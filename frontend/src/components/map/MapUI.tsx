@@ -355,7 +355,7 @@ export function MapLegend({
       {showChokepoints && (
         <div className="legend-item">
           <div style={{ width: 18, height: 0, borderTop: "2.5px dashed #facc15", marginRight: 6 }}></div>
-          Chokepoint Gate Line
+          Chokepoint: ships are counted here
         </div>
       )}
       {showPaths && (

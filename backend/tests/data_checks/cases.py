@@ -71,6 +71,9 @@ _FRESH_SOURCES = (
     f"INSERT INTO strait_risk_daily (date, hormuz_crisis_pressure) VALUES ({_DAY} - 1, 50)",
     f"INSERT INTO portwatch_chokepoint_daily (portid, date, portname, n_total, n_tanker, n_cargo, n_container) "
     f"VALUES ('chokepoint1', {_DAY} - 12, 'Suez', 1, 1, 0, 0)",
+    "INSERT INTO chokepoints (id, name) VALUES (1, 'Strait')",
+    "INSERT INTO chokepoint_passages (chokepoint_id, mmsi, passed_at, inward, silence_hours, cargo_status) "
+    "VALUES (1, 211000001, now() - interval '1 hour', true, 1, 'unknown')",
     f"INSERT INTO portwatch_port_daily (portid, date, portname, portcalls_tanker, import_tanker_t, export_tanker_t) "
     f"VALUES ('port1', {_DAY} - 12, 'Port', 1, 1, 1)",
     "INSERT INTO news_articles (url_hash, url, source, source_tier, title, published_at) VALUES ('h', 'u', 's', 1, 't', now())",

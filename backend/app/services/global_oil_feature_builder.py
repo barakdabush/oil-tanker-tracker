@@ -20,6 +20,7 @@ from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, VesselPosi
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 from app.services.sts_event_filter import (
     PortContext,
     count_sts_by_day,
@@ -355,9 +356,9 @@ class GlobalOilFeatureBuilder:
                               AND portname NOT ILIKE '%Mandeb%'
                         ) AS pw_other_tankers
                     FROM portwatch_chokepoint_daily
-                    WHERE date = :target_date
+                    WHERE date = :target_date AND portid = ANY(:portids)
                 """),
-                {"target_date": target_date},
+                {"target_date": target_date, "portids": list(PRICE_MODEL_PORTIDS)},
             )).one()
             pw_cape_raw = getattr(pw_row, "pw_cape_tankers", None)
             pw_other_raw = getattr(pw_row, "pw_other_tankers", None)

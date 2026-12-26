@@ -141,7 +141,7 @@ export default function DashboardPage() {
             <div className="stat-card-sub">
               {loading
                 ? "Loading alert breakdown…"
-                : `${stats.ongoing_sts_events} STS · ${stats.congested_chokepoints} congested · ${fleet.currently_dark.toLocaleString()} dark`}
+                : `${stats.ongoing_sts_events} STS · ${stats.congested_chokepoints} busy straits · ${fleet.currently_dark.toLocaleString()} dark`}
             </div>
           </div>
         </div>

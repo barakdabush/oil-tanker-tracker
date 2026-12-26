@@ -60,6 +60,7 @@ from app.services.gbt_oil_model import (
     run_walkforward_wave_classifier,
 )
 from app.services.news_predictor import build_news_analog_memory
+from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
 PILLAR_WEIGHTS = {
     "news_analogs": 0.35,
@@ -344,7 +345,7 @@ async def build_bottom_line_forecast(
                     PortWatchChokepointDaily.n_tanker,
                     PortWatchChokepointDaily.capacity_tanker,
                 )
-                .where(PortWatchChokepointDaily.date >= cutoff_5y)
+                .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(PRICE_MODEL_PORTIDS))
             )
         ).all()
     )
@@ -1180,7 +1181,7 @@ async def _load_5y_daily_rows(
                     PortWatchChokepointDaily.n_tanker,
                     PortWatchChokepointDaily.capacity_tanker,
                 )
-                .where(PortWatchChokepointDaily.date >= cutoff_5y)
+                .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(PRICE_MODEL_PORTIDS))
             )
         ).all()
     )

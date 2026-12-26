@@ -11,7 +11,13 @@ from app.models.data_coverage import DataCoverageDaily  # noqa: F401
 from app.models.cargo import CargoEvent, PortBerthing, PortCall, VoyageLeg  # noqa: F401
 from app.models.alert import AISCoverageCell, AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
 from app.models.alert_rule import AlertRule, TriggeredAlert  # noqa: F401
-from app.models.chokepoint import Chokepoint, ChokepointTransit, PortWatchChokepointDaily  # noqa: F401
+from app.models.chokepoint import (  # noqa: F401
+    Chokepoint,
+    ChokepointHearingDaily,
+    ChokepointPassage,
+    ChokepointTransit,
+    PortWatchChokepointDaily,
+)
 from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
 from app.models.sanctions import OfacSanctionedVessel  # noqa: F401
 from app.models.system_log import SystemLog  # noqa: F401
@@ -51,6 +57,8 @@ __all__ = [
     "AlertRule",
     "TriggeredAlert",
     "Chokepoint",
+    "ChokepointHearingDaily",
+    "ChokepointPassage",
     "ChokepointTransit",
     "PortWatchChokepointDaily",
     "PortWatchPortDaily",

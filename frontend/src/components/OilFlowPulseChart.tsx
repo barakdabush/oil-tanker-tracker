@@ -634,6 +634,11 @@ export default function OilFlowPulseChart() {
           )}
         </div>
 
+        <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 8 }}>
+          New way of counting since late December 2026: only ships that really passed a strait. All days are counted this way,
+          so the numbers are lower than before.
+        </div>
+
         {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (
           <div style={{ marginTop: 12 }}>

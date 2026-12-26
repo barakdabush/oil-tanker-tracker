@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { TopRoute } from "@/lib/types";
-import PortWatchChart from "@/components/PortWatchChart";
+import ChokepointTrafficPanel from "@/components/chokepoints/ChokepointTrafficPanel";
 import OilFlowPulseChart from "@/components/OilFlowPulseChart";
 import BarrelsMovedCard from "@/components/BarrelsMovedCard";
 import { getApiUrl } from "@/lib/config";
@@ -31,14 +31,14 @@ export default function AnalyticsPage() {
       </div>
 
       <div className="page-body">
+        {/* Tankers per day at every chokepoint against normal */}
+        <ChokepointTrafficPanel />
+
         {/* Barrels moved per day: observed draft jumps + Little's-law global flow */}
         <BarrelsMovedCard />
 
         {/* Seaborne Oil Flow Pulse & Unified Daily Feature Explorer */}
         <OilFlowPulseChart />
-
-        {/* IMF PortWatch 5-Year Satellite-AIS Chokepoint Baseline */}
-        <PortWatchChart />
 
         {/* Top routes: only rendered once voyages have been matched */}
         {routes.length > 0 && (

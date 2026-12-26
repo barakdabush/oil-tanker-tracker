@@ -615,22 +615,52 @@ export interface Chokepoint {
   region: string | null;
   avg_daily_oil_flow_mbd: number | null;
   congestion_threshold: number | null;
-  current_vessel_count: number;
-  congestion_status: "normal" | "congested" | "low";
+  /** Tankers that passed; null where we hear no ships. */
+  current_vessel_count: number | null;
+  congestion_status: "normal" | "congested" | "low" | "unknown";
   boundary_geojson?: any;
   gate_line_geojson?: any;
 }
 
-export interface ChokepointTransit {
-  id: string;
-  chokepoint_id: number;
-  mmsi: number;
-  entry_time: string;
-  exit_time: string | null;
-  direction: string | null;
-  transit_duration_min: number | null;
-  draft_on_entry: number | null;
-  detection_method?: "polygon" | "gate_crossing" | "polygon_segment" | string | null;
+export type TrafficLevel = "far_below" | "below" | "normal" | "above" | "unknown";
+
+export interface ChokepointTraffic {
+  id: number;
+  name: string;
+  region: string | null;
+  oil_reason: string | null;
+  inward_label: string | null;
+  outward_label: string | null;
+  hearing: "good" | "part" | "none";
+  level: TrafficLevel;
+  level_source: "own" | "portwatch" | null;
+  level_against: "normal" | "year_ago" | null;
+  /** Ships we heard on both sides of the line; null where we hear no ships. */
+  own: {
+    last_24_hours: { inward: number; outward: number; loaded: number; empty: number; cargo_unknown: number };
+    per_day: number | null;
+    inward_per_day: number;
+    outward_per_day: number;
+    normal_per_day: number | null;
+    level: TrafficLevel;
+  } | null;
+  /** The satellite count of IMF PortWatch, some days late. */
+  portwatch: {
+    last_day: string;
+    per_day: number | null;
+    normal_per_day: number | null;
+    year_ago_per_day: number | null;
+    level: TrafficLevel;
+  } | null;
+}
+
+export interface ChokepointHistory {
+  id: number;
+  name: string;
+  inward_label: string | null;
+  outward_label: string | null;
+  /** null: no data that day, not zero ships. */
+  days: { day: string; inward: number | null; outward: number | null; portwatch: number | null }[];
 }
 
 // ─── Analytics Types ────────────────────────────────────────────────────────

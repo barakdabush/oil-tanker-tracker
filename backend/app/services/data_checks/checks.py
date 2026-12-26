@@ -159,6 +159,7 @@ _PIPELINES = (
     ("daily market bars", "SELECT max(bar_date) FROM market_bars_daily", "6 days"),
     ("strait risk", "SELECT max(date) FROM strait_risk_daily WHERE hormuz_crisis_pressure IS NOT NULL", "3 days"),
     ("PortWatch straits", "SELECT max(date) FROM portwatch_chokepoint_daily", "18 days"),
+    ("chokepoint passages", "SELECT max(passed_at) FROM chokepoint_passages", "3 hours"),
     ("PortWatch ports", "SELECT max(date) FROM portwatch_port_daily", "18 days"),
     ("news", "SELECT max(fetched_at) FROM news_articles", "12 hours"),
     ("oil on water", "SELECT max(time) FROM oil_on_water_snapshots", "2 hours"),

@@ -32,6 +32,7 @@ from app.services.gbt_oil_model import (
 )
 from app.services.news_predictor import build_news_analog_memory
 from app.services.oil_price_predictor import _assemble_gbt_daily_rows
+from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
 
 def _max_consecutive_equal(values: list[Optional[float]]) -> int:
@@ -294,7 +295,7 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
                     PortWatchChokepointDaily.n_tanker,
                     PortWatchChokepointDaily.capacity_tanker,
                 )
-                .where(PortWatchChokepointDaily.date >= cutoff_5y)
+                .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(PRICE_MODEL_PORTIDS))
             )
         ).all()
     )

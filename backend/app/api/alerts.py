@@ -9,13 +9,14 @@ from sqlalchemy import select, func, and_, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import AISGap, Chokepoint, ChokepointTransit, Vessel
+from app.models import AISGap, ChokepointPassage, Vessel
 from app.schemas import (
     AISGapResponse, STSEventResponse,
     ChokepointResponse, ChokepointTransitResponse,
     GNSSSpoofingOverviewResponse,
 )
 from app.schemas.journey import STSJourneyResponse
+from app.services.chokepoint_traffic import get_chokepoint_statuses
 from app.services.gnss_spoofing_detector import build_spoofing_overview
 from app.services.hull_identity import load_hull
 from app.services.sts_journey import build_sts_journey
@@ -156,67 +157,6 @@ async def get_sts_event_journey(
 
 # ─── Chokepoints ────────────────────────────────────────────────────────────────
 
-async def get_chokepoint_statuses(db: AsyncSession) -> list[ChokepointResponse]:
-    """Compute live congestion status for all chokepoints using currently active transits."""
-    from app.services.chokepoint_monitor import (
-        ACTIVE_TRANSIT_MAX_HOURS,
-        ACTIVE_TRANSIT_SILENCE_HOURS,
-    )
-
-    chokepoints_q = select(Chokepoint)
-    result = await db.execute(chokepoints_q)
-    chokepoints = result.scalars().all()
-
-    now = datetime.now(timezone.utc)
-    max_age_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_MAX_HOURS)
-    silence_cutoff = now - timedelta(hours=ACTIVE_TRANSIT_SILENCE_HOURS)
-
-    counts_q = (
-        select(
-            ChokepointTransit.chokepoint_id,
-            func.count(func.distinct(ChokepointTransit.mmsi)).label("active_count"),
-        )
-        .join(Vessel, Vessel.mmsi == ChokepointTransit.mmsi)
-        .where(
-            and_(
-                ChokepointTransit.exit_time.is_(None),
-                ChokepointTransit.entry_time >= max_age_cutoff,
-                Vessel.last_seen >= silence_cutoff,
-            )
-        )
-        .group_by(ChokepointTransit.chokepoint_id)
-    )
-    active_counts = {
-        row.chokepoint_id: int(row.active_count or 0)
-        for row in (await db.execute(counts_q)).all()
-    }
-
-    response = []
-    for cp in chokepoints:
-        current_count = active_counts.get(cp.id, 0)
-
-        threshold = cp.congestion_threshold or 20
-        if current_count > threshold * 1.5:
-            congestion = "congested"
-        elif current_count < threshold * 0.5:
-            congestion = "low"
-        else:
-            congestion = "normal"
-
-        cp_response = ChokepointResponse(
-            id=cp.id,
-            name=cp.name,
-            region=cp.region,
-            avg_daily_oil_flow_mbd=cp.avg_daily_oil_flow_mbd,
-            congestion_threshold=cp.congestion_threshold,
-            current_vessel_count=current_count,
-            congestion_status=congestion,
-        )
-        response.append(cp_response)
-
-    return response
-
-
 @router.get("/chokepoints", response_model=list[ChokepointResponse])
 async def list_chokepoints(db: AsyncSession = Depends(get_db)):
     """Get current status of all chokepoints with live vessel counts."""
@@ -230,58 +170,14 @@ async def get_chokepoint_transits(
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get recent transits through a chokepoint."""
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    """The tankers that passed a chokepoint, newest first."""
     query = (
-        select(ChokepointTransit)
-        .where(and_(
-            ChokepointTransit.chokepoint_id == cp_id,
-            ChokepointTransit.entry_time > cutoff,
-        ))
-        .order_by(desc(ChokepointTransit.entry_time))
+        select(ChokepointPassage)
+        .where(
+            ChokepointPassage.chokepoint_id == cp_id,
+            ChokepointPassage.passed_at > datetime.now(timezone.utc) - timedelta(hours=hours),
+        )
+        .order_by(desc(ChokepointPassage.passed_at))
         .limit(limit)
     )
-    result = await db.execute(query)
-    transits = result.scalars().all()
-    return [ChokepointTransitResponse.model_validate(t) for t in transits]
-
-
-@router.get("/chokepoints/{cp_id}/stats")
-async def get_chokepoint_stats(
-    cp_id: int,
-    days: int = Query(30, ge=1, le=365),
-    db: AsyncSession = Depends(get_db),
-):
-    """Get historical transit stats for a chokepoint."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-
-    # Daily transit counts
-    from sqlalchemy import cast, Date
-    daily_q = (
-        select(
-            func.date_trunc("day", ChokepointTransit.entry_time).label("date"),
-            func.count().label("transit_count"),
-            func.avg(ChokepointTransit.transit_duration_min).label("avg_duration_min"),
-        )
-        .where(and_(
-            ChokepointTransit.chokepoint_id == cp_id,
-            ChokepointTransit.entry_time > cutoff,
-        ))
-        .group_by("date")
-        .order_by("date")
-    )
-    result = await db.execute(daily_q)
-    rows = result.all()
-
-    return {
-        "chokepoint_id": cp_id,
-        "period_days": days,
-        "daily_stats": [
-            {
-                "date": str(row.date.date()) if row.date else None,
-                "transit_count": row.transit_count,
-                "avg_duration_min": round(row.avg_duration_min, 1) if row.avg_duration_min else None,
-            }
-            for row in rows
-        ],
-    }
+    return (await db.execute(query)).scalars().all()

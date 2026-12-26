@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, PortDailyStat, Vessel
+from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
@@ -42,11 +43,11 @@ _PORT_WAIT_SQL = text("""
 # days_ago 0 is the last 24 h, 1 the 24 h before that, and so on
 _CHOKEPOINT_TRANSITS_SQL = text("""
     SELECT c.id, c.name,
-           FLOOR(EXTRACT(EPOCH FROM (CAST(:now AS timestamptz) - t.entry_time)) / 86400)::int AS days_ago,
-           COUNT(DISTINCT t.mmsi) AS tankers
-    FROM chokepoint_transits t
-    JOIN chokepoints c ON c.id = t.chokepoint_id
-    WHERE t.entry_time > :since AND t.entry_time <= :now
+           FLOOR(EXTRACT(EPOCH FROM (CAST(:now AS timestamptz) - p.passed_at)) / 86400)::int AS days_ago,
+           COUNT(*) AS tankers
+    FROM chokepoint_passages p
+    JOIN chokepoints c ON c.id = p.chokepoint_id
+    WHERE p.passed_at > :since AND p.passed_at <= :now AND p.silence_hours <= :max_silence
     GROUP BY c.id, c.name, days_ago
 """)
 
@@ -138,7 +139,9 @@ async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[M
 
     names: dict[int, str] = {}
     tankers: dict[int, dict[int, int]] = {}
-    for r in await db.execute(_CHOKEPOINT_TRANSITS_SQL, {"now": now, "since": since}):
+    for r in await db.execute(
+        _CHOKEPOINT_TRANSITS_SQL, {"now": now, "since": since, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS}
+    ):
         names[r.id] = r.name
         tankers.setdefault(r.id, {})[r.days_ago] = r.tankers
 

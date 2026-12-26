@@ -16,7 +16,7 @@ from app.models import (
     CargoEvent,
     Port,
     Chokepoint,
-    ChokepointTransit,
+    ChokepointPassage,
     UnlocodePort,
     VesselSchedule,
     AISGap,
@@ -111,21 +111,21 @@ async def _get_cargo_inference_map(db: AsyncSession, vessels: list[Vessel]) -> d
     cutoff = datetime.now(timezone.utc) - timedelta(days=14)
     rows = (
         await db.execute(
-            select(ChokepointTransit.mmsi, ChokepointTransit.direction, ChokepointTransit.entry_time)
-            .join(Chokepoint, Chokepoint.id == ChokepointTransit.chokepoint_id)
+            select(ChokepointPassage.mmsi, ChokepointPassage.inward, ChokepointPassage.passed_at)
+            .join(Chokepoint, Chokepoint.id == ChokepointPassage.chokepoint_id)
             .where(
                 Chokepoint.name == HORMUZ_NAME,
-                ChokepointTransit.mmsi.in_(mmsis),
-                ChokepointTransit.entry_time >= cutoff,
+                ChokepointPassage.mmsi.in_(mmsis),
+                ChokepointPassage.passed_at >= cutoff,
             )
-            .order_by(ChokepointTransit.mmsi, desc(ChokepointTransit.entry_time))
+            .order_by(ChokepointPassage.mmsi, desc(ChokepointPassage.passed_at))
         )
     ).all()
     out: dict[int, tuple[str, str]] = {}
-    for mmsi, direction, entry_time in rows:
+    for mmsi, inward, passed_at in rows:
         if mmsi in out:
             continue
-        inferred = infer_cargo_from_hormuz_transit(direction, entry_time)
+        inferred = infer_cargo_from_hormuz_transit("inbound" if inward else "outbound", passed_at)
         if inferred:
             out[mmsi] = inferred
     return out
