@@ -8,7 +8,7 @@ import pytest
 from app.utils import oil_flow as F
 from app.utils.cargo import estimate_laden_barrels_from_dwt
 
-VLCC = F.ShipSpec(1, 330.0, 60.0, 300_000.0, None, None)  # class drafts 10.0 .. 21.5 m
+VLCC = F.ShipSpec(1, 330.0, 60.0, 300_000.0, None, None)  # class drafts 10.0 .. 22.5 m
 CAP = estimate_laden_barrels_from_dwt(300_000.0)
 END = date(2027, 1, 31)  # window entirely after DRAFTS_RELIABLE_SINCE
 START = END - timedelta(days=F.WINDOW_DAYS - 1)
@@ -18,7 +18,7 @@ def days(n, start=START):
     return [start + timedelta(days=i) for i in range(n)]
 
 
-def cycle_series(start, period, laden_days, *, laden=21.5, ballast=10.0, n=F.WINDOW_DAYS):
+def cycle_series(start, period, laden_days, *, laden=22.5, ballast=10.0, n=F.WINDOW_DAYS):
     """Daily drafts for a ship that loads every ``period`` days and stays laden ``laden_days``."""
     return [(d, laden if (i % period) < laden_days else ballast) for i, d in enumerate(days(n, start))]
 
@@ -28,7 +28,7 @@ def ship(mmsi):
 
 
 def test_steps_detect_load_and_discharge_with_full_cargo():
-    series = [(START, 10.0), (START + timedelta(days=1), 21.5), (START + timedelta(days=9), 10.0)]
+    series = [(START, 10.0), (START + timedelta(days=1), 22.5), (START + timedelta(days=9), 10.0)]
     steps = F.detect_steps(VLCC, series)
     assert [s.kind for s in steps] == ["load", "discharge"]
     assert all(math.isclose(s.barrels, CAP, rel_tol=1e-6) for s in steps)
@@ -48,7 +48,7 @@ def test_invalid_drafts_are_dropped():
 
 def test_barrel_days_carries_short_gaps_only():
     # laden on day 0, then silent: days 0..3 are carried (gap <= 3), later days are not
-    bd, observed = F.barrel_days(VLCC, [(START, 21.5)], START, START + timedelta(days=9))
+    bd, observed = F.barrel_days(VLCC, [(START, 22.5)], START, START + timedelta(days=9))
     assert observed == 1
     assert math.isclose(bd, 4 * CAP, rel_tol=1e-6)
 
@@ -70,7 +70,7 @@ def test_turnover_recovers_known_cycle():
 
 def test_rarely_heard_ships_do_not_set_turnover():
     # heard only on the day it loads and the day after: its loads would inflate turnover
-    sparse = [(ship(m), [(START + timedelta(days=5), 10.0), (START + timedelta(days=6), 21.5)]) for m in range(50)]
+    sparse = [(ship(m), [(START + timedelta(days=5), 10.0), (START + timedelta(days=6), 22.5)]) for m in range(50)]
     est = F.estimate_flow(sparse, window_end=END, series_start=START, stock_bbl=1e9)
     assert est.turnover.ships == 0
     assert est.turnover.per_day is None and est.flow_bbl_d is None
@@ -87,7 +87,7 @@ def test_too_few_well_observed_ships_publishes_no_flow():
 
 
 def test_steps_after_long_silence_are_left_out_of_daily_series():
-    series = [(START, 10.0), (START + timedelta(days=10), 21.5)]  # loaded somewhere unheard
+    series = [(START, 10.0), (START + timedelta(days=10), 22.5)]  # loaded somewhere unheard
     est = F.estimate_flow([(VLCC, series)], window_end=END, series_start=START)
     assert sum(d.loads for d in est.days) == 0
 
@@ -105,8 +105,8 @@ def test_drafts_before_scale_fix_are_ignored():
     # stored before the 4f585ee fix: real 8.8 m reads 0.88 (rejected anyway), and any day before
     # the cutoff is dropped even if the value happens to look valid
     early = F.DRAFTS_RELIABLE_SINCE - timedelta(days=1)
-    series = F.clean_series(VLCC, [(early, 10.0), (F.DRAFTS_RELIABLE_SINCE, 21.5)])
-    assert series == [(F.DRAFTS_RELIABLE_SINCE, 21.5)]
+    series = F.clean_series(VLCC, [(early, 10.0), (F.DRAFTS_RELIABLE_SINCE, 22.5)])
+    assert series == [(F.DRAFTS_RELIABLE_SINCE, 22.5)]
 
 
 def test_window_is_clamped_to_reliable_drafts():
@@ -120,7 +120,7 @@ def test_window_is_clamped_to_reliable_drafts():
 
 def test_crude_size_reversal_is_a_typo_but_small_tankers_keep_it():
     d0 = START
-    flip = [(d0, 10.0), (d0 + timedelta(days=1), 21.5), (d0 + timedelta(days=2), 10.0)]
+    flip = [(d0, 10.0), (d0 + timedelta(days=1), 22.5), (d0 + timedelta(days=2), 10.0)]
     steps, dropped = F.drop_reversals(VLCC, F.detect_steps(VLCC, flip))
     assert steps == [] and dropped == 2
     mr = F.ShipSpec(2, 183.0, 32.0, 50_000.0, None, None)  # MR: real 1-2 day cycles happen

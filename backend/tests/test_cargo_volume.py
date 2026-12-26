@@ -30,7 +30,7 @@ def test_draft_change_volume_uses_product_density_for_small_tankers():
 
 def test_fill_fraction_from_own_draft_history():
     est = estimate_cargo_on_board(
-        15.5, min_draft=10.5, max_draft=20.5, length_m=330.0, beam_m=60.0, dwt=300_000.0,
+        15.5, own_empty_draft=10.5, own_full_draft=20.5, length_m=330.0, beam_m=60.0, dwt=300_000.0,
     )
     capacity = estimate_laden_barrels_from_dwt(300_000.0)
     assert est.basis == "vessel_history"
@@ -40,23 +40,23 @@ def test_fill_fraction_from_own_draft_history():
 
 
 def test_fill_fraction_falls_back_to_class_drafts_without_laden_history():
-    # Own history never reached a laden draft -> use typical VLCC drafts (10.0..21.5m).
+    # Own history never reached a laden draft -> use typical VLCC drafts (10.0..22.5m).
     est = estimate_cargo_on_board(
-        15.75, min_draft=10.0, max_draft=11.0, length_m=330.0, beam_m=60.0, dwt=300_000.0,
+        16.25, own_empty_draft=None, own_full_draft=11.0, length_m=330.0, beam_m=60.0, dwt=300_000.0,
     )
     assert est.basis == "class_drafts"
     assert est.fill_fraction == pytest.approx(0.5)
 
 
 def test_fill_fraction_is_clipped_to_empty_and_full():
-    kwargs = dict(min_draft=10.5, max_draft=20.5, length_m=330.0, beam_m=60.0, dwt=300_000.0)
+    kwargs = dict(own_empty_draft=10.5, own_full_draft=20.5, length_m=330.0, beam_m=60.0, dwt=300_000.0)
     assert estimate_cargo_on_board(22.5, **kwargs).fill_fraction == 1.0
     assert estimate_cargo_on_board(8.0, **kwargs).barrels == 0.0
 
 
 def test_no_draft_counts_a_laden_ship_as_full_with_wide_range():
     est = estimate_cargo_on_board(
-        None, min_draft=None, max_draft=None, length_m=330.0, beam_m=60.0, dwt=None, assume_laden=True,
+        None, own_empty_draft=None, own_full_draft=None, length_m=330.0, beam_m=60.0, dwt=None, assume_laden=True,
     )
     assert est.basis == "full_load"
     assert est.fill_fraction == 1.0
@@ -66,8 +66,8 @@ def test_no_draft_counts_a_laden_ship_as_full_with_wide_range():
 
 def test_no_draft_and_not_known_laden_gives_no_estimate():
     assert estimate_cargo_on_board(
-        None, min_draft=None, max_draft=None, length_m=330.0, beam_m=60.0, dwt=300_000.0,
+        None, own_empty_draft=None, own_full_draft=None, length_m=330.0, beam_m=60.0, dwt=300_000.0,
     ) is None
     assert estimate_cargo_on_board(
-        15.0, min_draft=None, max_draft=None, length_m=None, beam_m=None, dwt=None, assume_laden=True,
+        15.0, own_empty_draft=None, own_full_draft=None, length_m=None, beam_m=None, dwt=None, assume_laden=True,
     ) is None
