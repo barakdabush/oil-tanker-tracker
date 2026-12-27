@@ -59,7 +59,7 @@ class VesselResponse(VesselBase):
     effective_eta: Optional[datetime] = None
     eta_source: Optional[str] = None  # reported | calculated | none
     eta_is_stale: bool = False
-    # registry | us_fleet_list | hormuz_now | gross_tonnage (an estimate); None = unknown, and so is dwt
+    # registry | us_fleet_list | hormuz_now | gross_tonnage, sister_ships (estimates); None = unknown, and so is dwt
     dwt_source: Optional[str] = None
     # crude | product | chemical | lng | lpg | special; None = unknown
     tanker_type: Optional[str] = None

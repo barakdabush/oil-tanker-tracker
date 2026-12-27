@@ -1,7 +1,7 @@
 // ─── Vessel Types ───────────────────────────────────────────────────────────
 
-/** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
-export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
+/** Where a deadweight comes from; gross_tonnage and sister_ships are estimates */
+export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage" | "sister_ships";
 
 export type TankerType = "crude" | "product" | "chemical" | "lng" | "lpg" | "special";
 /** How the type is known, best first; "size" is only probable. */

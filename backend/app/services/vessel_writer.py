@@ -15,11 +15,12 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from sqlalchemy import case, func, update
+from sqlalchemy import and_, case, func, or_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Vessel, VesselPosition
+from app.utils.cargo import DWT_SOURCE_SISTERS
 from app.utils.tanker_types import SOURCES_ABOVE_FEED
 
 logger = logging.getLogger(__name__)
@@ -140,7 +141,12 @@ def _vessel_upsert(rows: list[dict], all_keys: set[str]):
             if col_name in ("dwt", "dwt_source"):
                 # The register job writes these from another process, so the feeds may not know yet
                 # that a deadweight has a source. A sourced one is never replaced here.
-                newest = case((Vessel.dwt_source.isnot(None), stored), else_=newest)
+                # A feed's own figure does replace one borrowed from sister ships
+                is_kept = and_(
+                    Vessel.dwt_source.isnot(None),
+                    or_(Vessel.dwt_source != DWT_SOURCE_SISTERS, v_stmt.excluded.dwt_source.is_(None)),
+                )
+                newest = case((is_kept, stored), else_=newest)
             elif col_name == "last_speed" and "last_lat" in all_keys:
                 # A new position without a speed: the speed at the old position says nothing about it
                 newest = case((v_stmt.excluded.last_lat.isnot(None), v_stmt.excluded.last_speed), else_=stored)

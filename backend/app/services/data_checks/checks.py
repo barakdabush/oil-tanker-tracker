@@ -376,7 +376,7 @@ CHECKS: tuple[DataCheck, ...] = (
         SELECT mmsi, name, dwt, dwt_source FROM vessels
         WHERE dwt_source IS NOT NULL
           AND (dwt IS NULL OR dwt <= 0
-               OR dwt_source NOT IN ('registry', 'us_fleet_list', 'hormuz_now', 'gross_tonnage'))
+               OR dwt_source NOT IN ('registry', 'us_fleet_list', 'hormuz_now', 'gross_tonnage', 'sister_ships'))
         """,
     ),
     DataCheck(

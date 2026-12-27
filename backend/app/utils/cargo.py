@@ -265,8 +265,9 @@ FILL_BASIS_REL_ERROR = {
 LADEN_IN_DOUBT = "laden_in_doubt"
 _DOUBT_BELOW = 0.4  # of the way from the empty to the full draft
 # Stored with each estimate, so that charts can show the day the calculation changed.
-# 2: a loaded ship is weighed against its own full draft. Older estimates have no number.
-CARGO_CALCULATION = 2
+# 2: a loaded ship is weighed against its own full draft. 3: deadweights borrowed from sister ships.
+# Older estimates have no number.
+CARGO_CALCULATION = 3
 
 
 @dataclass(frozen=True)
@@ -432,17 +433,24 @@ DWT_SOURCE_HORMUZ_NOW = "hormuz_now"
 _DWT_SOURCES_BY_IMO = (DWT_SOURCE_REGISTRY, DWT_SOURCE_US_FLEET)
 DWT_SOURCE_GROSS_TONNAGE = "gross_tonnage"  # an estimate, but from the ship's registered tonnage
 # Relative ± error of the deadweight itself, by where it came from.
+DWT_SOURCE_SISTERS = "sister_ships"  # an estimate: the median of register ships of the same size
 _DWT_REL_ERROR = {
     DWT_SOURCE_REGISTRY: 0.02,
     DWT_SOURCE_US_FLEET: 0.02,
     DWT_SOURCE_HORMUZ_NOW: 0.05,
     DWT_SOURCE_GROSS_TONNAGE: 0.10,
+    DWT_SOURCE_SISTERS: 0.15,
 }
 
 
 def sourced_dwt(dwt: Optional[float], dwt_source: Optional[str]) -> Optional[float]:
     """The deadweight to show for one ship: None when it is only our guess from length × beam."""
     return dwt if dwt_source else None
+
+
+def own_dwt(dwt: Optional[float], dwt_source: Optional[str]) -> Optional[float]:
+    """`sourced_dwt` without the figure borrowed from sister ships: what is known about this very ship."""
+    return None if dwt_source == DWT_SOURCE_SISTERS else sourced_dwt(dwt, dwt_source)
 
 
 @dataclass(frozen=True)
