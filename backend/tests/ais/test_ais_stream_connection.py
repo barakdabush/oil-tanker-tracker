@@ -3,9 +3,12 @@ import websockets
 import json
 import os
 
+import pytest
+
+@pytest.mark.skipif(not os.environ.get("AIS_API_KEY"), reason="needs AIS_API_KEY")
 async def test_connection():
     url = "wss://stream.aisstream.io/v0/stream"
-    api_key = "a84d09908db610311f1cd0c3f3a53e2b18589b91" # Masked in logs later if needed
+    api_key = os.environ["AIS_API_KEY"]
     
     print(f"Connecting to {url}...")
     try:
