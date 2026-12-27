@@ -38,6 +38,8 @@ class StateInterval:
     port_id: Optional[int]
     started_at: datetime
     ended_at: Optional[datetime]  # None while the state is still current
+    latitude: Optional[float] = None  # Where the ship was at the start
+    longitude: Optional[float] = None
 
 
 @dataclass(frozen=True)

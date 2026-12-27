@@ -213,12 +213,13 @@ async def test_classify_all_active_sts_uses_vessel_a_and_b_mmsi(monkeypatch):
         return res
 
     # Sequence of execute() calls in classify_all():
-    # 1. ports, 2. vessels, 3. dark_mmsis, 4. sts_rows, 5. nav_rows, 6. cargo_rows, 7. open_rows, 7b. kin_rows
+    # 1. ports, 2. vessels, 3. dark_mmsis, 4. sts_rows, 5. nav_rows, 6. cargo_rows, 7. open_rows, 7b. kin_rows, 7c. named ports
     execute_results = [
         make_result([]),
         make_result([vessel]),
         make_result([]),
         make_result([SimpleNamespace(vessel_a_mmsi=111222333, vessel_b_mmsi=444555666)]),
+        make_result([]),
         make_result([]),
         make_result([]),
         make_result([]),
@@ -304,6 +305,7 @@ async def test_classify_all_ignores_stale_dark_gap_for_fresh_vessel(monkeypatch)
         make_result([]),
         make_result([vessel]),
         make_result([SimpleNamespace(mmsi=987654321, status="dark")]),
+        make_result([]),
         make_result([]),
         make_result([]),
         make_result([]),

@@ -20,11 +20,12 @@ record of it is in a port. Blind days are stored too, and readers leave them out
 import asyncio
 import logging
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from statistics import mean
 from typing import Iterable, Optional
 
-from sqlalchemy import Float, and_, case, cast, delete, extract, func, or_, select, text
+from sqlalchemy import Float, case, cast, delete, extract, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,13 +34,14 @@ from sqlalchemy.orm import aliased
 from app.database import async_session
 from app.models import PortDailyStat, PortPresenceDaily, Vessel, VesselStateHistory
 from app.services.data_checks.runner import busy_reason
+from app.services.port_days import typical_wait
 from app.services.port_reception import LIVE_RECENCY, silent_ports_before
 from app.services.port_stats_backfill import count_ships_at, load_zones
+from app.services.state_intervals import load_lying_since
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
-from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, SILENT_STATES
+from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, SILENT_STATES, StateInterval
 from app.utils.port_overview import COUNT_WINDOW_DAYS, MIN_COUNT_DAYS, counts_agree
-from app.utils.port_status import LONG_STAY_HOURS
 from app.utils.port_zones import SHOWN_SHIPS_RULE, commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
@@ -55,7 +57,8 @@ AREAS_CHANGED_ON = date(2026, 12, 18)
 # were added that evening had 0 ships. A replay cannot help: that wrong history is what it would be judged by
 FIRST_DAY = date(2026, 12, 4)
 # Raise it when a change of this file gives other values: all days are then worked out again
-CALCULATION = 2  # 2: with the waits, and unknown instead of 0 where we heard no ship
+# 2: with the waits, and unknown instead of 0 where we heard no ship. 3: a silence does not restart a wait
+CALCULATION = 3
 REPLAYS_PER_DAY = 8
 MAX_REPLAY_ERROR = 0.15
 MIN_SHIPS_TO_JUDGE_REPLAY = 50
@@ -75,17 +78,20 @@ def _average_of_commercial(seconds, commercial):
     return (func.sum(case((commercial, func.greatest(seconds, 0.0)), else_=0.0)) / _DAY_SECONDS).label("average")
 
 
-def _ships_by_port_query(day: date):
-    """Per port and state: the average number of ships over the day, and the number at its end with inland barges."""
+def _stays_on(day: date):
+    """The part of every stay in a port that falls on this day. A ship with two records counts once."""
     day_start, day_end = _midnight(day), _midnight(day + timedelta(days=1))
     # A state is closed once the ship is silent for 6 hours. One that was left open by a stop of the tracker ends too
     left_at = func.coalesce(VesselStateHistory.ended_at, Vessel.last_seen + timedelta(hours=DARK_AGE_HOURS))
     stays = (
         select(
             func.coalesce(Vessel.superseded_by_mmsi, Vessel.mmsi).label("ship"),
+            Vessel.mmsi,
             VesselStateHistory.port_id,
             VesselStateHistory.state,
             VesselStateHistory.started_at,
+            VesselStateHistory.start_lat,
+            VesselStateHistory.start_lon,
             commercial_tanker_filter(Vessel).label("commercial"),
             func.greatest(VesselStateHistory.started_at, day_start).label("since"),
             func.least(left_at, day_end).label("until"),
@@ -104,24 +110,40 @@ def _ships_by_port_query(day: date):
     next_since = func.lead(stays.c.since).over(
         partition_by=stays.c.ship, order_by=(stays.c.since, stays.c.started_at)
     )
-    single = select(
-        stays.c.port_id, stays.c.state, stays.c.commercial, stays.c.since, stays.c.started_at, func.least(stays.c.until, next_since).label("until")
+    return select(
+        stays.c.mmsi, stays.c.port_id, stays.c.state, stays.c.commercial, stays.c.since, stays.c.started_at,
+        stays.c.start_lat, stays.c.start_lon, func.least(stays.c.until, next_since).label("until"),
     ).subquery()
+
+
+def _ships_by_port_query(day: date):
+    """Per port and state: the average number of ships over the day, and the number at its end with inland barges."""
+    day_end = _midnight(day + timedelta(days=1))
+    single = _stays_on(day)
     seconds = cast(extract("epoch", single.c.until - single.c.since), Float)
-    hours_so_far = cast(extract("epoch", day_end - single.c.started_at), Float) / 3600.0
-    there_at_the_end = and_(single.c.until >= day_end, single.c.commercial)
-    median_hours = func.percentile_cont(0.5).within_group(hours_so_far)
     return select(
         single.c.port_id,
         single.c.state,
         _average_of_commercial(seconds, single.c.commercial),
         func.sum(case((single.c.until >= day_end, 1), else_=0)).label("at_midnight"),
-        func.avg(hours_so_far).filter(there_at_the_end).label("avg_hours"),
-        # As in the live figures: ships that lie there for a week or longer are parked, not in the queue
-        func.coalesce(
-            median_hours.filter(and_(there_at_the_end, hours_so_far < LONG_STAY_HOURS)), median_hours.filter(there_at_the_end)
-        ).label("median_hours"),
     ).group_by(single.c.port_id, single.c.state)
+
+
+async def _waits_at_the_end(session: AsyncSession, day: date) -> dict[int, list[float]]:
+    """Per port: how many hours the ships at anchor at the end of the day had waited, by the same clock as the live figures."""
+    day_end = _midnight(day + timedelta(days=1))
+    single = _stays_on(day)
+    waiting = select(
+        single.c.mmsi, single.c.state, single.c.port_id, single.c.started_at, single.c.start_lat, single.c.start_lon
+    ).where(single.c.state == WAITING_STATE, single.c.commercial, single.c.until >= day_end)
+    stays = {
+        mmsi: StateInterval(state, port_id, started_at, None, latitude, longitude)
+        for mmsi, state, port_id, started_at, latitude, longitude in (await session.execute(waiting)).all()
+    }
+    hours: dict[int, list[float]] = defaultdict(list)
+    for mmsi, since in (await load_lying_since(session, stays)).items():
+        hours[stays[mmsi].port_id].append((day_end - since).total_seconds() / 3600.0)
+    return hours
 
 
 def _silent_ships_by_port_query(day: date):
@@ -213,14 +235,11 @@ async def _load_history(session: AsyncSession, day: date) -> dict[int, PortHisto
     stored = await _stored_counts(session, day)
     rows = {(row.port_id, row.state): row for row in (await session.execute(_ships_by_port_query(day))).all()}
     silent = {row.port_id: row for row in (await session.execute(_silent_ships_by_port_query(day))).all()}
+    waits = await _waits_at_the_end(session, day)
 
     def ships(port_id: int, figure: str) -> ShipsInPort:
         values = (getattr(rows.get((port_id, state)), figure, 0) for state in (BERTHED_STATE, WAITING_STATE))
         return ShipsInPort(*(round(float(value), 2) for value in values))
-
-    def wait(port_id: int, figure: str) -> Optional[float]:
-        hours = getattr(rows.get((port_id, WAITING_STATE)), figure, None)
-        return None if hours is None else round(float(hours), 1)
 
     return {
         port_id: PortHistory(
@@ -229,8 +248,8 @@ async def _load_history(session: AsyncSession, day: date) -> dict[int, PortHisto
             at_midnight,
             float(getattr(silent.get(port_id), "average", 0)),
             int(getattr(silent.get(port_id), "at_midnight", 0)),
-            wait(port_id, "avg_hours"),
-            wait(port_id, "median_hours"),
+            round(mean(waits[port_id]), 1) if port_id in waits else None,
+            typical_wait(waits.get(port_id, [])),
         )
         for port_id, at_midnight in sorted(stored.items())
     }
