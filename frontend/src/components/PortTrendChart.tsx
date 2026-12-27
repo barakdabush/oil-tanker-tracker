@@ -19,9 +19,9 @@ type MetricKey = Exclude<keyof PortTrendPoint, "date" | "port_id">;
 const METRICS: { key: MetricKey; label: string; unit: string; decimals: number }[] = [
   { key: "avg_wait_hours", label: "Avg wait time", unit: "h", decimals: 1 },
   { key: "median_wait_hours", label: "Median wait time", unit: "h", decimals: 1 },
-  { key: "anchored_waiting_count", label: "Waiting queue (tankers)", unit: "", decimals: 0 },
-  { key: "berthed_count", label: "Berthed tankers", unit: "", decimals: 0 },
-  { key: "total_count", label: "Total tankers", unit: "", decimals: 0 },
+  { key: "anchored_waiting_count", label: "Waiting queue (tankers)", unit: "", decimals: 1 },
+  { key: "berthed_count", label: "Berthed tankers", unit: "", decimals: 1 },
+  { key: "total_count", label: "Total tankers", unit: "", decimals: 1 },
   { key: "utilization_pct", label: "Fullness (% of peak)", unit: "%", decimals: 0 },
 ];
 
@@ -129,7 +129,6 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
     const todayMs = dayMs(new Date().toISOString().slice(0, 10));
     const firstKnown = Math.min(
       ...data.series.map((r) => dayMs(r.date)),
-      ...coverage.map((c) => dayMs(c.date)),
       todayMs,
     );
     const start = Math.max(todayMs - (days - 1) * DAY_MS, firstKnown);
@@ -143,7 +142,7 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
       row[`b${r.port_id}`] = r.data_source === "backfill";
     }
     return { chartData: [...rows.values()], startMs: start, endMs: todayMs };
-  }, [data, sel, metric, days, coverage]);
+  }, [data, sel, metric, days]);
 
   // Contiguous runs of blind / partial days, drawn as shaded bands and listed under the chart.
   const gapRuns = useMemo(() => {
@@ -182,7 +181,7 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
         <div>
           <h3 style={{ margin: 0 }}>📈 Port Trends Over Time</h3>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            One line per port · pick a metric and toggle ports on/off · shaded bands = dates we were blind or partially blind · ships at midnight UTC, river barges included
+            One line per port · pick a metric and toggle ports on/off · shaded bands = dates we were blind or partially blind · ships: average over the day (UTC), last point: now
           </span>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -338,9 +337,6 @@ export default function PortTrendChart({ onSelectPortId }: Props) {
                             {cov.status === "blind" ? "⚠ Blind day" : "⚠ Partial coverage"} — {REASON_LABEL[cov.reason ?? ""] ?? cov.reason}
                             {cov.vessels > 0 && ` (${cov.vessels} vessels${cov.baseline_vessels ? ` vs ~${cov.baseline_vessels} typical` : ""}, ${cov.active_hours}h of data)`}
                           </div>
-                        )}
-                        {cov?.port_stats_source === "backfill" && (
-                          <div style={{ color: "var(--text-muted)", marginBottom: 4 }}>Reconstructed from stored positions (backfill)</div>
                         )}
                         {items.length === 0 ? (
                           <div style={{ color: "var(--text-muted)" }}>No port data this day</div>

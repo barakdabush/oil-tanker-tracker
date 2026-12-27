@@ -589,22 +589,8 @@ export default function PortsPage() {
                 <div>
                   <h3 style={{ margin: 0 }}>🌍 Worldwide Queue: Today vs. Past 14 Days</h3>
                   <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                    Daily global anchored queue, berthed tankers, and median port wait time. Ships at midnight UTC, river barges included
+                    Average ships over each day (UTC) at the {Math.max(...summary.global_trend.map((day) => day.active_ports_count), 0)} ports that we could follow; last point: now
                   </span>
-                  {(() => {
-                    const counts = summary.global_trend
-                      .map((t) => t.active_ports_count)
-                      .filter((n) => n > 0);
-                    if (counts.length < 2) return null;
-                    const minP = Math.min(...counts);
-                    const maxP = Math.max(...counts);
-                    if (maxP - minP < 3) return null;
-                    return (
-                      <div style={{ fontSize: 11, color: "#fbbf24", marginTop: 3 }}>
-                        ℹ Monitored active ports expanded from {minP} → {maxP} during this window (step-ups reflect added coverage, not sudden global congestion).
-                      </div>
-                    );
-                  })()}
                 </div>
               </div>
               <div className="panel-body">
@@ -831,7 +817,7 @@ export default function PortsPage() {
                     </div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 6 }}>
                       Finished wait: each tanker that berthed that UTC day, counted once, from arrival in the port area to its first berth.
-                      Ships are counted at midnight UTC (today: now), river barges included. The graph on the map shows the average over the day, without barges.
+                      Ships: average over the day (UTC), last point: now. Gap: no data.
                     </div>
                     {!portHistory || drilldownHistorySeries.length === 0 ? (
                       <div style={{ padding: 24, textAlign: "center", color: "var(--text-muted)", fontSize: 12, background: "rgba(15,23,42,0.4)", borderRadius: 8 }}>
@@ -858,7 +844,7 @@ export default function PortsPage() {
                               yAxisId="left"
                               type="monotone"
                               dataKey="anchored_waiting_count"
-                              name="Waiting at midnight (UTC)"
+                              name="Waiting"
                               stroke="#f97316"
                               fill="rgba(249, 115, 22, 0.22)"
                               strokeWidth={2}
@@ -867,7 +853,7 @@ export default function PortsPage() {
                               yAxisId="left"
                               type="monotone"
                               dataKey="berthed_count"
-                              name="Berthed at midnight (UTC)"
+                              name="At berth"
                               stroke="#38bdf8"
                               fill="rgba(56, 189, 248, 0.16)"
                               strokeWidth={2}

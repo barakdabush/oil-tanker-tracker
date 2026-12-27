@@ -106,7 +106,7 @@ export const PortLayer = React.memo(function PortLayer({
       const berthPolys = geojsonMultiPolygonToLeaflet(port.berth_boundary_geojson);
       const anchoragePolys = geojsonMultiPolygonToLeaflet(port.anchorage_boundary_geojson);
       const hasZones = berthPolys.length > 0 || anchoragePolys.length > 0;
-      const inside = port.live_berthed_count ?? 0;
+      const inside = port.live_berthed_count ?? null;
       const cap = port.max_parallel_berths ?? null;
       const avg = port.avg_berthed_count ?? null;
       const usage = port.usage_level ?? null;
@@ -137,8 +137,8 @@ export const PortLayer = React.memo(function PortLayer({
         }
       }
 
-      const showCounterBadge = berthPolys.length > 0 || inside > 0;
-      const countText = cap ? `${inside}/${cap}` : `${inside}`;
+      const showCounterBadge = berthPolys.length > 0 || Boolean(inside);
+      const countText = inside == null ? "No data" : cap ? `${inside}/${cap}` : `${inside}`;
       const avgText = avg != null ? ` · avg ${avg.toFixed(1)}` : "";
       const badgeIcon = showCounterBadge
         ? L.divIcon({

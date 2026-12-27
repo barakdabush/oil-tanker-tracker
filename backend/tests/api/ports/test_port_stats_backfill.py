@@ -73,6 +73,9 @@ class _R:
     def all(self):
         return self._rows
 
+    def scalars(self):
+        return self
+
 
 def _cov(d, status, reason=None, src="live"):
     return SimpleNamespace(
@@ -84,16 +87,18 @@ def _cov(d, status, reason=None, src="live"):
 
 @pytest.mark.asyncio
 async def test_trends_returns_series_with_source_and_coverage():
-    stat = SimpleNamespace(
-        port_id=1, stat_date=_date(2026, 12, 1), berthed_count=2, anchored_waiting_count=3,
-        avg_wait_hours=4.0, median_wait_hours=3.0, utilization_pct=50.0, data_source="backfill",
-    )
     db = SimpleNamespace(execute=AsyncMock(side_effect=[
-        _R([(stat, "Fujairah", "UAE", "Gulf")]),
+        _R([(1, _date(2026, 12, 5), 2.0, 3.0, 4.0, 3.0, "replay")]),
+        _R([]),  # No ships now
+        _R([1]),  # but one was heard nearby, so the port is empty
+        _R([(1, _date(2026, 12, 5), 2.0, 3.0)]),
+        _R([(1, "Fujairah", "UAE", "Gulf")]),
         _R([_cov("2026-12-01", "ok", None, "backfill"), _cov("2026-11-30", "blind", "no_positions", "none")]),
     ]))
     out = await get_ports_trends(days=30, port_ids=None, db=db)
     assert out["series"][0]["data_source"] == "backfill" and out["series"][0]["total_count"] == 5
+    assert out["ports"] == [{"port_id": 1, "name": "Fujairah", "country": "UAE", "region": "Gulf"}]
+    assert out["series"][1]["total_count"] == 0  # Now
     assert [c["status"] for c in out["coverage"]] == ["ok", "blind"]
     assert out["coverage"][1]["reason"] == "no_positions"
 

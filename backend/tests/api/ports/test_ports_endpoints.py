@@ -109,21 +109,10 @@ async def test_get_port_congestion_returns_enriched_metrics():
 @pytest.mark.asyncio
 async def test_get_port_history_returns_daily_series():
     port = SimpleNamespace(id=42, name="Fujairah", country="UAE", region="Middle East")
-    stat_rows = [
-        SimpleNamespace(
-            stat_date=date(2026, 11, 20),
-            berthed_count=3,
-            anchored_waiting_count=9,
-            avg_wait_hours=14.2,
-            utilization_pct=70.0,
-        ),
-        SimpleNamespace(
-            stat_date=date(2026, 11, 21),
-            berthed_count=5,
-            anchored_waiting_count=12,
-            avg_wait_hours=21.6,
-            utilization_pct=85.0,
-        ),
+    # port, day, inside, waiting, average and median wait so far, source
+    ship_rows = [
+        (42, date(2026, 11, 20), 3.2, 9.0, 14.2, 12.0, "history"),
+        (42, date(2026, 11, 21), 5.0, 12.4, 21.6, 20.0, "history"),
     ]
     finished_rows = [
         SimpleNamespace(
@@ -135,7 +124,7 @@ async def test_get_port_history_returns_daily_series():
             median_wait_hours=12.0,
             p90_wait_hours=48.0,
         ),
-        # A day with berthings but no end-of-day snapshot row (port empty at midnight)
+        # A day with berthings, on which the number of ships is unknown
         SimpleNamespace(
             day=date(2026, 11, 22),
             berthings=2,
@@ -148,15 +137,20 @@ async def test_get_port_history_returns_daily_series():
     ]
     db = AsyncMock()
     db.execute = AsyncMock(
-        side_effect=[_MockResult(scalar=port), _MockResult(rows=stat_rows), _MockResult(rows=finished_rows)]
+        side_effect=[
+            _MockResult(scalar=port), _MockResult(rows=ship_rows), _MockResult(rows=[(42, "at_port", None)]),
+            _MockResult(rows=[row[:4] for row in ship_rows]), _MockResult(rows=finished_rows),
+        ]
     )
 
     res = await get_port_history(port_id=42, days=30, db=db)
 
     assert res["port_id"] == 42
     assert res["name"] == "Fujairah"
-    assert [d["date"] for d in res["series"]] == ["2026-11-20", "2026-11-21", "2026-11-22"]
-    first, second, third = res["series"]
+    assert [d["date"] for d in res["series"]] [:3] == ["2026-11-20", "2026-11-21", "2026-11-22"]
+    first, second, third, today = res["series"]
+    assert (first["berthed_count"], first["anchored_waiting_count"], first["utilization_pct"]) == (3.2, 9.0, 70.1)
+    assert (today["berthed_count"], today["anchored_waiting_count"]) == (1, 0)
     assert second["avg_wait_hours"] == 21.6
     assert first["berthings"] == 0 and first["finished_median_wait_hours"] is None
     assert second["berthings"] == 6
@@ -164,10 +158,10 @@ async def test_get_port_history_returns_daily_series():
     assert second["unknown_arrival_berthings"] == 1
     assert second["finished_median_wait_hours"] == 12.0
     assert second["finished_p90_wait_hours"] == 48.0
-    assert third["berthed_count"] == 0 and third["utilization_pct"] is None
+    assert third["berthed_count"] is None and third["utilization_pct"] is None
     assert third["finished_avg_wait_hours"] == 0.2
 
-    finished_sql = str(db.execute.call_args_list[2][0][0])
+    finished_sql = str(db.execute.call_args_list[4][0][0])
     assert "FROM port_berthings" in finished_sql
     assert "FILTER (WHERE arrival_known)" in finished_sql
 

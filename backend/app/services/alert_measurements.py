@@ -14,6 +14,7 @@ from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_reception import silent_ports_now
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
@@ -27,12 +28,13 @@ BRENT_SYMBOL = "BZ=F"
 TODAY_COVERAGE_RELIABLE_HOUR = 8
 MAX_PRICE_AGE = timedelta(days=4)  # a long weekend
 
-_PORT_WAIT_SQL = text("""
+_PORT_WAIT_SQL = text(f"""
     SELECT p.id, p.name,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start >= :current_start) AS current_wait,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start < :current_start) AS previous_wait
     FROM port_berthings b
     JOIN ports p ON p.id = b.port_id
+    JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
     WHERE b.arrival_known
       AND b.berth_start >= :previous_start AND b.berth_start < :now
       AND NOT (b.berth_start AT TIME ZONE 'UTC')::date = ANY(CAST(:blind_days AS date[]))
@@ -104,7 +106,8 @@ async def measure_port_queues(db: AsyncSession, now: datetime) -> list[Measureme
 
     waiting_now = await _waiting_now(db, now)
     usual = await load_usual_ships(db, today)
-    ports = await db.execute(select(Port.id, Port.name).where(Port.id.in_(usual)))
+    silent = await silent_ports_now(db, usual.keys() - waiting_now.keys(), now)
+    ports = await db.execute(select(Port.id, Port.name).where(Port.id.in_(usual.keys() - silent)))
     return [
         Measurement(port_id, name, float(waiting_now.get(port_id, 0)), float(usual[port_id].recent_waiting))
         for port_id, name in ports

@@ -207,6 +207,10 @@ function Chart({ overview }: { overview: PortOverview }) {
 const hasLine = (overview: PortOverview, key: CountMetric) =>
   isLearning(overview) ? overview.daily.some((day) => day[key] != null) : Boolean(overview[key].median);
 
+/** No ships counted now or on any day: there is no line to explain. */
+const neverHeard = (overview: PortOverview) =>
+  overview.daily.every((day) => day.inside == null && day.waiting == null && day.inbound == null);
+
 /** The ships now, and why there is no line yet. */
 function NoLineReason({ ships, median }: { ships: number | null; median: number | null }) {
   if (ships == null) return <>: no data</>;
@@ -287,9 +291,14 @@ export function PortGraphPanel({
               </span>
             </div>
             <div className="port-graph-note">
-              <span>Ships: average over the day (UTC), last point: now</span>
-              <span>⏱ Times only: average that day (none: last 7 days)</span>
-              <span>{isLearning(overview) ? "Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
+              {overview.inside.value == null && <strong>We hear no ships near this port, so we can&apos;t count them</strong>}
+              {!neverHeard(overview) && (
+                <>
+                  <span>Ships: average over the day (UTC), last point: now</span>
+                  <span>⏱ Times only: average that day (none: last 7 days)</span>
+                  <span>{isLearning(overview) ? "Normal: after 7 days of data" : "Normal: median of last 30 days"}</span>
+                </>
+              )}
             </div>
             <div style={{ flex: 1, minHeight: 0 }}>
               <Chart overview={overview} />

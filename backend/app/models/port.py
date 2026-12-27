@@ -91,7 +91,11 @@ class PortPresenceDaily(Base):
     stat_date = Column(Date, primary_key=True)
     inside_avg = Column(Float, nullable=True)
     waiting_avg = Column(Float, nullable=True)
+    # Ships at anchor at the end of the day: how long they had waited by then. NULL when unknown or none
+    avg_wait_hours = Column(Float, nullable=True)
+    median_wait_hours = Column(Float, nullable=True)
     data_source = Column(String(8), nullable=False)  # history | replay | unknown
+    calculation = Column(Integer, nullable=True)  # Version, see app/services/port_presence.py
     shown_ships_rule = Column(Integer, nullable=True)  # Days of another rule are worked out again
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
 
