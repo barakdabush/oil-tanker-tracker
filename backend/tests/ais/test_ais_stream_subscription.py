@@ -1,12 +1,16 @@
 import asyncio
 import websockets
 import json
+import os
 import ssl
-import certifi
 
+import certifi
+import pytest
+
+@pytest.mark.skipif(not os.environ.get("AIS_API_KEY"), reason="needs AIS_API_KEY")
 async def test_ais_handshake():
     url = "wss://stream.aisstream.io/v0/stream"
-    api_key = "a84d09908db610311f1cd0c3f3a53e2b18589b91"
+    api_key = os.environ["AIS_API_KEY"]
     
     print(f"--- AIS Handshake Test ---")
     print(f"Target: {url}")

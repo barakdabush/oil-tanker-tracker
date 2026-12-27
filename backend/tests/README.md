@@ -19,6 +19,7 @@ Tests grouped by their API route prefix:
 - **`test_ais_stream_connection.py`**: Direct connection test to the external `aisstream.io` WebSocket.
 - **`test_ais_stream_subscription.py`**: Logic test for subscribing to ship types and bounding boxes.
 - **`test_ais_user_example.py`**: Reference implementation for AIS streaming handled in isolation.
+  These three read the key from `AIS_API_KEY`. Without it the two tests are skipped. Never write a key in the code.
 
 ---
 
