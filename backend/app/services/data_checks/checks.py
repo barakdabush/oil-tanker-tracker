@@ -27,7 +27,7 @@ from app.utils.geo import (
     NULL_ISLAND_EPSILON_DEG,
 )
 from app.utils.mmsi_mid import has_valid_imo
-from app.utils.port_zones import RIVER_MIDS, commercial_tanker_filter
+from app.utils.port_zones import RIVER_CALLSIGN, RIVER_MIDS, commercial_tanker_filter
 
 
 @dataclass(frozen=True)
@@ -70,11 +70,8 @@ _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commerc
 _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
 _FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
-_MAX_SHIPS_FAR_INLAND = 10  # 4 barges with a wrong size or none on 26 December 2026
-# Two letters and four digits, as OT5302. On 26 December 2026 97% of the river barges sent one. Of the ships that are
-# still shown about 25 did: barges with a wrong size, or just over the size of the rule
-_RIVER_CALLSIGN = "^[A-Z]{2}[0-9]{4}$"
-_MAX_RIVER_CALLSIGNS = 60
+_MAX_SHIPS_FAR_INLAND = 5  # 3 on 27 December 2026: two barges without a river call sign, and one ship with an IMO number
+_MAX_RIVER_CALLSIGNS = 10  # 1 on 27 December 2026. A known weight keeps such a ship visible, and that weight can be wrong
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
 # estimate_dwt_from_dimensions() in SQL, for hulls it accepts
@@ -439,7 +436,7 @@ CHECKS: tuple[DataCheck, ...] = (
             SELECT mmsi, name, imo, callsign, length, beam, last_lat, last_lon,
                    COALESCE((last_lat BETWEEN 47.4 AND 51.3 AND last_lon BETWEEN 6.3 AND 9)
                             OR (last_lat BETWEEN 47.4 AND 49 AND last_lon BETWEEN 12.5 AND 19.2), false) AS far_inland,
-                   COALESCE(trim(callsign) ~ '{_RIVER_CALLSIGN}', false) AND NOT {_valid_imo("imo")}
+                   COALESCE(trim(callsign) ~ '{RIVER_CALLSIGN}', false) AND NOT {_valid_imo("imo")}
                        AND mmsi / 1000000 IN ({", ".join(map(str, RIVER_MIDS))}) AS river_callsign
             FROM vessels WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
         )

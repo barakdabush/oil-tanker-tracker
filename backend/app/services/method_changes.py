@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import OilOnWaterSnapshot
 from app.utils.cargo import CARGO_CALCULATION
-from app.utils.port_zones import SHOWN_SHIPS_RULE
+from app.utils.port_zones import BARGES_HIDDEN_SINCE_RULE
 
 
 async def _changed_at(db: AsyncSession, since: datetime, method: str, present: int) -> Optional[datetime]:
-    """The first snapshot with the present version; None if the time shown has no such step."""
-    is_present = OilOnWaterSnapshot.detail[method].as_integer() == present
+    """The first snapshot with version ``present`` or a later one; None if the time shown has no such step."""
+    is_present = OilOnWaterSnapshot.detail[method].as_integer() >= present
     first_shown, first_present = (
         await db.execute(
             select(func.min(OilOnWaterSnapshot.time), func.min(OilOnWaterSnapshot.time).filter(is_present)).where(
@@ -36,5 +36,5 @@ async def cargo_calculation_changed_at(db: AsyncSession, since: datetime) -> Opt
 
 async def barges_hidden_from(db: AsyncSession, since: datetime) -> Optional[date]:
     """The first day whose daily counts leave out river barges. The day before the change is counted again too."""
-    changed = await _changed_at(db, since, "shown_ships_rule", SHOWN_SHIPS_RULE)
+    changed = await _changed_at(db, since, "shown_ships_rule", BARGES_HIDDEN_SINCE_RULE)
     return changed.date() - timedelta(days=1) if changed else None
