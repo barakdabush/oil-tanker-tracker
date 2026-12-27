@@ -177,6 +177,7 @@ async def get_chokepoint_transits(
         .where(
             ChokepointPassage.chokepoint_id == cp_id,
             ChokepointPassage.passed_at > datetime.now(timezone.utc) - timedelta(hours=hours),
+            of_shown_ship(ChokepointPassage.mmsi),
         )
         .order_by(desc(ChokepointPassage.passed_at))
         .limit(limit)
