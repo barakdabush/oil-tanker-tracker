@@ -43,6 +43,9 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
   Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
   the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the
   event time, so new events set `created_at` = departure time and no "unknown" rows are added.
+- **PortWatch is read only when it has something new** (`backend/app/services/portwatch_client.py`). It publishes about once a week, and all
+  its visitors share one limit per minute. So we first ask when its data last changed, then read all places in a few requests, and wait
+  a minute when it refuses. Without a complete answer nothing is stored.
 - **PortWatch is a second opinion, not ground truth.** The IMF also builds it from satellite
   AIS draft changes. It runs about a week late, is in metric tonnes (converted at 7.31 bbl/t),
   and is weak at the Gulf export terminals, just as we are. Port mapping

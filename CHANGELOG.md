@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Ask IMF PortWatch for data only when it has something new, in few requests
 - The ship's draft and speed chart loads again, without impossible drafts
 - Average fleet speed counts only sailing tankers, without barges, also for past days
 - "Coming" shows "No data" instead of 0 at ports where we hear no ships
