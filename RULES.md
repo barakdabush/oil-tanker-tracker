@@ -36,6 +36,7 @@ When two goals conflict, this order decides: **correct â†’ honest about doubt â†
 3. **Fix the cause**, then repair the wrong data that is already stored.
 4. **Every bug fix has a test** that fails without the fix. Tests that need no database go in `backend/tests/ais`,
    the only backend tests CI runs.
+   For a broken or changed call, the test goes through the caller (such as the endpoint), not only the function.
 5. **Bad data that can come back gets a data check** (`docs/data-checks.md`).
 6. **Say what you did not test.** Never hide a failing test, and never switch one off to get green.
 

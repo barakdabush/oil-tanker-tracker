@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- The ship's draft and speed chart loads again, without impossible drafts
 - Average fleet speed counts only sailing tankers, without barges, also for past days
 - "Coming" shows "No data" instead of 0 at ports where we hear no ships
 - Remove oil prices stored on Sundays, when the market is closed, and stop new ones
