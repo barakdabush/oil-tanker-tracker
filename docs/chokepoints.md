@@ -70,6 +70,15 @@ Our count is a minimum. We lose many ships in the Bosporus. In the test, one dir
 (190 to East Asia, 288 back) and Gibraltar (172 in, 112 out), so the two directions there are not proven. In Hormuz
 ships switch off for hours; the 16 passages that the test found were followed one by one.
 
+## Replay a count
+
+On the analytics page a place with our own count has "Replay on the map". It shows one day, or the last 24 hours,
+with only the counting line and the counted ships. A counter goes up at the time of each stored passage, so it ends
+on the same numbers as the chart (`chokepoint_replay.py`). After a silence at the line that time is an estimate, and
+the screen says so.
+
+The satellite count of PortWatch has no ships or times, so it cannot be replayed.
+
 ## Two sources, never added
 
 - **Our own count**: now, with a direction. Only where receivers hear ships.
