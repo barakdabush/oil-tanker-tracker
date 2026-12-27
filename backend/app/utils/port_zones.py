@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any, Optional
 
-from sqlalchemy import BigInteger, Float, String, and_, column, func, not_, or_, table
+from sqlalchemy import BigInteger, Boolean, Float, String, and_, column, func, not_, or_, table
 from sqlalchemy.dialects import postgresql
 
 from app.config import settings
@@ -101,15 +101,17 @@ def is_commercial_tanker(
     dwt_source: Optional[str],
     imo: Optional[int],
     mmsi: int,
+    is_other_ship: Optional[bool],
 ) -> bool:
     """The same rule as `commercial_tanker_filter`, for a ship that is already loaded."""
-    return not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
+    return not is_other_ship and not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
         length_m, beam_m, dwt, dwt_source=dwt_source, imo=imo, mmsi=mmsi
     )
 
 
 def commercial_tanker_filter(vessel_model: Any):
-    """SQLAlchemy WHERE predicate excluding small harbor craft (<60m) and inland tank barges."""
+    """SQLAlchemy WHERE predicate excluding small harbor craft (<60m), inland tank barges, and ships that a register
+    calls something else than a tanker (`is_surely_no_tanker`)."""
     beam, length = func.coalesce(vessel_model.beam, 0), func.coalesce(vessel_model.length, 0)
     is_barge = and_(
         beam > 0,
@@ -129,6 +131,7 @@ def commercial_tanker_filter(vessel_model: Any):
             vessel_model.dwt >= MIN_COMMERCIAL_TANKER_DWT,
         ),
         not_(is_barge),
+        vessel_model.is_other_ship.isnot(True),
     )
 
 
@@ -136,7 +139,7 @@ def commercial_tanker_filter(vessel_model: Any):
 COMMERCIAL_TANKER_SQL_PREDICATE = str(
     commercial_tanker_filter(
         table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("dwt_source", String),
-              column("imo", BigInteger), column("mmsi", BigInteger)).c
+              column("imo", BigInteger), column("mmsi", BigInteger), column("is_other_ship", Boolean)).c
     ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
 )
 

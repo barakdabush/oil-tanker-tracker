@@ -55,6 +55,8 @@ class Vessel(Base):
     # crude | product | chemical | lng | lpg | special; NULL = unknown (app/utils/tanker_types.py)
     tanker_type = Column(String(8), nullable=True)
     tanker_type_source = Column(String(12), nullable=True)  # registry | name | hull | hormuz_now | size
+    # A register clearly calls it no tanker, so it is hidden (app/utils/tanker_types.py). NULL = no reason to think so
+    is_other_ship = Column(Boolean, nullable=True)
     destination = Column(String(255), nullable=True)
     eta = Column(DateTime(timezone=True), nullable=True)
     eta_updated_at = Column(DateTime(timezone=True), nullable=True)

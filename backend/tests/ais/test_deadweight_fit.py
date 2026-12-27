@@ -37,7 +37,8 @@ def test_contradicts_hull(dwt, length, beam, wrong):
 
 def _ship(**fields):
     ship = dict(name="NILE", length=228.0, beam=33.0, dwt=7_112.0, dwt_source="hormuz_now", is_gas_carrier=None,
-                max_draft=None, registered_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
+                max_draft=None, registered_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None,
+                mmsi=311000001, is_other_ship=None)
     return SimpleNamespace(**(ship | fields))
 
 
