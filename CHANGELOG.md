@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Hide the last river barges, by their call sign and up to 136 x 24 m
 - Hide ships that a register knows are no tankers, such as cruise and container ships
 - Hormuz shows its ships again, and straits we hardly hear show no zeros
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes

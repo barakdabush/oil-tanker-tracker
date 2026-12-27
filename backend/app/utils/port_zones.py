@@ -41,10 +41,14 @@ INLAND_BARGE_MAX_DWT = settings.INLAND_BARGE_MAX_DWT
 _RIVER_COUNTRIES = ("NL", "BE", "DE", "CH", "LU", "FR", "AT", "HU", "SK", "CZ", "RS")
 RIVER_MIDS = tuple(sorted(mid for mid, country in MID_TO_ISO2.items() if country in _RIVER_COUNTRIES))
 _MMSI_AFTER_MID = 1_000_000
+# Two letters and four digits, as OT5302. The sea-going ships of these countries have four letters, as PCSF
+RIVER_CALLSIGN = "^[A-Z]{2}[0-9]{4}$"
 
 # Stored with each oil-on-water snapshot. Raise it when a change of who is shown moves the lines of a chart,
 # so that the chart can mark the day (app/services/method_changes.py)
-SHOWN_SHIPS_RULE = 2  # 2: river barges hidden by country and IMO number, not by width alone
+# 2: river barges hidden by country and IMO number, not by width alone. 3: also by call sign, and 1 m more room
+SHOWN_SHIPS_RULE = 3
+BARGES_HIDDEN_SINCE_RULE = 2
 
 def is_small_barge_or_harbor_craft(
     length_m: Optional[float],
@@ -73,20 +77,19 @@ def is_inland_tank_barge(
     dwt: Optional[float] = None,
     *,
     dwt_source: Optional[str],
+    callsign: Optional[str],
     imo: Optional[int],
     mmsi: int,
 ) -> bool:
-    """True for a ship of river size, from a country with rivers, without a valid IMO number.
+    """True for a ship from a country with rivers, without a valid IMO number, that has river size or a river call sign.
 
-    Missing beam or length never matches, so vessels with incomplete static data are kept. A deadweight without a
+    A missing beam or length is not a river size, so vessels with incomplete static data are kept. A deadweight without a
     source is our own guess from the size (9,000 t for 135 x 14 m), so it says nothing more about the ship.
     ``commercial_tanker_filter`` is the same rule in SQL.
     """
-    if not beam_m or beam_m <= 0 or not length_m or length_m <= 0:
-        return False
+    has_river_size = 0 < (beam_m or 0) <= INLAND_BARGE_MAX_BEAM_M and 0 < (length_m or 0) <= INLAND_BARGE_MAX_LENGTH_M
     return (
-        beam_m <= INLAND_BARGE_MAX_BEAM_M
-        and length_m <= INLAND_BARGE_MAX_LENGTH_M
+        (has_river_size or re.match(RIVER_CALLSIGN, (callsign or "").strip()) is not None)
         and (sourced_dwt(dwt, dwt_source) or 0.0) < INLAND_BARGE_MAX_DWT
         and mmsi // _MMSI_AFTER_MID in RIVER_MIDS
         and not is_valid_imo(imo)
@@ -99,13 +102,14 @@ def is_commercial_tanker(
     dwt: Optional[float],
     *,
     dwt_source: Optional[str],
+    callsign: Optional[str],
     imo: Optional[int],
     mmsi: int,
     is_other_ship: Optional[bool],
 ) -> bool:
     """The same rule as `commercial_tanker_filter`, for a ship that is already loaded."""
     return not is_other_ship and not is_small_barge_or_harbor_craft(length_m, dwt, beam_m) and not is_inland_tank_barge(
-        length_m, beam_m, dwt, dwt_source=dwt_source, imo=imo, mmsi=mmsi
+        length_m, beam_m, dwt, dwt_source=dwt_source, callsign=callsign, imo=imo, mmsi=mmsi
     )
 
 
@@ -113,11 +117,12 @@ def commercial_tanker_filter(vessel_model: Any):
     """SQLAlchemy WHERE predicate excluding small harbor craft (<60m), inland tank barges, and ships that a register
     calls something else than a tanker (`is_surely_no_tanker`)."""
     beam, length = func.coalesce(vessel_model.beam, 0), func.coalesce(vessel_model.length, 0)
+    has_river_size = and_(
+        beam > 0, beam <= INLAND_BARGE_MAX_BEAM_M, length > 0, length <= INLAND_BARGE_MAX_LENGTH_M
+    )
+    callsign = func.trim(func.coalesce(vessel_model.callsign, ""))
     is_barge = and_(
-        beam > 0,
-        beam <= INLAND_BARGE_MAX_BEAM_M,
-        length > 0,
-        length <= INLAND_BARGE_MAX_LENGTH_M,
+        or_(has_river_size, callsign.regexp_match(RIVER_CALLSIGN)),
         or_(vessel_model.dwt_source.is_(None), func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT),
         or_(*(vessel_model.mmsi.between(mid * _MMSI_AFTER_MID, (mid + 1) * _MMSI_AFTER_MID - 1) for mid in RIVER_MIDS)),
         not_(has_valid_imo(vessel_model.imo)),
@@ -138,7 +143,7 @@ def commercial_tanker_filter(vessel_model: Any):
 # The same filter for raw SQL that calls the vessels table ``v``. Only numbers from settings, so no bind parameters
 COMMERCIAL_TANKER_SQL_PREDICATE = str(
     commercial_tanker_filter(
-        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("dwt_source", String),
+        table("v", column("length", Float), column("beam", Float), column("dwt", Float), column("dwt_source", String), column("callsign", String),
               column("imo", BigInteger), column("mmsi", BigInteger), column("is_other_ship", Boolean)).c
     ).compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
 )
