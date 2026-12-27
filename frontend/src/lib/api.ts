@@ -9,6 +9,7 @@ import type {
   STSEvent,
   Chokepoint,
   ChokepointHistory,
+  ChokepointReplay,
   ChokepointTraffic,
   DashboardStats,
   FlowDataPoint,
@@ -178,6 +179,10 @@ export const getChokepointTraffic = () => fetchJSON<ChokepointTraffic[]>(`/api/c
 
 export const getChokepointHistory = (chokepointId: number, days = 90) =>
   fetchJSON<ChokepointHistory>(`/api/chokepoints/${chokepointId}/history?days=${days}`);
+
+/** Without a day: the last 24 hours. */
+export const getChokepointReplay = (chokepointId: number, day: string | null) =>
+  fetchJSON<ChokepointReplay>(`/api/chokepoints/${chokepointId}/replay${day ? `?day=${encodeURIComponent(day)}` : ""}`);
 
 // ─── Analytics ──────────────────────────────────────────────────────────────
 

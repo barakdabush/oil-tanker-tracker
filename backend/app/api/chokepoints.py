@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -14,7 +14,8 @@ from app.api.debug import require_debug_token
 from app.database import async_session, get_db
 from app.models import Chokepoint, ChokepointTransit
 from app.schemas import ChokepointResponse
-from app.schemas.chokepoint import ChokepointHistoryResponse, ChokepointTraffic
+from app.schemas.chokepoint import ChokepointHistoryResponse, ChokepointReplay, ChokepointTraffic
+from app.services.chokepoint_replay import get_chokepoint_replay
 from app.services.chokepoint_traffic import (
     get_chokepoint_history,
     get_chokepoint_statuses,
@@ -73,6 +74,19 @@ async def read_chokepoint_history(
     if history is None:
         raise HTTPException(status_code=404, detail="Chokepoint not found")
     return history
+
+
+@router.get("/{chokepoint_id}/replay", response_model=ChokepointReplay)
+async def read_chokepoint_replay(
+    chokepoint_id: int, day: Optional[date] = None, db: AsyncSession = Depends(get_db)
+):
+    """The counted ships of one day (UTC), or of the last 24 hours when no day is given."""
+    if day is not None and day > datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=422, detail="This day is in the future")
+    replay = await get_chokepoint_replay(db, chokepoint_id, day)
+    if replay is None:
+        raise HTTPException(status_code=404, detail="Chokepoint not found")
+    return replay
 
 
 @router.get("/coverage")

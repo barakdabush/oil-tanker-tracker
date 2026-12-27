@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { MapContainer, TileLayer, useMap } from "react-leaflet";
+import { MapContainer, useMap } from "react-leaflet";
+import { BaseTiles } from "./map/BaseTiles";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -1156,17 +1157,7 @@ export default function MapView() {
               <MapUpdater selectedVessel={selectedVessel} trailLatLngs={trailLatLngs} trailHours={trailHours} loadingTrail={loadingTrail} />
             )}
             {!replayMode && <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} />}
-            <TileLayer
-              attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-              maxNativeZoom={16}
-              maxZoom={19}
-            />
-            <TileLayer
-              url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-              maxNativeZoom={16}
-              maxZoom={19}
-            />
+            <BaseTiles />
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />

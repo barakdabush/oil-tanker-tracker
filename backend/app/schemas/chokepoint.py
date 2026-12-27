@@ -5,6 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
+from app.schemas.vessel import VesselReplayTrack
+
 
 class ChokepointResponse(BaseModel):
     id: int
@@ -95,3 +97,27 @@ class ChokepointHistoryResponse(BaseModel):
     inward_label: Optional[str]
     outward_label: Optional[str]
     days: list[ChokepointDay]
+
+
+class CountedPassage(BaseModel):
+    mmsi: int
+    passed_at: datetime
+    inward: bool
+    silence_hours: float  # Not heard for so long around the line, so the time is worked out
+
+
+class ChokepointReplay(BaseModel):
+    """What one count is made of: the line, the passages in the window and the tracks of those ships."""
+
+    id: int
+    name: str
+    inward_label: Optional[str]
+    outward_label: Optional[str]
+    line: list[tuple[float, float]]  # (lat, lon)
+    inward_side: tuple[float, float]  # (lat, lon) on the side a ship goes "in" to
+    outward_side: tuple[float, float]
+    start_time: datetime
+    end_time: datetime
+    few_heard: bool  # Too few ships were heard near the line to trust that these are all
+    passages: list[CountedPassage]
+    vessels: list[VesselReplayTrack]

@@ -27,7 +27,7 @@ MAX_POINTS_PER_VESSEL = 400
 DEFAULT_MAX_VESSELS = 250
 HARD_MAX_VESSELS = 500
 # What both queries below read about a ship itself
-_SHIP_COLUMNS = (
+REPLAY_SHIP_COLUMNS = (
     Vessel.name, Vessel.imo, Vessel.callsign, Vessel.ship_type, Vessel.flag, Vessel.dwt, Vessel.dwt_source,
     Vessel.length, Vessel.beam, Vessel.tanker_type, Vessel.operational_state,
 )
@@ -120,7 +120,7 @@ def _trim_padded_track(
     return trimmed
 
 
-def _downsample_track(rows: list[Any], max_points: int = MAX_POINTS_PER_VESSEL) -> list[Any]:
+def downsample_track(rows: list[Any], max_points: int = MAX_POINTS_PER_VESSEL) -> list[Any]:
     """Evenly downsample a vessel track while preserving endpoints."""
     if max_points <= 0 or len(rows) <= max_points:
         return rows
@@ -140,6 +140,24 @@ def _serialize_point(row: Any) -> list[Optional[float]]:
         round(float(speed), 1) if speed is not None else None,
         round(float(course), 1) if course is not None else None,
     ]
+
+
+def build_replay_track(mmsi: int, ship: Any, rows: list[Any], sanction: Any) -> VesselReplayTrack:
+    """One ship of a replay. ``ship`` has the columns of ``REPLAYREPLAY_SHIP_COLUMNS``."""
+    return VesselReplayTrack(
+        mmsi=mmsi,
+        name=ship.name,
+        ship_type=ship.ship_type,
+        flag=ship.flag,
+        dwt=sourced_dwt(ship.dwt, ship.dwt_source),
+        dwt_source=ship.dwt_source,
+        tanker_type=ship.tanker_type,
+        size_class=size_class(ship.dwt, ship.dwt_source, ship.length, ship.beam),
+        operational_state=ship.operational_state,
+        is_sanctioned=bool(sanction and sanction.certain),
+        sanction=sanction,
+        points=[_serialize_point(row) for row in rows],
+    )
 
 
 async def fetch_area_vessel_replay(
@@ -185,7 +203,7 @@ async def fetch_area_vessel_replay(
             VesselPosition.longitude,
             VesselPosition.speed,
             VesselPosition.course,
-            *_SHIP_COLUMNS,
+            *REPLAY_SHIP_COLUMNS,
         )
         .join(Vessel, Vessel.mmsi == VesselPosition.mmsi)
         .where(
@@ -215,7 +233,7 @@ async def fetch_area_vessel_replay(
     if utc_end >= utc_now - timedelta(hours=BOUNDARY_PAD_HOURS):
         live_stmt = select(
             Vessel.mmsi,
-            *_SHIP_COLUMNS,
+            *REPLAY_SHIP_COLUMNS,
             Vessel.last_seen,
             Vessel.last_lat,
             Vessel.last_lon,
@@ -272,7 +290,7 @@ async def fetch_area_vessel_replay(
         trimmed = _trim_padded_track(clean_rows, utc_start, utc_end)
         if not trimmed:
             continue
-        sampled = _downsample_track(trimmed, MAX_POINTS_PER_VESSEL)
+        sampled = downsample_track(trimmed, MAX_POINTS_PER_VESSEL)
         # Prioritize moving / multi-point vessels if we have to truncate at max_vessels
         has_motion = 1 if (len(sampled) >= 2 and any((getattr(p, "speed", None) or 0.0) > 1.0 for p in sampled)) else 0
         rank = (has_motion, len(sampled), mmsi)
@@ -292,25 +310,8 @@ async def fetch_area_vessel_replay(
     total_points = 0
     for _, mmsi, pts in selected:
         meta = meta_by_mmsi[mmsi]
-        serialized = [_serialize_point(p) for p in pts]
-        total_points += len(serialized)
-        sanction = sanctions.get(mmsi)
-        tracks.append(
-            VesselReplayTrack(
-                mmsi=mmsi,
-                name=meta.name,
-                ship_type=meta.ship_type,
-                flag=meta.flag,
-                dwt=sourced_dwt(meta.dwt, meta.dwt_source),
-                dwt_source=meta.dwt_source,
-                tanker_type=meta.tanker_type,
-                size_class=size_class(meta.dwt, meta.dwt_source, meta.length, meta.beam),
-                operational_state=meta.operational_state,
-                is_sanctioned=bool(sanction and sanction.certain),
-                sanction=sanction,
-                points=serialized,
-            )
-        )
+        total_points += len(pts)
+        tracks.append(build_replay_track(mmsi, meta, pts, sanctions.get(mmsi)))
 
     return VesselReplayResponse(
         start_time=utc_start,

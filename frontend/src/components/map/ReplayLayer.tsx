@@ -85,7 +85,7 @@ function replayLook(
 }
 
 interface ReplayLayerProps {
-  replayData: VesselReplayResponse | null;
+  replayData: (Pick<VesselReplayResponse, "vessels"> & { bbox?: VesselReplayResponse["bbox"] }) | null;
   clockBridge: ReplayClockBridge;
   startSec: number;
   endSec: number;
@@ -97,6 +97,8 @@ interface ReplayLayerProps {
   selectedMmsi: number | null;
   focusMmsi?: number | null;
   colour: ShipColour;
+  /** Changes to how a ship is drawn at a moment, over the usual colour. */
+  lookAt?: (track: VesselReplayTrack, sec: number) => Partial<ShipLook>;
   isShown: (track: VesselReplayTrack) => boolean;
   onSelectVessel: (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => void;
   onPlaybackEnd: () => void;
@@ -122,6 +124,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   selectedMmsi,
   focusMmsi = null,
   colour,
+  lookAt,
   isShown,
   onSelectVessel,
   onPlaybackEnd,
@@ -144,6 +147,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   const focusMmsiRef = useRef(focusMmsi);
   const colourRef = useRef(colour);
   const isShownRef = useRef(isShown);
+  const lookAtRef = useRef(lookAt);
 
   useEffect(() => {
     onSelectRef.current = onSelectVessel;
@@ -172,7 +176,8 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   useEffect(() => {
     colourRef.current = colour;
     isShownRef.current = isShown;
-  }, [colour, isShown]);
+    lookAtRef.current = lookAt;
+  }, [colour, isShown, lookAt]);
 
   useEffect(() => {
     replayDataRef.current = replayData;
@@ -216,7 +221,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
         activeMmsis.add(track.mmsi);
         lastStateRef.current.set(track.mmsi, state);
 
-        const look = replayLook(track, state, colourRef.current, isSelected);
+        const look = { ...replayLook(track, state, colourRef.current, isSelected), ...lookAtRef.current?.(track, targetSec) };
         const { color } = look;
         let marker = markersRef.current.get(track.mmsi);
         if (!marker) {

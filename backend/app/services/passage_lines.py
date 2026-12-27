@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import NamedTuple, Optional
 
+from shapely.geometry import Point as ShapelyPoint
 from shapely.geometry import Polygon
 
 from app.types.chokepoints import PassageLine
@@ -45,6 +46,19 @@ _SEAS: dict[str, _Sea] = {
 
 # Two ways lead into the Baltic, so after hours of silence nobody knows which one a ship took
 _MAX_SILENCE_HOURS = {"Great Belt": 6.0, "Oresund": 6.0}
+
+
+def side_points(line: PassageLine) -> tuple[Point, Point]:
+    """A point (lon, lat) on each side of the middle of the line: where ships go in to, and out to."""
+    middle = (len(line.points) - 1) // 2
+    (x1, y1), (x2, y2) = line.points[middle], line.points[middle + 1]
+    x, y = (x1 + x2) / 2, (y1 + y2) / 2
+    # A step to the left of the line, a quarter of this part long
+    dx, dy = -(y2 - y1) / 4, (x2 - x1) / 4
+    left, right = (x + dx, y + dy), (x - dx, y - dy)
+    if line.sea is not None and line.sea.contains(ShapelyPoint(right)):
+        return right, left
+    return left, right
 
 
 def build_passage_line(chokepoint_id: int, name: str, points: tuple[Point, ...]) -> PassageLine:

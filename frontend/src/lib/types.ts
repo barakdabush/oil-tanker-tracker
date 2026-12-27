@@ -668,6 +668,23 @@ export interface ChokepointHistory {
   days: { day: string; inward: number | null; outward: number | null; portwatch: number | null }[];
 }
 
+export interface ChokepointReplay {
+  id: number;
+  name: string;
+  inward_label: string | null;
+  outward_label: string | null;
+  /** (lat, lon) */
+  line: [number, number][];
+  inward_side: [number, number];
+  outward_side: [number, number];
+  start_time: string;
+  end_time: string;
+  /** Too few ships were heard near the line to trust that these are all. */
+  few_heard: boolean;
+  passages: { mmsi: number; passed_at: string; inward: boolean; silence_hours: number }[];
+  vessels: VesselReplayTrack[];
+}
+
 // ─── Analytics Types ────────────────────────────────────────────────────────
 
 export interface FlowDataPoint {
