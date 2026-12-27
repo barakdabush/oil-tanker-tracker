@@ -6,6 +6,33 @@ from typing import Optional
 from pydantic import BaseModel
 
 
+class FleetMovementDay(BaseModel):
+    """How the tankers moved on one finished UTC day, without river barges. None is unknown, not 0."""
+
+    day: date
+    is_coverage_step: bool  # We heard far more or fewer ships than the day before: a jump here is no news
+    ships_heard: Optional[int]
+    ships_moving: Optional[int]
+    moving_share_pct: Optional[float]
+    moving_speed_kn: Optional[float]
+    loaded_ships_moving: Optional[int]
+    loaded_speed_kn: Optional[float]
+    empty_ships_moving: Optional[int]
+    empty_speed_kn: Optional[float]
+    same_ships_heard: Optional[int]
+    same_ships_share_change_pts: Optional[float]
+    same_ships_moving: Optional[int]
+    same_ships_speed_change_kn: Optional[float]
+    new_ais_gaps: Optional[int]
+    ended_ais_gaps: Optional[int]
+    ended_gap_hours_avg: Optional[float]
+    waiting_ships: Optional[int]
+    floating_storage_ships: Optional[int]
+    port_wait_hours: Optional[float]
+
+    model_config = {"from_attributes": True}
+
+
 class MarketSnapshotResponse(BaseModel):
     """Combined market snapshot + oil price data for ML analysis."""
 

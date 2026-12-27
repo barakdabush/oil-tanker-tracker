@@ -63,6 +63,35 @@ class OilMarketSnapshot(Base):
     created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
 
 
+class FleetMovementDaily(Base):
+    """How the shown tankers moved on one finished UTC day (docs/fleet-movement.md). NULL is unknown, never 0."""
+
+    __tablename__ = "fleet_movement_daily"
+
+    day = Column(Date, primary_key=True)
+    ships_heard = Column(Integer)
+    ships_moving = Column(Integer)
+    moving_share_pct = Column(Float)
+    moving_speed_kn = Column(Float)
+    loaded_ships_moving = Column(Integer)
+    loaded_speed_kn = Column(Float)
+    empty_ships_moving = Column(Integer)
+    empty_speed_kn = Column(Float)
+    same_ships_heard = Column(Integer)
+    same_ships_share_change_pts = Column(Float)
+    same_ships_moving = Column(Integer)
+    same_ships_speed_change_kn = Column(Float)
+    new_ais_gaps = Column(Integer)
+    ended_ais_gaps = Column(Integer)
+    ended_gap_hours_avg = Column(Float)
+    waiting_ships = Column(Integer)
+    floating_storage_ships = Column(Integer)
+    port_wait_hours = Column(Float)
+    shown_ships_rule = Column(Integer, nullable=False)
+    calculation = Column(Integer, nullable=False)
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=text("NOW()"))
+
+
 class OilPrice(Base):
     """Daily oil price history fetched from EIA."""
 

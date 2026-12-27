@@ -186,6 +186,7 @@ _DAILY_TABLES = (
     ("port_inbound_daily", "stat_date", "current_date - 1"),
     ("port_presence_daily", "stat_date", "current_date - 1"),
     ("strait_risk_daily", "date", "current_date - 1"),
+    ("fleet_movement_daily", "day", "current_date - 1"),
     ("oil_on_water_snapshots", "time::date", "current_date - 1"),
     # Published a week or more late, so only holes count
     ("portwatch_chokepoint_daily", "date", "(SELECT max(date) FROM portwatch_chokepoint_daily)"),

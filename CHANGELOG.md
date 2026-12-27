@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Count how many tankers sail and how fast, not yet on any screen
 - Remove oil prices stored on Sundays, when the market is closed, and stop new ones
 - Hormuz shows its ships again, and straits we hardly hear show no zeros
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes
