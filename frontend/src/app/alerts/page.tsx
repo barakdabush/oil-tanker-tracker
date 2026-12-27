@@ -47,6 +47,13 @@ function buildSpoofingReplayHref(ev: GNSSSpoofingEvent): string {
   return `/map?${params.toString()}`;
 }
 
+const TRAFFIC_LABEL: Record<Chokepoint["congestion_status"], string> = {
+  normal: "normal",
+  congested: "more than normal",
+  low: "fewer than normal",
+  unknown: "not known",
+};
+
 export default function AlertsPage() {
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [stsEvents, setStsEvents] = useState<STSEvent[]>([]);
@@ -128,7 +135,7 @@ export default function AlertsPage() {
           <div className="stat-card" style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}>
             <div className="stat-card-label">Congested</div>
             <div className="stat-card-value">{chokepoints.filter((c) => c.congestion_status === "congested").length}</div>
-            <div className="stat-card-sub">Chokepoints above threshold now</div>
+            <div className="stat-card-sub">Chokepoints with more ships than normal</div>
             <div className="stat-card-icon">🚧</div>
           </div>
         </div>
@@ -282,8 +289,8 @@ export default function AlertsPage() {
         {/* Chokepoints */}
           <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>
             <div className="panel-header">
-              <h3>🔶 Chokepoint Status</h3>
-              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Active in zone now</span>
+              <h3>🔶 Chokepoints</h3>
+              <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Last 24 hours</span>
             </div>
             <div className="panel-body">
               {chokepoints.map((cp) => (
@@ -300,15 +307,18 @@ export default function AlertsPage() {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>{cp.name}</div>
                     <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      {cp.region} · {cp.avg_daily_oil_flow_mbd} mb/d
+                      {cp.region}
+                      {cp.avg_daily_oil_flow_mbd != null && ` · ${cp.avg_daily_oil_flow_mbd} mb/d`}
                     </div>
                   </div>
-                  <div style={{ textAlign: "right" }} title="Tankers currently inside this chokepoint polygon">
+                  <div style={{ textAlign: "right" }} title="Tankers heard on one side and then on the other">
                     <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>
-                      {cp.current_vessel_count}{" "}
-                      <span style={{ fontSize: 10.5, fontWeight: 400, color: "var(--text-muted)" }}>in zone now</span>
+                      {cp.current_vessel_count ?? "–"}{" "}
+                      <span style={{ fontSize: 10.5, fontWeight: 400, color: "var(--text-muted)" }}>
+                        {cp.current_vessel_count == null ? "no ships heard here" : "passed"}
+                      </span>
                     </div>
-                    <span className={`badge badge-${cp.congestion_status}`}>{cp.congestion_status}</span>
+                    <span className={`badge badge-${cp.congestion_status}`}>{TRAFFIC_LABEL[cp.congestion_status]}</span>
                   </div>
                 </div>
               ))}

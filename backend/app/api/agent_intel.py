@@ -38,6 +38,7 @@ from app.models import (
     Vessel,
 )
 from app.services.ship_records import is_latest_record, of_shown_ship
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
     AgentIntelContextResponse,
@@ -114,11 +115,12 @@ async def get_agent_intel_context(
 
     cp_rows = (
         await db.execute(
-            text("""
+            text(f"""
                 SELECT c.name, COUNT(*) AS cnt
-                FROM chokepoint_transits ct
-                JOIN chokepoints c ON ct.chokepoint_id = c.id
-                WHERE ct.time >= :cutoff_24h
+                FROM chokepoint_passages cp
+                JOIN chokepoints c ON cp.chokepoint_id = c.id
+                JOIN vessels v ON v.mmsi = cp.mmsi
+                WHERE cp.passed_at >= :cutoff_24h AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                 GROUP BY c.name
                 ORDER BY cnt DESC
             """),

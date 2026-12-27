@@ -185,12 +185,8 @@ export function getVesselStatus(v: Vessel): string {
 export function getCongestionColor(status: string): string {
   if (status === "congested") return "#ef4444";
   if (status === "low") return "#f59e0b";
+  if (status === "unknown") return "#94a3b8";
   return "#10b981";
-}
-
-export function geojsonToLeaflet(geojson: any): [number, number][] {
-  if (!geojson || geojson.type !== "Polygon" || !geojson.coordinates?.length) return [];
-  return geojson.coordinates[0].map((coord: [number, number]) => [coord[1], coord[0]]);
 }
 
 export function geojsonMultiPolygonToLeaflet(geojson: any): [number, number][][] {

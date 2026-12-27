@@ -38,6 +38,7 @@ from app.services.gbt_oil_model import (
     run_walkforward_spike_detector,
 )
 from app.services.news_predictor import build_news_analog_memory
+from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +157,7 @@ async def _load_training_dataset(db: AsyncSession, symbol: str) -> tuple[list[di
                 PortWatchChokepointDaily.n_tanker,
                 PortWatchChokepointDaily.capacity_tanker,
             )
-            .where(PortWatchChokepointDaily.date >= cutoff_5y)
+            .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(PRICE_MODEL_PORTIDS))
             .order_by(PortWatchChokepointDaily.date.asc())
         )
     ).all()

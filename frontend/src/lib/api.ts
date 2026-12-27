@@ -8,7 +8,8 @@ import type {
   AISGap,
   STSEvent,
   Chokepoint,
-  ChokepointTransit,
+  ChokepointHistory,
+  ChokepointTraffic,
   DashboardStats,
   FlowDataPoint,
   VolumeOverTime,
@@ -173,8 +174,10 @@ export const getSTSEvents = (status?: string) => {
 export const getChokepoints = () =>
   fetchJSON<Chokepoint[]>(`/api/alerts/chokepoints`);
 
-export const getChokepointTransits = (cpId: number, hours = 24) =>
-  fetchJSON<ChokepointTransit[]>(`/api/alerts/chokepoints/${cpId}/transits?hours=${hours}`);
+export const getChokepointTraffic = () => fetchJSON<ChokepointTraffic[]>(`/api/chokepoints/traffic`);
+
+export const getChokepointHistory = (chokepointId: number, days = 90) =>
+  fetchJSON<ChokepointHistory>(`/api/chokepoints/${chokepointId}/history?days=${days}`);
 
 // ─── Analytics ──────────────────────────────────────────────────────────────
 

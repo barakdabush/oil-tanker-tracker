@@ -5,7 +5,7 @@ calculation that made the row: the worker finds the days of an older one and wor
 the charts keep their values until then.
 
 Revision ID: add_port_presence_waits
-Revises: rework_port_presence
+Revises: add_chokepoint_passages
 Create Date: 2026-12-27
 """
 
@@ -14,7 +14,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "add_port_presence_waits"
-down_revision: Union[str, None] = "rework_port_presence"
+down_revision: Union[str, None] = "add_chokepoint_passages"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

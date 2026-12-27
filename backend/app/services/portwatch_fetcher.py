@@ -76,7 +76,11 @@ def _parse_portwatch_feature(attrs: dict) -> Optional[dict]:
     }
 
 
-CHOKEPOINT_PORTIDS = [f"chokepoint{i}" for i in range(1, 16)]
+# The price model adds up the tankers of all these, so a new chokepoint must not join them unnoticed
+PRICE_MODEL_PORTIDS = tuple(f"chokepoint{i}" for i in range(1, 16))
+# Bohai, Sunda, Makassar, Yucatan and Mindoro. Left out: the places that almost no oil passes
+# (Ombai, Torres, Magellan, Windward, Mona, Balabac, Bering and Kerch)
+CHOKEPOINT_PORTIDS = PRICE_MODEL_PORTIDS + tuple(f"chokepoint{i}" for i in (17, 19, 20, 22, 27))
 
 
 class PortWatchFetcher:
