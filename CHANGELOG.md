@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Measure how many tankers per size have type, cargo weight and status
 - Replay on the map how ships were counted at a strait
 - Show how long ships really wait, and at the port that they name
 - Ask IMF PortWatch for data only when it has something new, in few requests
