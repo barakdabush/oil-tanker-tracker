@@ -19,6 +19,7 @@ from app.config import settings
 from app.database import async_session
 from app.models.global_oil_features import OilPrice
 from app.models.news import OilPriceIntraday
+from app.utils.price_day import price_day
 
 logger = logging.getLogger(__name__)
 
@@ -109,16 +110,18 @@ class OilPriceFetcher:
         for ts, close in zip(timestamps, closes):
             if ts is None or close is None:
                 continue
-            date_str = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-            prices[date_str] = round(float(close), 2)
+            day = price_day(symbol, ts, chart)
+            if day is not None:
+                prices[day.isoformat()] = round(float(close), 2)
 
         # Include latest regularMarketPrice for today if daily bar isn't finalized yet
         meta = chart.get("meta") or {}
         market_price = meta.get("regularMarketPrice")
         market_time = meta.get("regularMarketTime")
         if market_price is not None and market_time is not None:
-            today_str = datetime.fromtimestamp(market_time, tz=timezone.utc).strftime("%Y-%m-%d")
-            prices[today_str] = round(float(market_price), 2)
+            day = price_day(symbol, market_time, chart)
+            if day is not None:
+                prices[day.isoformat()] = round(float(market_price), 2)
 
         return prices
 
