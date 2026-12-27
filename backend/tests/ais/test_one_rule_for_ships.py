@@ -16,7 +16,7 @@ APP = Path(__file__).parents[2] / "app"
 
 _COLLECTS = "collects, joins or cleans the data of every ship; the rule applies when the data is read"
 _RECEPTION = "measures what we receive, not the fleet: a barge that is heard proves reception as well"
-_PORT_GRAPH = "NOT DONE YET: port calls, waiting times and port_daily_stats follow in their own change"
+_MIDNIGHT = "port_daily_stats keeps barges, as it checks other counts; only the snapshots still use it (NOT DONE YET)"
 
 # Whole files that show and count nothing
 FILES_WITHOUT_THE_RULE = {
@@ -37,8 +37,7 @@ FILES_WITHOUT_THE_RULE = {
     "api/system.py": _RECEPTION,
     "api/debug.py": "for administrators: shows what is stored",
     "services/data_checks/checks.py": "looks for wrong rows in all stored data",
-    "services/port_berthing_replay.py": _PORT_GRAPH,
-    "services/port_wait_tracker.py": _PORT_GRAPH,
+    "services/port_berthing_replay.py": _COLLECTS,
 }
 
 # file::function -> (number of queries without the rule, why). One more, or one less, fails
@@ -47,10 +46,8 @@ QUERIES_WITHOUT_THE_RULE = {
     "api/analytics.py::get_position_sources": (1, _RECEPTION),
     "api/chokepoints.py::get_coverage_confidence": (2, _RECEPTION),
     "api/analytics.py::get_sanctioned_vessels": (2, "a ship on the sanctions list is named whatever its size"),
-    "api/ports.py::_finished_waits_by_day": (1, _PORT_GRAPH),
     "api/satellite.py::list_satellite_detections": (1, "objects on a radar image, most without a known ship"),
     "api/satellite.py::get_satellite_summary": (1, "objects on a radar image, most without a known ship"),
-    "services/alert_measurements.py::module": (1, _PORT_GRAPH),
     "services/global_oil_feature_builder.py::aggregate": (
         5, "NOT DONE YET: ships in the last position of a day, new and ended AIS gaps, strait transits and ship states. The "
         "forecast models read some of these columns, so they change together with their history and a new test"
@@ -64,19 +61,22 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/passage_monitor.py::_last_positions_before": (1, "positions of ships that were chosen before"),
     "services/passage_monitor.py::store_hearing": (1, _RECEPTION),
     "services/passage_monitor.py::_start_of_first_scan": (1, "only the time of the last stored passage"),
-    "services/port_overview.py::_stay_samples": (1, _PORT_GRAPH),
-    "services/port_overview.py::_wait_samples": (1, _PORT_GRAPH),
     "services/port_presence.py::missing_days": (1, "only the start of the history"),
-    "services/port_stats_backfill.py::_load_candidates": (1, "count_ships_at applies the rule in Python; port_daily_stats: " + _PORT_GRAPH),
+    "services/port_reception.py::module": (2, _RECEPTION),
+    "services/port_wait_tracker.py::module": (1, "NOT DONE YET: the port wait of the snapshots, which a forecast model learned from"),
+    "services/port_wait_tracker.py::history_handover": (1, "only the start of the history"),
+    "services/port_wait_tracker.py::refresh": (1, _COLLECTS),
+    "services/port_wait_tracker.py::_berthed_mmsis": (1, _COLLECTS),
+    "services/port_stats_backfill.py::_load_candidates": (1, "count_ships_at applies the rule in Python; " + _MIDNIGHT),
     "services/sanctions.py::_check_ships": (2, "a ship on the sanctions list is named whatever its size"),
     "services/sentinel1_sar_detector.py::_load_ais_candidates": (1, "names an object on a radar image, which can be any ship"),
     "services/sentinel1_sar_detector.py::_load_prior_dark_points": (1, "objects on a radar image without a known ship"),
     "services/ship_records.py::mark_replaced_records": (1, _COLLECTS),
     "services/vessel_search.py::find_past_identities": (2, "old names of ships; the list that uses them has the rule"),
-    "services/vessel_state_classifier.py::_classify_once": (4, _COLLECTS + "; port_daily_stats: " + _PORT_GRAPH),
+    "services/vessel_state_classifier.py::_classify_once": (4, f"{_COLLECTS}; {_MIDNIGHT}"),
 }
 
-_RULE = re.compile(r"commercial_tanker_filter|COMMERCIAL_TANKER_SQL_PREDICATE|of_shown_ship|load_valid_sts_events|\b_SHOWN\b")
+_RULE = re.compile(r"commercial_tanker_filter|COMMERCIAL_TANKER_SQL_PREDICATE|of_shown_ship|is_in_port_now|load_valid_sts_events|\b_SHOWN\b")
 # Of an MMSI that is given: "= :mmsi", "= ANY(:ids)", ".in_(mmsis)" or "== mmsi", but not a join or a subquery
 _CHOSEN_SHIPS = re.compile(
     r"mmsi\s*=\s*(?:ANY\s*\(|:)|mmsi IN \(:|mmsi\.in_\((?!\s*select)|mmsi ==(?!\s*[A-Z]\w*\.)(?!\s*\w+\.c\.)"
