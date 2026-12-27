@@ -8,6 +8,7 @@ import type { MarketSnapshotResponse } from "@/lib/types";
 import AdminKeyPrompt from "@/components/admin/AdminKeyPrompt";
 import { useAdminKey } from "@/components/admin/useAdminKey";
 import BargesHiddenNote from "@/components/BargesHiddenNote";
+import CoverageStepNote from "@/components/CoverageStepNote";
 import BottomLineCard from "@/components/BottomLineCard";
 import SpikeOutlookCard from "@/components/SpikeOutlookCard";
 
@@ -37,7 +38,7 @@ const FEATURE_OPTIONS: { key: FeatureKey; label: string; color: string; group: F
   { key: "total_active_vessels", label: "Total Active Vessels", color: "#06b6d4", group: "fleet" },
   { key: "vessels_in_transit", label: "Vessels In Transit", color: "#3b82f6", group: "fleet" },
   { key: "vessels_at_port", label: "Vessels At Port", color: "#10b981", group: "fleet" },
-  { key: "avg_fleet_speed", label: "Average Fleet Speed", color: "#14b8a6", group: "fleet" },
+  { key: "avg_fleet_speed", label: "Average Fleet Speed (sailing tankers, knots)", color: "#14b8a6", group: "fleet" },
   { key: "vessels_idle_gt_48h", label: "Vessels Idle >48h", color: "#f97316", group: "fleet" },
   { key: "dark_vessels_count", label: "Global Dark Fleet", color: "#ef4444", group: "fleet" },
   { key: "new_ais_gaps_24h", label: "New AIS Gaps", color: "#f43f5e", group: "fleet" },
@@ -408,6 +409,9 @@ export default function MarketIntelligencePage() {
   const bargesHiddenFrom = FEATURES_WITH_BARGES.includes(selectedFeature)
     ? data.find((d) => d.is_first_day_without_barges)?.snapshot_date
     : null;
+  const coverageSteps = selectedFeature === "avg_fleet_speed"
+    ? data.filter((d) => d.is_coverage_step).map((d) => d.snapshot_date)
+    : [];
   const activeFeatureConfig = FEATURE_OPTIONS.find((o) => o.key === selectedFeature) || FEATURE_OPTIONS[0];
 
   return (
@@ -684,6 +688,9 @@ export default function MarketIntelligencePage() {
                     {bargesHiddenFrom && (
                       <ReferenceLine yAxisId="right" x={bargesHiddenFrom} stroke="#94a3b8" strokeDasharray="2 3" />
                     )}
+                    {coverageSteps.map((day) => (
+                      <ReferenceLine key={day} yAxisId="right" x={day} stroke="#94a3b8" strokeDasharray="2 3" />
+                    ))}
                     {/* Plot the Selected Feature on the Right Axis as a Bar */}
                     <Bar 
                       yAxisId="right" 
@@ -723,6 +730,7 @@ export default function MarketIntelligencePage() {
               </div>
             )}
             <BargesHiddenNote from={bargesHiddenFrom} />
+            <CoverageStepNote isShown={coverageSteps.length > 0} />
           </div>
         </div>
 

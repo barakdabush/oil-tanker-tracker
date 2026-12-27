@@ -41,6 +41,7 @@ from app.services.port_wait_tracker import PortWaitTracker
 from app.services.port_inbound import PortInboundRecorder
 from app.services.port_presence import PortPresenceRecorder
 from app.services.data_coverage import DataCoverageTracker
+from app.services.fleet_movement import FleetMovementRecorder
 from app.services.strait_risk_fetcher import StraitRiskFetcher
 from app.services.news_fetcher import NewsFetcher
 from app.services.news_embedder import NewsEmbedder
@@ -140,6 +141,7 @@ async def run_workers():
     draft_repair_task = asyncio.create_task(DraftRepair().run_once())
     passage_task = asyncio.create_task(PassageMonitor().run_periodic())
     passage_history_task = asyncio.create_task(PassageHistory().run_once())
+    fleet_movement_task = asyncio.create_task(FleetMovementRecorder().run_periodic())
 
     logger.info("🟢 All detection services started. Awaiting events...")
 
@@ -151,7 +153,7 @@ async def run_workers():
             state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
             sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
             coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, port_presence_task, alert_rules_task, vessel_registry_task, ship_records_task,
-            speed_cleanup_task, draft_repair_task, draft_history_task, passage_task, passage_history_task,
+            speed_cleanup_task, draft_repair_task, draft_history_task, passage_task, passage_history_task, fleet_movement_task,
         )
     except asyncio.CancelledError:
         logger.info("Worker tasks cancelled.")

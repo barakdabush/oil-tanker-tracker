@@ -15,7 +15,6 @@ class OilMarketSnapshot(Base):
     total_active_vessels = Column(Integer)
     vessels_in_transit = Column(Integer)
     vessels_at_port = Column(Integer)
-    avg_fleet_speed = Column(Float)
     vessels_idle_gt_48h = Column(Integer)
     dark_vessels_count = Column(Integer)
     new_ais_gaps_24h = Column(Integer)
@@ -61,6 +60,35 @@ class OilMarketSnapshot(Base):
     news_hormuz_x_transit_drop = Column(Float)
     news_sanctions_x_dark_fleet = Column(Float)
     created_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
+class FleetMovementDaily(Base):
+    """How the shown tankers moved on one finished UTC day (docs/fleet-movement.md). NULL is unknown, never 0."""
+
+    __tablename__ = "fleet_movement_daily"
+
+    day = Column(Date, primary_key=True)
+    ships_heard = Column(Integer)
+    ships_moving = Column(Integer)
+    moving_share_pct = Column(Float)
+    moving_speed_kn = Column(Float)
+    loaded_ships_moving = Column(Integer)
+    loaded_speed_kn = Column(Float)
+    empty_ships_moving = Column(Integer)
+    empty_speed_kn = Column(Float)
+    same_ships_heard = Column(Integer)
+    same_ships_share_change_pts = Column(Float)
+    same_ships_moving = Column(Integer)
+    same_ships_speed_change_kn = Column(Float)
+    new_ais_gaps = Column(Integer)
+    ended_ais_gaps = Column(Integer)
+    ended_gap_hours_avg = Column(Float)
+    waiting_ships = Column(Integer)
+    floating_storage_ships = Column(Integer)
+    port_wait_hours = Column(Float)
+    shown_ships_rule = Column(Integer, nullable=False)
+    calculation = Column(Integer, nullable=False)
+    updated_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=text("NOW()"))
 
 
 class OilPrice(Base):

@@ -109,6 +109,7 @@ _FULL_DAILY_TABLES = (
     f"INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count, updated_at) SELECT 1, d::date, 1, now() FROM {_DAYS}",
     f"INSERT INTO port_presence_daily (port_id, stat_date, data_source) SELECT 1, d::date, 'unknown' FROM {_DAYS}",
     f"INSERT INTO strait_risk_daily (date) SELECT d::date FROM {_DAYS}",
+    f"INSERT INTO fleet_movement_daily (day, shown_ships_rule, calculation) SELECT d::date, 1, 1 FROM {_DAYS}",
     *(snapshot(days_ago) for days_ago in range(11)),
     f"INSERT INTO portwatch_chokepoint_daily (portid, date, portname, n_total, n_tanker, n_cargo, n_container) "
     f"SELECT 'chokepoint1', d::date, 'Suez', 1, 1, 0, 0 FROM {_DAYS} WHERE d < {_DAY} - 5",
