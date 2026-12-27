@@ -48,14 +48,33 @@ test("shows both values with their unit and period, and counts open alerts in th
   const openAlert = page.getByTestId("triggered-alert").first();
   await expect(openAlert).toContainText("Cristobal");
   await expect(openAlert).toContainText("Alert started 5 hours ago");
-  await expect(openAlert.getByTestId("alert-current")).toHaveText("↑ 24.0 hoursaverage of the last 7 days");
-  await expect(openAlert.getByTestId("alert-before")).toHaveText("14.9 hoursaverage of the 7 days before that");
+  await expect(openAlert.getByTestId("alert-current")).toHaveText("↑ 24.0 hours last 7 days");
+  await expect(openAlert.getByTestId("alert-before")).toHaveText("14.9 hours 7 days before");
   await expect(openAlert).toHaveAttribute("href", "/ports?port_id=7");
   await expect(page.getByTestId("open-alerts-badge")).toHaveText("1");
 
   await expect(page.getByText("Mersin")).toBeHidden();
   await page.getByText("Ended in the last 7 days (1)").click();
   await expect(page.getByText("Mersin")).toBeVisible();
+});
+
+test("groups alerts under their subject, the biggest change first", async ({ page }) => {
+  const alert = (id: number, metric: string, target_name: string, current_value: number, baseline_value: number) =>
+    ({ id, rule_id: 1, metric, target_id: id, target_name, current_value, baseline_value, started_at: STARTED, resolved_at: null });
+  await page.route("**/api/alerts/triggered*", (route) =>
+    route.fulfill({
+      json: [
+        alert(1, "port_wait_hours", "Small rise", 24, 18),
+        alert(2, "chokepoint_transits", "Some strait", 30, 20),
+        alert(3, "port_wait_hours", "Big drop", 4, 40),
+      ],
+    })
+  );
+  await page.reload();
+
+  const groups = page.getByTestId("alert-group");
+  await expect(groups.getByRole("heading")).toHaveText(["⏱️ Port wait time", "🚢 Strait traffic"]);
+  await expect(groups.first().getByTestId("triggered-alert")).toContainText(["Big drop", "Small rise"]);
 });
 
 test("adds an alert after asking for the admin key once", async ({ page }) => {

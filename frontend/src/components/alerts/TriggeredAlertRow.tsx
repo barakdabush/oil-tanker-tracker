@@ -4,15 +4,16 @@ import type { TriggeredAlert } from "@/lib/types";
 
 const PRICE_PADDING = 1.5; // zoom the price scale: a bar from $0 would hide any daily move
 
-/** Bar length and the mark of the earlier value, in percent of the track. */
-function barPositions({ metric, current_value: current, baseline_value: before }: TriggeredAlert) {
-  if (metric === "brent_price") {
-    const reach = Math.abs(current - before) * PRICE_PADDING || 1;
-    const position = (v: number) => ((v - before + reach) / (2 * reach)) * 100;
-    return { from: Math.min(position(current), 50), to: Math.max(position(current), 50), beforeAt: 50 };
-  }
-  const scaleMax = Math.max(current, before) * 1.1 || 1;
-  return { from: 0, to: (current / scaleMax) * 100, beforeAt: (before / scaleMax) * 100 };
+/**
+ * Both bar lengths in percent of the track, on one scale. A price scale is cut off below
+ * the lower value: bars from $0 would hide any daily move.
+ */
+function barWidths({ metric, current_value: current, baseline_value: before }: TriggeredAlert) {
+  const high = Math.max(current, before);
+  const cut = metric === "brent_price";
+  const floor = cut ? Math.min(current, before) - (Math.abs(current - before) * PRICE_PADDING || 1) : 0;
+  const width = (value: number) => ((value - floor) / (high - floor || 1)) * 100;
+  return { current: width(current), before: width(before), cut };
 }
 
 function timeAgo(iso: string): string {
@@ -29,38 +30,34 @@ function detailsHref(alert: TriggeredAlert): string {
   return `/ports?port_id=${alert.target_id}`;
 }
 
-/** One alert: a bar for the current value with a mark at the earlier one, both spelled out below. */
+/** One alert: a bar for the current value above one for the earlier value, each with its value on it. */
 export default function TriggeredAlertRow({ alert }: { alert: TriggeredAlert }) {
   const info = ALERT_METRICS[alert.metric];
-  const { from, to, beforeAt } = barPositions(alert);
-  const isRise = alert.current_value >= alert.baseline_value;
+  const width = barWidths(alert);
+  const arrow = alert.current_value >= alert.baseline_value ? "↑" : "↓";
+  const bars = [
+    { id: "current", value: `${arrow} ${info.format(alert.current_value)}`, period: info.currentShort },
+    { id: "before", value: info.format(alert.baseline_value), period: info.beforeShort },
+  ] as const;
 
   return (
     <Link href={detailsHref(alert)} className="triggered-alert" data-testid="triggered-alert">
       <span className="triggered-alert-name">
-        <strong>{info.icon} {alert.target_name}</strong>
-        <small>{info.label}</small>
+        <strong>{alert.target_name}</strong>
         <small>
           {alert.resolved_at ? `Ended ${timeAgo(alert.resolved_at)}` : `Alert started ${timeAgo(alert.started_at)}`}
         </small>
       </span>
       <span className="triggered-alert-comparison">
-        <span className="triggered-alert-track" aria-hidden="true">
-          <span className="triggered-alert-bar" style={{ left: `${from}%`, width: `${to - from}%` }} />
-          <span className="triggered-alert-before" style={{ left: `${beforeAt}%` }} />
-        </span>
-        <span className="triggered-alert-values">
-          <span className="triggered-alert-value" data-testid="alert-current">
-            <i className="triggered-alert-key-bar" aria-hidden="true" />
-            <strong>{isRise ? "↑" : "↓"} {info.format(alert.current_value)}</strong>
-            <small>{info.currentPeriod}</small>
+        {bars.map((bar) => (
+          <span key={bar.id} className={`triggered-alert-track triggered-alert-${bar.id}`} data-testid={`alert-${bar.id}`}>
+            <span className="triggered-alert-bar" style={{ width: `${width[bar.id]}%` }} aria-hidden="true" />
+            {width.cut && <span className="triggered-alert-cut" title="Scale does not start at zero">≈</span>}
+            <span className="triggered-alert-value">
+              <strong>{bar.value}</strong> {bar.period}
+            </span>
           </span>
-          <span className="triggered-alert-value" data-testid="alert-before">
-            <i className="triggered-alert-key-mark" aria-hidden="true" />
-            <strong>{info.format(alert.baseline_value)}</strong>
-            <small>{info.beforePeriod}</small>
-          </span>
-        </span>
+        ))}
       </span>
     </Link>
   );

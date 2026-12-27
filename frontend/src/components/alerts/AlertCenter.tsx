@@ -3,9 +3,9 @@
 import { useState } from "react";
 import AdminKeyForm from "@/components/admin/AdminKeyForm";
 import type { Chokepoint } from "@/lib/types";
+import AlertGroups from "./AlertGroups";
 import AlertRuleForm from "./AlertRuleForm";
 import AlertRuleList from "./AlertRuleList";
-import TriggeredAlertRow from "./TriggeredAlertRow";
 import { useAlertRules } from "./useAlertRules";
 
 /** The alerts that are open now, and the rules that raise them. */
@@ -40,7 +40,7 @@ export default function AlertCenter({ chokepoints }: { chokepoints: Chokepoint[]
       )}
 
       <div className="panel-body">
-        {openAlerts.map((alert) => <TriggeredAlertRow key={alert.id} alert={alert} />)}
+        <AlertGroups alerts={openAlerts} />
         {openAlerts.length === 0 && (
           <div className="alert-empty">
             {status === "loading" && "Loading alerts…"}
@@ -52,7 +52,7 @@ export default function AlertCenter({ chokepoints }: { chokepoints: Chokepoint[]
           <details className="alert-ended">
             <summary>Ended in the last 7 days ({endedAlerts.length})</summary>
             <p className="alert-ended-note">Values and periods are from the last check before each alert ended.</p>
-            {endedAlerts.map((alert) => <TriggeredAlertRow key={alert.id} alert={alert} />)}
+            <AlertGroups alerts={endedAlerts} />
           </details>
         )}
       </div>
