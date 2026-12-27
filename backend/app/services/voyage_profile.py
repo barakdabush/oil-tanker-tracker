@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+from app.utils.cargo import is_draft_physically_valid
 from app.utils.geo import haversine_km
 from app.utils.port_zones import ParsedZone, point_in_zone
 
@@ -73,7 +74,9 @@ def build_profile(
     ports: list[PortGeometry],
     dest_lat: Optional[float],
     dest_lon: Optional[float],
+    length_m: Optional[float] = None,
 ) -> list[dict]:
+    """One row per position. A draft that a hull of ``length_m`` cannot have is unknown."""
     rows = []
     for r in positions:
         dist_km = (
@@ -86,7 +89,7 @@ def build_profile(
             {
                 "time": r.time,
                 "speed_knots": r.speed,
-                "draft_m": r.draft,
+                "draft_m": r.draft if is_draft_physically_valid(r.draft, length_m) else None,
                 "distance_to_dest_nm": round(dist_km / KM_PER_NM, 1) if dist_km is not None else None,
                 "state": state,
                 "port_name": port_name,
