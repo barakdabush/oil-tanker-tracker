@@ -17,12 +17,14 @@ from app.models import Vessel
 from app.services.port_code_links import link_codes_to_ports
 from app.services.port_overview import port_figures
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
-from app.api.ports import get_port_congestion, get_port_history, get_ports_summary, get_ports_trends, list_ports
-from app.services import port_presence
+from app.api.ports import get_port_congestion, get_port_history, get_port_vessels, get_ports_summary, get_ports_trends, list_ports
+from app.services import cargo_detector, port_presence, port_stay_tracker
 from app.services.alert_measurements import measure_port_queues, measure_port_waits
 from app.services.port_reception import silent_ports_before, silent_ports_now
 from app.services.port_presence import missing_days, record_port_day
 from app.services.port_stats_backfill import ZoneIndex
+from app.services.port_stay_tracker import PortStayTracker
+from app.services.port_wait_tracker import port_wait_index_hours
 from app.types.alert_rules import Measurement
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter
@@ -32,7 +34,7 @@ _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYN
 _URL = _SERVER.set(database="port_ships_test")
 _TABLES = (
     "vessels", "vessel_positions", "vessel_state_history", "port_daily_stats", "port_presence_daily", "port_inbound_daily",
-    "unlocode_ports", "vessel_schedules", "data_coverage_daily", "port_berthings", "cargo_events", "port_calls",
+    "unlocode_ports", "vessel_schedules", "data_coverage_daily", "port_berthings", "cargo_events", "port_calls", "port_stays", "data_repairs",
 )
 DAY = datetime(2026, 12, 20, tzinfo=timezone.utc)
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
@@ -412,6 +414,11 @@ async def test_the_waits_at_the_end_of_the_day_leave_out_barges_and_parked_ships
     _stay(db, 244000001, 22, None, state="anchored_waiting")
     _midnight_count(db, 0, 1, days_ago=3)
     _midnight_count(db, 0, 4)
+    db.execute("UPDATE vessel_state_history SET lying_since = started_at, lying_since_known = true")
+    # A ship that came in unheard has no known wait
+    _ship(db, 4)
+    _stay(db, 4, 23, None, state="anchored_waiting")
+    db.execute("UPDATE vessel_state_history SET lying_since = started_at, lying_since_known = false WHERE mmsi = 4")
     (day,) = await record_port_day(session, DAY.date())
     assert (day.median_wait_hours, day.avg_wait_hours) == (7.0, 138.0)
     db.execute("SELECT median_wait_hours, avg_wait_hours, calculation FROM port_presence_daily")
@@ -445,14 +452,10 @@ async def test_visits_and_waits_leave_out_barges_on_every_screen(db, session):
         for days_ago in (3, 10):
             berth = now - timedelta(days=days_ago)
             db.execute(
-                "INSERT INTO port_berthings (id, mmsi, port_id, arrival_time, berth_start, wait_hours, arrival_known, source) "
-                "VALUES (gen_random_uuid(), %s, 25, %s, %s, %s, true, 'history')", (mmsi, berth - timedelta(hours=hours), berth, hours),
+                "INSERT INTO port_stays (mmsi, port_id, arrival_time, arrival_known, berth_start, wait_hours, wait_known, "
+                "departure_time, departure_known) VALUES (%s, 25, %s, true, %s, %s, true, %s, true)",
+                (mmsi, berth - timedelta(hours=hours), berth, hours, berth if days_ago == 3 else None),
             )
-        db.execute(
-            "INSERT INTO port_calls (id, mmsi, port_id, arrival_time, berth_start, departure_time, outcome) "
-            "VALUES (gen_random_uuid(), %s, 25, %s, %s, %s, 'no_draft')",
-            (mmsi, now - timedelta(days=3, hours=hours), now - timedelta(days=3), now - timedelta(days=3)),
-        )
     db.execute("UPDATE vessels SET current_port_id = 25, operational_state = 'at_port' WHERE mmsi = 1")
 
     figures = await port_figures(session, ROTTERDAM, [], 0, now)
@@ -472,7 +475,7 @@ async def test_the_charts_of_past_days_show_averages_and_gaps(db, session):
     now = datetime.now(timezone.utc)
     days = [now.date() - timedelta(days=age) for age in range(10, 0, -1)]
     _ship(db, 1, seen=now, state="anchored_waiting")
-    db.execute("UPDATE vessels SET current_port_id = 25, state_since = %s", (now - timedelta(hours=5),))
+    db.execute("UPDATE vessels SET current_port_id = 25, lying_since = %s, lying_since_known = true", (now - timedelta(hours=5),))
     for number, day in enumerate(days):
         known = number != 4
         db.execute(
@@ -599,3 +602,139 @@ async def test_no_ships_coming_is_unknown_at_a_port_that_we_do_not_hear(db, sess
     db.execute("UPDATE vessels SET last_lat = 24.4, last_lon = 56.8")
     figures = await port_figures(session, SOHAR, [], 0, NOW)
     assert (figures["inbound"]["value"], figures["daily"][-1]["inbound"]) == (0, 0)
+
+
+@pytest.fixture
+async def stays(db, session, monkeypatch):
+    """Runs the tracker on the test database."""
+    engine = create_async_engine(_URL.set(drivername="postgresql+asyncpg"), poolclass=NullPool)
+
+    def opened():
+        return AsyncSession(engine, expire_on_commit=False)
+
+    for module in (port_stay_tracker, cargo_detector):
+        monkeypatch.setattr(module, "async_session", opened)
+    monkeypatch.setattr(port_stay_tracker, "PAUSE_SECONDS", 0)
+    monkeypatch.setattr(port_stay_tracker, "busy_reason", lambda: None)
+    yield PortStayTracker()
+    await engine.dispose()
+
+
+def _track(db, mmsi, start, *states, port=ROTTERDAM):
+    """(state, hours, place) one after the other from ``start``; no hours: until now."""
+    for state, hours, latitude in states:
+        end = None if hours is None else start + timedelta(hours=hours)
+        in_port = state in ("at_port", "anchored_waiting")
+        db.execute(
+            "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at, ended_at, start_lat, start_lon) "
+            "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, 4.0)", (mmsi, state, port if in_port else None, start, end, latitude),
+        )
+        start = end
+
+
+def _rows(db, query):
+    db.execute(query)
+    return db.fetchall()
+
+
+async def test_a_silence_does_not_restart_the_wait_on_any_screen(db, session, stays):
+    now = datetime.now(timezone.utc)
+    first = now - timedelta(days=20)
+    # The history must be older than a week before the berths count
+    _ship(db, 9, seen=first)
+    _track(db, 9, first, ("in_transit_laden", 1, 50.0))
+    # 1 was heard again at its place, 2 came in unheard
+    for mmsi in (1, 2):
+        _ship(db, mmsi, seen=now, state="anchored_waiting")
+    db.execute("UPDATE vessels SET current_port_id = 25, state_since = %s WHERE mmsi < 9", (now - timedelta(hours=2),))
+    _track(db, 1, now - timedelta(hours=60), ("in_transit_laden", 10, 50.0), ("anchored_waiting", 28, 52.0), ("dark", 20, 52.0),
+           ("anchored_waiting", None, 52.001))
+    _track(db, 2, now - timedelta(hours=60), ("in_transit_laden", 38, 50.0), ("dark", 20, 51.0), ("anchored_waiting", None, 52.0))
+    # 3 was at berth for 40 hours with a silence in it, after a wait of 10
+    _ship(db, 3, seen=now)
+    _track(db, 3, now - timedelta(hours=80), ("in_transit_laden", 10, 50.0), ("anchored_waiting", 10, 52.0), ("at_port", 15, 52.0),
+           ("dark", 10, 52.0), ("at_port", 15, 52.0), ("in_transit_ballast", None, 52.1))
+    await stays.run_once()
+
+    vessels = {v["mmsi"]: v for v in (await get_port_vessels(ROTTERDAM, limit=10, db=session))["vessels"]}
+    assert (round(vessels[1]["wait_hours"]), vessels[1]["wait_known"]) == (50, True)
+    assert (round(vessels[2]["wait_hours"]), vessels[2]["wait_known"]) == (2, False)
+    (port,) = await get_port_congestion(limit=50, region=None, search=None, db=session)
+    assert (port["anchored_waiting_count"], port["wait_known_count"], round(port["median_wait_hours"])) == (2, 1, 50)
+    assert (port["finished_berthings_7d"], port["finished_avg_wait_hours_7d"]) == (1, 10)
+    figures = await port_figures(session, ROTTERDAM, [], 0, now)
+    assert (figures["time_in_port_hours"]["value"], figures["time_in_port_hours"]["samples"]) == (50, 1)
+
+    # What we heard is still there, and a second run changes nothing
+    assert _rows(db, "SELECT count(*), count(*) FILTER (WHERE state = 'dark') FROM vessel_state_history") == [(14, 3)]
+    before = _rows(db, "SELECT * FROM port_stays ORDER BY 1, 3")
+    await stays.run_once()
+    assert _rows(db, "SELECT * FROM port_stays ORDER BY 1, 3") == before
+
+
+async def test_cargo_and_the_wait_of_the_price_model_do_not_change(db, session, stays):
+    """The two halves of a visit stay two port calls, with the cargo that belongs to them."""
+    now = datetime.now(timezone.utc)
+    begin = now - timedelta(days=20)
+    for mmsi in range(1, 7):
+        _ship(db, mmsi, seen=now, dwt=100000)
+        _track(db, mmsi, begin, ("in_transit_laden", 300, 50.0), ("at_port", 20, 52.0), ("dark", 10, 52.0), ("at_port", 20, 52.0),
+               ("in_transit_ballast", None, 53.0))
+        for hours, draft in ((299, 14.0), (321, 11.0), (351, 8.0)):
+            db.execute(
+                "INSERT INTO vessel_positions (time, mmsi, latitude, longitude, speed, draft) VALUES (%s, %s, 52, 4, 0, %s)",
+                (begin + timedelta(hours=hours), mmsi, draft),
+            )
+
+    async def measure():
+        db.execute("TRUNCATE port_calls, cargo_events, port_berthings CASCADE")
+        await cargo_detector.CargoDetector().detect()
+        db.execute(
+            "INSERT INTO port_berthings (id, mmsi, port_id, arrival_time, berth_start, wait_hours, arrival_known) "
+            "SELECT gen_random_uuid(), mmsi, p.id, now(), now() - interval '1 day', mmsi, true FROM vessels, ports p WHERE p.id < 90 "
+            "UNION ALL SELECT gen_random_uuid(), mmsi, x, now(), now() - interval '1 day', 5, true FROM vessels, generate_series(90, 92) x"
+        )
+        calls = _rows(db, "SELECT mmsi, arrival_time, departure_time, draft_in, draft_out, outcome FROM port_calls ORDER BY 1, 2")
+        cargo = _rows(db, "SELECT mmsi, event_type::text, estimated_volume_barrels, created_at FROM cargo_events ORDER BY 1, 4")
+        wait_index = await port_wait_index_hours(session, now)
+        await session.rollback()  # Or the next TRUNCATE waits for it
+        return calls, cargo, wait_index
+
+    db.execute("INSERT INTO ports VALUES (90, 'a', 0, 0), (91, 'b', 0, 0), (92, 'c', 0, 0)")
+    before = await measure()
+    assert len(before[0]) == 12 and len(before[1]) == 12 and before[2] is not None
+    await stays.run_once()
+    assert _rows(db, "SELECT count(*) FROM port_stays") == [(6,)]
+    assert await measure() == before
+
+
+async def test_a_ship_that_lay_in_the_port_in_a_silence_counts_for_the_day(db, session, stays):
+    """Silent from 4:00 to 16:00: in the port all day. The count at midnight stays as it was."""
+    for mmsi in range(1, 11):
+        _ship(db, mmsi)
+        _track(db, mmsi, DAY - timedelta(hours=30), ("in_transit_laden", 6, 50.0), ("at_port", 28, 52.0), ("dark", 12, 52.0),
+               ("at_port", 40, 52.0), ("in_transit_ballast", None, 53.0))
+    _midnight_count(db, 0, 0, days_ago=3)
+    _midnight_count(db, 10, 0)
+    (before,) = await record_port_day(session, DAY.date())
+    assert (before.average, before.source) == (None, UNKNOWN)
+    await stays.run_once()
+    (day,) = await record_port_day(session, DAY.date())
+    assert (day.average, day.source) == ((10, 0), HISTORY)
+
+
+async def test_the_last_days_are_done_again_until_they_are_final(db, session):
+    _ship(db, 1)
+    _stay(db, 1, -200, 300)
+    now = DAY + timedelta(hours=30)  # DAY ended 6 hours ago
+    today, day = now.date(), DAY.date()
+    for age, updated_at in ((1, now - timedelta(hours=5)), (2, now - timedelta(hours=13)), (3, now - timedelta(hours=1)), (4, now)):
+        db.execute(
+            "INSERT INTO port_presence_daily (port_id, stat_date, inside_avg, waiting_avg, data_source, shown_ships_rule, calculation, "
+            "updated_at) VALUES (25, %s, 1, 0, 'history', %s, %s, %s)",
+            (today - timedelta(days=age), SHOWN_SHIPS_RULE, port_presence.CALCULATION, updated_at),
+        )
+    old = [day - timedelta(days=n) for n in range(4, 6)]
+    found = await missing_days(session, today, now)
+    assert day not in found and day - timedelta(days=1) in found
+    assert day - timedelta(days=2) not in found and old[0] in found

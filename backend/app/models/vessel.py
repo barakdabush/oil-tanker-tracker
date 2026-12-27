@@ -68,6 +68,9 @@ class Vessel(Base):
     operational_state = Column(String(32), nullable=True, index=True)
     state_reason = Column(String(48), nullable=True)
     state_since = Column(DateTime(timezone=True), nullable=True)
+    # For a ship in port, also through a silence (app/services/port_stay_tracker.py). NULL: not worked out yet
+    lying_since = Column(DateTime(timezone=True), nullable=True)
+    lying_since_known = Column(Boolean, nullable=True)  # False: at least since then
     current_port_id = Column(Integer, ForeignKey("ports.id", ondelete="SET NULL"), nullable=True, index=True)
     cargo_status = Column(String(16), nullable=True)  # laden, ballast, unknown
     # Lightest and deepest draft ever reported, typing errors included. Decide laden or ballast.
@@ -103,6 +106,12 @@ class VesselStateHistory(Base):
     duration_hours = Column(Float, nullable=True)
     start_lat = Column(Float, nullable=True)
     start_lon = Column(Float, nullable=True)
+    # Worked out later (app/services/port_stay_tracker.py); the columns above stay what we heard.
+    # Port and state are set for a silence in which the ship did not leave the port
+    lying_port_id = Column(Integer, nullable=True)
+    lying_state = Column(String(32), nullable=True)
+    lying_since = Column(DateTime(timezone=True), nullable=True)
+    lying_since_known = Column(Boolean, nullable=True)
 
     vessel = relationship("Vessel", back_populates="state_history")
 

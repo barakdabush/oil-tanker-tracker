@@ -8,7 +8,7 @@ from app.models.vessel import Vessel, VesselDraftDay, VesselPosition, VesselStat
 from app.models.vessel_identity import VesselIdentity  # noqa: F401
 from app.models.port import Port, PortDailyStat, PortInboundDaily, PortPresenceDaily, PortWatchPortDaily  # noqa: F401
 from app.models.data_coverage import DataCoverageDaily  # noqa: F401
-from app.models.cargo import CargoEvent, PortBerthing, PortCall, VoyageLeg  # noqa: F401
+from app.models.cargo import CargoEvent, PortBerthing, PortCall, PortStay, VoyageLeg  # noqa: F401
 from app.models.alert import AISCoverageCell, AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
 from app.models.alert_rule import AlertRule, TriggeredAlert  # noqa: F401
 from app.models.chokepoint import (  # noqa: F401
@@ -52,6 +52,7 @@ __all__ = [
     "CargoEvent",
     "PortCall",
     "PortBerthing",
+    "PortStay",
     "VoyageLeg",
     "AISGap",
     "STSEvent",

@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import mean, median
 from typing import Iterable, Optional
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, PortPresenceDaily, Vessel
@@ -63,7 +63,9 @@ async def _load_finished_days(
 
 
 async def _load_now(db: AsyncSession, now: datetime, port_ids: Optional[Iterable[int]]) -> dict[int, PortDayShips]:
-    query = select(Vessel.current_port_id, Vessel.operational_state, Vessel.state_since).where(
+    query = select(
+        Vessel.current_port_id, Vessel.operational_state, case((Vessel.lying_since_known, Vessel.lying_since))
+    ).where(
         Vessel.current_port_id.isnot(None), is_in_port_now(now)
     )
     if port_ids is not None:

@@ -968,6 +968,7 @@ export default function PortsPage() {
                                     )}
                                   </td>
                                   <td style={{ fontWeight: 700, color: isWaiting ? "#f97316" : "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
+                                    {v.wait_known === false && v.wait_hours != null && "at least "}
                                     {formatWaitHours(v.wait_hours)}
                                   </td>
                                   <td style={{ textTransform: "capitalize", color: v.cargo_status === "laden" ? "var(--accent-emerald)" : "var(--text-muted)" }}>

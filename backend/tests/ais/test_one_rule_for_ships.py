@@ -61,6 +61,7 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/passage_monitor.py::_last_positions_before": (1, "positions of ships that were chosen before"),
     "services/passage_monitor.py::store_hearing": (1, _RECEPTION),
     "services/passage_monitor.py::_start_of_first_scan": (1, "only the time of the last stored passage"),
+    "services/port_stay_tracker.py::_changed_ships": (2, _COLLECTS),
     "services/port_presence.py::missing_days": (1, "only the start of the history"),
     "services/port_reception.py::module": (2, _RECEPTION),
     "services/port_wait_tracker.py::module": (1, "NOT DONE YET: the port wait of the snapshots, which a forecast model learned from"),

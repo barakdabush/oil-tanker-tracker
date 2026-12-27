@@ -43,6 +43,8 @@ class VesselResponse(VesselBase):
     operational_state: Optional[str] = None
     state_reason: Optional[str] = None
     state_since: Optional[datetime] = None
+    lying_since: Optional[datetime] = None  # In port: also through a silence
+    lying_since_known: Optional[bool] = None  # False: at least since then
     current_port_id: Optional[int] = None
     current_port_name: Optional[str] = None
     cargo_status: Optional[str] = None

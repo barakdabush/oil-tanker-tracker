@@ -32,10 +32,10 @@ _PORT_WAIT_SQL = text(f"""
     SELECT p.id, p.name,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start >= :current_start) AS current_wait,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start < :current_start) AS previous_wait
-    FROM port_berthings b
+    FROM port_stays b
     JOIN ports p ON p.id = b.port_id
     JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-    WHERE b.arrival_known
+    WHERE b.wait_known
       AND b.berth_start >= :previous_start AND b.berth_start < :now
       AND NOT (b.berth_start AT TIME ZONE 'UTC')::date = ANY(CAST(:blind_days AS date[]))
     GROUP BY p.id, p.name

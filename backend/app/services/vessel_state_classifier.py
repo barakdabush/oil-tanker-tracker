@@ -676,6 +676,7 @@ class VesselStateClassifier:
                         )
                         v.operational_state = new_state
                         v.state_since = now
+                        v.lying_since = v.lying_since_known = None  # app/services/port_stay_tracker.py fills it
                         v.current_port_id = new_port_id
                         transitions += 1
 

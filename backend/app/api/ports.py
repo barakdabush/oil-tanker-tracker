@@ -220,9 +220,9 @@ async def get_port_congestion(
                         ROUND(AVG(wait_hours)::numeric, 1) AS finished_avg_wait_hours_7d,
                         ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY wait_hours))::numeric, 1) AS finished_median_wait_hours_7d,
                         ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY wait_hours))::numeric, 1) AS finished_p90_wait_hours_7d
-                    FROM port_berthings b
+                    FROM port_stays b
                     JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-                    WHERE arrival_known AND berth_start >= NOW() - INTERVAL '7 days'
+                    WHERE wait_known AND berth_start >= NOW() - INTERVAL '7 days'
                     GROUP BY b.port_id
                 )
                 SELECT
@@ -238,14 +238,14 @@ async def get_port_congestion(
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'anchored_waiting'
                           AND (
-                              v.state_since IS NULL
-                              OR GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) < :long_stay_hours
+                              v.lying_since IS NULL
+                              OR GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0) < :long_stay_hours
                           )
                     ) AS active_waiting_count,
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'anchored_waiting'
-                          AND v.state_since IS NOT NULL
-                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) >= :long_stay_hours
+                          AND v.lying_since IS NOT NULL
+                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0) >= :long_stay_hours
                     ) AS long_stay_count,
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'anchored_waiting' AND v.cargo_status = 'laden'
@@ -258,25 +258,25 @@ async def get_port_congestion(
                           AND (v.cargo_status IS NULL OR v.cargo_status = 'unknown')
                     ) AS unknown_cargo_waiting_count,
                     COUNT(v.mmsi) FILTER (
-                        WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL
+                        WHERE v.operational_state = 'anchored_waiting' AND v.lying_since_known
                     ) AS wait_known_count,
-                    ROUND(AVG(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0))
-                        FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL)::numeric, 1) AS avg_wait_hours,
+                    ROUND(AVG(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0))
+                        FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.lying_since_known)::numeric, 1) AS avg_wait_hours,
                     ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
-                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
-                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS median_wait_hours,
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0)
+                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.lying_since_known))::numeric, 1) AS median_wait_hours,
                     ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
-                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0)
                     ) FILTER (
                         WHERE v.operational_state = 'anchored_waiting'
-                          AND v.state_since IS NOT NULL
-                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0) < :long_stay_hours
+                          AND v.lying_since_known
+                          AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0) < :long_stay_hours
                     ))::numeric, 1) AS active_median_wait_hours,
                     ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (
-                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0)
-                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL))::numeric, 1) AS p90_wait_hours,
-                    ROUND(MAX(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.state_since)) / 3600.0))
-                        FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.state_since IS NOT NULL)::numeric, 1) AS max_wait_hours,
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0)
+                    ) FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.lying_since_known))::numeric, 1) AS p90_wait_hours,
+                    ROUND(MAX(GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - v.lying_since)) / 3600.0))
+                        FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.lying_since_known)::numeric, 1) AS max_wait_hours,
                     ROUND(COALESCE(SUM(v.dwt)
                         FILTER (WHERE v.operational_state = 'anchored_waiting' AND v.dwt > 0), 0)::numeric, 0) AS total_dwt_waiting,
                     ROUND(COALESCE(SUM(v.dwt)
@@ -416,16 +416,16 @@ async def get_ports_summary(
             text(f"""
                 SELECT
                     ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
-                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - state_since)) / 3600.0)
+                        ORDER BY GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - lying_since)) / 3600.0)
                     ))::numeric, 1) AS active_median_wait_hours
                 FROM vessels v
                 WHERE current_port_id IS NOT NULL
                   AND superseded_by_mmsi IS NULL
                   AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                   AND operational_state = 'anchored_waiting'
-                  AND state_since IS NOT NULL
+                  AND lying_since_known
                   AND last_seen >= NOW() - INTERVAL '48 hours'
-                  AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - state_since)) / 3600.0) < :long_stay_hours
+                  AND GREATEST(0.0, EXTRACT(EPOCH FROM (NOW() - lying_since)) / 3600.0) < :long_stay_hours
             """),
             {"long_stay_hours": LONG_STAY_HOURS},
         )
@@ -671,15 +671,15 @@ async def _finished_waits_by_day(db: AsyncSession, port_id: int, cutoff_date) ->
             text(f"""
                 SELECT
                     (berth_start AT TIME ZONE 'UTC')::date AS day,
-                    COUNT(*) FILTER (WHERE arrival_known) AS berthings,
-                    COUNT(*) FILTER (WHERE arrival_known AND wait_hours >= :waited_min_hours) AS waited_berthings,
-                    COUNT(*) FILTER (WHERE NOT arrival_known) AS unknown_arrival_berthings,
-                    ROUND((AVG(wait_hours) FILTER (WHERE arrival_known))::numeric, 1) AS avg_wait_hours,
+                    COUNT(*) FILTER (WHERE wait_known) AS berthings,
+                    COUNT(*) FILTER (WHERE wait_known AND wait_hours >= :waited_min_hours) AS waited_berthings,
+                    COUNT(*) FILTER (WHERE NOT wait_known) AS unknown_arrival_berthings,
+                    ROUND((AVG(wait_hours) FILTER (WHERE wait_known))::numeric, 1) AS avg_wait_hours,
                     ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY wait_hours)
-                        FILTER (WHERE arrival_known))::numeric, 1) AS median_wait_hours,
+                        FILTER (WHERE wait_known))::numeric, 1) AS median_wait_hours,
                     ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY wait_hours)
-                        FILTER (WHERE arrival_known))::numeric, 1) AS p90_wait_hours
-                FROM port_berthings b
+                        FILTER (WHERE wait_known))::numeric, 1) AS p90_wait_hours
+                FROM port_stays b
                 JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                 WHERE b.port_id = :port_id
                   AND berth_start >= :cutoff
@@ -728,7 +728,7 @@ async def get_port_vessels(
             .where(base_filter)
             .order_by(
                 case((Vessel.operational_state == "anchored_waiting", 0), else_=1).asc(),
-                Vessel.state_since.asc().nulls_last(),
+                func.coalesce(Vessel.lying_since, Vessel.state_since).asc().nulls_last(),
                 Vessel.mmsi.asc(),
             )
             .limit(limit)
@@ -737,9 +737,9 @@ async def get_port_vessels(
 
     items = []
     for v in vessels:
-        wait_hours = None
-        if v.state_since is not None:
-            since = v.state_since if v.state_since.tzinfo else v.state_since.replace(tzinfo=timezone.utc)
+        wait_hours, lying_since = None, v.lying_since or v.state_since
+        if lying_since is not None:
+            since = lying_since if lying_since.tzinfo else lying_since.replace(tzinfo=timezone.utc)
             wait_hours = round(max(0.0, (now - since).total_seconds() / 3600.0), 1)
         items.append(
             {
@@ -751,8 +751,9 @@ async def get_port_vessels(
                 "cargo_status": v.cargo_status,
                 "operational_state": v.operational_state,
                 "state_reason": getattr(v, "state_reason", None),
-                "state_since": v.state_since.isoformat() if v.state_since else None,
+                "state_since": lying_since.isoformat() if lying_since else None,
                 "wait_hours": wait_hours,
+                "wait_known": bool(v.lying_since_known),  # False: at least this long
                 "last_speed": v.last_speed,
                 "last_seen": v.last_seen.isoformat() if v.last_seen else None,
                 "destination": v.destination,

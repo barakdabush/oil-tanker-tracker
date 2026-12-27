@@ -162,8 +162,8 @@ async def test_get_port_history_returns_daily_series():
     assert third["finished_avg_wait_hours"] == 0.2
 
     finished_sql = str(db.execute.call_args_list[4][0][0])
-    assert "FROM port_berthings" in finished_sql
-    assert "FILTER (WHERE arrival_known)" in finished_sql
+    assert "FROM port_stays" in finished_sql
+    assert "FILTER (WHERE wait_known)" in finished_sql
 
 
 @pytest.mark.asyncio
@@ -180,6 +180,8 @@ async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_tot
         cargo_status="laden",
         operational_state="at_port",
         state_since=now - timedelta(hours=30),
+        lying_since=None,
+        lying_since_known=None,
         last_speed=0.1,
         last_seen=now - timedelta(minutes=5),
         destination="AEFJR",
@@ -194,6 +196,8 @@ async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_tot
         cargo_status="laden",
         operational_state="anchored_waiting",
         state_since=now - timedelta(hours=6),
+        lying_since=None,
+        lying_since_known=None,
         last_speed=0.2,
         last_seen=now - timedelta(minutes=3),
         destination="AEFJR",
@@ -208,6 +212,8 @@ async def test_get_port_vessels_sorts_waiting_longest_first_and_returns_true_tot
         cargo_status="laden",
         operational_state="anchored_waiting",
         state_since=now - timedelta(hours=24),
+        lying_since=None,
+        lying_since_known=None,
         last_speed=0.0,
         last_seen=now - timedelta(minutes=2),
         destination="AEFJR",

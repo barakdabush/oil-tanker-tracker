@@ -82,7 +82,11 @@ export function VesselDetailPanel({
   const [showVoyage, setShowVoyage] = useState(false);
   const status = getVesselStatus(selectedVessel);
   const statusColor = getVesselColor(selectedVessel);
-  const stateDuration = formatDurationSince(selectedVessel.state_since);
+  const lyingFor = formatDurationSince(selectedVessel.lying_since);
+  // We lost the ship before it came into port: it can have been there longer
+  const stateDuration = lyingFor
+    ? `${selectedVessel.lying_since_known ? "" : "at least "}${lyingFor}`
+    : formatDurationSince(selectedVessel.state_since);
   // For a silent ship the useful number is how long it has been silent, not how long it has
   // carried this label (the label can start later, e.g. when it moved from dark to out of range).
   const isSilent =

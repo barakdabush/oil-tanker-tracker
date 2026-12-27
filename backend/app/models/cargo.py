@@ -111,3 +111,27 @@ class PortBerthing(Base):
         UniqueConstraint("mmsi", "port_id", "berth_start", name="uq_port_berthings_berth"),
         Index("idx_port_berthings_port_berth", "port_id", "berth_start"),
     )
+
+
+class PortStay(Base):
+    """One visit of a ship to a port, also through a silence in which it lay still (app/services/port_stay_tracker.py).
+
+    The waits and the time in port that we show. A row can change until 48 hours after a silence began.
+    """
+
+    __tablename__ = "port_stays"
+
+    mmsi = Column(BigInteger, ForeignKey("vessels.mmsi", ondelete="CASCADE"), primary_key=True)
+    port_id = Column(Integer, ForeignKey("ports.id", ondelete="CASCADE"), primary_key=True)
+    berth_start = Column(DateTime(timezone=True), primary_key=True)
+    arrival_time = Column(DateTime(timezone=True), nullable=False)
+    arrival_known = Column(Boolean, nullable=False)  # False: the ship can have been there before
+    wait_hours = Column(Float, nullable=False)  # From arrival to berth
+    wait_known = Column(Boolean, nullable=False)  # False: arrival or berth was in a silence
+    departure_time = Column(DateTime(timezone=True), nullable=True)  # NULL: still there, or not sure yet
+    departure_known = Column(Boolean, nullable=False)  # False: it went silent before it left
+
+    __table_args__ = (
+        Index("idx_port_stays_port_berth", "port_id", "berth_start"),
+        Index("idx_port_stays_port_departure", "port_id", "departure_time"),
+    )

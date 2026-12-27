@@ -85,6 +85,7 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
               operational_state: 'anchored_waiting',
               state_since: '2026-11-30T10:00:00Z',
               wait_hours: 52.5,
+              wait_known: false,
               last_speed: 0.1,
               last_seen: '2026-12-02T16:00:00Z',
               destination: 'AEFJR',
@@ -161,6 +162,8 @@ test.describe('Mocked Ports Intelligence UI E2E', () => {
     await expect(drilldown).toBeVisible();
     await expect(drilldown.locator('.recharts-legend-item-text', { hasText: 'Finished Wait (avg, arrival → berth, h)' })).toBeVisible();
     await expect(drilldown.getByText('VLCC PERSIA')).toBeVisible();
+    // It was lost before it came in: it can have waited longer
+    await expect(drilldown.getByText('at least 2.2d')).toBeVisible();
     await expect(drilldown.getByRole('link', { name: /Locate/ })).toHaveAttribute('href', '/map?mmsi=538009999');
 
     // Daily barrels loaded / discharged

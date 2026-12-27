@@ -8,10 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     DataCoverageDaily,
-    PortBerthing,
-    PortCall,
     PortInboundDaily,
     PortPresenceDaily,
+    PortStay,
     Vessel,
 )
 from app.services.port_days import is_in_port_now
@@ -55,26 +54,31 @@ async def _ships_in_port_by_day(
 
 
 async def _stay_samples(db: AsyncSession, port_id: int, since: datetime) -> list[tuple[datetime, float]]:
-    """(departure, hours from arrival to departure) of finished port calls."""
+    """(departure, hours from arrival to departure) of finished visits whose both ends were heard."""
     rows = (
         await db.execute(
-            select(PortCall.arrival_time, PortCall.departure_time)
-            .where(PortCall.port_id == port_id, PortCall.departure_time >= since, of_shown_ship(PortCall.mmsi))
+            select(PortStay.arrival_time, PortStay.departure_time).where(
+                PortStay.port_id == port_id,
+                PortStay.departure_time >= since,
+                PortStay.arrival_known,
+                PortStay.departure_known,
+                of_shown_ship(PortStay.mmsi),
+            )
         )
     ).all()
     return [(departure, (departure - arrival).total_seconds() / 3600.0) for arrival, departure in rows]
 
 
 async def _wait_samples(db: AsyncSession, port_id: int, since: datetime) -> list[tuple[datetime, float]]:
-    """(berth time, hours waited) of calls whose arrival was seen."""
+    """(berth time, hours waited) of visits whose arrival and berth were heard."""
     rows = (
         await db.execute(
-            select(PortBerthing.berth_start, PortBerthing.wait_hours)
+            select(PortStay.berth_start, PortStay.wait_hours)
             .where(
-                PortBerthing.port_id == port_id,
-                PortBerthing.arrival_known,
-                PortBerthing.berth_start >= since,
-                of_shown_ship(PortBerthing.mmsi),
+                PortStay.port_id == port_id,
+                PortStay.wait_known,
+                PortStay.berth_start >= since,
+                of_shown_ship(PortStay.mmsi),
             )
         )
     ).all()

@@ -45,7 +45,8 @@ arrivals per day × days that they stay.
 Worked out once per finished day and stored in `port_presence_daily`, with its source:
 
 1. **`history`**: every change of state of the ships (`vessel_state_history`), so each stay counts for its exact part of the
-   day. The history also gives the ships at midnight. That must agree with the number stored at the time
+   day. A silence in which the ship did not leave the port counts as well (see "Time in port and wait time").
+   The history also gives the ships at midnight. That must agree with the number stored at the time
    (`port_daily_stats`): at most 2 ships or 15% apart, whichever is more.
 2. **`replay`**: where it does not agree, and before 18 December 2026 when the port areas last changed, the stored
    positions are replayed with the areas of today, at eight moments of the day (1:30, 4:30 ... 22:30 UTC). A replay is used only
@@ -113,8 +114,33 @@ a jump in the market. The line appears after 7 days. Until then the graph shows 
 
 ## Time in port and wait time
 
-From the port visits and berths that are stored per ship. River barges are left out when the data is read, so this holds for every
-past day, on the port graph, the Ports page and in the alert on waiting times.
+From `port_stays`, the visits per ship. River barges are left out when the data is read, so this holds for every past day, on the port graph,
+the Ports page and in the alert on waiting times.
+
+**A ship that we lose and hear again keeps its arrival time** (`port_stay_tracker.py`, `app/utils/port_stays.py`). Two stays at one port are one
+when there is only a silence of up to 48 hours between them and the ship is heard again within 1 km. When it is not, its arrival is unknown:
+
+- a ship in port now lies there "at least" since we heard it, and is left out of the average and median wait;
+- a visit whose arrival or departure was in a silence is left out of the time in port, and one whose arrival or berth was, of the waits.
+
+**Why.** On 27 December 2026, 47 of 410 sampled ships in port had restarted after a silence while lying within 0.5 km: they showed a median of
+3 hours and had been there about 64 hours longer. At Houston this hid 10 of 19 ships. In a rebuild from the tracks of these ships, 886 visits
+became 711, and the average time in port rose from 47 to 55 hours. Finished waits hardly changed, as those with an unknown arrival were left out already.
+
+**Is it safe?** Of the ships that we did hear all the time, and that lay still at one place 12 hours apart, 99% had not left in between
+(6,766 of 6,834 pairs, which overlap). This was not checked for silences above 12 hours.
+
+**The newest days can still change.** That a ship did not leave is known only when it is heard again, up to 48 hours later. The last days of
+Inside and Waiting are therefore worked out again twice a day, until 50 hours after their end.
+
+**No mark is needed in the graph.** All days that are shown were worked out again in the same way, so no line has a step at the day of the change.
+Only visits of the first week of the history, and older ones, keep their old value.
+The levels are higher than before at ports that we hear badly (in the sample: Houston about 50%, Fujairah and Shinas 13%, most others 0 to 6%).
+
+**What did not change.** `vessel_state_history` still says what we heard: the result stands in its `lying_*` columns. `port_calls` and
+`port_berthings` keep their rows, cut by silences. Cargo events come from the first and the port wait of the price forecast (`port_wait_index_hours`) from the
+second, so barrels and forecasts are the same as before. The floating storage of the oil flow page also still counts from the last silence. The repair can be
+made again at any time from the history: raise `CALCULATION` in `port_stay_tracker.py`.
 
 The two port figures that the price forecast uses (`port_wait_index_hours`, `port_congestion_pct`) still include barges, as the model was
 trained on such values. They change together with the model.

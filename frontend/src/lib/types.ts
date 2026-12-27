@@ -57,6 +57,8 @@ export interface Vessel {
   operational_state?: string | null;
   state_reason?: string | null;
   state_since?: string | null;
+  lying_since?: string | null; // In port: also through a silence
+  lying_since_known?: boolean | null; // false: at least since then
   current_port_id?: number | null;
   current_port_name?: string | null;
   cargo_status?: string | null;
@@ -991,6 +993,7 @@ export interface PortVesselItem {
   state_reason?: string | null;
   state_since: string | null;
   wait_hours: number | null;
+  wait_known?: boolean; // false: at least this long
   last_speed: number | null;
   last_seen: string | null;
   destination: string | null;
