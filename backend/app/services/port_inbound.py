@@ -7,18 +7,20 @@ ETA it counts only while it moves: a ship that lies still probably kept the dest
 The count runs every 10 minutes and is added to `port_inbound_daily`, so that a day is an average and not the
 count of one moment. Past destinations are not stored: days before the first run cannot be rebuilt.
 A port without a destination code (app/services/port_code_links.py) has no rows: its ships are unknown, not zero.
+The same holds for 0 ships to a port that we do not hear: we then miss the last part of every voyage to it.
 """
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
-from sqlalchemy import Select, and_, func, not_, or_, select
+from sqlalchemy import Select, and_, delete, func, not_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models import PortInboundDaily, UnlocodePort, Vessel, VesselSchedule
+from app.services.port_reception import LIVE_RECENCY, silent_ports_now
 from app.services.schedule_evaluator import ARRIVED_RADIUS_KM
 from app.services.sea_router import KM_PER_NM
 from app.services.ship_records import is_latest_record
@@ -30,7 +32,6 @@ logger = logging.getLogger(__name__)
 RUN_INTERVAL_SECONDS = 10 * 60
 # Let the schedule evaluator run first after a restart
 STARTUP_DELAY_SECONDS = 5 * 60
-LIVE_RECENCY = timedelta(hours=48)
 UNDER_WAY_KNOTS = 3.0  # As in the vessel state classifier
 
 
@@ -76,17 +77,27 @@ async def vessels_inbound(db: AsyncSession, port_id: int, now: datetime) -> list
 
 
 async def record_inbound_counts(db: AsyncSession, now: datetime) -> int:
-    """Add this moment's count of every port with a destination code to its day. Returns the number of ports."""
+    """Add this moment's count of every port with a destination code to its day. Returns the number of ports.
+
+    A run in which a port is unknown is left out, so a day with too few runs becomes unknown.
+    """
     counts_query = _inbound(
         select(UnlocodePort.oil_port_id, func.count()).select_from(Vessel), now
     ).where(UnlocodePort.oil_port_id.isnot(None))
     counts = dict((await db.execute(counts_query.group_by(UnlocodePort.oil_port_id))).all())
     linked_ports = select(UnlocodePort.oil_port_id).where(UnlocodePort.oil_port_id.isnot(None)).distinct()
     port_ids = (await db.execute(linked_ports)).scalars().all()
+    day = now.astimezone(timezone.utc).date()
+    unknown = await silent_ports_now(db, set(port_ids) - counts.keys(), now)
+    # Nothing was heard there for 48 hours, so the zeros counted earlier today are unknown too
+    await db.execute(delete(PortInboundDaily).where(
+        PortInboundDaily.port_id.in_(unknown), PortInboundDaily.stat_date == day, PortInboundDaily.inbound_sum == 0,
+    ))
+    port_ids = [port_id for port_id in port_ids if port_id not in unknown]
     if not port_ids:
+        await db.commit()
         return 0
 
-    day = now.astimezone(timezone.utc).date()
     rows = []
     for port_id in port_ids:
         count = counts.get(port_id, 0)
