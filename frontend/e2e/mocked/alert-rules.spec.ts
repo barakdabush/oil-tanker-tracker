@@ -44,12 +44,12 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/alerts");
 });
 
-test("shows both values with their unit and period, and counts open alerts in the menu", async ({ page }) => {
+test("shows both values with their unit, and counts open alerts in the menu", async ({ page }) => {
   const openAlert = page.getByTestId("triggered-alert").first();
   await expect(openAlert).toContainText("Cristobal");
   await expect(openAlert).toContainText("Alert started 5 hours ago");
-  await expect(openAlert.getByTestId("alert-current")).toHaveText("↑ 24.0 hours last 7 days");
-  await expect(openAlert.getByTestId("alert-before")).toHaveText("14.9 hours 7 days before");
+  await expect(openAlert.getByTestId("alert-current")).toHaveText("↑ 24.0 hours");
+  await expect(openAlert.getByTestId("alert-before")).toHaveText("was 14.9 hours");
   await expect(openAlert).toHaveAttribute("href", "/ports?port_id=7");
   await expect(page.getByTestId("open-alerts-badge")).toHaveText("1");
 

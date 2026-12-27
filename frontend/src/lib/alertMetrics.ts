@@ -6,8 +6,7 @@ interface AlertMetricInfo {
   /** The two compared values: what each one is and the time it covers */
   currentPeriod: string;
   beforePeriod: string;
-  /** The same two periods in a few words, written on the bars */
-  currentShort: string;
+  /** The earlier period in a few words, written on the bar */
   beforeShort: string;
   targetKind: "port" | "chokepoint" | null;
   unitLabel: string;
@@ -21,8 +20,7 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
     label: "Port wait time",
     currentPeriod: "average of the last 7 days",
     beforePeriod: "average of the 7 days before that",
-    currentShort: "last 7 days",
-    beforeShort: "7 days before",
+    beforeShort: "was",
     targetKind: "port",
     unitLabel: "hours",
     defaultThreshold: 6,
@@ -33,7 +31,6 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
     label: "Ships waiting at port",
     currentPeriod: "waiting now",
     beforePeriod: "median of the last 7 days",
-    currentShort: "now",
     beforeShort: "usual",
     targetKind: "port",
     unitLabel: "ships",
@@ -45,24 +42,22 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
     label: "Strait traffic",
     currentPeriod: "entered in the last 24 hours",
     beforePeriod: "daily average of the 7 days before that",
-    currentShort: "last 24 h",
-    beforeShort: "usual day",
+    beforeShort: "usual",
     targetKind: "chokepoint",
     unitLabel: "tankers a day",
     defaultThreshold: 20,
-    format: (v) => `${Math.round(v)} tankers a day`,
+    format: (v) => `${Math.round(v)} tankers/day`,
   },
   brent_price: {
     icon: "🛢️",
     label: "Brent price",
     currentPeriod: "latest price",
     beforePeriod: "24 hours earlier",
-    currentShort: "now",
-    beforeShort: "24 h earlier",
+    beforeShort: "was",
     targetKind: null,
     unitLabel: "USD a barrel",
     defaultThreshold: 3,
-    format: (v) => `$${v.toFixed(2)} a barrel`,
+    format: (v) => `$${v.toFixed(2)}/barrel`,
   },
 };
 

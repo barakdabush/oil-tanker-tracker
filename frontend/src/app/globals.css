@@ -583,16 +583,13 @@ html, body {
   display: block;
 }
 
-.triggered-alert-comparison {
-  display: grid;
-  gap: 4px;
-}
-
 .triggered-alert-track {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  min-height: 24px;
+  min-height: 30px;
   border-radius: 4px;
   background: rgba(148, 163, 184, 0.12);
 }
@@ -604,22 +601,34 @@ html, body {
   background: #1d63b8;
 }
 
-.triggered-alert-before .triggered-alert-bar {
-  background: #475569;
-}
-
-.triggered-alert-cut {
-  position: relative;
-  padding-left: 6px;
-  color: #fff;
+/* Ticks above and below the text, so the mark never strikes through a number */
+.triggered-alert-mark {
+  position: absolute;
+  inset: -3px auto -3px 0;
+  width: 3px;
+  margin-left: -2px;
+  background: linear-gradient(var(--text-primary) 9px, transparent 9px calc(100% - 9px), var(--text-primary) 0);
 }
 
 .triggered-alert-value {
   position: relative;
-  padding: 2px 8px;
+  padding: 0 8px;
   color: #fff;
   font-size: 12px;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.triggered-alert-before {
+  margin-left: auto;
+}
+
+.triggered-alert-before::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 11px;
+  margin-right: 5px;
+  background: var(--text-primary);
 }
 
 .alert-group {
