@@ -22,7 +22,24 @@ types, so they are not used.
 - Ships certified for both oil products and chemicals count as product tankers.
 - "Gas carrier" is the EU MRV wording for LPG carriers; it lists LNG carriers apart.
 - The daily job `vessel_registry_fetcher.py` writes the types. It also logs the ships that the register calls
-  something else (tugs, container ships): some may report a wrong IMO.
+  something else (tugs, container ships), and which of them are hidden.
+
+## Ships that are no tankers
+
+Some ships report as a tanker by mistake. Others never did: receivers near San Francisco, Venice and Hamburg mixed
+their message with that of a tanker, so a ro-ro ship had the size of a VLCC. When the register is clear about such a ship, the daily job
+sets `vessels.is_other_ship`, and the shared rule for shown ships (`commercial_tanker_filter`) hides it on every screen:
+
+| What the register row says | Hidden when |
+|---|---|
+| A type from the EU MRV reports, which a verifier checked | it is any kind but a tanker, gas carrier, combination carrier or FSRU |
+| Any other type | it is a container, passenger, ro-ro, vehicle, refrigerated, livestock or fishing ship or a yacht, and the row has the MMSI of the ship |
+
+- **When unsure, a ship stays.** "Cargo" and "Other Type" stay, as the register uses them for real tankers too, such as
+  INDEPENDENCE (IMO 9710191). Tugs stay, as the largest push oil barges (PRIDE, ATB FREEPORT).
+- On 27 December 2026 it hid 25 of 12,876 ships, 15 of them on the map. Web sources agree for the four that were checked by hand.
+- **Limit:** a real tanker that sends the IMO number of another kind of ship would be hidden too. None was found. The log of the daily
+  job names every hidden ship.
 
 ## Size class
 

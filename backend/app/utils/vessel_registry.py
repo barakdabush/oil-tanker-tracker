@@ -33,6 +33,8 @@ class RegistryEntry:
     gross_tonnage: Optional[float]
     deadweight_source: str = DWT_SOURCE_REGISTRY
     draught: Optional[float] = None
+    is_type_verified: bool = False  # From the EU MRV reports, which a verifier checks
+    mmsi: Optional[int] = None
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ import asyncio
 import csv
 import logging
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional, TypeVar
 
@@ -23,7 +24,7 @@ from app.database import async_session
 from app.models import Vessel
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.utils.cargo import DWT_SOURCE_HORMUZ_NOW, DWT_SOURCE_US_FLEET, estimate_dwt_from_dimensions, is_another_ships_dwt
-from app.utils.tanker_types import SOURCE_HORMUZ_NOW, classify_tanker, is_other_ship_kind, size_class
+from app.utils.tanker_types import SOURCE_HORMUZ_NOW, classify_tanker, is_other_ship_kind, is_surely_no_tanker, size_class
 from app.utils.vessel_registry import RegistryEntry, match_registry
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ RETRY_SECONDS = 60 * 60
 STARTUP_DELAY_SECONDS = 60
 UPDATE_CHUNK = 200
 OTHER_KIND_SEEN_DAYS = 2
+_VERIFIED_SOURCE = "eu_mrv"
 
 
 def _positive(raw: Optional[str]) -> Optional[float]:
@@ -60,7 +62,13 @@ def parse_registry_csv(lines: Iterable[str], wanted_imos: set[int]) -> dict[int,
         if deadweight or gross_tonnage or ship_type:
             imo = int(row["imo"])
             entries[imo] = RegistryEntry(
-                imo, ship_type, deadweight, gross_tonnage, draught=_positive(row.get("ship_draught"))
+                imo,
+                ship_type,
+                deadweight,
+                gross_tonnage,
+                draught=_positive(row.get("ship_draught")),
+                is_type_verified=_VERIFIED_SOURCE in (row.get("sources") or ""),
+                mmsi=int(mmsi) if (mmsi := row.get("mmsi") or "").isdigit() else None,
             )
     return entries
 
@@ -75,9 +83,8 @@ def add_us_fleet(entries: dict[int, RegistryEntry], lines: Iterable[str], wanted
         known = entries.get(imo)
         if known is None or not known.deadweight:
             ship_type = known.ship_type if known else (row["Ship Type"] or "").strip()
-            entries[imo] = RegistryEntry(
-                imo, ship_type, deadweight, _positive(row["Gross Tons"]), DWT_SOURCE_US_FLEET, known and known.draught
-            )
+            filled = replace(known or RegistryEntry(imo, "", None, None), ship_type=ship_type, deadweight=deadweight)
+            entries[imo] = replace(filled, gross_tonnage=_positive(row["Gross Tons"]), deadweight_source=DWT_SOURCE_US_FLEET)
 
 
 def known_source(vessel) -> Optional[str]:
@@ -91,10 +98,16 @@ def known_source(vessel) -> Optional[str]:
     return DWT_SOURCE_HORMUZ_NOW if vessel.dwt and vessel.dwt % 100 else None
 
 
+def _is_other_ship(vessel, entry: Optional[RegistryEntry]) -> bool:
+    return entry is not None and is_surely_no_tanker(
+        entry.ship_type, is_type_verified=entry.is_type_verified, is_same_mmsi=entry.mmsi == vessel.mmsi
+    )
+
+
 def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]:
     """The columns to write for one ship, or None when it is already up to date."""
     source = known_source(vessel)
-    changes: dict = {"dwt_source": source, "registered_draft": None}
+    changes: dict = {"dwt_source": source, "registered_draft": None, "is_other_ship": _is_other_ship(vessel, entry) or None}
     if is_another_ships_dwt(vessel.dwt, source, vessel.length, vessel.beam):
         source = None
         changes |= {"dwt": estimate_dwt_from_dimensions(vessel.length, vessel.beam), "dwt_source": None}
@@ -127,9 +140,10 @@ def changes_for_vessel(vessel, entry: Optional[RegistryEntry]) -> Optional[dict]
 
 
 def ships_of_another_kind(vessels, entries: dict[int, RegistryEntry]) -> list[str]:
-    """Ships that report as tankers but that the register calls something else, for a manual check."""
+    """Ships that report as tankers but that the register calls something else, for a manual check. Some are hidden."""
     return [
         f"{v.name or v.mmsi} (MMSI {v.mmsi}, IMO {v.imo}): {entries[v.imo].ship_type}"
+        f"{', hidden' if _is_other_ship(v, entries[v.imo]) else ''}"
         for v in vessels
         if v.imo in entries and is_other_ship_kind(entries[v.imo].ship_type)
     ]
@@ -158,7 +172,7 @@ class VesselRegistryFetcher:
                     select(
                         Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.length, Vessel.beam,
                         Vessel.dwt, Vessel.dwt_source, Vessel.is_gas_carrier, Vessel.registered_draft,
-                        Vessel.max_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen,
+                        Vessel.max_draft, Vessel.tanker_type, Vessel.tanker_type_source, Vessel.last_seen, Vessel.is_other_ship,
                     )
                     .order_by(Vessel.mmsi)
                 )
