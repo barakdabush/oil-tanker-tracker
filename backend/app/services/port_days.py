@@ -1,7 +1,8 @@
 """Ships and waits at ports per UTC day, for the charts of the Ports page.
 
 Finished days come from `port_presence_daily`: the average over the day, on the same basis as the live count (river
-barges left out, each ship once). The last day is not a full one: it holds the ships there now. An unknown day has no row.
+barges left out, each ship once). The last day is not a full one: it holds the ships there now. An unknown day has no row,
+and neither has today at a port that we do not hear.
 """
 
 from collections import defaultdict
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, PortPresenceDaily, Vessel
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_reception import silent_ports_now
 from app.services.ship_records import is_latest_record
 from app.types.port_presence import LIVE, PortDayShips, WorldDay
 from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES
@@ -92,7 +94,9 @@ async def load_port_days(
     today = now.astimezone(timezone.utc).date()
     finished = await _load_finished_days(db, since, today, port_ids)
     live = await _load_now(db, now, port_ids)
-    ports = sorted({day.port_id for day in finished} | live.keys())
+    without_ships = {day.port_id for day in finished} - live.keys()
+    empty = without_ships - await silent_ports_now(db, without_ships, now)
+    ports = sorted(live.keys() | empty)
     return finished + [live.get(port_id, PortDayShips(port_id, today, 0, 0, None, None, LIVE)) for port_id in ports]
 
 

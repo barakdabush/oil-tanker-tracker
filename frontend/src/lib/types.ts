@@ -300,8 +300,8 @@ export interface Port {
   longitude: number;
   oil_capacity_barrels: number | null;
   max_parallel_berths?: number | null;
-  live_berthed_count?: number;
-  live_waiting_count?: number;
+  live_berthed_count?: number | null; // null: unknown, we hear no ships near the port
+  live_waiting_count?: number | null;
   avg_berthed_count?: number | null;
   berth_utilization_pct?: number | null;
   usage_level?: "full" | "high" | "normal" | "low" | null;

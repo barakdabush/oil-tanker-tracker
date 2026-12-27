@@ -11,6 +11,8 @@ A day on which many ships of a port went silent is unknown whatever the source: 
 could not hear them. Inland barges are left out, as in the live count. `port_daily_stats` includes them, so the check
 at midnight does too.
 
+A port with 0 ships all day is unknown too when no ship at all was heard near it (`port_reception`).
+
 A ship counts once, also on days before its MMSI changed: a replaced record stands for the ship as long as no newer
 record of it is in a port. Blind days are stored too, and readers leave them out (`data_coverage_daily`).
 """
@@ -32,6 +34,7 @@ from app.database import async_session
 from app.models import PortDailyStat, PortPresenceDaily, Vessel, VesselStateHistory
 from app.services.data_checks.runner import busy_reason
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_reception import silent_ports_before
 from app.services.port_stats_backfill import count_ships_at, load_zones
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
@@ -53,7 +56,7 @@ AREAS_CHANGED_ON = date(2026, 12, 18)
 # were added that evening had 0 ships. A replay cannot help: that wrong history is what it would be judged by
 FIRST_DAY = date(2026, 12, 4)
 # Raise it when a change of this file gives other values: all days are then worked out again
-CALCULATION = 2  # 2: with the waits
+CALCULATION = 2  # 2: with the waits, and unknown instead of 0 where we heard no ship
 REPLAYS_PER_DAY = 8
 MAX_REPLAY_ERROR = 0.15
 MIN_SHIPS_TO_JUDGE_REPLAY = 50
@@ -305,6 +308,19 @@ async def _replay_if_it_can_be_trusted(
     return replayed if trusted else None
 
 
+async def _without_false_zeros(session: AsyncSession, day: date, results: list[PortDay]) -> list[PortDay]:
+    """A port without ships is unknown when we heard no ship near it, or when that cannot be checked."""
+    empty = {r.port_id for r in results if r.average is not None and not any(r.average)}
+    try:
+        async with session.begin_nested():
+            silent = await silent_ports_before(session, empty, _midnight(day + timedelta(days=1)))
+    except DBAPIError as error:
+        logger.warning(f"Ships per port on {day}: the check for ships near empty ports failed, {type(error.orig).__name__}")
+        silent = empty
+    logger.info(f"Ships per port on {day}: {len(empty)} ports without ships, {len(silent)} of them unknown: {sorted(silent)}")
+    return [PortDay(r.port_id, None, UNKNOWN) if r.port_id in silent else r for r in results]
+
+
 async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
     """Work out and store one finished UTC day."""
     started = time.monotonic()
@@ -316,7 +332,7 @@ async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
     silent = {port_id for port_id, h in history.items() if _heard_too_little(h)}
     if unsure.keys() - silent or (areas_changed_later and history):
         replayed = await _replay_if_it_can_be_trusted(session, day, history)
-    results = choose_source(history, replayed, areas_changed_later)
+    results = await _without_false_zeros(session, day, choose_source(history, replayed, areas_changed_later))
     if results:
         now = datetime.now(timezone.utc)
         stmt = pg_insert(PortPresenceDaily).values([

@@ -70,6 +70,13 @@ new areas: they were live by 19:53 UTC the evening before, and a replay with the
 **One ship counts once.** After a change of MMSI a ship has two records. The live count leaves out the old one. For past
 days that would lose the ship, as then only the old record saw it. So both records are joined into one ship.
 
+**A port with 0 ships is only empty when we can hear it.** It is unknown when no ship at all was heard within 50 km in 48 hours
+(`port_reception.py`). River barges count too, as this is about our reception. The map, the graph, the charts of past days and the alert on
+waiting ships use this rule for the ships now. Finished days are checked against the stored positions. On 26 December 2026, 36 of 74
+ports showed 0, and 27 of them would become unknown, such as Ras Tanura, Basra and Ningbo-Zhoushan. That count used only the
+ships that the site shows, so with barges it can be a little lower. Limits: a port that really had no ship near it for two days shows
+"No data" too, a port with a single ship passing by keeps its 0, and 50 km and 48 hours are our choice, not tuned.
+
 Blind days (`data_coverage_daily`) are not shown.
 
 `port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the forecast use it.
@@ -141,6 +148,3 @@ On 26 December 2026, the first run: for 4 to 18 December the replay was within 4
 25 December 638 port-days came from the history, 7 were replayed and 307 were unknown. 18 of 47 ports had no normal yet, most because
 they were followed for less than 9 days. The log shows this again after each deploy: search "Ships per port" in `/api/system/logs`. There is
 one line per day, with the differences and the share of silent ships per port, and one "summary" line.
-
-**Not solved:** a port where we hear no ship at all shows 0 and not "No data", also in the live count. On that day this was so at Ras
-Tanura and Ain Sukhna, for example.

@@ -16,6 +16,7 @@ from app.services.ship_records import is_latest_record
 from app.services.port_days import add_up_world, is_in_port_now, load_port_days
 from app.services.port_inbound import vessels_inbound
 from app.services.port_overview import port_figures, vessels_in_port
+from app.services.port_reception import silent_ports_now
 from app.services.port_usual import load_usual_ships, summarize_days
 from app.types.port_presence import REPLAY, PortDayShips, UsualShips
 from app.utils.port_status import (
@@ -49,8 +50,8 @@ def _serialize_port(
     berth_geojson: Optional[str],
     anchorage_geojson: Optional[str],
     *,
-    live_berthed_count: int = 0,
-    live_waiting_count: int = 0,
+    live_berthed_count: Optional[int] = None,
+    live_waiting_count: Optional[int] = None,
     avg_berthed_count: Optional[float] = None,
     history_capacity: Optional[int] = None,
 ) -> PortResponse:
@@ -62,8 +63,8 @@ def _serialize_port(
 
     # Capacity comes from the port's own history, never a typed constant.
     resp.max_parallel_berths = history_capacity
-    resp.live_berthed_count = int(live_berthed_count)
-    resp.live_waiting_count = int(live_waiting_count)
+    resp.live_berthed_count = live_berthed_count
+    resp.live_waiting_count = live_waiting_count
     resp.avg_berthed_count = round(float(avg_berthed_count), 1) if avg_berthed_count is not None else None
     util, above_peak = berth_utilization(live_berthed_count, history_capacity)
     resp.berth_capacity_basis = "p95_daily_berthed_90d" if history_capacity else "insufficient_history"
@@ -112,6 +113,7 @@ async def list_ports(
     port_ids = [r[0].id for r in rows]
 
     live_counts: dict[int, tuple[int, int]] = {}
+    silent: set[int] = set()
     usual: dict[int, UsualShips] = {}
 
     if port_ids:
@@ -131,12 +133,13 @@ async def list_ports(
             if lr[0] is not None:
                 live_counts[int(lr[0])] = (int(lr[1] or 0), int(lr[2] or 0))
 
+        silent = await silent_ports_now(db, set(port_ids) - live_counts.keys(), now)
         usual = await load_usual_ships(db, now.date(), port_ids)
 
     serialized = []
     for r in rows:
         port_obj = r[0]
-        live_b, live_w = live_counts.get(port_obj.id, (0, 0))
+        live_b, live_w = live_counts.get(port_obj.id, (None, None) if port_obj.id in silent else (0, 0))
         port_usual = usual.get(port_obj.id)
         serialized.append(
             _serialize_port(

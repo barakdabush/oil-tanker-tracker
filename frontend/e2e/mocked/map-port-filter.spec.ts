@@ -177,3 +177,43 @@ test('A port without a destination code says that the ships on their way are unk
   await expect(graph.locator('.port-graph-legend')).toContainText('Coming: no data');
   await expect(graph.getByTestId('port-line-inbound').locator('circle, polyline')).toHaveCount(0);
 });
+
+test('A port where we hear no ships shows "No data" and not 0', async ({ page }) => {
+  const unknown = { value: null, median: null, pct_of_median: null };
+  const berths = { type: 'MultiPolygon', coordinates: [[[[44.9, 24.9], [45.1, 24.9], [45.1, 25.05], [44.9, 25.05], [44.9, 24.9]]]] };
+  const port = { country: 'Nowhere', region: 'Middle East', latitude: 25, berth_boundary_geojson: berths };
+  await page.route('**/api/vessels*', (route) => route.fulfill({ json: { vessels: [] } }));
+  await page.route('**/api/ports*', (route) => route.fulfill({
+    json: { ports: [{ ...port, id: 1, name: 'Unheard', longitude: 45, live_berthed_count: null, live_waiting_count: null }] },
+  }));
+  await page.route('**/api/ports/1/overview', (route) => route.fulfill({
+    json: {
+      port_id: 1, name: 'Unheard', inside: unknown, waiting: unknown, inbound: unknown,
+      time_in_port_hours: { ...unknown, samples: 0 }, wait_hours: { ...unknown, samples: 0 },
+      daily: Array.from({ length: 31 }, (_, i) => ({
+        date: new Date(Date.UTC(2026, 10, 27 + i)).toISOString().slice(0, 10),
+        inside: null, waiting: null, inbound: null, time_in_port_hours: null, wait_hours: null,
+        time_in_port_hours_7d: null, wait_hours_7d: null,
+      })),
+      vessels: [],
+    },
+  }));
+  await page.route('**/api/chokepoints*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/alerts/**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/satellite*', (route) => route.fulfill({ json: { detections: [] } }));
+  await page.goto('/map');
+  await expect(page.locator('.leaflet-container')).toBeVisible({ timeout: 15000 });
+  await page.waitForTimeout(1500);
+  await page.locator('.leaflet-container').click();
+  const graph = page.getByTestId('port-graph-panel');
+  await expect(graph).toContainText('We hear no ships near this port');
+  await expect(graph.locator('.port-graph-legend')).toContainText('Inside: no data');
+  await expect(graph.locator('.port-graph-legend')).toContainText('Waiting: no data');
+  await expect(graph).not.toContainText('after 7 days');
+  // Zoomed in, the map shows the number of ships at the port itself
+  const badge = page.locator('.port-berth-counter-icon');
+  await expect(async () => {
+    await page.keyboard.press('+');
+    await expect(badge).toHaveText('No data', { timeout: 700 });
+  }).toPass({ timeout: 15000 });
+});

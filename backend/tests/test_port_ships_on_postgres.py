@@ -17,9 +17,10 @@ from app.models import Vessel
 from app.services.port_code_links import link_codes_to_ports
 from app.services.port_overview import port_figures
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
-from app.api.ports import get_port_congestion, get_port_history, get_ports_summary, get_ports_trends
+from app.api.ports import get_port_congestion, get_port_history, get_ports_summary, get_ports_trends, list_ports
 from app.services import port_presence
 from app.services.alert_measurements import measure_port_queues, measure_port_waits
+from app.services.port_reception import silent_ports_before, silent_ports_now
 from app.services.port_presence import missing_days, record_port_day
 from app.services.port_stats_backfill import ZoneIndex
 from app.types.alert_rules import Measurement
@@ -55,7 +56,7 @@ def _database():
         cursor.execute(f"CREATE DATABASE {_URL.database}")
     admin.close()
     conn = _connect(_URL)
-    # The model has PostGIS columns. They stay empty here, so two stand-ins are enough to read a port without PostGIS
+    # The model has PostGIS columns. They stay empty here, so stand-ins are enough to read a port without PostGIS
     conn.cursor().execute("""
         CREATE TABLE ports (
             id INT PRIMARY KEY, name TEXT, latitude FLOAT, longitude FLOAT, country TEXT, region TEXT, port_type TEXT,
@@ -64,6 +65,7 @@ def _database():
         );
         CREATE FUNCTION ST_AsBinary(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
         CREATE FUNCTION ST_AsEWKB(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
+        CREATE FUNCTION ST_AsGeoJSON(BYTEA) RETURNS TEXT LANGUAGE sql AS 'SELECT NULL::text';
     """)
     engine = create_engine(_URL)
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in _TABLES])
@@ -497,3 +499,75 @@ async def test_the_charts_of_past_days_show_averages_and_gaps(db, session):
 
     trend = (await get_ports_summary(days=14, db=session))["global_trend"]
     assert [day["berthed_count"] for day in trend] == [7.3] * 4 + [None] + [7.3] * 5 + [0]
+
+
+def _heard_at(db, mmsi, latitude, longitude, *, hours_ago=1.0):
+    seen = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    _ship(db, mmsi, seen=seen)
+    db.execute("UPDATE vessels SET last_lat = %s, last_lon = %s WHERE mmsi = %s", (latitude, longitude, mmsi))
+
+
+async def test_a_port_is_heard_when_any_ship_reported_within_50_km_in_48_hours(db, session):
+    db.execute("INSERT INTO ports VALUES (90, 'Date line', 0, 179.9), (91, 'Far north', 69, 33)")
+    _heard_at(db, 1, 52.3, 4.48)  # 44 km from Rotterdam
+    _heard_at(db, 2, 24.367, 57.3)  # 56 km from Sohar
+    _heard_at(db, 3, 4.4, 7.2, hours_ago=49)  # At Bonny, too long ago
+    _heard_at(db, 4, 0, -179.9)  # 22 km from the port at the date line
+    _heard_at(db, 5, 69, 34)  # 40 km: a degree is short up there
+    now = datetime.now(timezone.utc)
+    assert await silent_ports_now(session, [ROTTERDAM, SOHAR, BONNY, 90, 91], now) == {SOHAR, BONNY}
+    assert await silent_ports_now(session, [ROTTERDAM], now) == set()
+    assert await silent_ports_now(session, [], now) == set()
+
+
+async def test_no_screen_shows_0_at_a_port_that_we_do_not_hear(db, session):
+    """Rotterdam is empty but a barge passes by. At Bonny we hear nothing."""
+    now = datetime.now(timezone.utc)
+    _barge(db, 244000001)
+    db.execute("UPDATE vessels SET last_seen = %s, last_lat = 51.95, last_lon = 4.4", (now,))
+    for port_id in (ROTTERDAM, BONNY):
+        for age in range(1, 11):
+            db.execute(
+                "INSERT INTO port_presence_daily (port_id, stat_date, inside_avg, waiting_avg, data_source) "
+                "VALUES (%s, %s, 3, 3, 'history')", (port_id, now.date() - timedelta(days=age)),
+            )
+
+    ports = {port.id: port for port in (await list_ports(limit=100, offset=0, region=None, search=None, db=session)).ports}
+    assert (ports[ROTTERDAM].live_berthed_count, ports[ROTTERDAM].live_waiting_count) == (0, 0)
+    assert ports[ROTTERDAM].berth_utilization_pct == 0
+    assert (ports[BONNY].live_berthed_count, ports[BONNY].live_waiting_count) == (None, None)
+    assert (ports[BONNY].berth_utilization_pct, ports[BONNY].avg_berthed_count) == (None, 3)
+
+    figures = {port_id: await port_figures(session, port_id, [], 0, now) for port_id in (ROTTERDAM, BONNY)}
+    assert (figures[ROTTERDAM]["inside"]["value"], figures[ROTTERDAM]["daily"][-1]["waiting"]) == (0, 0)
+    assert (figures[BONNY]["inside"]["value"], figures[BONNY]["daily"][-1]["waiting"]) == (None, None)
+
+    today = now.date().isoformat()
+    last_days = {p: (await get_port_history(p, days=30, db=session))["series"][-1]["date"] for p in (ROTTERDAM, BONNY)}
+    assert last_days[ROTTERDAM] == today and last_days[BONNY] < today
+    # Without a value there is no alert that the ships left
+    assert await measure_port_queues(session, now) == [Measurement(ROTTERDAM, "Rotterdam", 0.0, 3.0)]
+
+
+async def test_a_past_day_without_ships_is_unknown_when_nothing_was_heard_near_the_port(db, session, monkeypatch):
+    for port_id in (ROTTERDAM, BONNY):
+        _midnight_count(db, 0, 0, days_ago=3, port=port_id)
+    _ship(db, 1)
+    _lies_at(db, 1, 51.95, 4.0, 5, 6)  # Passes Rotterdam
+    end = DAY + timedelta(days=1)
+    assert await silent_ports_before(session, [ROTTERDAM, BONNY], end) == {BONNY}
+    # Heard only on a later day
+    assert await silent_ports_before(session, [ROTTERDAM], DAY) == {ROTTERDAM}
+
+    days = {day.port_id: day for day in await record_port_day(session, DAY.date())}
+    assert (days[ROTTERDAM].average, days[ROTTERDAM].source) == ((0, 0), HISTORY)
+    assert (days[BONNY].average, days[BONNY].source) == (None, UNKNOWN)
+
+    # When it cannot be checked, 0 is not known either
+    monkeypatch.setattr(port_presence, "silent_ports_before", _fails)
+    days = {day.port_id: day for day in await record_port_day(session, DAY.date())}
+    assert days[ROTTERDAM].source == UNKNOWN
+
+
+async def _fails(session, *_):
+    await session.execute(text("SELECT 1 / 0"))

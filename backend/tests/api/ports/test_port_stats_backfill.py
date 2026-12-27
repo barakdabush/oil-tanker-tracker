@@ -73,6 +73,9 @@ class _R:
     def all(self):
         return self._rows
 
+    def scalars(self):
+        return self
+
 
 def _cov(d, status, reason=None, src="live"):
     return SimpleNamespace(
@@ -87,6 +90,7 @@ async def test_trends_returns_series_with_source_and_coverage():
     db = SimpleNamespace(execute=AsyncMock(side_effect=[
         _R([(1, _date(2026, 12, 5), 2.0, 3.0, 4.0, 3.0, "replay")]),
         _R([]),  # No ships now
+        _R([1]),  # but one was heard nearby, so the port is empty
         _R([(1, _date(2026, 12, 5), 2.0, 3.0)]),
         _R([(1, "Fujairah", "UAE", "Gulf")]),
         _R([_cov("2026-12-01", "ok", None, "backfill"), _cov("2026-11-30", "blind", "no_positions", "none")]),

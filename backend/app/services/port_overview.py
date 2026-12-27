@@ -16,6 +16,7 @@ from app.models import (
 )
 from app.services.port_days import is_in_port_now
 from app.services.port_inbound import has_destination_code
+from app.services.port_reception import silent_ports_now
 from app.services.ship_records import of_shown_ship
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
@@ -98,8 +99,10 @@ async def port_figures(
     # Far enough back for the 7-day average of the graph's first day
     history_start = now - timedelta(days=COUNT_WINDOW_DAYS + PERIOD_DAYS)
 
-    def live_count(state: str) -> int:
-        return sum(1 for vessel in in_port if vessel.operational_state == state)
+    unheard = not in_port and bool(await silent_ports_now(db, [port_id], now))
+
+    def live_count(state: str) -> Optional[int]:
+        return None if unheard else sum(1 for vessel in in_port if vessel.operational_state == state)
 
     stays = await _stay_samples(db, port_id, history_start)
     waits = await _wait_samples(db, port_id, history_start)

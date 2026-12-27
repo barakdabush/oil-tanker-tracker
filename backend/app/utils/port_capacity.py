@@ -30,13 +30,13 @@ def derive_berth_capacity(
     return cap if cap > 0 else None
 
 
-def berth_utilization(live_berthed: int, capacity: Optional[int]) -> tuple[Optional[float], bool]:
+def berth_utilization(live_berthed: Optional[int], capacity: Optional[int]) -> tuple[Optional[float], bool]:
     """Return ``(utilization_pct capped at 100, above_typical_peak)``.
 
     ``above_typical_peak`` is True when live traffic exceeds the port's usual busy-day
     level, which a percentage alone cannot express once capped.
     """
-    if not capacity or capacity <= 0:
+    if live_berthed is None or not capacity or capacity <= 0:
         return None, False
     raw = (live_berthed / float(capacity)) * 100.0
     return round(min(100.0, raw), 1), raw > 100.0

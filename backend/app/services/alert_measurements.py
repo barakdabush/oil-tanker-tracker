@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_reception import silent_ports_now
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
@@ -102,7 +103,8 @@ async def measure_port_queues(db: AsyncSession, now: datetime) -> list[Measureme
 
     waiting_now = await _waiting_now(db, now)
     usual = await load_usual_ships(db, today)
-    ports = await db.execute(select(Port.id, Port.name).where(Port.id.in_(usual)))
+    silent = await silent_ports_now(db, usual.keys() - waiting_now.keys(), now)
+    ports = await db.execute(select(Port.id, Port.name).where(Port.id.in_(usual.keys() - silent)))
     return [
         Measurement(port_id, name, float(waiting_now.get(port_id, 0)), float(usual[port_id].recent_waiting))
         for port_id, name in ports
