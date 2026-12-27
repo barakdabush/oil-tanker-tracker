@@ -84,6 +84,12 @@ async def test_sts_counts_need_two_shown_ships_and_an_open_event(both, session):
     assert (await get_agent_intel_context(days=3, top_events=1, db=session)).analytics.ongoing_sts == 1
 
 
+async def test_a_ship_that_is_surely_no_tanker_is_hidden_like_a_barge(both, session):
+    both.execute(ship(TANKER + 1, last_speed=9, is_other_ship="true"))
+    both.execute(ship(TANKER + 2, last_speed=9, is_other_ship="false"))
+    assert (await get_dashboard(db=session)).fleet.total_vessels == 2
+
+
 async def test_cargo_charts(both, session):
     assert [(flow.volume_barrels, flow.vessel_count) for flow in await get_oil_flow(days=30, db=session)] == [(2_000_000, 2)]
     assert [day.volume_barrels for day in await get_volume_over_time(days=30, db=session)] == [1_000_000, 1_000_000]

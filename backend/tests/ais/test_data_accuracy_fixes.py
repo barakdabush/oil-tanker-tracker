@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import BigInteger, Column, Float, Integer, MetaData, String, Table, create_engine, select, text
+from sqlalchemy import BigInteger, Boolean, Column, Float, Integer, MetaData, String, Table, create_engine, select, text
 
 from app.api.system import _volume_status
 from app.services import dark_fleet_detector as dfd
@@ -53,9 +53,10 @@ def test_sql_filters_agree_with_python():
     """The filter, its raw SQL form and the Python rule, over many sizes, numbers and countries."""
     engine = create_engine("sqlite://")
     table = Table("v", MetaData(), Column("id", Integer, primary_key=True), Column("length", Float), Column("beam", Float),
-                  Column("dwt", Float), Column("dwt_source", String), Column("imo", BigInteger), Column("mmsi", BigInteger))
+                  Column("dwt", Float), Column("dwt_source", String), Column("imo", BigInteger), Column("mmsi", BigInteger),
+                  Column("is_other_ship", Boolean))
     table.metadata.create_all(engine)
-    ships = [ship[:6] for ship in VESSELS] + ALL_COMBINATIONS
+    ships = [(*ship[:5], None, ship[5]) for ship in VESSELS] + ALL_COMBINATIONS
     with engine.begin() as conn:
         conn.execute(table.insert(), [{"id": i} | dict(zip(COLUMNS, ship)) for i, ship in enumerate(ships)])
         in_filter = set(conn.execute(select(table.c.id).where(commercial_tanker_filter(table.c))).scalars())

@@ -7,7 +7,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.services.ais_ingestion import _set_feed_tanker_type
 from app.services.hormuz_now_ingestion import parse_hormuz_snapshot
-from app.services.vessel_registry_fetcher import changes_for_vessel, parse_registry_csv, ships_of_another_kind
+from app.services.vessel_registry_fetcher import add_us_fleet, changes_for_vessel, parse_registry_csv, ships_of_another_kind
 from app.services.vessel_writer import _vessel_upsert
 from app.utils.geo import bow_direction
 from app.utils.tanker_types import SOURCES_ABOVE_FEED, size_class, type_from_text
@@ -17,7 +17,7 @@ from app.utils.vessel_registry import RegistryEntry
 def _ship(**overrides):
     ship = dict(
         mmsi=1, imo=9000001, name="ATLAS", length=183.0, beam=32.0, dwt=None, dwt_source=None, is_gas_carrier=None,
-        max_draft=None, registered_draft=None, tanker_type=None, tanker_type_source=None,
+        max_draft=None, registered_draft=None, tanker_type=None, tanker_type_source=None, is_other_ship=None,
     )
     return SimpleNamespace(**(ship | overrides))
 
@@ -109,6 +109,48 @@ def test_ships_the_register_calls_something_else_are_listed():
     entries = {1: RegistryEntry(1, "Articulated Pusher Tug", None, None), 2: RegistryEntry(2, "Oil tanker", 1, 1),
                3: RegistryEntry(3, "", 1, 1)}
     assert ships_of_another_kind(ships, entries) == ["TUG ONE (MMSI 1, IMO 1): Articulated Pusher Tug"]
+
+
+REGISTER = """imo,deadweight,gross_tonnage,ship_type,sources,mmsi
+9320556,,90049,Passenger ship (Cruise Passenger ship),eu_mrv,310624000
+9578969,45200,50720,Container/ro-ro cargo ship,eu_mrv,247314200
+9417713,4250,7473,Other ship types,eu_mrv,257709000
+8222666,,1032,Passengers Ship,,477995063
+9240445,,70933,Combination carrier,eu_mrv,
+9710191,,29923,Cargo,,338188000
+9369423,798,1052,Pusher Tug,,366341000
+9603843,,,Bulk Carrier,,574000920
+9691474,,,Cargo,,525023160
+9000001,,,Passengers Ship,,311000001
+9000002,49000,30000,Oil tanker,eu_mrv,311000002
+"""
+
+
+@pytest.mark.parametrize("imo, mmsi, hidden", [
+    (9320556, 310624000, True),   # QUEEN VICTORIA, a cruise ship
+    (9578969, 303829046, True),   # CAPE STARR: a new flag and MMSI, but the type is verified
+    (9417713, 257709000, True),   # SIEM TOPAZ, an offshore ship
+    (8222666, 477995063, True),   # MAN FOO, a ferry in Hong Kong
+    (9240445, 352898793, None),   # NORAH: a combination carrier can carry oil
+    (9710191, 338188000, None),   # INDEPENDENCE: a real tanker that the register calls "Cargo"
+    (9369423, 366341000, None),   # PRIDE: a tug that pushes an oil barge
+    (9603843, 574000920, None),   # A type that was not verified and could be a mistake
+    (9691474, 525023160, None),   # SPOB SEROJA VIII, an oil barge
+    (9000001, 311000009, None),   # Not verified, and another MMSI: perhaps a wrong IMO
+    (9000002, 311000002, None),
+    (9000003, 311000003, None),   # Not in the register
+])
+def test_only_what_is_surely_no_tanker_is_hidden(imo, mmsi, hidden):
+    entries = parse_registry_csv(REGISTER.splitlines(keepends=True), {imo})
+    changes = changes_for_vessel(_ship(imo=imo, mmsi=mmsi, is_other_ship=not hidden), entries.get(imo))
+    assert changes["is_other_ship"] is hidden
+
+
+def test_the_us_fleet_list_keeps_what_the_register_knows():
+    entries = parse_registry_csv(REGISTER.splitlines(keepends=True), {9320556})
+    add_us_fleet(entries, ["IMO NUMBER,Ship Type,Gross Tons,Deadweight Tons\n", "9320556,Tanker,1,7000\n"], {9320556})
+    entry = entries[9320556]
+    assert (entry.deadweight, entry.is_type_verified, entry.mmsi) == (7000, True, 310624000)
 
 
 def test_parser_keeps_a_row_that_only_has_a_type():
