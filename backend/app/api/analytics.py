@@ -12,17 +12,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
-    AISGap, STSEvent, ChokepointTransit,
     MarketBarDaily, OilMarketSnapshot,
 )
 from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
-from app.services.ship_records import is_latest_record, of_shown_ship
+from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.ship_records import of_shown_ship
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
     FleetStatus, DashboardStats, CargoEventResponse,
     IngestionDataPoint, PositionSourceStat,
 )
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 logger = logging.getLogger(__name__)
 
@@ -35,46 +35,8 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     from app.api.alerts import get_chokepoint_statuses
 
     now = datetime.now(timezone.utc)
-    tanker_len_filter = and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel))
-
-    # Fleet counts
-    total = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter)
-    )).scalar() or 0
-    in_transit = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed > 3)
-    )).scalar() or 0
-    at_port = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed <= 1)
-    )).scalar() or 0
-    loaded = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "laden")
-    )).scalar() or 0
-    ballast = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "ballast")
-    )).scalar() or 0
-
-    # Dark vessels
-    currently_dark = (await db.execute(
-        select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
-        )
-    )).scalar() or 0
-    out_of_range = (await db.execute(
-        select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
-        )
-    )).scalar() or 0
-
-    # Ongoing STS events (must still be open, i.e. end_time IS NULL)
-    ongoing_sts = (await db.execute(
-        select(func.count()).select_from(STSEvent).where(
-            and_(
-                STSEvent.status.in_(["detected", "ongoing"]),
-                STSEvent.end_time.is_(None),
-            )
-        )
-    )).scalar() or 0
+    fleet = await load_fleet_status(db)
+    ongoing_sts = await count_ongoing_sts(db)
 
     # Live congested chokepoints (shared logic with /api/alerts/chokepoints)
     chokepoints = await get_chokepoint_statuses(db)
@@ -85,7 +47,7 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     cargo_q = (
         select(CargoEvent, Port.name.label("port_name"))
         .outerjoin(Port, CargoEvent.port_id == Port.id)
-        .where(CargoEvent.created_at > cutoff_24h)
+        .where(CargoEvent.created_at > cutoff_24h, of_shown_ship(CargoEvent.mmsi))
         .order_by(desc(CargoEvent.created_at))
         .limit(10)
     )
@@ -99,26 +61,13 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
         evt.port_name = row.port_name
         cargo_events_formatted.append(CargoEventResponse.model_validate(evt))
 
-    # Daily volume
-    volume_result = await db.execute(
-        select(func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0))
-        .where(CargoEvent.created_at > cutoff_24h)
-    )
-    daily_volume = volume_result.scalar() or 0
+    _, daily_volume = await load_cargo_moved(db, cutoff_24h)
 
     # Active alerts = dark + ongoing sts + congested chokepoints
-    active_alerts = currently_dark + ongoing_sts + congested_chokepoints
+    active_alerts = fleet.currently_dark + ongoing_sts + congested_chokepoints
 
     return DashboardStats(
-        fleet=FleetStatus(
-            total_vessels=total,
-            in_transit=in_transit,
-            at_port=at_port,
-            currently_dark=currently_dark,
-            out_of_range=out_of_range,
-            loaded=loaded,
-            ballast=ballast,
-        ),
+        fleet=fleet,
         active_alerts=active_alerts,
         ongoing_sts_events=ongoing_sts,
         congested_chokepoints=congested_chokepoints,
@@ -146,6 +95,7 @@ async def get_oil_flow(
         .where(and_(
             CargoEvent.created_at > cutoff,
             CargoEvent.event_type == "loading",
+            of_shown_ship(CargoEvent.mmsi),
         ))
         .group_by(Port.region)
         .order_by(desc("volume"))
@@ -178,7 +128,7 @@ async def get_volume_over_time(
             func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0).label("volume"),
             func.count().label("count"),
         )
-        .where(CargoEvent.created_at > cutoff)
+        .where(CargoEvent.created_at > cutoff, of_shown_ship(CargoEvent.mmsi))
         .group_by("date")
         .order_by("date")
     )
@@ -214,6 +164,7 @@ async def get_top_routes(
         )
         .join(origin, VoyageLeg.origin_port_id == origin.id)
         .join(dest, VoyageLeg.destination_port_id == dest.id)
+        .where(of_shown_ship(VoyageLeg.mmsi))
         .group_by(origin.name, dest.name)
         .order_by(desc("voyage_count"))
         .limit(limit)
@@ -235,40 +186,7 @@ async def get_top_routes(
 @router.get("/fleet-status", response_model=FleetStatus)
 async def get_fleet_status(db: AsyncSession = Depends(get_db)):
     """Get current fleet status breakdown."""
-    tanker_len_filter = and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel))
-    total = (await db.execute(select(func.count()).select_from(Vessel).where(tanker_len_filter))).scalar() or 0
-    in_transit = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed > 3)
-    )).scalar() or 0
-    at_port = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.last_speed <= 1)
-    )).scalar() or 0
-    loaded = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "laden")
-    )).scalar() or 0
-    ballast = (await db.execute(
-        select(func.count()).select_from(Vessel).where(tanker_len_filter, Vessel.cargo_status == "ballast")
-    )).scalar() or 0
-    currently_dark = (await db.execute(
-        select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
-        )
-    )).scalar() or 0
-    out_of_range = (await db.execute(
-        select(func.count()).select_from(AISGap).where(
-            and_(AISGap.status == "out_of_coverage", AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi))
-        )
-    )).scalar() or 0
-
-    return FleetStatus(
-        total_vessels=total,
-        in_transit=in_transit,
-        at_port=at_port,
-        currently_dark=currently_dark,
-        out_of_range=out_of_range,
-        loaded=loaded,
-        ballast=ballast,
-    )
+    return await load_fleet_status(db)
 
 
 @router.get("/ingestion", response_model=list[IngestionDataPoint])
@@ -603,7 +521,7 @@ async def get_oil_flow_pulse(
     # 3. Live floating storage & in-transit laden oil on water (last 24h active laden tankers)
     live_water = (
         await db.execute(
-            text("""
+            text(f"""
                 SELECT
                     COUNT(*) FILTER (
                         WHERE operational_state = 'floating_storage'
@@ -625,9 +543,10 @@ async def get_oil_flow_pulse(
                     COALESCE(SUM(COALESCE(dwt, 0.0) * :bbl_per_dwt) FILTER (
                         WHERE operational_state = 'in_transit_laden'
                     ), 0.0) AS in_transit_laden_bbl
-                FROM vessels
+                FROM vessels v
                 WHERE last_seen >= NOW() - INTERVAL '24 hours'
                   AND superseded_by_mmsi IS NULL
+                  AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                   AND cargo_status = 'laden'
                   AND (COALESCE(length, 0) >= 120 OR COALESCE(dwt, 0) >= 10000)
             """),
@@ -640,7 +559,9 @@ async def get_oil_flow_pulse(
     cargo_rows = await _optional_rows(
         db, "port cargo",
         select(cargo_day.label("day"), func.sum(CargoEvent.estimated_volume_barrels).label("bbl"))
-        .where(func.coalesce(CargoEvent.departure_time, CargoEvent.created_at) >= since_ts)
+        .where(
+            func.coalesce(CargoEvent.departure_time, CargoEvent.created_at) >= since_ts, of_shown_ship(CargoEvent.mmsi)
+        )
         .group_by("day"),
     )
     cargo_daily_map = {str(r.day): round(float(r.bbl or 0.0) / 1e6, 2) for r in cargo_rows}

@@ -174,20 +174,16 @@ def test_clean_ofac_program_and_csv_parser():
 
 @pytest.mark.asyncio
 async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts():
-    # Sequence of queries in get_fleet_status:
-    # 1: total, 2: in_transit, 3: at_port, 4: loaded, 5: ballast, 6: currently_dark, 7: out_of_range
-    fleet_scalar_vals = [120, 70, 35, 55, 42, 9, 4]
-    fleet_idx = 0
+    ships = SimpleNamespace(_mapping={"total_vessels": 120, "in_transit": 70, "at_port": 35, "loaded": 55, "ballast": 42})
+    silent = SimpleNamespace(_mapping={"currently_dark": 9, "out_of_range": 4})
 
-    async def fake_fleet_exec(stmt):
-        nonlocal fleet_idx
+    def one_row(row):
         res = MagicMock()
-        res.scalar.return_value = fleet_scalar_vals[fleet_idx]
-        fleet_idx += 1
+        res.one.return_value = row
         return res
 
     db_fleet = MagicMock()
-    db_fleet.execute = AsyncMock(side_effect=fake_fleet_exec)
+    db_fleet.execute = AsyncMock(side_effect=[one_row(ships), one_row(silent)])
     fleet = await get_fleet_status(db=db_fleet)
     assert fleet.total_vessels == 120
     assert fleet.in_transit == 70
@@ -198,12 +194,9 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert fleet.out_of_range == 4
 
     # Sequence of queries in get_dashboard:
-    # 1..8 scalars (total, in_transit, at_port, loaded, ballast, currently_dark, out_of_range,
-    #   ongoing_sts)
-    # 9: chokepoints list (get_chokepoint_statuses -> 1: Chokepoints, 2: active counts)
-    # 11: recent_cargo_events
-    # 12: daily_volume scalar
-    dash_scalars = [120, 70, 35, 55, 42, 9, 4, 3]
+    # 1: ships, 2: silent ships, 3: ongoing_sts
+    # 4, 5: get_chokepoint_statuses (chokepoints, active counts)
+    # 6: recent_cargo_events, 7: cargo events and barrels of 24 hours
     cp_malacca = SimpleNamespace(
         id=1, name="Malacca", region="SE Asia", avg_daily_oil_flow_mbd=16.0, congestion_threshold=20
     )
@@ -216,19 +209,21 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         nonlocal call_no
         call_no += 1
         res = MagicMock()
-        if call_no <= 8:
-            res.scalar.return_value = dash_scalars[call_no - 1]
-        elif call_no == 9:
+        if call_no <= 2:
+            return one_row((ships, silent)[call_no - 1])
+        if call_no == 3:
+            res.scalar.return_value = 3
+        elif call_no == 4:
             res.scalars.return_value.all.return_value = [cp_malacca, cp_hormuz]
-        elif call_no == 10:
+        elif call_no == 5:
             res.all.return_value = [
                 SimpleNamespace(chokepoint_id=1, active_count=45),  # > 20 * 1.5 => congested
                 SimpleNamespace(chokepoint_id=2, active_count=18),  # normal
             ]
-        elif call_no == 11:
+        elif call_no == 6:
             res.all.return_value = []
         else:
-            res.scalar.return_value = 5_000_000.0
+            return one_row((40, 5_000_000.0))
         return res
 
     db_dash = MagicMock()
@@ -237,6 +232,7 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert dash.fleet.loaded == 55
     assert dash.fleet.ballast == 42
     assert dash.congested_chokepoints == 1
+    assert dash.daily_volume_barrels == 5_000_000
     assert dash.active_alerts == 9 + 3 + 1  # out-of-range ships are not alerts
     assert dash.fleet.out_of_range == 4
     assert dash.daily_volume_barrels == 5_000_000.0

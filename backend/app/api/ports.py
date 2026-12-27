@@ -12,7 +12,7 @@ from app.database import get_db
 from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
 from app.schemas import PortResponse, PortListResponse, PortOverviewResponse, CargoEventResponse
 from app.api.vessels import serialize_vessels
-from app.services.ship_records import is_latest_record
+from app.services.ship_records import is_latest_record, of_shown_ship
 from app.services.port_inbound import vessels_inbound
 from app.services.port_overview import port_figures, vessels_in_port
 from app.services.port_usual import load_usual_ships, summarize_days
@@ -851,7 +851,7 @@ async def get_port_activity(
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     query = (
         select(CargoEvent)
-        .where(and_(CargoEvent.port_id == port_id, CargoEvent.created_at > cutoff))
+        .where(CargoEvent.port_id == port_id, CargoEvent.created_at > cutoff, of_shown_ship(CargoEvent.mmsi))
         .order_by(desc(CargoEvent.created_at))
         .limit(100)
     )
@@ -884,7 +884,7 @@ async def get_port_volumes(
     event_rows = (
         await db.execute(
             select(event_time, CargoEvent.event_type, CargoEvent.estimated_volume_barrels)
-            .where(and_(CargoEvent.port_id == port_id, event_time >= since))
+            .where(CargoEvent.port_id == port_id, event_time >= since, of_shown_ship(CargoEvent.mmsi))
         )
     ).all()
     coverage_rows = (
@@ -896,7 +896,7 @@ async def get_port_volumes(
     call_departures = (
         await db.execute(
             select(PortCall.departure_time).where(
-                and_(PortCall.port_id == port_id, PortCall.departure_time >= since)
+                PortCall.port_id == port_id, PortCall.departure_time >= since, of_shown_ship(PortCall.mmsi)
             )
         )
     ).scalars().all()
@@ -907,6 +907,7 @@ async def get_port_volumes(
             select(func.min(func.greatest(VesselStateHistory.started_at, cast(literal(since), DateTime(timezone=True))))).where(
                 and_(
                     VesselStateHistory.port_id == port_id,
+                    of_shown_ship(VesselStateHistory.mmsi),
                     VesselStateHistory.started_at <= datetime.now(timezone.utc),
                     or_(VesselStateHistory.ended_at.is_(None), VesselStateHistory.ended_at >= since),
                 )

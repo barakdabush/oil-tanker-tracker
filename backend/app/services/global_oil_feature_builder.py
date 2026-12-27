@@ -20,6 +20,7 @@ from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, VesselPosi
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
+from app.services.ship_records import is_latest_record, of_shown_ship
 from app.services.sts_event_filter import (
     PortContext,
     count_sts_by_day,
@@ -65,6 +66,18 @@ async def count_valid_sts_for_day(
     )
     return count_sts_by_day(events, target_date, target_date)[target_date]
 
+
+async def load_cargo_by_day(session, start: datetime, end: datetime) -> dict[date, tuple[int, float]]:
+    """``{UTC day: (port calls with cargo, barrels)}`` of the ships that are shown. A day without any is missing."""
+    day = func.date(func.timezone("UTC", CargoEvent.created_at)).label("day")
+    query = (
+        select(day, func.count(), func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0))
+        .where(CargoEvent.created_at >= start, CargoEvent.created_at < end, of_shown_ship(CargoEvent.mmsi))
+        .group_by("day")
+    )
+    return {day: (events, float(barrels)) for day, events, barrels in (await session.execute(query)).all()}
+
+
 class GlobalOilFeatureBuilder:
     """Aggregates daily market features from existing vessel tracking data."""
 
@@ -72,12 +85,13 @@ class GlobalOilFeatureBuilder:
         """Run feature aggregation hourly (backfilling recent missing days + today)."""
         # Small initial delay to let the system stabilise
         await asyncio.sleep(10)
-        try:
-            await self.recompute_sts_history()
-        except asyncio.CancelledError:
-            return
-        except Exception as e:
-            logger.error(f"STS snapshot history recompute failed: {e}")
+        for recompute in (self.recompute_sts_history, self.recompute_cargo_history):
+            try:
+                await recompute()
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logger.error(f"{recompute.__name__} failed: {e}")
         while True:
             try:
                 await self.backfill_missing_days(days=7)
@@ -156,6 +170,32 @@ class GlobalOilFeatureBuilder:
         )
         return changed
 
+    async def recompute_cargo_history(self) -> int:
+        """Rewrite the cargo columns of every stored snapshot, so that a changed rule for the ships shown, or a repaired
+        event, reaches the past days too. No forecast model reads these columns.
+
+        Days before the first stored event are left as they are. Returns the number of days changed.
+        """
+        async with async_session() as session:
+            first = (await session.execute(select(func.min(CargoEvent.created_at)))).scalar()
+            if first is None:
+                return 0
+            cargo = await load_cargo_by_day(session, first, datetime.now(timezone.utc))
+            snapshots = (
+                await session.execute(
+                    select(OilMarketSnapshot).where(OilMarketSnapshot.snapshot_date > first.astimezone(timezone.utc).date())
+                )
+            ).scalars().all()
+            changed = 0
+            for snapshot in snapshots:
+                events, barrels = cargo.get(snapshot.snapshot_date, (0, 0.0))
+                if (snapshot.cargo_events_24h, round(snapshot.estimated_volume_barrels_24h or 0)) != (events, round(barrels)):
+                    snapshot.cargo_events_24h, snapshot.estimated_volume_barrels_24h = events, barrels
+                    changed += 1
+            await session.commit()
+        logger.info(f"Cargo of past days recomputed: {changed} of {len(snapshots)} snapshots changed")
+        return changed
+
     async def aggregate(self, target_date: date | None = None):
         """Aggregate all 15 features for the given date (defaults to yesterday UTC).
 
@@ -197,7 +237,6 @@ class GlobalOilFeatureBuilder:
             vessels_at_port = int(fleet_row.at_port or 0)
             avg_fleet_speed = round(float(fleet_row.avg_speed), 2) if fleet_row.avg_speed is not None else None
 
-            from app.services.ship_records import is_latest_record, of_shown_ship
             from app.utils.port_zones import commercial_tanker_filter
 
             # On a past day the old record still stood for its ship until the new MMSI was heard
@@ -366,17 +405,7 @@ class GlobalOilFeatureBuilder:
             portwatch_other_straits_tankers = int(pw_other_raw) if pw_other_raw is not None else None
 
             # --- Cargo & Volume ---
-            cargo_count = (await session.execute(
-                select(func.count()).select_from(CargoEvent).where(
-                    and_(CargoEvent.created_at >= day_start, CargoEvent.created_at < day_end)
-                )
-            )).scalar() or 0
-
-            volume_result = (await session.execute(
-                select(func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0)).where(
-                    and_(CargoEvent.created_at >= day_start, CargoEvent.created_at < day_end)
-                )
-            )).scalar() or 0
+            cargo_count, volume_barrels = (await load_cargo_by_day(session, day_start, day_end)).get(target_date, (0, 0.0))
 
             # --- Operational States & Port Congestion ---
             state_row = (await session.execute(
@@ -456,7 +485,7 @@ class GlobalOilFeatureBuilder:
                 "portwatch_cape_tankers": portwatch_cape_tankers,
                 "portwatch_other_straits_tankers": portwatch_other_straits_tankers,
                 "cargo_events_24h": cargo_count,
-                "estimated_volume_barrels_24h": float(volume_result),
+                "estimated_volume_barrels_24h": volume_barrels,
                 "anchored_waiting_count": anchored_waiting_count,
                 "avg_port_wait_hours": avg_port_wait_hours,
                 "port_congestion_pct": port_congestion_pct,
