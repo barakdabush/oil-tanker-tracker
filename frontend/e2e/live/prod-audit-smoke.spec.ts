@@ -169,7 +169,7 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     guard.assertClean();
   });
 
-  test('/alerts Alerts syncs dark KPI with fleet-status and shows zone labels', async ({ page }) => {
+  test('/alerts Alerts syncs dark KPI with fleet-status and shows how many tankers passed a chokepoint', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
     const fleetRespPromise = page.waitForResponse(
@@ -184,7 +184,10 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     const darkKpiValue = page.locator('.stat-card', { hasText: 'Dark Vessels' }).locator('.stat-card-value');
     await expect(darkKpiValue).toHaveText(Number(fleetJson.currently_dark).toLocaleString(), { timeout: 15_000 });
 
-    await expect(page.getByText('in zone now').first()).toBeVisible({ timeout: 20_000 });
+    // Every chokepoint says how many tankers passed, or that we hear none there
+    const passed = page.getByTitle('Tankers heard on one side and then on the other').first();
+    await expect(passed).toBeVisible({ timeout: 20_000 });
+    await expect(passed).toHaveText(/\d+\s*passed|no ships heard here/);
     await expect(page.getByText('Dark Fleet Monitor')).toHaveCount(0);
 
     guard.assertClean();

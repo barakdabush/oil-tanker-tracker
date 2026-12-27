@@ -99,6 +99,9 @@ _PORT_WAIT_INDEX_SQL = text("""
 async def port_wait_index_hours(session, day_end: datetime) -> float | None:
     """Typical finished wait across ports, for the 7 days up to `day_end`.
 
+    Still includes river barges, unlike everything that is shown: the price model was trained on such values. It
+    changes together with the model (docs/inland-barges.md).
+
     Each port's mean finished wait over the window (ports with at least
     `INDEX_MIN_CALLS_PER_PORT` calls of known arrival), then the median across ports, so
     every port counts once however many calls it handles, and a change in which regions

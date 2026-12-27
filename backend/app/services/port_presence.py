@@ -11,6 +11,8 @@ A day on which many ships of a port went silent is unknown whatever the source: 
 could not hear them. Inland barges are left out, as in the live count. `port_daily_stats` includes them, so the check
 at midnight does too.
 
+A port with 0 ships all day is unknown too when no ship at all was heard near it (`port_reception`).
+
 A ship counts once, also on days before its MMSI changed: a replaced record stands for the ship as long as no newer
 record of it is in a port. Blind days are stored too, and readers leave them out (`data_coverage_daily`).
 """
@@ -22,7 +24,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from sqlalchemy import Float, case, cast, delete, extract, func, or_, select, text
+from sqlalchemy import Float, and_, case, cast, delete, extract, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,11 +34,13 @@ from app.database import async_session
 from app.models import PortDailyStat, PortPresenceDaily, Vessel, VesselStateHistory
 from app.services.data_checks.runner import busy_reason
 from app.services.port_inbound import LIVE_RECENCY
+from app.services.port_reception import silent_ports_before
 from app.services.port_stats_backfill import count_ships_at, load_zones
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
 from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, SILENT_STATES
 from app.utils.port_overview import COUNT_WINDOW_DAYS, MIN_COUNT_DAYS, counts_agree
+from app.utils.port_status import LONG_STAY_HOURS
 from app.utils.port_zones import SHOWN_SHIPS_RULE, commercial_tanker_filter
 
 logger = logging.getLogger(__name__)
@@ -51,6 +55,8 @@ AREAS_CHANGED_ON = date(2026, 12, 18)
 # The big ports got mapped areas in the evening of 3 December. Before, everything within 25 km counted, and ports that
 # were added that evening had 0 ships. A replay cannot help: that wrong history is what it would be judged by
 FIRST_DAY = date(2026, 12, 4)
+# Raise it when a change of this file gives other values: all days are then worked out again
+CALCULATION = 2  # 2: with the waits, and unknown instead of 0 where we heard no ship
 REPLAYS_PER_DAY = 8
 MAX_REPLAY_ERROR = 0.15
 MIN_SHIPS_TO_JUDGE_REPLAY = 50
@@ -100,14 +106,22 @@ def _ships_by_port_query(day: date):
         partition_by=stays.c.ship, order_by=(stays.c.since, stays.c.started_at)
     )
     single = select(
-        stays.c.port_id, stays.c.state, stays.c.commercial, stays.c.since, func.least(stays.c.until, next_since).label("until")
+        stays.c.port_id, stays.c.state, stays.c.commercial, stays.c.since, stays.c.started_at, func.least(stays.c.until, next_since).label("until")
     ).subquery()
     seconds = cast(extract("epoch", single.c.until - single.c.since), Float)
+    hours_so_far = cast(extract("epoch", day_end - single.c.started_at), Float) / 3600.0
+    there_at_the_end = and_(single.c.until >= day_end, single.c.commercial)
+    median_hours = func.percentile_cont(0.5).within_group(hours_so_far)
     return select(
         single.c.port_id,
         single.c.state,
         _average_of_commercial(seconds, single.c.commercial),
         func.sum(case((single.c.until >= day_end, 1), else_=0)).label("at_midnight"),
+        func.avg(hours_so_far).filter(there_at_the_end).label("avg_hours"),
+        # As in the live figures: ships that lie there for a week or longer are parked, not in the queue
+        func.coalesce(
+            median_hours.filter(and_(there_at_the_end, hours_so_far < LONG_STAY_HOURS)), median_hours.filter(there_at_the_end)
+        ).label("median_hours"),
     ).group_by(single.c.port_id, single.c.state)
 
 
@@ -205,6 +219,10 @@ async def _load_history(session: AsyncSession, day: date) -> dict[int, PortHisto
         values = (getattr(rows.get((port_id, state)), figure, 0) for state in (BERTHED_STATE, WAITING_STATE))
         return ShipsInPort(*(round(float(value), 2) for value in values))
 
+    def wait(port_id: int, figure: str) -> Optional[float]:
+        hours = getattr(rows.get((port_id, WAITING_STATE)), figure, None)
+        return None if hours is None else round(float(hours), 1)
+
     return {
         port_id: PortHistory(
             ships(port_id, "average"),
@@ -212,6 +230,8 @@ async def _load_history(session: AsyncSession, day: date) -> dict[int, PortHisto
             at_midnight,
             float(getattr(silent.get(port_id), "average", 0)),
             int(getattr(silent.get(port_id), "at_midnight", 0)),
+            wait(port_id, "avg_hours"),
+            wait(port_id, "median_hours"),
         )
         for port_id, at_midnight in sorted(stored.items())
     }
@@ -264,7 +284,7 @@ def choose_source(
         if again is not None and (not sure or (areas_changed_later and not _agree(port.average, again))):
             results.append(PortDay(port_id, again, REPLAY))
         elif sure:
-            results.append(PortDay(port_id, port.average, HISTORY))
+            results.append(PortDay(port_id, port.average, HISTORY, port.avg_wait_hours, port.median_wait_hours))
         else:
             results.append(PortDay(port_id, None, UNKNOWN))
     return results
@@ -288,6 +308,19 @@ async def _replay_if_it_can_be_trusted(
     return replayed if trusted else None
 
 
+async def _without_false_zeros(session: AsyncSession, day: date, results: list[PortDay]) -> list[PortDay]:
+    """A port without ships is unknown when we heard no ship near it, or when that cannot be checked."""
+    empty = {r.port_id for r in results if r.average is not None and not any(r.average)}
+    try:
+        async with session.begin_nested():
+            silent = await silent_ports_before(session, empty, _midnight(day + timedelta(days=1)))
+    except DBAPIError as error:
+        logger.warning(f"Ships per port on {day}: the check for ships near empty ports failed, {type(error.orig).__name__}")
+        silent = empty
+    logger.info(f"Ships per port on {day}: {len(empty)} ports without ships, {len(silent)} of them unknown: {sorted(silent)}")
+    return [PortDay(r.port_id, None, UNKNOWN) if r.port_id in silent else r for r in results]
+
+
 async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
     """Work out and store one finished UTC day."""
     started = time.monotonic()
@@ -299,16 +332,18 @@ async def record_port_day(session: AsyncSession, day: date) -> list[PortDay]:
     silent = {port_id for port_id, h in history.items() if _heard_too_little(h)}
     if unsure.keys() - silent or (areas_changed_later and history):
         replayed = await _replay_if_it_can_be_trusted(session, day, history)
-    results = choose_source(history, replayed, areas_changed_later)
+    results = await _without_false_zeros(session, day, choose_source(history, replayed, areas_changed_later))
     if results:
         now = datetime.now(timezone.utc)
         stmt = pg_insert(PortPresenceDaily).values([
             {"port_id": r.port_id, "stat_date": day, "inside_avg": r.average and r.average.inside,
              "waiting_avg": r.average and r.average.waiting, "data_source": r.source,
-             "shown_ships_rule": SHOWN_SHIPS_RULE, "updated_at": now}
+             "avg_wait_hours": r.avg_wait_hours, "median_wait_hours": r.median_wait_hours,
+             "shown_ships_rule": SHOWN_SHIPS_RULE, "calculation": CALCULATION, "updated_at": now}
             for r in results
         ])
-        columns = ("inside_avg", "waiting_avg", "data_source", "shown_ships_rule", "updated_at")
+        columns = ("inside_avg", "waiting_avg", "avg_wait_hours", "median_wait_hours", "data_source", "shown_ships_rule",
+                   "calculation", "updated_at")
         await session.execute(stmt.on_conflict_do_update(
             index_elements=["port_id", "stat_date"], set_={name: getattr(stmt.excluded, name) for name in columns},
         ))
@@ -346,7 +381,7 @@ async def log_summary(session: AsyncSession, today: date) -> None:
 
 
 async def missing_days(session: AsyncSession, today: date) -> list[date]:
-    """Finished days of the graph that are not stored yet with the present rule for barges, newest first.
+    """Finished days of the graph that are not stored yet with the present rule for barges and the present calculation, newest first.
 
     The history must cover the whole day.
     """
@@ -356,7 +391,9 @@ async def missing_days(session: AsyncSession, today: date) -> list[date]:
     history_day = history_start.astimezone(timezone.utc).date() + timedelta(days=1)
     first = max(today - timedelta(days=COUNT_WINDOW_DAYS), history_day, FIRST_DAY)
     query = select(PortPresenceDaily.stat_date).where(
-        PortPresenceDaily.stat_date >= first, PortPresenceDaily.shown_ships_rule == SHOWN_SHIPS_RULE
+        PortPresenceDaily.stat_date >= first,
+        PortPresenceDaily.shown_ships_rule == SHOWN_SHIPS_RULE,
+        PortPresenceDaily.calculation == CALCULATION,
     ).distinct()
     stored = set((await session.execute(query)).scalars().all())
     days = (today - timedelta(days=age) for age in range(1, (today - first).days + 1))
