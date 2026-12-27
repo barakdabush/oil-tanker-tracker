@@ -734,7 +734,8 @@ export interface MarketSnapshotResponse {
   total_active_vessels: number;
   vessels_in_transit: number;
   vessels_at_port: number;
-  avg_fleet_speed: number;
+  avg_fleet_speed: number | null; // Knots, of the tankers that sail
+  is_coverage_step?: boolean; // We heard far more or fewer ships than the day before
   vessels_idle_gt_48h: number;
   dark_vessels_count: number;
   new_ais_gaps_24h: number;

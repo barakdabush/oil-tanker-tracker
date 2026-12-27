@@ -4,8 +4,8 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Average fleet speed counts only sailing tankers, without barges, also for past days
 - "Coming" shows "No data" instead of 0 at ports where we hear no ships
-- Count how many tankers sail and how fast, not yet on any screen
 - Remove oil prices stored on Sundays, when the market is closed, and stop new ones
 - Charts per day start with a whole first day, not one that looks too low
 - Take the ship feed's key out of the public code

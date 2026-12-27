@@ -226,8 +226,7 @@ class GlobalOilFeatureBuilder:
                     SELECT
                         COUNT(*) AS total_active,
                         COUNT(*) FILTER (WHERE speed > 3) AS in_transit,
-                        COUNT(*) FILTER (WHERE speed <= 1) AS at_port,
-                        AVG(speed) AS avg_speed
+                        COUNT(*) FILTER (WHERE speed <= 1) AS at_port
                     FROM daily_vessels
                 """),
                 {"day_start": day_start, "day_end": day_end},
@@ -236,7 +235,6 @@ class GlobalOilFeatureBuilder:
             total_active = int(fleet_row.total_active or 0)
             vessels_in_transit = int(fleet_row.in_transit or 0)
             vessels_at_port = int(fleet_row.at_port or 0)
-            avg_fleet_speed = round(float(fleet_row.avg_speed), 2) if fleet_row.avg_speed is not None else None
 
             from app.utils.port_zones import commercial_tanker_filter
 
@@ -460,7 +458,6 @@ class GlobalOilFeatureBuilder:
                 "total_active_vessels": total_active,
                 "vessels_in_transit": vessels_in_transit,
                 "vessels_at_port": vessels_at_port,
-                "avg_fleet_speed": avg_fleet_speed,
                 "vessels_idle_gt_48h": vessels_idle,
                 "dark_vessels_count": dark_count,
                 "new_ais_gaps_24h": new_gaps,

@@ -144,6 +144,15 @@ def coverage_steps(ships_heard: Mapping[date, Optional[int]]) -> set[date]:
     return steps
 
 
+async def load_days(session: AsyncSession, since: date) -> list[tuple[FleetMovementDaily, bool]]:
+    """The stored days from ``since`` on, newest first, each with whether our coverage changed on it."""
+    # Earlier days too, so that a change on the first day is seen
+    query = select(FleetMovementDaily).where(FleetMovementDaily.day >= since - timedelta(days=30))
+    rows = (await session.execute(query.order_by(FleetMovementDaily.day.desc()))).scalars().all()
+    steps = coverage_steps({row.day: row.ships_heard for row in rows})
+    return [(row, row.day in steps) for row in rows if row.day >= since]
+
+
 async def _count_gaps(session: AsyncSession, day: date) -> dict[str, Any]:
     """Unknown before the first gap that we ever stored."""
     start, end = _bounds(day).values()
@@ -245,20 +254,30 @@ class FleetMovementRecorder:
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
     async def record_missing_days(self) -> int:
-        """One day at a time. The rest waits for the next round when the server is busy."""
+        """One day at a time. The rest waits for the next round when the server is busy. So does a day that fails, and
+        the older days go on without it. Returns how many days were stored."""
         async with async_session() as session:
             days = await missing_days(session, datetime.now(timezone.utc))
         known: dict[date, ShipDays] = {}
+        stored, failed = 0, []
         for done, day in enumerate(days):
             if reason := busy_reason():
                 logger.info(f"Fleet movement: {len(days) - done} days wait, {reason}")
-                return done
+                break
             started = time.monotonic()
-            async with async_session() as session:
-                movement = await record_day(session, day, known)
-            logger.info(
-                f"Fleet movement on {day} in {time.monotonic() - started:.1f}s: {movement.ships_moving} of "
-                f"{movement.ships_heard} ships moved, at {movement.moving_speed_kn} kn"
-            )
+            try:
+                async with async_session() as session:
+                    movement = await record_day(session, day, known)
+            except Exception as e:
+                logger.warning(f"Fleet movement on {day} failed: {type(e).__name__}: {str(e)[:300]}")
+                failed.append(day)
+            else:
+                stored += 1
+                logger.info(
+                    f"Fleet movement on {day} in {time.monotonic() - started:.1f}s: {movement.ships_moving} of "
+                    f"{movement.ships_heard} ships moved, at {movement.moving_speed_kn} kn"
+                )
             await asyncio.sleep(PAUSE_BETWEEN_DAYS_SECONDS)
-        return len(days)
+        if failed:
+            logger.error(f"Fleet movement: {len(failed)} of {len(days)} days failed, the newest is {failed[0]}. Tried again later")
+        return stored

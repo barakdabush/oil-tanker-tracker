@@ -1,14 +1,16 @@
 # How the tankers move
 
 How many tankers sail, and how fast, per finished UTC day. Table `fleet_movement_daily`, API
-`/api/global-oil-features/fleet-movement`, code `backend/app/services/fleet_movement.py`. No screen and no forecast uses it yet.
+`/api/global-oil-features/fleet-movement`, code `backend/app/services/fleet_movement.py`.
+"Average Fleet Speed" on the Market page is `moving_speed_kn`. No forecast uses these numbers, and none used the old speed.
 
 ## Why
 
-`avg_fleet_speed` of the daily snapshots is the average of the last speed of every ship we heard, also of ships that lie
-still. So it follows what we can hear, not the market. When our new sources brought many ships at anchor in November 2026 it
+`avg_fleet_speed` of the daily snapshots was the average of the last speed of every ship we heard, also of ships that lie
+still. So it followed what we can hear, not the market. When our new sources brought many ships at anchor in November 2026 it
 fell from about 5.8 to 3.2 knots, in the same weeks in which oil became cheaper. That gave a correlation of 0.85 with the oil
 price that means nothing: against the daily change of the price it is about 0.1.
+The old values are out of the table since 27 December 2026 (kept in `data_repair_undo`), and all days were worked out again.
 
 ## What counts
 
@@ -25,7 +27,7 @@ price that means nothing: against the daily change of the price it is about 0.1.
 ## When our coverage changes
 
 - `is_coverage_step` marks a day on which we heard at least a fifth more or fewer ships than the day before, or that follows a
-  day without data. A slow change, or a new source for one region only, is not marked.
+  day without data. The chart on the Market page has a dotted line there. A slow change, or a new source for one region only, is not marked.
 - `same_ships_...` compare only the ships that we heard on both days, so a new source does not move them.
 
 ## Known limits
@@ -41,5 +43,6 @@ price that means nothing: against the daily change of the price it is about 0.1.
 ## The past
 
 The worker works out the days that are missing, the newest first, one per transaction, with a limit of 60 seconds per query and
-a pause of 5 seconds. It waits while the server is busy. Raise `CALCULATION`, or `SHOWN_SHIPS_RULE` for the shared rule, and all
+a pause of 5 seconds. It waits while the server is busy. A day that fails is tried again in the next round, and does not
+hold up the older days. Until a day is done its speed is empty in the chart. Raise `CALCULATION`, or `SHOWN_SHIPS_RULE` for the shared rule, and all
 days are worked out again.

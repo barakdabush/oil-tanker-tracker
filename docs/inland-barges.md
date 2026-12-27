@@ -49,11 +49,11 @@ worker, so those charts have no step and need no mark. `fleet_counts.py` holds t
 `tests/ais/test_one_rule_for_ships.py` reads the code and fails when a query on a table with ships lacks the rule. Its list of exceptions
 gives the reason of each one. Those that start with "NOT DONE YET" still include barges:
 
-- in the daily snapshots: active ships, in transit, at port, average speed, new and ended AIS gaps, strait
+- in the daily snapshots: active ships, in transit, at port, new and ended AIS gaps, strait
   transits by the old count (`chokepoint_transits`), waiting ships, floating storage,
   ships in transit laden and in ballast, port congestion and port waits. The forecast models read some of these, so they change together
-  with their history, and with a new test of the forecast. Their replacements without barges are already counted
-  (`fleet-movement.md`), next to the old columns.
+  with their history, and with a new test of the forecast. Most of their replacements without barges are already
+  counted (`fleet-movement.md`). The average speed has moved there: no forecast used it.
 
 `port_daily_stats` keeps the count at midnight with barges. Only the port figures of the daily snapshots and the check of
 `port_presence_daily` use it (`port-graph.md`).

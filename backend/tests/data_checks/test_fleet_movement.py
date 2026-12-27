@@ -1,10 +1,16 @@
 """The daily fleet numbers from stored positions, on a real PostgreSQL."""
 
+import importlib.util
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import create_engine
 
-from app.api.global_oil_features import get_fleet_movement
+from app.api.global_oil_features import get_fleet_movement, get_global_oil_snapshots
+from app.config import settings
 from app.models import FleetMovementDaily
 from app.services import fleet_movement
 from app.services.fleet_movement import load_ships_of_day, missing_days, record_day
@@ -125,3 +131,42 @@ async def test_the_api_marks_a_change_of_coverage(db, session):
                    (today - timedelta(days=age), ships))
     days = await get_fleet_movement(days=30, db=session)
     assert [(day.ships_heard, day.is_coverage_step) for day in days] == [(2400, True), (1050, False), (1000, False)]
+
+
+async def test_the_market_page_shows_the_speed_of_ships_that_sail(db, session):
+    today = datetime.now(timezone.utc).date()
+    for age, ships, knots in ((2, 1000, 10.4), (1, 2400, 10.6)):
+        day = today - timedelta(days=age)
+        db.execute("INSERT INTO oil_market_snapshots (snapshot_date, total_active_vessels) VALUES (%s, 5000)", (day,))
+        db.execute("INSERT INTO fleet_movement_daily (day, ships_heard, moving_speed_kn, shown_ships_rule, calculation) "
+                   "VALUES (%s, %s, %s, 3, 1)", (day, ships, knots))
+    db.execute("INSERT INTO oil_market_snapshots (snapshot_date, total_active_vessels) VALUES (%s, 5000)", (today,))
+    days = await get_global_oil_snapshots(days=30, db=session)
+    # Today is not finished, so it has no speed yet
+    assert [(day.avg_fleet_speed, day.is_coverage_step) for day in days] == [(None, False), (10.6, True), (10.4, False)]
+    # The first day of a shorter chart still knows the day before
+    assert [day.is_coverage_step for day in await get_global_oil_snapshots(days=1, db=session)] == [False, True]
+
+
+def test_the_migration_empties_the_old_speed_and_the_downgrade_returns_it(db):
+    file = Path(__file__).parents[2] / "migrations/versions/20270117_add_fleet_movement_daily.py"
+    spec = importlib.util.spec_from_file_location("add_fleet_movement_daily", file)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine(settings.DATABASE_URL.replace("+asyncpg", ""))
+    db.execute("ALTER TABLE oil_market_snapshots ADD COLUMN IF NOT EXISTS avg_fleet_speed FLOAT")
+    db.execute("INSERT INTO oil_market_snapshots (snapshot_date, total_active_vessels, avg_fleet_speed) VALUES "
+               "('2026-12-19', 5000, 4.56), ('2026-12-20', 5100, NULL)")
+
+    def speeds_after(direction):
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            getattr(migration, direction)()
+        db.execute("SELECT total_active_vessels, avg_fleet_speed FROM oil_market_snapshots ORDER BY snapshot_date")
+        return db.fetchall()
+
+    try:
+        assert speeds_after("upgrade") == [(5000, None), (5100, None)]
+        assert speeds_after("downgrade") == [(5000, 4.56), (5100, None)]
+        speeds_after("upgrade")  # The table is back for the other tests
+    finally:
+        engine.dispose()

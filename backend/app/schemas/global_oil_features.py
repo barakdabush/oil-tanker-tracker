@@ -44,7 +44,8 @@ class MarketSnapshotResponse(BaseModel):
     total_active_vessels: Optional[int] = None
     vessels_in_transit: Optional[int] = None
     vessels_at_port: Optional[int] = None
-    avg_fleet_speed: Optional[float] = None
+    avg_fleet_speed: Optional[float] = None  # Knots, of the tankers that sail (docs/fleet-movement.md). Finished days only
+    is_coverage_step: bool = False  # We heard far more or fewer ships than the day before: a jump of the speed is no news
     vessels_idle_gt_48h: Optional[int] = None
 
     # Dark Fleet / Sanctions Evasion

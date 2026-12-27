@@ -8,9 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.debug import require_debug_token
 from app.database import get_db
-from app.models.global_oil_features import FleetMovementDaily, OilMarketSnapshot, OilPrice, StraitRiskDaily
+from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily
 from app.schemas.global_oil_features import FleetMovementDay, MarketSnapshotResponse
-from app.services.fleet_movement import coverage_steps
+from app.services.fleet_movement import load_days
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.method_changes import barges_hidden_from
 from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
@@ -23,14 +23,12 @@ async def get_fleet_movement(
     days: int = Query(90, ge=1, le=730, description="Number of days of history to return"),
     db: AsyncSession = Depends(get_db),
 ):
-    """How many tankers sail and how fast, per finished day, newest first. No screen or forecast uses it yet."""
+    """How many tankers sail and how fast, per finished day, newest first. No forecast uses it yet."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
-    query = select(FleetMovementDaily).where(FleetMovementDaily.day >= since).order_by(FleetMovementDaily.day.desc())
-    rows = (await db.execute(query)).scalars().all()
-    steps = coverage_steps({row.day: row.ships_heard for row in rows})
     names = FleetMovementDay.model_fields.keys() - {"is_coverage_step"}
     return [
-        FleetMovementDay(is_coverage_step=row.day in steps, **{name: getattr(row, name) for name in names}) for row in rows
+        FleetMovementDay(is_coverage_step=is_step, **{name: getattr(row, name) for name in names})
+        for row, is_step in await load_days(db, since)
     ]
 
 
@@ -97,6 +95,7 @@ async def get_global_oil_snapshots(
         reverse=True,
     )
 
+    movement_by_date = {row.day: (row.moving_speed_kn, is_step) for row, is_step in await load_days(db, cutoff)}
     no_barges_from = await barges_hidden_from(db, datetime.now(timezone.utc) - timedelta(days=days))
     out: list[MarketSnapshotResponse] = []
     for d in all_dates:
@@ -104,6 +103,7 @@ async def get_global_oil_snapshots(
         p = prices_by_date.get(d)
         pw = pw_by_date.get(d)
         rk = risk_by_date.get(d)
+        moving_speed, is_coverage_step = movement_by_date.get(d, (None, False))
         pw_cape = (
             s.portwatch_cape_tankers
             if s and s.portwatch_cape_tankers is not None
@@ -121,7 +121,8 @@ async def get_global_oil_snapshots(
                 total_active_vessels=s.total_active_vessels if s else None,
                 vessels_in_transit=s.vessels_in_transit if s else None,
                 vessels_at_port=s.vessels_at_port if s else None,
-                avg_fleet_speed=s.avg_fleet_speed if s else None,
+                avg_fleet_speed=moving_speed,
+                is_coverage_step=is_coverage_step,
                 vessels_idle_gt_48h=s.vessels_idle_gt_48h if s else None,
                 dark_vessels_count=s.dark_vessels_count if s else None,
                 new_ais_gaps_24h=s.new_ais_gaps_24h if s else None,

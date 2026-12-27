@@ -15,7 +15,6 @@ class OilMarketSnapshot(Base):
     total_active_vessels = Column(Integer)
     vessels_in_transit = Column(Integer)
     vessels_at_port = Column(Integer)
-    avg_fleet_speed = Column(Float)
     vessels_idle_gt_48h = Column(Integer)
     dark_vessels_count = Column(Integer)
     new_ais_gaps_24h = Column(Integer)

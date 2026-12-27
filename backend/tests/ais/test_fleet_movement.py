@@ -1,10 +1,12 @@
 """How the fleet moves on one day, from the ships of that day and of the day before."""
 
 from datetime import date
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services.fleet_movement import MIN_SHIPS, coverage_steps, sum_up
+from app.services import fleet_movement
+from app.services.fleet_movement import MIN_SHIPS, FleetMovementRecorder, coverage_steps, sum_up
 from app.types.fleet_movement import ShipDay
 
 
@@ -62,3 +64,22 @@ def test_coverage_steps():
         1: 1000, 2: 1100, 3: 1330, 4: None, 5: 1330, 6: 1330, 7: 1000, 8: 0, 9: 1000,
     }.items()}
     assert {day.day for day in coverage_steps(december)} == {3, 5, 7, 9}
+
+
+async def test_a_day_that_fails_does_not_hold_up_the_older_days(monkeypatch):
+    days = [date(2026, 12, day) for day in (3, 2, 1)]
+    stored = []
+
+    async def record(_session, day, _known):
+        if day == days[1]:
+            raise TimeoutError("canceling statement due to statement timeout")
+        stored.append(day)
+        return sum_up({}, {})
+
+    monkeypatch.setattr(fleet_movement, "async_session", MagicMock())
+    monkeypatch.setattr(fleet_movement, "missing_days", AsyncMock(return_value=days))
+    monkeypatch.setattr(fleet_movement, "record_day", record)
+    monkeypatch.setattr(fleet_movement, "busy_reason", lambda: None)
+    monkeypatch.setattr(fleet_movement, "PAUSE_BETWEEN_DAYS_SECONDS", 0)
+    assert await FleetMovementRecorder().record_missing_days() == 2
+    assert stored == [days[0], days[2]]
