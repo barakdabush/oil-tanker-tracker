@@ -17,7 +17,7 @@ from app.models import Vessel
 from app.services.port_code_links import link_codes_to_ports
 from app.services.port_overview import port_figures
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
-from app.api.ports import _finished_waits_by_day, get_port_congestion, get_ports_summary
+from app.api.ports import get_port_congestion, get_port_history, get_ports_summary, get_ports_trends
 from app.services import port_presence
 from app.services.alert_measurements import measure_port_queues, measure_port_waits
 from app.services.port_presence import missing_days, record_port_day
@@ -55,8 +55,16 @@ def _database():
         cursor.execute(f"CREATE DATABASE {_URL.database}")
     admin.close()
     conn = _connect(_URL)
-    # The model has PostGIS columns, which these queries do not use
-    conn.cursor().execute("CREATE TABLE ports (id INT PRIMARY KEY, name TEXT, latitude FLOAT, longitude FLOAT, country TEXT, region TEXT, port_type TEXT)")
+    # The model has PostGIS columns. They stay empty here, so two stand-ins are enough to read a port without PostGIS
+    conn.cursor().execute("""
+        CREATE TABLE ports (
+            id INT PRIMARY KEY, name TEXT, latitude FLOAT, longitude FLOAT, country TEXT, region TEXT, port_type TEXT,
+            position BYTEA, berth_boundary BYTEA, anchorage_boundary BYTEA, max_vessel_size TEXT,
+            oil_capacity_barrels FLOAT, max_parallel_berths INT, portwatch_portid TEXT
+        );
+        CREATE FUNCTION ST_AsBinary(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
+        CREATE FUNCTION ST_AsEWKB(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
+    """)
     engine = create_engine(_URL)
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in _TABLES])
     engine.dispose()
@@ -449,8 +457,43 @@ async def test_visits_and_waits_leave_out_barges_on_every_screen(db, session):
     assert await measure_port_waits(session, now) == [Measurement(ROTTERDAM, "Rotterdam", 24.0, 24.0)]
     (port,) = await get_port_congestion(limit=50, region=None, search=None, db=session)
     assert (port["finished_berthings_7d"], port["finished_avg_wait_hours_7d"]) == (10, 24)
-    # Part of the port history: that endpoint itself needs PostGIS
-    by_day = await _finished_waits_by_day(session, ROTTERDAM, now.date() - timedelta(days=30))
-    assert [day.berthings for day in by_day.values()] == [10, 10]
+    history = await get_port_history(ROTTERDAM, days=30, db=session)
+    assert [day["berthings"] for day in history["series"]] == [10, 10, 0]
+    assert history["series"][-1]["berthed_count"] == 1  # Now
     summary = await get_ports_summary(days=14, db=session)
     assert summary["global_trend"][-1]["berthed_count"] == 1
+
+
+async def test_the_charts_of_past_days_show_averages_and_gaps(db, session):
+    now = datetime.now(timezone.utc)
+    days = [now.date() - timedelta(days=age) for age in range(10, 0, -1)]
+    _ship(db, 1, seen=now, state="anchored_waiting")
+    db.execute("UPDATE vessels SET current_port_id = 25, state_since = %s", (now - timedelta(hours=5),))
+    for number, day in enumerate(days):
+        known = number != 4
+        db.execute(
+            "INSERT INTO port_presence_daily (port_id, stat_date, inside_avg, waiting_avg, avg_wait_hours, median_wait_hours, "
+            "data_source) VALUES (25, %s, %s, %s, 9, 6, %s)",
+            (day, 7.26 if known else None, 2 if known else None, "replay" if number == 0 else "history" if known else "unknown"),
+        )
+        # The count at midnight: with barges, and 0 on the day without reception
+        db.execute(
+            "INSERT INTO port_daily_stats (port_id, stat_date, berthed_count, anchored_waiting_count) VALUES (25, %s, %s, 0)",
+            (day, 30 if known else 0),
+        )
+
+    shown = [day.isoformat() for day in days if day != days[4]] + [now.date().isoformat()]
+    history = await get_port_history(ROTTERDAM, days=30, db=session)
+    assert [day["date"] for day in history["series"]] == shown
+    assert (history["series"][0]["berthed_count"], history["series"][0]["median_wait_hours"]) == (7.3, 6)
+    assert (history["series"][-1]["anchored_waiting_count"], history["series"][-1]["median_wait_hours"]) == (1, 5)
+
+    for port_ids in (None, "25"):
+        trends = await get_ports_trends(days=30, port_ids=port_ids, db=session)
+        assert [(day["date"], day["port_id"]) for day in trends["series"]] == [(day, ROTTERDAM) for day in shown]
+        assert [port["name"] for port in trends["ports"]] == ["Rotterdam"]
+    assert [day["data_source"] for day in trends["series"]][:2] == ["backfill", "live"]
+    assert (trends["series"][0]["total_count"], trends["series"][0]["utilization_pct"]) == (9.3, 100.0)
+
+    trend = (await get_ports_summary(days=14, db=session))["global_trend"]
+    assert [day["berthed_count"] for day in trend] == [7.3] * 4 + [None] + [7.3] * 5 + [0]
