@@ -8,13 +8,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.debug import require_debug_token
 from app.database import get_db
-from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily
-from app.schemas.global_oil_features import MarketSnapshotResponse
+from app.models.global_oil_features import FleetMovementDaily, OilMarketSnapshot, OilPrice, StraitRiskDaily
+from app.schemas.global_oil_features import FleetMovementDay, MarketSnapshotResponse
+from app.services.fleet_movement import coverage_steps
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.method_changes import barges_hidden_from
 from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
 router = APIRouter()
+
+
+@router.get("/fleet-movement", response_model=list[FleetMovementDay])
+async def get_fleet_movement(
+    days: int = Query(90, ge=1, le=730, description="Number of days of history to return"),
+    db: AsyncSession = Depends(get_db),
+):
+    """How many tankers sail and how fast, per finished day, newest first. No screen or forecast uses it yet."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
+    query = select(FleetMovementDaily).where(FleetMovementDaily.day >= since).order_by(FleetMovementDaily.day.desc())
+    rows = (await db.execute(query)).scalars().all()
+    steps = coverage_steps({row.day: row.ships_heard for row in rows})
+    names = FleetMovementDay.model_fields.keys() - {"is_coverage_step"}
+    return [
+        FleetMovementDay(is_coverage_step=row.day in steps, **{name: getattr(row, name) for name in names}) for row in rows
+    ]
 
 
 @router.get("/snapshots", response_model=list[MarketSnapshotResponse])

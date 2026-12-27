@@ -18,7 +18,7 @@ from app.models.chokepoint import (  # noqa: F401
     ChokepointTransit,
     PortWatchChokepointDaily,
 )
-from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
+from app.models.global_oil_features import FleetMovementDaily, OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
 from app.models.sanctions import OfacSanctionedVessel  # noqa: F401
 from app.models.system_log import SystemLog  # noqa: F401
 from app.models.incident import Incident  # noqa: F401

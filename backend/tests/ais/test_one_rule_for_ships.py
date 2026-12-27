@@ -53,6 +53,9 @@ QUERIES_WITHOUT_THE_RULE = {
         "forecast models read some of these columns, so they change together with their history and a new test"
     ),
     "services/global_oil_feature_builder.py::recompute_cargo_history": (1, "only the time of the first stored event"),
+    "services/fleet_movement.py::_count_gaps": (1, "only the time of the first stored gap"),
+    "services/fleet_movement.py::_count_states": (1, "only the time of the first stored state"),
+    "services/fleet_movement.py::missing_days": (1, "only the start of the history"),
     "services/gnss_spoofing_detector.py::build_spoofing_overview": (1, "events that were made from shown ships only"),
     "services/gnss_spoofing_detector.py::run_once": (2, _COLLECTS),
     "services/oil_on_water_estimator.py::compute": (1, "looks up the silence of ships that were chosen by the rule"),
