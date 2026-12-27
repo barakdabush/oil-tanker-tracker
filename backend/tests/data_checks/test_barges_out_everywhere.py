@@ -105,6 +105,15 @@ async def test_ships_that_passed_a_strait(both, session):
         "INSERT INTO chokepoint_passages (chokepoint_id, mmsi, passed_at, inward, silence_hours, cargo_status) "
         f"VALUES (1, {TANKER}, now(), true, 1, 'laden'), (1, {BARGE}, now(), true, 9, 'laden')"
     )
+    # A strait has a number only when ships are heard there and the recount of the past got that far
+    both.execute(
+        "INSERT INTO chokepoint_hearing_daily (chokepoint_id, day, tankers_heard) "
+        "SELECT 1, (now() AT TIME ZONE 'UTC')::date - n, 50 FROM generate_series(0, 9) AS n"
+    )
+    both.execute(
+        "INSERT INTO data_repairs (name, part, rows_changed) "
+        "VALUES ('chokepoint_passages', ((now() AT TIME ZONE 'UTC')::date - 60)::text, 0)"
+    )
     assert [passage.mmsi for passage in await get_chokepoint_transits(1, hours=24, limit=10, db=session)] == [TANKER]
     assert await _load_usual_silence(session, datetime.now(timezone.utc).date()) == {1: 1}
     assert (await get_agent_intel_context(days=3, top_events=1, db=session)).analytics.chokepoint_transits_24h == {"Dover Strait": 1}

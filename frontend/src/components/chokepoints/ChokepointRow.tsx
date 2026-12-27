@@ -54,6 +54,7 @@ export default function ChokepointRow({ chokepoint, scale, isOpen, onToggle }: C
           <>
             We heard in 24 h: <strong>{own.last_24_hours.inward}</strong> {chokepoint.inward_label},{" "}
             <strong>{own.last_24_hours.outward}</strong> {chokepoint.outward_label}
+            {own.is_minimum && own.per_day != null && ` · at least ${formatCount(own.per_day)} a day this week`}
             {hearing === "part" && <span style={{ color: "#fbbf24" }}> · we hear only a part</span>}
           </>
         ) : (

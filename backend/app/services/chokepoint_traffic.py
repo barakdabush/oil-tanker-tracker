@@ -33,7 +33,7 @@ from app.schemas.chokepoint import (
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import of_shown_ship
-from app.types.chokepoints import TrafficComparison, Verdict
+from app.types.chokepoints import OwnCount, TrafficComparison, Verdict
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 DailyCounts = Mapping[date, Optional[int]]  # None or missing: no data that day
@@ -52,9 +52,11 @@ _CHANCE_LIMIT = 2.0  # Standard deviations of a random count
 _MIN_TANKERS_HEARD = 5
 _HEARD_SHARE = 0.25
 _HEARS_A_PART = 0.75
+_TOO_SMALL_A_PART = 0.25
 _LONG_SILENCE_HOURS = 3.0
 
 UNKNOWN = "unknown"
+_NO_OWN_COUNT = OwnCount("none", frozenset(), False)
 _STATUS_BY_LEVEL = {"far_below": "low", "below": "low", "normal": "normal", "above": "congested", "unknown": "unknown"}
 
 
@@ -96,15 +98,7 @@ def days_we_heard(tankers_heard: Mapping[date, int]) -> set[date]:
     return {day for day, heard in tankers_heard.items() if heard >= limit}
 
 
-async def load_counted_days(db: AsyncSession, since: date) -> dict[int, set[date]]:
-    """Per chokepoint the days that have a number: ships were heard near it, and the recount of the past got there.
-
-    Any other day is unknown. It must never be shown, averaged or compared as 0.
-    """
-    counted = await counted_since(db)
-    if counted is None:
-        return {}
-    since = max(since, counted)
+async def _load_heard_days(db: AsyncSession, since: date) -> dict[int, set[date]]:
     rows = await db.execute(select(ChokepointHearingDaily).where(ChokepointHearingDaily.day >= since))
     heard: dict[int, dict[date, int]] = defaultdict(dict)
     for row in rows.scalars():
@@ -174,26 +168,105 @@ async def _load_usual_silence(db: AsyncSession, since: date) -> dict[int, float]
     return dict(rows.tuples().all())
 
 
-def _own_daily(days: Mapping[date, Counter], heard: set[date]) -> dict[date, int]:
-    return {day: days[day].total() if day in days else 0 for day in heard}
+def judge_own_count(
+    ships: Mapping[date, int],
+    heard: set[date],
+    portwatch: Mapping[date, int],
+    today: date,
+    counted_from: date,
+    usual_silence: float,
+) -> OwnCount:
+    """Whether our own count of a chokepoint can be shown, and for which days it has a number.
+
+    ``ships``: how many passed, only days with at least one. ``heard``: days with enough ships near the line.
+
+    So few tankers sail near Hormuz since it closed that a day there looks like one we could not hear. The ships
+    that did pass were still heard, so such a chokepoint keeps its count, as a minimum. But where we count less
+    than a quarter of what PortWatch sees, the count says more about our receivers than about the ships.
+    """
+    recent = [today - timedelta(days=age) for age in range(1, RECENT_DAYS + 1)]
+    is_minimum = sum(day in heard for day in recent) < _MIN_RECENT_DAYS
+    if is_minimum and (counted_from > recent[-1] or not any(day in ships for day in recent)):
+        return _NO_OWN_COUNT
+    counted = {day: ships.get(day, 0) for day in portwatch if counted_from <= day < today}
+    share_of_all_days = share_we_hear(counted, portwatch)
+    if share_of_all_days is not None and share_of_all_days < _TOO_SMALL_A_PART:
+        return _NO_OWN_COUNT
+    share = share_we_hear({day: ships.get(day, 0) for day in heard}, portwatch)
+    misses_ships = share is not None and share < _HEARS_A_PART
+    hears_a_part = is_minimum or misses_ships or usual_silence > _LONG_SILENCE_HOURS
+    known = frozenset((heard | set(ships)) - {today})
+    return OwnCount("part" if hears_a_part else "good", known, is_minimum)
+
+
+async def _load_own_counts(
+    db: AsyncSession, since: date, today: date
+) -> dict[int, tuple[OwnCount, Mapping[date, Counter]]]:
+    """Per chokepoint with an own count: what it is worth, and the ships per day."""
+    counted_from = await counted_since(db)
+    if counted_from is None:
+        return {}
+    since = max(counted_from, min(since, today - timedelta(days=OWN_NORMAL_DAYS + RECENT_DAYS + 1)))
+    heard_days = await _load_heard_days(db, since)
+    own_days = await _load_own_days(db, since)
+    portwatch_days = await _load_portwatch_days(db, since)
+    usual_silence = await _load_usual_silence(db, today - timedelta(days=RECENT_DAYS))
+    chokepoints = await db.execute(
+        select(Chokepoint.id, Chokepoint.portwatch_id).where(Chokepoint.passage_line.isnot(None))
+    )
+    counts = {}
+    for chokepoint_id, portwatch_id in chokepoints.tuples():
+        days = own_days.get(chokepoint_id, {})
+        count = judge_own_count(
+            {day: ships.total() for day, ships in days.items()},
+            heard_days.get(chokepoint_id, set()),
+            portwatch_days.get(portwatch_id, {}),
+            today,
+            counted_from,
+            usual_silence.get(chokepoint_id, 0.0),
+        )
+        if count.hearing != "none":
+            counts[chokepoint_id] = count, days
+    return counts
+
+
+async def load_counted_days(db: AsyncSession, since: date) -> dict[int, frozenset[date]]:
+    """The full days that have a number, per chokepoint with an own count of its own.
+
+    Any other day is unknown. It must never be shown, averaged or compared as 0. A chokepoint that is not
+    here has no own count at all.
+    """
+    counts = await _load_own_counts(db, since, datetime.now(timezone.utc).date())
+    return {
+        chokepoint_id: frozenset(day for day in count.known_days if day >= since)
+        for chokepoint_id, (count, _) in counts.items()
+    }
 
 
 def _own_traffic(
-    days: Mapping[date, Counter], heard: set[date], last_24_hours: Optional[Last24Hours], today: date
+    count: OwnCount, days: Mapping[date, Counter], last_24_hours: Optional[Last24Hours], today: date
 ) -> OwnTraffic:
     yesterday = today - timedelta(days=1)
-    per_day_of_ships = _own_daily(days, heard)
-    comparable = {day: ships for day, ships in per_day_of_ships.items() if day >= OWN_NORMAL_SINCE}
-    comparison = compare_with_normal(comparable, yesterday, OWN_NORMAL_DAYS, _OWN_MIN_NORMAL_DAYS)
-    now = compare_with_normal(per_day_of_ships, yesterday, OWN_NORMAL_DAYS, _OWN_MIN_NORMAL_DAYS)
-    recent = [day for age in range(RECENT_DAYS) if (day := yesterday - timedelta(days=age)) in heard]
+    ships = {day: days[day].total() if day in days else 0 for day in count.known_days}
+    recent = [yesterday - timedelta(days=age) for age in range(RECENT_DAYS)]
+    if not count.is_minimum:
+        recent = [day for day in recent if day in ships]
 
     def per_day(direction: str) -> float:
         return round(sum(days[day][direction] for day in recent if day in days) / len(recent), 1)
 
+    if count.is_minimum:  # All 7 days, also those without a ship: at least so many passed
+        total = round(sum(ships.get(day, 0) for day in recent) / len(recent), 1)
+        comparison = TrafficComparison(total, None, UNKNOWN)
+    else:
+        comparable = {day: number for day, number in ships.items() if day >= OWN_NORMAL_SINCE}
+        comparison = compare_with_normal(comparable, yesterday, OWN_NORMAL_DAYS, _OWN_MIN_NORMAL_DAYS)
+        now = compare_with_normal(ships, yesterday, OWN_NORMAL_DAYS, _OWN_MIN_NORMAL_DAYS)
+        comparison = comparison._replace(per_day=now.per_day)
     return OwnTraffic(
         last_24_hours=last_24_hours or Last24Hours(),
-        per_day=now.per_day,
+        per_day=comparison.per_day,
+        is_minimum=count.is_minimum,
         inward_per_day=per_day("in"),
         outward_per_day=per_day("out"),
         normal_per_day=comparison.normal_per_day,
@@ -229,14 +302,6 @@ def _verdict(hearing: str, own: Optional[OwnTraffic], portwatch: Optional[PortWa
     return Verdict(UNKNOWN, None, None)
 
 
-def _hearing(heard: set[date], today: date, share: Optional[float], usual_silence: float) -> str:
-    recent = sum(today - timedelta(days=age) in heard for age in range(1, RECENT_DAYS + 1))
-    if recent < _MIN_RECENT_DAYS:
-        return "none"
-    misses_ships = share is not None and share < _HEARS_A_PART
-    return "part" if misses_ships or usual_silence > _LONG_SILENCE_HOURS else "good"
-
-
 def share_we_hear(own: DailyCounts, portwatch: Mapping[date, int]) -> Optional[float]:
     """Our count divided by the one of PortWatch, on the days that both have."""
     both = [day for day in portwatch if own.get(day) is not None]
@@ -251,26 +316,22 @@ async def get_chokepoint_traffic(db: AsyncSession, now: Optional[datetime] = Non
     """Every chokepoint we count, with what each source says."""
     now = now or datetime.now(timezone.utc)
     today = now.date()
-    own_since = today - timedelta(days=OWN_NORMAL_DAYS + RECENT_DAYS + 1)
-    heard_days = await load_counted_days(db, own_since)
-    own_days = await _load_own_days(db, own_since)
+    own_counts = await _load_own_counts(db, today, today)
     portwatch_days = await _load_portwatch_days(db, today - timedelta(days=400))
     last_24_hours = await _load_last_24_hours(db, now)
-    usual_silence = await _load_usual_silence(db, today - timedelta(days=RECENT_DAYS))
     chokepoints = await db.execute(
         select(Chokepoint).where(Chokepoint.passage_line.isnot(None)).order_by(Chokepoint.name)
     )
 
     result = []
     for chokepoint in chokepoints.scalars():
-        heard = heard_days.get(chokepoint.id, set()) - {today}
-        days = own_days.get(chokepoint.id, {})
+        count, days = own_counts.get(chokepoint.id, (_NO_OWN_COUNT, {}))
         satellite = portwatch_days.get(chokepoint.portwatch_id, {})
-        share = share_we_hear(_own_daily(days, heard), satellite)
-        hearing = _hearing(heard, today, share, usual_silence.get(chokepoint.id, 0.0))
-        own = None if hearing == "none" else _own_traffic(days, heard, last_24_hours.get(chokepoint.id), today)
+        own = None
+        if count.hearing != "none":
+            own = _own_traffic(count, days, last_24_hours.get(chokepoint.id), today)
         portwatch = _portwatch_traffic(satellite) if satellite else None
-        verdict = _verdict(hearing, own, portwatch)
+        verdict = _verdict(count.hearing, own, portwatch)
         result.append(
             ChokepointTraffic(
                 id=chokepoint.id,
@@ -279,7 +340,7 @@ async def get_chokepoint_traffic(db: AsyncSession, now: Optional[datetime] = Non
                 oil_reason=chokepoint.oil_reason,
                 inward_label=chokepoint.inward_label,
                 outward_label=chokepoint.outward_label,
-                hearing=hearing,
+                hearing=count.hearing,
                 level=verdict.level,
                 level_source=verdict.source,
                 level_against=verdict.against,
@@ -330,13 +391,12 @@ async def get_chokepoint_history(
         return None
     today = (now or datetime.now(timezone.utc)).date()
     since = today - timedelta(days=days)
-    heard = (await load_counted_days(db, since)).get(chokepoint_id, set())
-    own = (await _load_own_days(db, since)).get(chokepoint_id, {})
+    count, own = (await _load_own_counts(db, since, today)).get(chokepoint_id, (_NO_OWN_COUNT, {}))
     satellite = (await _load_portwatch_days(db, since)).get(chokepoint.portwatch_id, {})
     series = []
     for age in range(days, 0, -1):
         day = today - timedelta(days=age)
-        counts = own.get(day, Counter()) if day in heard else None
+        counts = own.get(day, Counter()) if day in count.known_days else None
         series.append(
             ChokepointDay(
                 day=day,

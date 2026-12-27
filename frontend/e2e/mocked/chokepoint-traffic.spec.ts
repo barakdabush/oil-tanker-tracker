@@ -13,7 +13,7 @@ const TRAFFIC = [
     hearing: "good",
     own: {
       last_24_hours: { inward: 24, outward: 26, loaded: 20, empty: 10, cargo_unknown: 20 },
-      per_day: 49.3, inward_per_day: 23.7, outward_per_day: 25.6, normal_per_day: null, level: "unknown",
+      per_day: 49.3, is_minimum: false, inward_per_day: 23.7, outward_per_day: 25.6, normal_per_day: null, level: "unknown",
     },
     portwatch: satellite(51.3, 57),
   }),
@@ -22,7 +22,7 @@ const TRAFFIC = [
     hearing: "part", level: "far_below", level_against: "year_ago",
     own: {
       last_24_hours: { inward: 1, outward: 0, loaded: 0, empty: 0, cargo_unknown: 1 },
-      per_day: 2.3, inward_per_day: 1.1, outward_per_day: 1.1, normal_per_day: null, level: "unknown",
+      per_day: 2.7, is_minimum: true, inward_per_day: 1.1, outward_per_day: 1.1, normal_per_day: null, level: "unknown",
     },
     portwatch: satellite(0.6, 2, 25.7),
   }),
@@ -49,7 +49,8 @@ test("chokepoints lead with what is unusual and never show silence as zero", asy
   const rows = panel.getByRole("button");
   await expect(rows.first()).toContainText("Strait of Hormuz");
   await expect(rows.first()).toContainText("0.6 / 26 a year ago");
-  await expect(rows.first()).toContainText("we hear only a part");
+  await expect(rows.first()).toContainText("at least 2.7 a day this week · we hear only a part");
+  await expect(panel.getByTestId("chokepoint-9")).not.toContainText("at least");
 
   const suez = panel.getByTestId("chokepoint-3");
   await expect(suez).toContainText("We hear no ships here");

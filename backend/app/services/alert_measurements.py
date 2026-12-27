@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
+from app.services.chokepoint_traffic import load_counted_days
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
@@ -129,11 +130,14 @@ async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[M
     if was_blind(0):
         return []
 
+    has_own_count = await load_counted_days(db, since.date())
     names: dict[int, str] = {}
     tankers: dict[int, dict[int, int]] = {}
     for r in await db.execute(
         _CHOKEPOINT_TRANSITS_SQL, {"now": now, "since": since, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS}
     ):
+        if r.id not in has_own_count:
+            continue
         names[r.id] = r.name
         tankers.setdefault(r.id, {})[r.days_ago] = r.tankers
 
