@@ -11,11 +11,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
+from app.services.passage_history import counted_since
+from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.port_inbound import LIVE_RECENCY
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
 
 BASELINE_DAYS = 7
 MIN_BASELINE_DAYS = 5
@@ -40,13 +42,14 @@ _PORT_WAIT_SQL = text("""
 """)
 
 # days_ago 0 is the last 24 h, 1 the 24 h before that, and so on
-_CHOKEPOINT_TRANSITS_SQL = text("""
+_CHOKEPOINT_TRANSITS_SQL = text(f"""
     SELECT c.id, c.name,
-           FLOOR(EXTRACT(EPOCH FROM (CAST(:now AS timestamptz) - t.entry_time)) / 86400)::int AS days_ago,
-           COUNT(DISTINCT t.mmsi) AS tankers
-    FROM chokepoint_transits t
-    JOIN chokepoints c ON c.id = t.chokepoint_id
-    WHERE t.entry_time > :since AND t.entry_time <= :now
+           FLOOR(EXTRACT(EPOCH FROM (CAST(:now AS timestamptz) - p.passed_at)) / 86400)::int AS days_ago,
+           COUNT(*) AS tankers
+    FROM chokepoint_passages p
+    JOIN chokepoints c ON c.id = p.chokepoint_id
+    JOIN vessels v ON v.mmsi = p.mmsi
+    WHERE {COMMERCIAL_TANKER_SQL_PREDICATE} AND p.passed_at > :since AND p.passed_at <= :now AND p.silence_hours <= :max_silence
     GROUP BY c.id, c.name, days_ago
 """)
 
@@ -111,6 +114,9 @@ async def measure_port_queues(db: AsyncSession, now: datetime) -> list[Measureme
 
 async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[Measurement]:
     since = now - timedelta(days=BASELINE_DAYS + 1)
+    counted = await counted_since(db)
+    if counted is None or counted > since.date():  # The recount of the past has not reached these days
+        return []
     blind_days = await _blind_days(db, since.date(), now)
 
     def was_blind(days_ago: int) -> bool:
@@ -122,7 +128,9 @@ async def measure_chokepoint_transits(db: AsyncSession, now: datetime) -> list[M
 
     names: dict[int, str] = {}
     tankers: dict[int, dict[int, int]] = {}
-    for r in await db.execute(_CHOKEPOINT_TRANSITS_SQL, {"now": now, "since": since}):
+    for r in await db.execute(
+        _CHOKEPOINT_TRANSITS_SQL, {"now": now, "since": since, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS}
+    ):
         names[r.id] = r.name
         tankers.setdefault(r.id, {})[r.days_ago] = r.tankers
 

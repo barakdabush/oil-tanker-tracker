@@ -53,15 +53,16 @@ interface ChokepointFlowRow {
 interface DailyFeaturePoint {
   date: string;
   is_partial_day: boolean;
-  laden_mbbl: number;
-  laden_transits: number;
-  ballast_transits: number;
-  unknown_transits: number;
-  total_transits: number;
+  /** null: we have no ship positions of that day, or it is not counted yet. */
+  laden_mbbl: number | null;
+  laden_transits: number | null;
+  ballast_transits: number | null;
+  unknown_transits: number | null;
+  total_transits: number | null;
   laden_share_pct: number | null;
   coverage_pct: number | null;
   avg_laden_dwt_kt: number | null;
-  cargo_events_mbbl: number;
+  cargo_events_mbbl: number | null;
   floating_storage_vessels: number | null;
   dark_vessels: number | null;
   brent_close: number | null;
@@ -74,8 +75,7 @@ interface OilFlowPulseResponse {
   headline: OilFlowHeadline;
   chokepoints: ChokepointFlowRow[];
   daily_series: DailyFeaturePoint[];
-  /** The first day with the present cargo calculation; null when the series has no such step. */
-  calculation_changed_at?: string | null;
+  /** The first day without river barges; null when the series has no such step. */
   barges_hidden_from?: string | null;
 }
 
@@ -262,8 +262,9 @@ export default function OilFlowPulseChart() {
     [data]
   );
 
+  const hasNoDataDays = Boolean(data?.daily_series?.some((d) => d[selectedFeature] == null));
+
   const headline = data?.headline;
-  const changedAt = selectedFeature === "laden_mbbl" ? data?.calculation_changed_at : null;
   const bargesHiddenFrom = selectedFeature === "dark_vessels" ? data?.barges_hidden_from : null;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
   const selectedCpName =
@@ -586,7 +587,7 @@ export default function OilFlowPulseChart() {
                       return pt?.is_partial_day ? `${d} (Today · Partial UTC day)` : d;
                     }}
                     formatter={(value: unknown, name: unknown) => {
-                      if (value == null) return ["—", String(name)];
+                      if (value == null) return ["no data", String(name)];
                       const num = Number(value);
                       if (String(name) === "Brent ($/bbl)") return [`$${num.toFixed(2)}`, "Brent ($/bbl)"];
                       return [featureDef.format(num), featureDef.shortLabel];
@@ -600,9 +601,6 @@ export default function OilFlowPulseChart() {
                       strokeDasharray="4 4"
                       strokeOpacity={0.7}
                     />
-                  )}
-                  {changedAt && (
-                    <ReferenceLine yAxisId="left" x={changedAt.slice(0, 10)} stroke="#94a3b8" strokeDasharray="2 3" />
                   )}
                   {bargesHiddenFrom && (
                     <ReferenceLine yAxisId="left" x={bargesHiddenFrom} stroke="#94a3b8" strokeDasharray="2 3" />
@@ -625,7 +623,6 @@ export default function OilFlowPulseChart() {
                       stroke={featureDef.color}
                       strokeWidth={2.2}
                       fill="url(#featureAreaGrad)"
-                      connectNulls
                     />
                   )}
                   {overlayBrent && hasBrent && (
@@ -646,12 +643,14 @@ export default function OilFlowPulseChart() {
           )}
         </div>
 
-        {changedAt && (
-          <p data-testid="oil-flow-pulse-changed" style={{ margin: "8px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-            Dotted line, {new Date(changedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}: from here we
-            work out the cargo of a loaded ship in a new way. Earlier passages keep their old numbers, so a jump at this line,
-            and a difference from the 30-day average soon after it, can come from the new calculation.
-          </p>
+        <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 8 }}>
+          New way of counting since late December 2026: only ships that really passed a strait. All days are counted this way,
+          so the numbers are lower than before.
+        </div>
+        {hasNoDataDays && (
+          <div data-testid="oil-flow-no-data" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+            Empty days: no data. It does not mean that no ships passed.
+          </div>
         )}
 
         <BargesHiddenNote from={bargesHiddenFrom} />

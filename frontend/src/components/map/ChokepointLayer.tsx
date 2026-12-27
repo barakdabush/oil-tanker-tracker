@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Polygon, Polyline, Rectangle, Tooltip } from "react-leaflet";
+import { Polyline, Rectangle, Tooltip } from "react-leaflet";
 import type { Chokepoint, MonitoredZone } from "@/lib/types";
-import { getCongestionColor, geojsonLineToLeaflet, geojsonToLeaflet } from "./utils";
+import { getCongestionColor, geojsonLineToLeaflet } from "./utils";
 
 const PRIMARY_ZONE_STYLE = {
   color: "#06b6d4",
@@ -41,17 +41,8 @@ export const ChokepointLayer = React.memo(function ChokepointLayer({
   const preparedChokepoints = useMemo(() => {
     return chokepoints
       .map((cp) => {
-        const pos = geojsonToLeaflet(cp.boundary_geojson);
-        const gatePos = geojsonLineToLeaflet(cp.gate_line_geojson);
-        if (pos.length === 0 && gatePos.length === 0) return null;
-        const color = getCongestionColor(cp.congestion_status);
-        return {
-          cp,
-          pos,
-          gatePos,
-          color,
-          polyOptions: { color, weight: 2, fillOpacity: 0.15, dashArray: "5 5" },
-        };
+        const line = geojsonLineToLeaflet(cp.gate_line_geojson);
+        return line.length < 2 ? null : { cp, line, color: getCongestionColor(cp.congestion_status) };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [chokepoints]);
@@ -59,29 +50,18 @@ export const ChokepointLayer = React.memo(function ChokepointLayer({
   return (
     <>
       {showChokepoints &&
-        preparedChokepoints.map(({ cp, pos, gatePos, color, polyOptions }) => (
-          <React.Fragment key={`cp-${cp.id}`}>
-            {pos.length > 0 && (
-              <Polygon positions={pos} interactive={false} pathOptions={polyOptions}>
-                <Tooltip permanent direction="center" className="chokepoint-tooltip">
-                  <div style={{ textAlign: "center", fontSize: 11 }}>
-                    <strong>{cp.name}</strong>
-                    <br />
-                    <span style={{ color }}>{`${cp.current_vessel_count || 0} vessels / 24h`}</span>
-                  </div>
-                </Tooltip>
-              </Polygon>
-            )}
-            {gatePos.length >= 2 && (
-              <Polyline positions={gatePos} pathOptions={GATE_LINE_STYLE}>
-                <Tooltip sticky>
-                  <div style={{ fontSize: 11 }}>
-                    <strong>{cp.name}</strong> — Gate Line
-                  </div>
-                </Tooltip>
-              </Polyline>
-            )}
-          </React.Fragment>
+        preparedChokepoints.map(({ cp, line, color }) => (
+          <Polyline key={`cp-${cp.id}`} positions={line} pathOptions={GATE_LINE_STYLE}>
+            <Tooltip permanent direction="center" className="chokepoint-tooltip">
+              <div style={{ textAlign: "center", fontSize: 11 }}>
+                <strong>{cp.name}</strong>
+                <br />
+                <span style={{ color }}>
+                  {cp.current_vessel_count == null ? "no ships heard here" : `${cp.current_vessel_count} passed in 24 h`}
+                </span>
+              </div>
+            </Tooltip>
+          </Polyline>
         ))}
 
       {zones.map((zone) => (

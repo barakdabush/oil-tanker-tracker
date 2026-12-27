@@ -296,17 +296,17 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
 
         # Chokepoint transits (detector output; zero for weeks went unnoticed before)
         ct_row = (await db.execute(text("""
-            SELECT MAX(entry_time) AS latest_time,
-                   COUNT(*) FILTER (WHERE entry_time > NOW() - INTERVAL '24 hours') AS count_24h,
-                   COUNT(*) FILTER (WHERE entry_time <= NOW() - INTERVAL '24 hours') AS count_prev_7d
-            FROM chokepoint_transits
-            WHERE entry_time > NOW() - INTERVAL '8 days'
+            SELECT MAX(passed_at) AS latest_time,
+                   COUNT(*) FILTER (WHERE passed_at > NOW() - INTERVAL '24 hours') AS count_24h,
+                   COUNT(*) FILTER (WHERE passed_at <= NOW() - INTERVAL '24 hours') AS count_prev_7d
+            FROM chokepoint_passages
+            WHERE passed_at > NOW() - INTERVAL '8 days'
         """))).first()
         ct_latest = ct_row.latest_time if ct_row else None
         ct_24h = int(ct_row.count_24h or 0) if ct_row else 0
         pipelines.append({
             "name": "Chokepoint Transits",
-            "source": "chokepoint_monitor",
+            "source": "passage_monitor",
             "latest_at": ct_latest.isoformat() if ct_latest else None,
             "count": ct_24h,
             "count_label": "last 24h",
