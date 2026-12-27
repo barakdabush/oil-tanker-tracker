@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Show on a Data Quality tab which tankers have known capacity and cargo
 - Show estimated cargo weight for more tankers, using ships of the same size
 - Measure how many tankers per size have type, cargo weight and status
 - Replay on the map how ships were counted at a strait

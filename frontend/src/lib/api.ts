@@ -29,6 +29,7 @@ import type {
   AlertRule,
   NewAlertRule,
   TriggeredAlert,
+  CargoCoverageResponse,
 } from "./types";
 
 import { getApiUrl } from "./config";
@@ -294,3 +295,5 @@ export const updateAlertRule = (
 
 export const deleteAlertRule = (ruleId: number, adminKey: string) =>
   changeAlertRules(`/${ruleId}`, "DELETE", adminKey);
+
+export const getCargoCoverage = () => fetchJSON<CargoCoverageResponse>("/api/data-quality/cargo");

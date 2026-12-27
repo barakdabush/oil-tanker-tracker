@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 from sqlalchemy import select, text
 
-from app.api.vessels import _cargo_weight
 from app.database import async_session
 from app.models import Vessel
 from app.services import vessel_registry_fetcher as fetcher
+from app.services.vessel_cargo import cargo_weight
 from app.utils.cargo import DWT_SOURCE_SISTERS
 from app.utils.port_zones import commercial_tanker_filter
 from app.utils.sister_ships import SisterShips
@@ -35,7 +35,7 @@ def with_sister_deadweight(ship, entry, sisters):
 
 def known(ship):
     """Whether tanker type, cargo weight and laden/ballast are known."""
-    return (ship.tanker_type is not None, _cargo_weight(ship) is not None, ship.cargo_status in ("laden", "ballast"))
+    return (ship.tanker_type is not None, cargo_weight(ship) is not None, ship.cargo_status in ("laden", "ballast"))
 
 
 def report(before, after):

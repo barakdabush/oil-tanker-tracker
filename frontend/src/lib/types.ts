@@ -1704,3 +1704,22 @@ export interface TriggeredAlert {
   started_at: string;
   resolved_at: string | null;
 }
+
+/** Ships of one size, by what we know of their cargo capacity and of the cargo on board */
+export interface CargoCoverage {
+  size_class: string | null;
+  ships: number;
+  capacity_sourced: number;
+  capacity_estimated: number;
+  capacity_unknown: number;
+  cargo_estimated: number;
+  cargo_gas: number;
+  cargo_unknown: number;
+}
+
+export interface CargoCoverageResponse {
+  checked_at: string;
+  window_days: number;
+  total: CargoCoverage;
+  sizes: CargoCoverage[];
+}

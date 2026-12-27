@@ -89,3 +89,9 @@ the daily job removes stored ones. One found in a register by IMO number stays: 
 Source: Kim, Hyoungchul (2026), *Vessels: Vessel Identifiers and Characteristics*,
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels, Wikidata
 and others. It is downloaded at run time, not copied into this repository.
+
+## Data quality tab
+
+`/data-quality` shows, per ship size, how many tankers have a known capacity and an estimated cargo on board
+(`GET /api/data-quality/cargo`, cached for 10 minutes). It counts each shown tanker heard in the last 7 days once.
+Capacity "from a source" is a register or feed deadweight; "estimated" is from gross tonnage or sister ships.
