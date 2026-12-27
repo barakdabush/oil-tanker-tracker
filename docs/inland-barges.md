@@ -46,7 +46,7 @@ worker, so those charts have no step and need no mark. `fleet_counts.py` holds t
 gives the reason of each one. Those that start with "NOT DONE YET" still include barges:
 
 - port calls, waiting times and `port_daily_stats`, with the charts of past days on the Ports page made from it;
-- the stored strait transits (`chokepoint_transits`);
-- in the daily snapshots: active ships, in transit, at port, average speed, new and ended AIS gaps, waiting ships, floating storage,
+- in the daily snapshots: active ships, in transit, at port, average speed, new and ended AIS gaps, strait
+  transits by the old count (`chokepoint_transits`), waiting ships, floating storage,
   ships in transit laden and in ballast, port congestion and port waits. The forecast models read some of these, so they change together
   with their history, and with a new test of the forecast.

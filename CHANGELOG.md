@@ -5,6 +5,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 ## Next
 
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes
+- Count tankers at 21 straits, only ships that really passed, and flag unusual ones
 - Port graph starts at 4 December: earlier days counted ships in the old port areas
 - Hide the largest river barges too, which our own weight estimate kept visible
 - Read and repair IMO numbers that ships send with two extra zeros

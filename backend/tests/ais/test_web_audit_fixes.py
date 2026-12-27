@@ -173,7 +173,7 @@ def test_clean_ofac_program_and_csv_parser():
 
 
 @pytest.mark.asyncio
-async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts():
+async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts(monkeypatch):
     ships = SimpleNamespace(_mapping={"total_vessels": 120, "in_transit": 70, "at_port": 35, "loaded": 55, "ballast": 42})
     silent = SimpleNamespace(_mapping={"currently_dark": 9, "out_of_range": 4})
 
@@ -193,16 +193,9 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert fleet.currently_dark == 9
     assert fleet.out_of_range == 4
 
-    # Sequence of queries in get_dashboard:
-    # 1: ships, 2: silent ships, 3: ongoing_sts
-    # 4, 5: get_chokepoint_statuses (chokepoints, active counts)
-    # 6: recent_cargo_events, 7: cargo events and barrels of 24 hours
-    cp_malacca = SimpleNamespace(
-        id=1, name="Malacca", region="SE Asia", avg_daily_oil_flow_mbd=16.0, congestion_threshold=20
-    )
-    cp_hormuz = SimpleNamespace(
-        id=2, name="Hormuz", region="Persian Gulf", avg_daily_oil_flow_mbd=21.0, congestion_threshold=20
-    )
+    # Sequence of queries in get_dashboard: ships, silent ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
+    straits = [SimpleNamespace(congestion_status="congested"), SimpleNamespace(congestion_status="unknown")]
+    monkeypatch.setattr("app.api.analytics.get_chokepoint_statuses", AsyncMock(return_value=straits))
     call_no = 0
 
     async def fake_dash_exec(stmt):
@@ -214,13 +207,6 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         if call_no == 3:
             res.scalar.return_value = 3
         elif call_no == 4:
-            res.scalars.return_value.all.return_value = [cp_malacca, cp_hormuz]
-        elif call_no == 5:
-            res.all.return_value = [
-                SimpleNamespace(chokepoint_id=1, active_count=45),  # > 20 * 1.5 => congested
-                SimpleNamespace(chokepoint_id=2, active_count=18),  # normal
-            ]
-        elif call_no == 6:
             res.all.return_value = []
         else:
             return one_row((40, 5_000_000.0))

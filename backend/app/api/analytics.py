@@ -12,10 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
-    MarketBarDaily, OilMarketSnapshot,
+    DataCoverageDaily, MarketBarDaily, OilMarketSnapshot,
 )
+from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
 from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
 from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import of_shown_ship
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
@@ -32,8 +34,6 @@ router = APIRouter()
 @router.get("/dashboard", response_model=DashboardStats)
 async def get_dashboard(db: AsyncSession = Depends(get_db)):
     """Get dashboard summary stats."""
-    from app.api.alerts import get_chokepoint_statuses
-
     now = datetime.now(timezone.utc)
     fleet = await load_fleet_status(db)
     ongoing_sts = await count_ongoing_sts(db)
@@ -422,13 +422,13 @@ async def get_oil_flow_pulse(
     since_ts = now_utc - timedelta(days=series_days + 1)
     since_24h = now_utc - timedelta(hours=24)
     # Asked first: a query below that fails is skipped, but no later one works in the same transaction
-    calculation_changed_at = await cargo_calculation_changed_at(db, now_utc - timedelta(days=days))
     no_barges_from = await barges_hidden_from(db, now_utc - timedelta(days=days))
 
     params_base = {
         "since_ts": since_ts,
         "since_24h": since_24h,
         "bbl_per_dwt": LADEN_BARRELS_PER_DWT,
+        "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS,
     }
 
     # 1. Deduplicated daily chokepoint transits (1 entry per vessel per chokepoint per UTC day)
@@ -436,8 +436,8 @@ async def get_oil_flow_pulse(
         await db.execute(
             text(f"""
                 WITH dedup AS (
-                    SELECT DISTINCT ON (DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi)
-                        DATE(ct.time AT TIME ZONE 'UTC') AS day,
+                    SELECT DISTINCT ON (DATE(ct.passed_at AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi)
+                        DATE(ct.passed_at AT TIME ZONE 'UTC') AS day,
                         ct.chokepoint_id,
                         c.name AS chokepoint_name,
                         ct.mmsi,
@@ -451,12 +451,13 @@ async def get_oil_flow_pulse(
                                 ELSE 0.0
                             END
                         ) AS eff_bbl
-                    FROM chokepoint_transits ct
+                    FROM chokepoint_passages ct
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
-                    WHERE ct.time >= :since_ts
+                    WHERE ct.passed_at >= :since_ts AND ct.silence_hours <= :max_silence
+                      AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
-                    ORDER BY DATE(ct.time AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.time DESC
+                    ORDER BY DATE(ct.passed_at AT TIME ZONE 'UTC'), ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
                 SELECT
                     day,
@@ -477,10 +478,15 @@ async def get_oil_flow_pulse(
         )
     ).all()
 
+    # Leave out days without a number, so that they pull no average down
+    counted = await load_counted_days(db, since_ts.date())
+    daily_cp_rows = [r for r in daily_cp_rows if r.day == today_utc or r.day in counted.get(r.chokepoint_id, ())]
+    counted_days = set().union(*(d for cp_id, d in counted.items() if chokepoint_id in (None, cp_id)))
+
     # 2. Rolling last-24h deduplicated transits (avoids partial-day bias)
     rolling_24h_rows = (
         await db.execute(
-            text("""
+            text(f"""
                 WITH dedup24 AS (
                     SELECT DISTINCT ON (ct.chokepoint_id, ct.mmsi)
                         ct.chokepoint_id,
@@ -496,12 +502,13 @@ async def get_oil_flow_pulse(
                                 ELSE 0.0
                             END
                         ) AS eff_bbl
-                    FROM chokepoint_transits ct
+                    FROM chokepoint_passages ct
                     JOIN chokepoints c ON c.id = ct.chokepoint_id
                     JOIN vessels v ON v.mmsi = ct.mmsi
-                    WHERE ct.time >= :since_24h
+                    WHERE ct.passed_at >= :since_24h AND ct.silence_hours <= :max_silence
+                      AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                       AND (COALESCE(v.length, 0) >= 120 OR COALESCE(v.dwt, 0) >= 10000)
-                    ORDER BY ct.chokepoint_id, ct.mmsi, ct.time DESC
+                    ORDER BY ct.chokepoint_id, ct.mmsi, ct.passed_at DESC
                 )
                 SELECT
                     chokepoint_id,
@@ -514,7 +521,7 @@ async def get_oil_flow_pulse(
                 FROM dedup24
                 GROUP BY chokepoint_id, chokepoint_name
             """),
-            {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT},
+            {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS},
         )
     ).all()
 
@@ -578,6 +585,14 @@ async def get_oil_flow_pulse(
         str(r.day): {"floating_storage_vessels": r.floating_storage_vessels, "dark_vessels": r.dark_vessels}
         for r in snap_rows
     }
+
+    blind_rows = await _optional_rows(
+        db, "days without positions",
+        select(DataCoverageDaily.stat_date.label("day")).where(
+            DataCoverageDaily.stat_date >= today_utc - timedelta(days=days + 1), DataCoverageDaily.status == "blind"
+        ),
+    )
+    blind_days = {r.day for r in blind_rows}
 
     brent_rows = await _optional_rows(
         db, "Brent price",
@@ -750,7 +765,7 @@ async def get_oil_flow_pulse(
                     "laden_share_pct": laden_share,
                     "coverage_pct": cov,
                     "avg_laden_dwt_kt": avg_dwt_kt,
-                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": fs_val,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
@@ -761,15 +776,15 @@ async def get_oil_flow_pulse(
                 {
                     "date": d_str,
                     "is_partial_day": d == today_utc,
-                    "laden_mbbl": 0.0,
-                    "laden_transits": 0,
-                    "ballast_transits": 0,
-                    "unknown_transits": 0,
-                    "total_transits": 0,
+                    "laden_mbbl": 0.0 if d in counted_days else None,
+                    "laden_transits": 0 if d in counted_days else None,
+                    "ballast_transits": 0 if d in counted_days else None,
+                    "unknown_transits": 0 if d in counted_days else None,
+                    "total_transits": 0 if d in counted_days else None,
                     "laden_share_pct": None,
                     "coverage_pct": None,
                     "avg_laden_dwt_kt": None,
-                    "cargo_events_mbbl": cargo_daily_map.get(d_str, 0.0),
+                    "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": fs_val,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
@@ -798,7 +813,6 @@ async def get_oil_flow_pulse(
         },
         "chokepoints": chokepoints_out,
         "daily_series": daily_series,
-        "calculation_changed_at": calculation_changed_at,
         "barges_hidden_from": no_barges_from,
     }
 

@@ -17,7 +17,6 @@ APP = Path(__file__).parents[2] / "app"
 _COLLECTS = "collects, joins or cleans the data of every ship; the rule applies when the data is read"
 _RECEPTION = "measures what we receive, not the fleet: a barge that is heard proves reception as well"
 _PORT_GRAPH = "NOT DONE YET: port calls, waiting times and port_daily_stats follow in their own change"
-_STRAITS = "NOT DONE YET: strait transits are replaced by chokepoint_passages, which has the rule"
 
 # Whole files that show and count nothing
 FILES_WITHOUT_THE_RULE = {
@@ -44,11 +43,6 @@ FILES_WITHOUT_THE_RULE = {
 
 # file::function -> (number of queries without the rule, why). One more, or one less, fails
 QUERIES_WITHOUT_THE_RULE = {
-    "api/agent_intel.py::get_agent_intel_context": (1, _STRAITS),
-    "api/alerts.py::get_chokepoint_statuses": (1, _STRAITS),
-    "api/alerts.py::get_chokepoint_transits": (1, _STRAITS),
-    "api/analytics.py::get_oil_flow_pulse": (2, _STRAITS),
-    "api/chokepoints.py::list_chokepoints": (2, _STRAITS),
     "api/analytics.py::get_ingestion_analytics": (1, _RECEPTION),
     "api/analytics.py::get_position_sources": (1, _RECEPTION),
     "api/chokepoints.py::get_coverage_confidence": (2, _RECEPTION),
@@ -56,7 +50,7 @@ QUERIES_WITHOUT_THE_RULE = {
     "api/ports.py::_finished_waits_by_day": (1, _PORT_GRAPH),
     "api/satellite.py::list_satellite_detections": (1, "objects on a radar image, most without a known ship"),
     "api/satellite.py::get_satellite_summary": (1, "objects on a radar image, most without a known ship"),
-    "services/alert_measurements.py::module": (2, f"{_PORT_GRAPH}; {_STRAITS}"),
+    "services/alert_measurements.py::module": (1, _PORT_GRAPH),
     "services/global_oil_feature_builder.py::aggregate": (
         5, "NOT DONE YET: ships in the last position of a day, new and ended AIS gaps, strait transits and ship states. The "
         "forecast models read some of these columns, so they change together with their history and a new test"
@@ -66,6 +60,10 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/gnss_spoofing_detector.py::run_once": (2, _COLLECTS),
     "services/oil_on_water_estimator.py::compute": (1, "looks up the silence of ships that were chosen by the rule"),
     "services/gfw_identity_fetcher.py::_sts_imos": (1, _COLLECTS),
+    "services/passage_history.py::_cargo_can_be_known": (1, "only whether any ship has its own draft range"),
+    "services/passage_monitor.py::_last_positions_before": (1, "positions of ships that were chosen before"),
+    "services/passage_monitor.py::store_hearing": (1, _RECEPTION),
+    "services/passage_monitor.py::_start_of_first_scan": (1, "only the time of the last stored passage"),
     "services/port_overview.py::_stay_samples": (1, _PORT_GRAPH),
     "services/port_overview.py::_wait_samples": (1, _PORT_GRAPH),
     "services/port_presence.py::missing_days": (1, "only the start of the history"),

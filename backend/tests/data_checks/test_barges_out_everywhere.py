@@ -1,21 +1,23 @@
 """One tanker and one river barge do the same things. Every number about them must be about the tanker alone."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 
 from app.api.agent_intel import get_agent_intel_context
+from app.api.alerts import get_chokepoint_transits
 from app.api.analytics import (
     get_dashboard, get_fleet_status, get_oil_flow, get_oil_flow_pulse, get_top_routes, get_volume_over_time,
 )
 from app.api.ports import get_port_activity, get_port_volumes
 from app.api.schedules import get_delayed_ports, get_global_schedule_summary
 from app.services import global_oil_feature_builder as builder
+from app.services.chokepoint_traffic import _load_usual_silence
 from app.services.traffic_lanes import LaneParams, compute_traffic_lanes
 from tests.data_checks.cases import ship
 
 TANKER, BARGE = 311000001, 244000001
-PORT, OTHER_PORT = 1, 2
+PORT = 1
 
 
 @pytest.fixture
@@ -92,6 +94,20 @@ async def test_oil_flow_chart(both, session):
     pulse = await get_oil_flow_pulse(days=7, chokepoint_id=None, db=session)
     assert pulse["headline"]["in_transit_laden_vessels"] == 1
     assert sum(day["cargo_events_mbbl"] for day in pulse["daily_series"]) == 2
+
+
+async def test_ships_that_passed_a_strait(both, session):
+    both.execute(
+        "INSERT INTO chokepoints (id, name, passage_line, inward_label, outward_label) "
+        "VALUES (1, 'Dover Strait', ST_GeomFromText('LINESTRING(1.30 51.17, 1.66 50.84)', 4326), 'in', 'out')"
+    )
+    both.execute(
+        "INSERT INTO chokepoint_passages (chokepoint_id, mmsi, passed_at, inward, silence_hours, cargo_status) "
+        f"VALUES (1, {TANKER}, now(), true, 1, 'laden'), (1, {BARGE}, now(), true, 9, 'laden')"
+    )
+    assert [passage.mmsi for passage in await get_chokepoint_transits(1, hours=24, limit=10, db=session)] == [TANKER]
+    assert await _load_usual_silence(session, datetime.now(timezone.utc).date()) == {1: 1}
+    assert (await get_agent_intel_context(days=3, top_events=1, db=session)).analytics.chokepoint_transits_24h == {"Dover Strait": 1}
 
 
 async def test_schedules_of_a_ship_that_is_hidden_now(both, session):
