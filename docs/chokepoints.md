@@ -35,9 +35,32 @@ Tankers per day, as stored on the live site on 27 December 2026:
 | Bosporus | 28 | 9.7 | 15.7 | 1.1 | 11.4 |
 | Hormuz | 8 | 3.0 | 0.6 | 1.6 | 0.4 |
 
-**Dover is 17% above PortWatch, and the cause is not known.** The extra ships are real voyages: 71 of the 419
-passages have more than 3 hours of silence, at a speed of 5 to 14 knots, and no ship was found under two records.
-Perhaps PortWatch leaves out small ships: 107 of the passages are ships without a known deadweight.
+### Why our count is higher
+
+PortWatch waits 48 hours before it counts the same ship again. We count every real passage, also of a ship that comes
+back sooner. Passages of 13-19 December, and how far they are from PortWatch:
+
+| Place | PortWatch | Ours | Ours with the 48-hour rule |
+|---|---|---|---|
+| Dover | 359 | 419 (+17%) | 408 (+14%) |
+| Gibraltar | 268 | 304 (+13%) | 280 (+4%) |
+| Malacca | 516 | 505 (-2%) | 489 (-5%) |
+| Oresund | 74 | 82 (+11%) | 78 (+5%) |
+| Panama Canal | 84 | 93 (+11%) | 93 (+11%) |
+| Cape of Good Hope | 99 | 102 (+3%) | 102 (+3%) |
+
+So the rule explains most of Gibraltar. **For the rest at Dover and for Panama the cause is not proven.** Checked and
+not the cause:
+
+- One ship under two records: no IMO number appears twice at Dover, Gibraltar or Malacca.
+- Ships lost in silence: 71 of the Dover passages have more than 3 hours of it, at a speed of 5 to 14 knots.
+- A group of ships that PortWatch may leave out. Without gas carriers, chemical tankers or ships of unknown
+  deadweight the three places do not fit together. Without ships under 100 m Oresund falls to -15%, and Panama had none.
+
+We keep our rule: a return within 48 hours is a real passage. These counts come from the public replay, so they can
+differ by a few ships from the stored ones. The 48-hour rule is in the description of the PortWatch service
+[Daily_Chokepoints_Data](https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/Daily_Chokepoints_Data/FeatureServer/info/metadata).
+Its FAQ and method paper were not read, so a minimum size there is still possible.
 
 Before the release the count was tested on positions from a small box around each line only. That gave less (Dover 49,
 Malacca 68, Gibraltar 41), because a ship that went silent at the line and was heard again outside the box was lost.

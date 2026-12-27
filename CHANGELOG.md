@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Explain why our strait counts are higher than those of PortWatch
 - Hormuz shows its ships again, and straits we hardly hear show no zeros
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes
 - Ports where we hear no ships show "No data" instead of 0
