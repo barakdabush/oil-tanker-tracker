@@ -336,6 +336,21 @@ CASES: dict[str, Case] = {
         ),
         found=3,
     ),
+    "prices_on_a_closed_day": Case(
+        good=(
+            "INSERT INTO oil_prices (price_date, brent_close_usd) VALUES ('2026-12-18', 90), ('2026-12-21', 91)",
+            "INSERT INTO oil_macro_daily (date, vix_close) VALUES ('2026-12-18', 15)",
+            "INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', '2026-12-18', 90), "
+            "('CAD=X', '2026-07-05', 1.4)",
+        ),
+        bad=(
+            "INSERT INTO oil_prices (price_date, brent_close_usd) VALUES ('2026-12-20', 88)",
+            "INSERT INTO oil_macro_daily (date, natgas_close) VALUES ('2026-12-20', 3)",
+            "INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', '2026-12-20', 88), "
+            "('CAD=X', '2027-01-03', 1.4)",
+        ),
+        found=4,
+    ),
     "missing_days": Case(
         good=_FULL_DAILY_TABLES,
         bad=tuple(f"DELETE FROM {table} WHERE {day} = {_DAY} - 7" for table, day, _ in _DAILY_TABLES),
