@@ -92,6 +92,7 @@ class PortPresenceDaily(Base):
     inside_avg = Column(Float, nullable=True)
     waiting_avg = Column(Float, nullable=True)
     data_source = Column(String(8), nullable=False)  # history | replay | unknown
+    shown_ships_rule = Column(Integer, nullable=True)  # Days of another rule are worked out again
     updated_at = Column(DateTime(timezone=True), server_default=text("NOW()"), nullable=False)
 
 

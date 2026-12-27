@@ -1,7 +1,7 @@
 """Ships inside, waiting at and coming to a port, on a real PostgreSQL (TEST_DATABASE_URL; no PostGIS needed)."""
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import psycopg2
 import psycopg2.extras
@@ -24,7 +24,7 @@ from app.services.port_stats_backfill import ZoneIndex
 from app.types.alert_rules import Measurement
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
-from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, COLUMNS, is_shown
 
 _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
 _URL = _SERVER.set(database="port_ships_test")
@@ -81,16 +81,17 @@ async def session(db):
     await engine.dispose()
 
 
-def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_record=None, length=250, beam=44):
+def _ship(db, mmsi, *, state="in_transit_laden", speed=12.0, seen=NOW, newer_record=None, length=250, beam=44, dwt=None):
     db.execute(
-        "INSERT INTO vessels (mmsi, length, beam, operational_state, last_speed, last_seen, superseded_by_mmsi) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s)", (mmsi, length, beam, state, speed, seen, newer_record),
+        "INSERT INTO vessels (mmsi, length, beam, dwt, operational_state, last_speed, last_seen, superseded_by_mmsi) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", (mmsi, length, beam, dwt, state, speed, seen, newer_record),
     )
 
 
 def _barge(db, mmsi):
-    """A river barge, with a Dutch MMSI and no IMO number. The count stored at midnight includes it, the live count of the port does not."""
-    _ship(db, mmsi, length=110, beam=11.4)
+    """A river barge, with a Dutch MMSI, no IMO number and our estimate of its weight. The count stored at midnight includes it, the live
+    count of the port does not."""
+    _ship(db, mmsi, length=135, beam=14, dwt=9000)
 
 
 def _stay(db, mmsi, start_hour, end_hour, *, state="at_port", port=ROTTERDAM):
@@ -221,7 +222,7 @@ async def test_the_rule_for_barges_is_the_same_in_postgresql_and_python(db, sess
     """Of ships with the same MMSI, one is enough: the test on SQLite has them all."""
     ships = {ship[-1]: ship for ship in ALL_COMBINATIONS}
     psycopg2.extras.execute_values(
-        db, "INSERT INTO vessels (length, beam, dwt, imo, mmsi) VALUES %s", list(ships.values()), page_size=5000,
+        db, f"INSERT INTO vessels ({', '.join(COLUMNS)}) VALUES %s", list(ships.values()), page_size=5000,
     )
     expected = {mmsi for mmsi, ship in ships.items() if is_shown(*ship)}
     assert 0 < len(expected) < len(ships)
@@ -287,12 +288,27 @@ async def test_a_day_that_differs_and_cannot_be_replayed_is_unknown(db, session,
     assert db.fetchall() == [(None, None, UNKNOWN)]
 
 
+async def test_days_in_the_old_port_areas_are_never_filled(db, session):
+    """Until the evening of 3 December 2026 ports had no mapped areas, or were not followed: 8 of them showed a false 0."""
+    _ship(db, 1)
+    db.execute(
+        "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at) "
+        "VALUES (gen_random_uuid(), 1, 'at_port', 25, '2026-11-18')"
+    )
+    assert await missing_days(session, date(2026, 12, 7)) == [date(2026, 12, 6), date(2026, 12, 5), date(2026, 12, 4)]
+    assert await missing_days(session, date(2026, 12, 4)) == []
+
+
 async def test_days_are_filled_once_and_only_when_the_history_covers_them(db, session):
     _ship(db, 1)
     _stay(db, 1, 5, 30)  # The history starts at 5:00 on DAY
     _midnight_count(db, 0, 0, days_ago=3)
     today = (DAY + timedelta(days=3)).date()
     days = [(DAY + timedelta(days=n)).date() for n in (2, 1)]
+    assert await missing_days(session, today) == days
+    await record_port_day(session, days[0])
+    assert await missing_days(session, today) == days[1:]
+    db.execute("UPDATE port_presence_daily SET shown_ships_rule = NULL")  # Stored by an older version, with other barges
     assert await missing_days(session, today) == days
     await record_port_day(session, days[0])
     assert await missing_days(session, today) == days[1:]

@@ -11,16 +11,19 @@ A ship counts as a river barge when all of this is true (`backend/app/utils/port
 | IMO number | none, or one with a wrong check digit. A valid number always protects a ship |
 | Country of the MMSI | Netherlands, Belgium, Germany, Switzerland, Luxembourg, France, Austria, Hungary, Slovakia, Czechia, Serbia |
 | Length and width | up to 135 m and up to 23 m |
-| Deadweight | under 8,000 t, or unknown |
+| Deadweight | under 8,000 t, or unknown. Our own estimate from the size counts as unknown |
 
 - **Why the IMO number:** sea-going ships have one for life; river barges have another kind of number.
 - **Why the country:** many small coastal tankers, most of them Japanese, have no IMO number either. They stay.
+- **Why our estimate does not count:** it is made from the length and width, so it tells nothing new, and it gives 9,000 t for a barge of
+  135 x 14 m. Until 26 December 2026 it kept 139 of the largest barges visible.
 - **An unknown length or width** never makes a ship a barge.
 - **Countries on the lower Danube with a sea coast** (Romania, Bulgaria, Ukraine, Croatia) are not in the list. We hardly hear that river.
 
 One rule, three forms: `commercial_tanker_filter` for queries, `COMMERCIAL_TANKER_SQL_PREDICATE` (made from it) for raw SQL, and
 `is_inland_tank_barge` in Python. Tests compare them. Counts of rows about ships, such as open AIS gaps, need `of_shown_ship`.
-The check `river_barges_shown` (`data-checks.md`) looks at places instead of sizes: no tanker sails above Duisburg.
+The check `river_barges_shown` (`data-checks.md`) does not look at size or weight, but at places (no tanker sails above Duisburg) and at
+call signs: 97% of the hidden barges have the call sign of a river barge, two letters and four digits such as OT5302.
 
 ## Marked on the charts
 
@@ -31,6 +34,6 @@ day. It is found in the stored snapshots: raise `SHOWN_SHIPS_RULE` when a later 
 
 - **Not proven against a register.** Position, call sign and destination of the hidden ships fit river barges, except perhaps
   DEMI-K (MMSI 244922000), whose call sign looks like that of a sea-going ship.
-- **Shown, but barges:** those that send a wrong size, such as 511 x 63 m.
+- **Shown, but barges:** those that send a wrong size, such as 511 x 63 m, and those that send 136 m or 24 m. About 20 on 26 December 2026.
 - **Still with barges:** `port_daily_stats` and the charts of past days on the Ports page made from it, port calls, cargo events and
   waiting times.

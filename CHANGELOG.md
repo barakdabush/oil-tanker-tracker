@@ -4,6 +4,8 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Port graph starts at 4 December: earlier days counted ships in the old port areas
+- Hide the largest river barges too, which our own weight estimate kept visible
 - Read and repair IMO numbers that ships send with two extra zeros
 - Ask for the admin key before a server job that changes data starts
 - Show the ship shapes in the replay; an oil drop marks crude ships
