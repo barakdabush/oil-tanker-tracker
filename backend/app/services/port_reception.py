@@ -3,14 +3,13 @@
 Every ship counts here, river barges too, as this is about our reception and not about the market.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Iterable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.port_inbound import LIVE_RECENCY
-
+LIVE_RECENCY = timedelta(hours=48)  # A ship counts as there now for this long after its last report
 NEAR_KM = 50
 
 _LAST_REPORTS = """

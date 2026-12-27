@@ -368,6 +368,8 @@ async def test_every_run_adds_to_the_day_and_a_port_without_a_code_has_no_row(db
     db.execute("INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count) VALUES (25, %s, 99)", (NOW.date(),))
     _ship(db, 1)
     _voyage(db, 1, "on_time")
+    _ship(db, 9)  # Heard near Sohar, going nowhere: 0 is known there
+    db.execute("UPDATE vessels SET last_lat = 24.4, last_lon = 56.8 WHERE mmsi = 9")
     assert await record_inbound_counts(session, NOW) == 2
     _ship(db, 2)
     _voyage(db, 2, "unmapped")
@@ -571,3 +573,29 @@ async def test_a_past_day_without_ships_is_unknown_when_nothing_was_heard_near_t
 
 async def _fails(session, *_):
     await session.execute(text("SELECT 1 / 0"))
+
+
+async def test_no_ships_coming_is_unknown_at_a_port_that_we_do_not_hear(db, session):
+    await _link(db, session)  # Rotterdam and Sohar
+    day = NOW.date()
+    db.execute(
+        "INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count, inbound_sum, run_count) VALUES "
+        "(11, %s, 0, 0, 50), (11, %s, 0, 0, 144), (25, %s, 1, 50, 50)", (day, day - timedelta(days=1), day),
+    )
+    # Zeros of today go; other days and days with ships stay
+    assert await record_inbound_counts(session, NOW) == 0
+    db.execute("SELECT port_id, stat_date, inbound_sum, run_count FROM port_inbound_daily ORDER BY port_id")
+    assert db.fetchall() == [(SOHAR, day - timedelta(days=1), 0, 144), (ROTTERDAM, day, 50, 50)]
+    assert (await port_figures(session, SOHAR, [], 0, NOW))["inbound"]["value"] is None
+
+    # Ships that we hear elsewhere count, also when we do not hear the port
+    _ship(db, 1)
+    _voyage(db, 1, "on_time")
+    assert await record_inbound_counts(session, NOW) == 1
+    assert (await port_figures(session, ROTTERDAM, [], 1, NOW))["inbound"]["value"] == 1
+    assert (await port_figures(session, ROTTERDAM, [], 1, NOW))["inside"]["value"] is None
+
+    # Heard, and nothing comes: 0
+    db.execute("UPDATE vessels SET last_lat = 24.4, last_lon = 56.8")
+    figures = await port_figures(session, SOHAR, [], 0, NOW)
+    assert (figures["inbound"]["value"], figures["daily"][-1]["inbound"]) == (0, 0)

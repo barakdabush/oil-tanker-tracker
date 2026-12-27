@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- "Coming" shows "No data" instead of 0 at ports where we hear no ships
 - Hormuz shows its ships again, and straits we hardly hear show no zeros
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes
 - Ports where we hear no ships show "No data" instead of 0
