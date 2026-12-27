@@ -72,8 +72,16 @@ days that would lose the ship, as then only the old record saw it. So both recor
 
 Blind days (`data_coverage_daily`) are not shown.
 
-`port_daily_stats` keeps its meaning: the count at midnight, inland barges included. Forecasts use it, and the charts of past days on
-the Ports page, which say so.
+`port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the forecast use it.
+
+## The charts of past days on the Ports page
+
+They use the same stored averages as the port graph (`port_days.py`), so they also start at 4 December 2026, have a gap where a day is
+unknown, and end with the ships now. The time that ships had waited by the end of a day comes from the same history.
+
+**Worldwide chart.** Only ports that were known on 80% of the days count, and a day is a gap when the ports that are known hold less than 95%
+of the usual ships. Before, the total fell from 726 to 209 ships on 19 December and rose to 784 a day later, because we did not hear many
+ports. On the same basis every day it is nearly flat, at about 300 to 350 ships.
 
 **Never compare a live count with it.** The live count leaves barges out, so a port on a river would look quiet. What is usual at a port
 (`port_usual.py`: average, berths in use on a busy day, median of the last 7 days) comes from `port_presence_daily`. The map, the list on
@@ -94,7 +102,11 @@ a jump in the market. The line appears after 7 days. Until then the graph shows 
 
 ## Time in port and wait time
 
-These still include river barges, on every day and in their normal. At river ports they describe other ships than the three lines do.
+From the port visits and berths that are stored per ship. River barges are left out when the data is read, so this holds for every
+past day, on the port graph, the Ports page and in the alert on waiting times.
+
+The two port figures that the price forecast uses (`port_wait_index_hours`, `port_congestion_pct`) still include barges, as the model was
+trained on such values. They change together with the model.
 
 ## Destination codes
 

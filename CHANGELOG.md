@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Ports page: past days, port visits and waiting times without river barges
 - Port graph starts at 4 December: earlier days counted ships in the old port areas
 - Hide the largest river barges too, which our own weight estimate kept visible
 - Read and repair IMO numbers that ships send with two extra zeros

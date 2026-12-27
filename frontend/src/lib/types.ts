@@ -795,7 +795,6 @@ export interface PortCongestionItem {
   baseline_days?: number;
   prev_7d_median_waiting?: number | null;
   prev_7d_median_berthed?: number | null;
-  prev_7d_median_wait_hours?: number | null;
   /** Finished waits (arrival to first berth, once per call) of calls berthed in the last 7 days. */
   finished_berthings_7d?: number;
   finished_waited_7d?: number;
@@ -835,8 +834,9 @@ export interface PortAnomalyItem {
 
 export interface GlobalPortTrendPoint {
   date: string;
-  berthed_count: number;
-  anchored_waiting_count: number;
+  /** Average over the day at the ports that we could follow; null when too many of them were unknown. */
+  berthed_count: number | null;
+  anchored_waiting_count: number | null;
   active_ports_count: number;
   median_wait_hours: number | null;
 }
@@ -869,10 +869,11 @@ export interface PortsSummaryResponse {
   ports: PortCongestionItem[];
 }
 
+/** Ships: the average over the UTC day, null when unknown. The last day holds the ships now. */
 export interface PortHistoryPoint {
   date: string;
-  berthed_count: number;
-  anchored_waiting_count: number;
+  berthed_count: number | null;
+  anchored_waiting_count: number | null;
   avg_wait_hours: number | null;
   median_wait_hours?: number | null;
   utilization_pct: number | null;

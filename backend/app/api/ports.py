@@ -9,14 +9,15 @@ from sqlalchemy import DateTime, cast, literal, select, func, and_, or_, desc, c
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.models import Port, CargoEvent, Vessel, PortDailyStat, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
+from app.models import Port, CargoEvent, Vessel, DataCoverageDaily, PortWatchPortDaily, PortCall, VesselStateHistory
 from app.schemas import PortResponse, PortListResponse, PortOverviewResponse, CargoEventResponse
 from app.api.vessels import serialize_vessels
 from app.services.ship_records import is_latest_record
+from app.services.port_days import add_up_world, is_in_port_now, load_port_days
 from app.services.port_inbound import vessels_inbound
 from app.services.port_overview import port_figures, vessels_in_port
 from app.services.port_usual import load_usual_ships, summarize_days
-from app.types.port_presence import UsualShips
+from app.types.port_presence import REPLAY, PortDayShips, UsualShips
 from app.utils.port_status import (
     LONG_STAY_HOURS,
     build_global_ports_summary,
@@ -115,7 +116,6 @@ async def list_ports(
 
     if port_ids:
         now = datetime.now(timezone.utc)
-        recency_cutoff = now - timedelta(hours=48)
         live_rows = (
             await db.execute(
                 select(
@@ -123,13 +123,7 @@ async def list_ports(
                     func.count(case((Vessel.operational_state == "at_port", 1))).label("berthed"),
                     func.count(case((Vessel.operational_state == "anchored_waiting", 1))).label("waiting"),
                 )
-                .where(
-                    Vessel.current_port_id.in_(port_ids),
-                    Vessel.operational_state.in_(["at_port", "anchored_waiting"]),
-                    Vessel.last_seen >= recency_cutoff,
-                    commercial_tanker_filter(Vessel),
-                    is_latest_record(Vessel),
-                )
+                .where(Vessel.current_port_id.in_(port_ids), is_in_port_now(now))
                 .group_by(Vessel.current_port_id)
             )
         ).all()
@@ -182,7 +176,7 @@ def _rounded(value: Optional[float]) -> Optional[float]:
     return None if value is None else round(value, 1)
 
 
-def _share_of_busiest_day(ships_now: int, most_ships: Optional[float]) -> Optional[float]:
+def _share_of_busiest_day(ships_now: float, most_ships: Optional[float]) -> Optional[float]:
     return round(100.0 * ships_now / max(most_ships, ships_now), 1) if most_ships else None
 
 
@@ -214,29 +208,19 @@ async def get_port_congestion(
     rows = (
         await db.execute(
             text(f"""
-                WITH past_7d AS (
-                    SELECT
-                        port_id,
-                        ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
-                            ORDER BY COALESCE(median_wait_hours, avg_wait_hours)
-                        ) FILTER (WHERE COALESCE(median_wait_hours, avg_wait_hours) IS NOT NULL))::numeric, 1) AS prev_7d_median_wait_hours
-                    FROM port_daily_stats
-                    WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '7 days')
-                      AND stat_date < (NOW() AT TIME ZONE 'UTC')::date
-                    GROUP BY port_id
-                ),
-                finished_7d AS (
+                WITH finished_7d AS (
                     -- Finished waits (arrival to first berth), one per port call, berthed in the last 7 days
                     SELECT
-                        port_id,
+                        b.port_id,
                         COUNT(*) AS finished_berthings_7d,
                         COUNT(*) FILTER (WHERE wait_hours >= :waited_min_hours) AS finished_waited_7d,
                         ROUND(AVG(wait_hours)::numeric, 1) AS finished_avg_wait_hours_7d,
                         ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY wait_hours))::numeric, 1) AS finished_median_wait_hours_7d,
                         ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY wait_hours))::numeric, 1) AS finished_p90_wait_hours_7d
-                    FROM port_berthings
+                    FROM port_berthings b
+                    JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
                     WHERE arrival_known AND berth_start >= NOW() - INTERVAL '7 days'
-                    GROUP BY port_id
+                    GROUP BY b.port_id
                 )
                 SELECT
                     p.id,
@@ -300,7 +284,6 @@ async def get_port_congestion(
                     COUNT(v.mmsi) FILTER (
                         WHERE v.operational_state = 'at_port' AND v.dwt > 0 AND v.dwt_source IS NOT NULL
                     ) AS dwt_known_berthed_count,
-                    p7.prev_7d_median_wait_hours,
                     COALESCE(f7.finished_berthings_7d, 0) AS finished_berthings_7d,
                     COALESCE(f7.finished_waited_7d, 0) AS finished_waited_7d,
                     f7.finished_avg_wait_hours_7d,
@@ -313,13 +296,10 @@ async def get_port_congestion(
                    AND v.last_seen >= NOW() - INTERVAL '48 hours'
                    AND v.superseded_by_mmsi IS NULL
                    AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-                LEFT JOIN past_7d p7
-                    ON p7.port_id = p.id
                 LEFT JOIN finished_7d f7
                     ON f7.port_id = p.id
                 {where_clause}
                 GROUP BY p.id, p.name, p.country, p.region, p.port_type, p.latitude, p.longitude,
-                         p7.prev_7d_median_wait_hours,
                          f7.finished_berthings_7d, f7.finished_waited_7d, f7.finished_avg_wait_hours_7d,
                          f7.finished_median_wait_hours_7d, f7.finished_p90_wait_hours_7d
                 HAVING COUNT(v.mmsi) > 0
@@ -353,11 +333,6 @@ async def get_port_congestion(
         baseline_days = port_usual.recent_days
         prev_7d_wait_cnt = _rounded(port_usual.recent_waiting)
         prev_7d_berthed_cnt = _rounded(port_usual.recent_inside)
-        prev_7d_wait_h = (
-            float(r.prev_7d_median_wait_hours)
-            if getattr(r, "prev_7d_median_wait_hours", None) is not None
-            else None
-        )
         dwt_known_waiting = int(getattr(r, "dwt_known_waiting_count", 0) or 0)
         max_berths = port_usual.berth_capacity
         berth_util_pct, above_typical_peak = berth_utilization(berthed, max_berths)
@@ -414,7 +389,6 @@ async def get_port_congestion(
                 "baseline_days": baseline_days,
                 "prev_7d_median_waiting": prev_7d_wait_cnt,
                 "prev_7d_median_berthed": prev_7d_berthed_cnt,
-                "prev_7d_median_wait_hours": prev_7d_wait_h,
                 "utilization_pct": util_pct,
                 **_finished_wait_7d(r),
                 **verdict,
@@ -459,40 +433,17 @@ async def get_ports_summary(
         else None
     )
 
-    trend_rows = (
-        await db.execute(
-            text("""
-                SELECT
-                    stat_date,
-                    SUM(berthed_count) AS berthed_count,
-                    SUM(anchored_waiting_count) AS anchored_waiting_count,
-                    COUNT(DISTINCT port_id) FILTER (
-                        WHERE (berthed_count + anchored_waiting_count) > 0
-                    ) AS active_ports_count,
-                    ROUND((PERCENTILE_CONT(0.5) WITHIN GROUP (
-                        ORDER BY COALESCE(median_wait_hours, avg_wait_hours)
-                    ) FILTER (
-                        WHERE anchored_waiting_count > 0
-                          AND COALESCE(median_wait_hours, avg_wait_hours) IS NOT NULL
-                    ))::numeric, 1) AS median_wait_hours
-                FROM port_daily_stats
-                WHERE stat_date >= ((NOW() AT TIME ZONE 'UTC')::date - (:days * INTERVAL '1 day'))
-                GROUP BY stat_date
-                ORDER BY stat_date ASC
-            """),
-            {"days": days},
-        )
-    ).all()
-
+    now = datetime.now(timezone.utc)
+    port_days = await load_port_days(db, now.date() - timedelta(days=days), now)
     global_trend = [
         {
-            "date": r.stat_date.isoformat(),
-            "berthed_count": int(r.berthed_count or 0),
-            "anchored_waiting_count": int(r.anchored_waiting_count or 0),
-            "active_ports_count": int(r.active_ports_count or 0),
-            "median_wait_hours": float(r.median_wait_hours) if r.median_wait_hours is not None else None,
+            "date": world.day.isoformat(),
+            "berthed_count": world.inside,
+            "anchored_waiting_count": world.waiting,
+            "active_ports_count": world.ports,
+            "median_wait_hours": world.median_wait_hours,
         }
-        for r in trend_rows
+        for world in add_up_world(port_days)
     ]
 
     summary = build_global_ports_summary(
@@ -565,48 +516,33 @@ async def get_ports_trends(
     Used by the Ports page multi-port trend chart: the client picks a metric
     and which ports to draw as lines.
     """
-    cutoff_date = (datetime.now(timezone.utc) - timedelta(days=days)).date()
-    conditions = [PortDailyStat.stat_date >= cutoff_date]
+    now = datetime.now(timezone.utc)
+    cutoff_date = (now - timedelta(days=days)).date()
+    ids = None
     if port_ids:
         try:
-            ids = [int(x) for x in port_ids.split(",") if x.strip()]
+            ids = [int(x) for x in port_ids.split(",") if x.strip()] or None
         except ValueError:
-            from fastapi import HTTPException
             raise HTTPException(status_code=422, detail="port_ids must be comma-separated integers")
-        if ids:
-            conditions.append(PortDailyStat.port_id.in_(ids))
 
-    rows = (
-        await db.execute(
-            select(PortDailyStat, Port.name, Port.country, Port.region)
-            .join(Port, Port.id == PortDailyStat.port_id)
-            .where(and_(*conditions))
-            .order_by(PortDailyStat.stat_date.asc(), PortDailyStat.port_id.asc())
-        )
-    ).all()
-
-    ports: dict[int, dict] = {}
-    series = []
-    for stat, name, country, region in rows:
-        ports.setdefault(
-            stat.port_id,
-            {"port_id": stat.port_id, "name": name, "country": country, "region": region},
-        )
-        berthed = int(stat.berthed_count or 0)
-        waiting = int(stat.anchored_waiting_count or 0)
-        series.append(
-            {
-                "date": stat.stat_date.isoformat(),
-                "port_id": stat.port_id,
-                "berthed_count": berthed,
-                "anchored_waiting_count": waiting,
-                "total_count": berthed + waiting,
-                "avg_wait_hours": float(stat.avg_wait_hours) if stat.avg_wait_hours is not None else None,
-                "median_wait_hours": float(stat.median_wait_hours) if stat.median_wait_hours is not None else None,
-                "utilization_pct": float(stat.utilization_pct) if stat.utilization_pct is not None else None,
-                "data_source": getattr(stat, "data_source", None) or "live",
-            }
-        )
+    port_days = await load_port_days(db, cutoff_date, now, ids)
+    usual = await load_usual_ships(db, now.date(), ids)
+    names = await db.execute(
+        select(Port.id, Port.name, Port.country, Port.region).where(Port.id.in_({row.port_id for row in port_days}))
+    )
+    ports = {
+        port_id: {"port_id": port_id, "name": name, "country": country, "region": region}
+        for port_id, name, country, region in names.all()
+    }
+    series = [
+        {
+            "port_id": row.port_id,
+            **_day_fields(row, usual),
+            "total_count": round(row.inside + row.waiting, 1),
+            "data_source": "backfill" if row.source == REPLAY else "live",
+        }
+        for row in port_days
+    ]
 
     return {
         "days": days,
@@ -660,33 +596,19 @@ async def get_port_history(
 ):
     """Daily series for a port, by UTC day.
 
-    Two kinds of wait per day: the end-of-day snapshot of ships still at anchor
-    (`avg_wait_hours`, `median_wait_hours`: time waited so far), and the finished waits
+    Ships are the average over the day, and the ships now for today; None when unknown. Two kinds of wait per day:
+    the ships still at anchor at its end (`avg_wait_hours`, `median_wait_hours`: time waited so far), and the finished waits
     of calls that berthed that day (`finished_*`: arrival to first berth, once per call).
     """
-    from fastapi import HTTPException
-    from app.models import PortDailyStat
-
     port = (await db.execute(select(Port).where(Port.id == port_id))).scalar_one_or_none()
     if not port:
         raise HTTPException(status_code=404, detail="Port not found")
 
-    cutoff_date = (datetime.now(timezone.utc) - timedelta(days=days)).date()
-    rows = (
-        await db.execute(
-            select(PortDailyStat)
-            .where(
-                and_(
-                    PortDailyStat.port_id == port_id,
-                    PortDailyStat.stat_date >= cutoff_date,
-                )
-            )
-            .order_by(PortDailyStat.stat_date.asc())
-        )
-    ).scalars().all()
-
+    now = datetime.now(timezone.utc)
+    cutoff_date = (now - timedelta(days=days)).date()
+    ships = {row.day: row for row in await load_port_days(db, cutoff_date, now, [port_id])}
+    usual = await load_usual_ships(db, now.date(), [port_id])
     finished = await _finished_waits_by_day(db, port_id, cutoff_date)
-    snapshots = {r.stat_date: r for r in rows}
 
     return {
         "port_id": port.id,
@@ -695,20 +617,29 @@ async def get_port_history(
         "region": port.region,
         "days": days,
         "series": [
-            {"date": day.isoformat(), **_snapshot_fields(snapshots.get(day)), **_finished_fields(finished.get(day))}
-            for day in sorted(snapshots.keys() | finished.keys())
+            {**_NO_SHIPS_KNOWN, "date": day.isoformat(), **(_day_fields(ships[day], usual) if day in ships else {}),
+             **_finished_fields(finished.get(day))}
+            for day in sorted(ships.keys() | finished.keys())
         ],
     }
 
 
-def _snapshot_fields(r) -> dict:
-    """End-of-UTC-day snapshot of ships in port (no row: the port was empty)."""
+_NO_SHIPS_KNOWN = dict.fromkeys(
+    ("berthed_count", "anchored_waiting_count", "avg_wait_hours", "median_wait_hours", "utilization_pct")
+)
+
+
+def _day_fields(row: PortDayShips, usual: dict[int, UsualShips]) -> dict:
+    """Ships of one port on one day: the average over the day, or the ships now on the last one."""
     return {
-        "berthed_count": int(r.berthed_count or 0) if r else 0,
-        "anchored_waiting_count": int(r.anchored_waiting_count or 0) if r else 0,
-        "avg_wait_hours": _optional_float(r.avg_wait_hours) if r else None,
-        "median_wait_hours": _optional_float(getattr(r, "median_wait_hours", None)) if r else None,
-        "utilization_pct": _optional_float(r.utilization_pct) if r else None,
+        "date": row.day.isoformat(),
+        "berthed_count": round(row.inside, 1),
+        "anchored_waiting_count": round(row.waiting, 1),
+        "avg_wait_hours": row.avg_wait_hours,
+        "median_wait_hours": row.median_wait_hours,
+        "utilization_pct": _share_of_busiest_day(
+            row.inside + row.waiting, usual.get(row.port_id, _NOTHING_KNOWN).most_ships
+        ),
     }
 
 
@@ -734,7 +665,7 @@ async def _finished_waits_by_day(db: AsyncSession, port_id: int, cutoff_date) ->
 
     rows = (
         await db.execute(
-            text("""
+            text(f"""
                 SELECT
                     (berth_start AT TIME ZONE 'UTC')::date AS day,
                     COUNT(*) FILTER (WHERE arrival_known) AS berthings,
@@ -745,8 +676,9 @@ async def _finished_waits_by_day(db: AsyncSession, port_id: int, cutoff_date) ->
                         FILTER (WHERE arrival_known))::numeric, 1) AS median_wait_hours,
                     ROUND((PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY wait_hours)
                         FILTER (WHERE arrival_known))::numeric, 1) AS p90_wait_hours
-                FROM port_berthings
-                WHERE port_id = :port_id
+                FROM port_berthings b
+                JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
+                WHERE b.port_id = :port_id
                   AND berth_start >= :cutoff
                 GROUP BY 1
             """),

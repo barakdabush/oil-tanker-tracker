@@ -15,7 +15,7 @@ from app.services.port_inbound import LIVE_RECENCY
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tanker_filter
 
 BASELINE_DAYS = 7
 MIN_BASELINE_DAYS = 5
@@ -25,12 +25,13 @@ BRENT_SYMBOL = "BZ=F"
 TODAY_COVERAGE_RELIABLE_HOUR = 8
 MAX_PRICE_AGE = timedelta(days=4)  # a long weekend
 
-_PORT_WAIT_SQL = text("""
+_PORT_WAIT_SQL = text(f"""
     SELECT p.id, p.name,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start >= :current_start) AS current_wait,
            AVG(b.wait_hours) FILTER (WHERE b.berth_start < :current_start) AS previous_wait
     FROM port_berthings b
     JOIN ports p ON p.id = b.port_id
+    JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
     WHERE b.arrival_known
       AND b.berth_start >= :previous_start AND b.berth_start < :now
       AND NOT (b.berth_start AT TIME ZONE 'UTC')::date = ANY(CAST(:blind_days AS date[]))

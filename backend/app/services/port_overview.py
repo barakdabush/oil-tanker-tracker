@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -14,9 +14,9 @@ from app.models import (
     PortPresenceDaily,
     Vessel,
 )
-from app.services.port_inbound import LIVE_RECENCY, has_destination_code
-from app.services.ship_records import is_latest_record
-from app.utils.port_calls import IN_PORT_STATES
+from app.services.port_days import is_in_port_now
+from app.services.port_inbound import has_destination_code
+from app.services.ship_records import of_shown_ship
 from app.utils.port_overview import (
     COUNT_WINDOW_DAYS,
     PERIOD_DAYS,
@@ -26,16 +26,11 @@ from app.utils.port_overview import (
     daily_series,
     median_of_days,
 )
-from app.utils.port_zones import commercial_tanker_filter
 
 
 async def vessels_in_port(db: AsyncSession, port_id: int, now: datetime) -> list[Vessel]:
     query = select(Vessel).where(
-        Vessel.current_port_id == port_id,
-        Vessel.operational_state.in_(IN_PORT_STATES),
-        Vessel.last_seen >= now - LIVE_RECENCY,
-        commercial_tanker_filter(Vessel),
-        is_latest_record(Vessel),
+        Vessel.current_port_id == port_id, is_in_port_now(now)
     )
     return list((await db.execute(query)).scalars().all())
 
@@ -63,7 +58,7 @@ async def _stay_samples(db: AsyncSession, port_id: int, since: datetime) -> list
     rows = (
         await db.execute(
             select(PortCall.arrival_time, PortCall.departure_time)
-            .where(PortCall.port_id == port_id, PortCall.departure_time >= since)
+            .where(PortCall.port_id == port_id, PortCall.departure_time >= since, of_shown_ship(PortCall.mmsi))
         )
     ).all()
     return [(departure, (departure - arrival).total_seconds() / 3600.0) for arrival, departure in rows]
@@ -78,6 +73,7 @@ async def _wait_samples(db: AsyncSession, port_id: int, since: datetime) -> list
                 PortBerthing.port_id == port_id,
                 PortBerthing.arrival_known,
                 PortBerthing.berth_start >= since,
+                of_shown_ship(PortBerthing.mmsi),
             )
         )
     ).all()
