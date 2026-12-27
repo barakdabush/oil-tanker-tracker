@@ -354,6 +354,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             FROM portwatch_chokepoint_daily
         """))).first()
         pw_fetch = pw_row.latest_fetch if pw_row else None
+        pw_latest_dt = datetime.combine(pw_row.latest_date, datetime.min.time()) if pw_row and pw_row.latest_date else None
         pipelines.append({
             "name": "IMF PortWatch Transits",
             "source": "IMF ArcGIS (weekly ~7-9d lag)",
@@ -361,7 +362,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             "fetched_at": pw_fetch.isoformat() if pw_fetch else None,
             "count": int(pw_row.cnt or 0) if pw_row else 0,
             "count_label": "rows",
-            "status": _freshness_status(pw_fetch, 24.0),
+            "status": _freshness_status(pw_latest_dt, 18 * 24.0),  # As in data_checks: weekly, and about 9 days behind
         })
 
         # OFAC SDN Sanctions

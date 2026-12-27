@@ -4,12 +4,12 @@ For every port mapped to a PortWatch port (`ports.portwatch_portid`), fetches da
 tanker port calls and tanker import / export volumes (metric tonnes) from the public
 IMF PortWatch ArcGIS FeatureServer (no API key) and upserts them into
 `portwatch_port_daily`. PortWatch publishes with about a week of lag and revises
-recent days, so each run re-reads the last few weeks.
+recent days, so the last few weeks are read again when it has something new (portwatch_client.py).
 """
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
@@ -18,14 +18,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.models import Port, PortWatchPortDaily
+from app.services.portwatch_client import PORTS_TABLE, fetch_rows, is_up_to_date, published_at
 from app.services.portwatch_fetcher import _parse_arcgis_date
 
 logger = logging.getLogger(__name__)
 
-PORTWATCH_PORTS_QUERY_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "Daily_Ports_Data/FeatureServer/0/query"
-)
 RUN_INTERVAL_SECONDS = 6 * 60 * 60
 FIRST_RUN_LOOKBACK_DAYS = 180
 REFRESH_LOOKBACK_DAYS = 45
@@ -33,7 +30,7 @@ PAGE_SIZE = 1000
 OUT_FIELDS = "portid,portname,date,portcalls_tanker,import_tanker,export_tanker"
 
 
-def parse_portwatch_port_feature(attrs: dict) -> Optional[dict]:
+def parse_portwatch_port_feature(attrs: dict, asked_at: Optional[datetime] = None) -> Optional[dict]:
     """Normalize one Daily_Ports_Data feature into a `portwatch_port_daily` row."""
     portid = (attrs.get("portid") or "").strip()
     portname = (attrs.get("portname") or "").strip()
@@ -47,7 +44,7 @@ def parse_portwatch_port_feature(attrs: dict) -> Optional[dict]:
         "portcalls_tanker": int(attrs.get("portcalls_tanker") or 0),
         "import_tanker_t": float(attrs.get("import_tanker") or 0),
         "export_tanker_t": float(attrs.get("export_tanker") or 0),
-        "updated_at": datetime.now(timezone.utc),
+        "updated_at": asked_at or datetime.now(timezone.utc),
     }
 
 
@@ -69,7 +66,12 @@ class PortWatchPortFetcher:
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
     async def fetch_and_store(self, lookback_days: Optional[int] = None) -> int:
-        """Fetch daily rows for every mapped port and upsert them. Returns rows written."""
+        """Store the daily rows of every mapped port, all or nothing. Returns the number of rows.
+
+        Without ``lookback_days`` only when PortWatch has something new.
+        """
+        # Stored as the time of the rows, so that news that comes during the fetch is not missed
+        asked_at = datetime.now(timezone.utc)
         async with async_session() as session:
             portids = [
                 pid
@@ -79,26 +81,29 @@ class PortWatchPortFetcher:
                     )
                 ).all()
             ]
-            if lookback_days is None:
-                has_rows = (await session.execute(select(func.count()).select_from(PortWatchPortDaily))).scalar()
-                lookback_days = REFRESH_LOOKBACK_DAYS if has_rows else FIRST_RUN_LOOKBACK_DAYS
 
         if not portids:
             logger.info("IMF PortWatch ports: no ports mapped to PortWatch, nothing to fetch.")
             return 0
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).date()
-        rows: dict[tuple[str, date], dict] = {}
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for portid in portids:
-                for row in await self._fetch_port(client, portid, cutoff):
-                    rows[(row["portid"], row["date"])] = row
+            if lookback_days is None:
+                published = await published_at(client, PORTS_TABLE)
+                async with async_session() as session:
+                    if await is_up_to_date(session, PortWatchPortDaily, portids, published):
+                        logger.info(f"IMF PortWatch ports: nothing new since {published:%Y-%m-%d %H:%M} UTC.")
+                        return 0
+                    has_rows = (await session.execute(select(func.count()).select_from(PortWatchPortDaily))).scalar()
+                lookback_days = REFRESH_LOOKBACK_DAYS if has_rows else FIRST_RUN_LOOKBACK_DAYS
+            since = asked_at.date() - timedelta(days=lookback_days)
+            found = await fetch_rows(client, PORTS_TABLE, portids, since, OUT_FIELDS, PAGE_SIZE)
 
-        if not rows:
+        parsed = (parse_portwatch_port_feature(attributes, asked_at) for attributes in found)
+        batch = list({(row["portid"], row["date"]): row for row in parsed if row is not None}.values())
+        if not batch:
             logger.warning("IMF PortWatch ports returned 0 rows.")
             return 0
 
-        batch = list(rows.values())
         async with async_session() as session:
             for i in range(0, len(batch), PAGE_SIZE):
                 stmt = pg_insert(PortWatchPortDaily).values(batch[i : i + PAGE_SIZE])
@@ -118,34 +123,3 @@ class PortWatchPortFetcher:
 
         logger.info(f"IMF PortWatch ports: upserted {len(batch)} daily rows for {len(portids)} ports.")
         return len(batch)
-
-    async def _fetch_port(self, client: httpx.AsyncClient, portid: str, cutoff: date) -> list[dict]:
-        """All rows for one port on or after `cutoff`, newest first, paging as needed."""
-        out: list[dict] = []
-        offset = 0
-        while True:
-            resp = await client.get(
-                PORTWATCH_PORTS_QUERY_URL,
-                params={
-                    "where": f"portid='{portid}' AND date >= DATE '{cutoff.isoformat()}'",
-                    "outFields": OUT_FIELDS,
-                    "orderByFields": "date DESC",
-                    "resultRecordCount": PAGE_SIZE,
-                    "resultOffset": offset,
-                    "f": "json",
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if "error" in payload:
-                logger.error(f"IMF PortWatch ports ArcGIS error ({portid}): {payload['error']}")
-                return out
-            features = payload.get("features") or []
-            out.extend(
-                row
-                for row in (parse_portwatch_port_feature(f.get("attributes") or {}) for f in features)
-                if row is not None and row["date"] >= cutoff
-            )
-            if not payload.get("exceededTransferLimit") or len(features) < PAGE_SIZE:
-                return out
-            offset += len(features)
