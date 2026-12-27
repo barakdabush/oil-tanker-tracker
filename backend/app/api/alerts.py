@@ -22,6 +22,7 @@ from app.services.hull_identity import load_hull
 from app.services.ship_records import of_shown_ship
 from app.services.sts_journey import build_sts_journey
 from app.services.sts_meetings import load_joined_event
+from app.utils.utc_days import start_of_day
 
 router = APIRouter()
 
@@ -122,7 +123,7 @@ async def list_sts_events(
     # hundreds of newer detected rows.
     events = await load_valid_sts_events(
         db,
-        start=datetime.now(timezone.utc) - timedelta(days=days),
+        start=start_of_day(datetime.now(timezone.utc), days),  # The Alerts page counts them per day
         statuses=statuses,
         deduplicate=deduplicate,
         limit=limit,

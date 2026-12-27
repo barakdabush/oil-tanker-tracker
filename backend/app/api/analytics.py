@@ -25,6 +25,7 @@ from app.schemas import (
     IngestionDataPoint, PositionSourceStat,
 )
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
+from app.utils.utc_days import start_of_day
 
 logger = logging.getLogger(__name__)
 
@@ -119,16 +120,16 @@ async def get_volume_over_time(
     days: int = Query(30, ge=1, le=365),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get estimated oil volume moved over time."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    """Barrels loaded and unloaded per UTC day: ``days`` whole days, then today so far."""
+    day = func.date(func.timezone("UTC", CargoEvent.created_at)).label("date")
 
     query = (
         select(
-            func.date_trunc("day", CargoEvent.created_at).label("date"),
+            day,
             func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0).label("volume"),
             func.count().label("count"),
         )
-        .where(CargoEvent.created_at > cutoff, of_shown_ship(CargoEvent.mmsi))
+        .where(CargoEvent.created_at >= start_of_day(datetime.now(timezone.utc), days), of_shown_ship(CargoEvent.mmsi))
         .group_by("date")
         .order_by("date")
     )
@@ -137,7 +138,7 @@ async def get_volume_over_time(
 
     return [
         VolumeOverTime(
-            date=str(row.date.date()) if row.date else "",
+            date=row.date.isoformat(),
             volume_barrels=float(row.volume),
             event_count=row.count,
         )
