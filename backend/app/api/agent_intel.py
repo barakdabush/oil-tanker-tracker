@@ -37,6 +37,7 @@ from app.models import (
     StraitRiskDaily,
     Vessel,
 )
+from app.services.chokepoint_traffic import load_counted_days
 from app.services.ship_records import is_latest_record, of_shown_ship
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
@@ -116,18 +117,19 @@ async def get_agent_intel_context(
     cp_rows = (
         await db.execute(
             text(f"""
-                SELECT c.name, COUNT(*) AS cnt
+                SELECT c.id, c.name, COUNT(*) AS cnt
                 FROM chokepoint_passages cp
                 JOIN chokepoints c ON cp.chokepoint_id = c.id
                 JOIN vessels v ON v.mmsi = cp.mmsi
                 WHERE cp.passed_at >= :cutoff_24h AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-                GROUP BY c.name
+                GROUP BY c.id, c.name
                 ORDER BY cnt DESC
             """),
             {"cutoff_24h": cutoff_24h},
         )
     ).all()
-    chokepoint_transits_24h = {str(r.name): int(r.cnt) for r in cp_rows}
+    has_own_count = await load_counted_days(db, now.date())
+    chokepoint_transits_24h = {str(r.name): int(r.cnt) for r in cp_rows if r.id in has_own_count}
 
     analytics_ctx = AgentAnalyticsContext(
         total_vessels=int(total_vessels),

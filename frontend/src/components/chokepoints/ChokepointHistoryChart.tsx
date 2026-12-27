@@ -40,7 +40,8 @@ export default function ChokepointHistoryChart({ chokepoint }: { chokepoint: Cho
       <div style={{ marginBottom: 8 }}>{chokepoint.oil_reason}.</div>
       {own && portwatch?.per_day != null && own.per_day != null && (
         <div style={{ marginBottom: 8 }}>
-          Per day: we heard {formatCount(own.per_day)}, the satellite count says {formatCount(portwatch.per_day)} (until{" "}
+          Per day: we heard {own.is_minimum && "at least "}
+          {formatCount(own.per_day)}, the satellite count says {formatCount(portwatch.per_day)} (until{" "}
           {formatDay(portwatch.last_day)}).
         </div>
       )}

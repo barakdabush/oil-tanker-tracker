@@ -562,7 +562,9 @@ async def get_oil_flow_pulse(
 
     # Leave out days without a number, so that they pull no average down
     counted = await load_counted_days(db, since_ts.date())
-    daily_cp_rows = [r for r in daily_cp_rows if r.day == today_utc or r.day in counted.get(r.chokepoint_id, ())]
+    daily_cp_rows = [
+        r for r in daily_cp_rows if r.chokepoint_id in counted and (r.day == today_utc or r.day in counted[r.chokepoint_id])
+    ]
     counted_days = set().union(*(d for cp_id, d in counted.items() if chokepoint_id in (None, cp_id)))
 
     # 2. Rolling last-24h deduplicated transits (avoids partial-day bias)
@@ -606,6 +608,7 @@ async def get_oil_flow_pulse(
             {"since_24h": since_24h, "bbl_per_dwt": LADEN_BARRELS_PER_DWT, "max_silence": DAY_KNOWN_MAX_SILENCE_HOURS},
         )
     ).all()
+    rolling_24h_rows = [r for r in rolling_24h_rows if r.chokepoint_id in counted]
 
     # 3. Live floating storage & in-transit laden oil on water (last 24h active laden tankers)
     live_water = (

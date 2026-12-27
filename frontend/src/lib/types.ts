@@ -642,6 +642,8 @@ export interface ChokepointTraffic {
   own: {
     last_24_hours: { inward: number; outward: number; loaded: number; empty: number; cargo_unknown: number };
     per_day: number | null;
+    /** "At least": we cannot say that we would have heard every ship. */
+    is_minimum: boolean;
     inward_per_day: number;
     outward_per_day: number;
     normal_per_day: number | null;

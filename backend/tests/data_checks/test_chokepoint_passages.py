@@ -246,7 +246,29 @@ def test_a_day_before_the_recount_is_unknown(db, monkeypatch):
             return await load_counted_days(session, today - timedelta(days=12))
 
     for days in _run(monkeypatch, work).values():
-        assert days == {today - timedelta(days=age) for age in range(5)}
+        assert days == {today - timedelta(days=age) for age in range(1, 5)}
+
+
+def test_a_day_with_ships_near_suez_is_no_zero_and_a_quiet_strait_keeps_its_ships(db, monkeypatch):
+    """Dover here stands for Hormuz: few ships near the line, but one passed."""
+    _fill(db)
+    _ready_for_history(db, monkeypatch)
+
+    async def work(sessions):
+        await passage_monitor.PassageMonitor().scan(_NOW)
+        await passage_history.PassageHistory().count()
+        db.execute("UPDATE chokepoint_passages SET passed_at = passed_at - interval '1 day'")
+        db.execute("UPDATE chokepoint_hearing_daily SET tankers_heard = 9 WHERE day = %s "
+                   "AND chokepoint_id = (SELECT id FROM chokepoints WHERE name = 'Suez Canal')", (_NOW.date() - timedelta(days=2),))
+        async with sessions() as session:
+            traffic = {c.name: c for c in await get_chokepoint_traffic(session)}
+            return traffic, await get_chokepoint_history(session, traffic["Suez Canal"].id, 14)
+
+    traffic, suez_days = _run(monkeypatch, work)
+    assert {day.inward for day in suez_days.days} == {None}
+    assert traffic["Suez Canal"].own is None
+    dover = traffic["Dover Strait"]
+    assert (dover.hearing, dover.own.is_minimum, dover.own.per_day) == ("part", True, 0.1)
 
 
 def test_a_place_we_cannot_hear_has_no_own_count(db, monkeypatch):

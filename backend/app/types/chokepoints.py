@@ -1,7 +1,7 @@
 """Types of the count of ships that pass a chokepoint."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import NamedTuple, Optional
 
 from shapely.geometry import Polygon
@@ -34,6 +34,14 @@ class Passage(NamedTuple):
     inward: bool
     silence_hours: float  # Between those two positions
     draft: Optional[float]
+
+
+class OwnCount(NamedTuple):
+    """What our own count of a chokepoint is worth."""
+
+    hearing: str  # "good" | "part" | "none"
+    known_days: frozenset[date]  # Full days with a number. Any other day is unknown, not 0
+    is_minimum: bool  # Too few ships near the line to say that we would have heard them all
 
 
 class Verdict(NamedTuple):

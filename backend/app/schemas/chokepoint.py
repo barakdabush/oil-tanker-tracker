@@ -50,6 +50,7 @@ class OwnTraffic(BaseModel):
 
     last_24_hours: Last24Hours
     per_day: Optional[float]
+    is_minimum: bool  # "At least": we cannot say that we would have heard every ship
     inward_per_day: float
     outward_per_day: float
     normal_per_day: Optional[float]
