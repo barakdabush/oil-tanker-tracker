@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.debug import require_debug_token
 from app.database import get_db
 from app.schemas.forecast import BottomLineForecastResponse, ForecastReplayResponse
 from app.services.forecast_gate import apply_forecast_gate
@@ -53,7 +54,7 @@ async def get_forecast_replay(
     )
 
 
-@router.post("/retrain")
+@router.post("/retrain", dependencies=[Depends(require_debug_token)])
 async def trigger_ml_retrain(
     db: AsyncSession = Depends(get_db),
 ):
@@ -115,7 +116,7 @@ async def get_spike_forensics(
     )
 
 
-@router.post("/backfill-bars")
+@router.post("/backfill-bars", dependencies=[Depends(require_debug_token)])
 async def backfill_market_bars(
     range_str: str = Query("max", pattern="^(1mo|1y|5y|10y|max)$", alias="range"),
 ):
@@ -125,7 +126,7 @@ async def backfill_market_bars(
     return await MarketBarsFetcher().fetch_and_store(range_str=range_str)
 
 
-@router.post("/backfill-macro")
+@router.post("/backfill-macro", dependencies=[Depends(require_debug_token)])
 async def backfill_macro_features(
     days: int = Query(1825, ge=30, le=3650, description="Days of macro, CFTC/EIA fundamentals, and IMF PortWatch data to backfill."),
     include_portwatch: bool = Query(False, description="Also backfill 5-year IMF PortWatch satellite-AIS chokepoint tanker counts."),

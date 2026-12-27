@@ -4,10 +4,14 @@ import { useMap } from "react-leaflet";
 import type { VesselReplayResponse, VesselReplayTrack } from "@/lib/types";
 import {
   extractWakeTail,
-  getReplayMarkerColor,
+  getReplayMotionColor,
   interpolateTrackAt,
   type InterpolatedVesselState,
 } from "./replayUtils";
+import { shipCanvas, shipMarker, type ShipLook, type ShipMarker } from "./ShipMarker";
+import { bindShipTooltip, hullLook } from "./shipLook";
+import { kindOf } from "./shipTypes";
+import type { ShipColour } from "./useShipColour";
 
 export interface MapBoundsAccessor {
   getBounds: () => { lat_min: number; lon_min: number; lat_max: number; lon_max: number };
@@ -61,6 +65,25 @@ export function MapBoundsBridge({
   return null;
 }
 
+/** The ship at one moment of the past. Cargo, berth and anchor of that moment are not known, so none is drawn. */
+function replayLook(
+  track: VesselReplayTrack,
+  state: InterpolatedVesselState,
+  colour: ShipColour,
+  isSelected: boolean,
+): ShipLook {
+  return {
+    ...hullLook(track),
+    color: colour === "type" ? kindOf(track).color : getReplayMotionColor(state),
+    fill: null,
+    bow: state.bow,
+    opacity: 1,
+    badge: null,
+    anomaly: false,
+    emphasis: isSelected ? "selected" : null,
+  };
+}
+
 interface ReplayLayerProps {
   replayData: VesselReplayResponse | null;
   clockBridge: ReplayClockBridge;
@@ -73,6 +96,8 @@ interface ReplayLayerProps {
   wakeTailHours?: number;
   selectedMmsi: number | null;
   focusMmsi?: number | null;
+  colour: ShipColour;
+  isShown: (track: VesselReplayTrack) => boolean;
   onSelectVessel: (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => void;
   onPlaybackEnd: () => void;
 }
@@ -96,12 +121,15 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   wakeTailHours = 3,
   selectedMmsi,
   focusMmsi = null,
+  colour,
+  isShown,
   onSelectVessel,
   onPlaybackEnd,
 }: ReplayLayerProps) {
   const map = useMap();
-  const canvasRef = useRef<L.Canvas | null>(null);
-  const markersRef = useRef<Map<number, L.CircleMarker>>(new Map());
+  const shipCanvasRef = useRef<L.Canvas | null>(null);
+  const tailCanvasRef = useRef<L.Canvas | null>(null);
+  const markersRef = useRef<Map<number, ShipMarker>>(new Map());
   const tailsRef = useRef<Map<number, L.Polyline>>(new Map());
   const bboxRectRef = useRef<L.Rectangle | null>(null);
   const lastStateRef = useRef<Map<number, InterpolatedVesselState>>(new Map());
@@ -114,6 +142,8 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   const selectedMmsiRef = useRef(selectedMmsi);
   const replayDataRef = useRef(replayData);
   const focusMmsiRef = useRef(focusMmsi);
+  const colourRef = useRef(colour);
+  const isShownRef = useRef(isShown);
 
   useEffect(() => {
     onSelectRef.current = onSelectVessel;
@@ -140,6 +170,11 @@ export const ReplayLayer = React.memo(function ReplayLayer({
   }, [focusMmsi]);
 
   useEffect(() => {
+    colourRef.current = colour;
+    isShownRef.current = isShown;
+  }, [colour, isShown]);
+
+  useEffect(() => {
     replayDataRef.current = replayData;
     const byMmsi = new Map<number, VesselReplayTrack>();
     if (replayData) {
@@ -159,9 +194,10 @@ export const ReplayLayer = React.memo(function ReplayLayer({
 
   const renderFrame = useCallback(
     (targetSec: number): number => {
-      const renderer = canvasRef.current;
+      const ships = shipCanvasRef.current;
+      const tails = tailCanvasRef.current;
       const data = replayDataRef.current;
-      if (!renderer || !data) {
+      if (!ships || !tails || !data) {
         return 0;
       }
 
@@ -172,36 +208,25 @@ export const ReplayLayer = React.memo(function ReplayLayer({
       const focus = focusMmsiRef.current;
       for (const track of data.vessels) {
         if (focus != null && track.mmsi !== focus) continue;
+        const isSelected = selMmsi === track.mmsi;
+        if (!isShownRef.current(track)) continue;
         const state = interpolateTrackAt(track, targetSec);
         if (!state) continue;
 
         activeMmsis.add(track.mmsi);
         lastStateRef.current.set(track.mmsi, state);
 
-        const color = getReplayMarkerColor(track, state);
-        const isSelected = selMmsi === track.mmsi;
-        const style: L.CircleMarkerOptions = {
-          renderer,
-          pane: "replayPane",
-          color: isSelected ? "#ffffff" : color,
-          fillColor: color,
-          opacity: 1,
-          fillOpacity: state.moving ? 0.92 : 0.72,
-          weight: isSelected ? 3 : 1.5,
-          radius: isSelected ? 9 : state.moving ? 6 : 4.5,
-        };
-
+        const look = replayLook(track, state, colourRef.current, isSelected);
+        const { color } = look;
         let marker = markersRef.current.get(track.mmsi);
         if (!marker) {
-          marker = L.circleMarker([state.lat, state.lon], style).addTo(map);
-          marker.bindTooltip("", { direction: "top", offset: [0, -8] });
-          marker.on("tooltipopen", () => {
-            const latest = lastStateRef.current.get(track.mmsi);
-            const t = tracksByMmsiRef.current.get(track.mmsi) ?? track;
-            const speedLabel = latest?.speed != null ? ` · ${latest.speed.toFixed(1)} kn` : "";
-            marker?.setTooltipContent(
-              `<span style="color:#111;font-size:12px;font-family:sans-serif">${t.name || `MMSI ${t.mmsi}`}${speedLabel}</span>`
-            );
+          marker = shipMarker([state.lat, state.lon], look, { renderer: ships, pane: "replayPane" }).addTo(map);
+          bindShipTooltip(marker, () => {
+            const speed = lastStateRef.current.get(track.mmsi)?.speed;
+            return {
+              ship: tracksByMmsiRef.current.get(track.mmsi) ?? track,
+              note: speed != null ? `${speed.toFixed(1)} kn` : undefined,
+            };
           });
           marker.on("click", (e) => {
             L.DomEvent.stopPropagation(e);
@@ -210,13 +235,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
           });
           markersRef.current.set(track.mmsi, marker);
         } else {
-          marker.setLatLng([state.lat, state.lon]);
-          marker.setStyle(style);
-          if (style.radius != null) marker.setRadius(style.radius);
-        }
-
-        if (isSelected) {
-          marker.bringToFront();
+          marker.moveTo([state.lat, state.lon], look);
         }
 
         let tail = tailsRef.current.get(track.mmsi);
@@ -225,7 +244,7 @@ export const ReplayLayer = React.memo(function ReplayLayer({
           if (segments.length > 0 && segments[0].length >= 2) {
             if (!tail) {
               tail = L.polyline(segments[0], {
-                renderer,
+                renderer: tails,
                 pane: "replayPane",
                 color,
                 weight: isSelected ? 3 : 1.8,
@@ -276,8 +295,12 @@ export const ReplayLayer = React.memo(function ReplayLayer({
       const pane = map.createPane("replayPane");
       pane.style.zIndex = "615";
     }
-    const renderer = L.canvas({ padding: 0.5, pane: "replayPane" });
-    canvasRef.current = renderer;
+    // The trails first, so that the ships and their clicks are above them
+    const tailCanvas = L.canvas({ padding: 0.5, pane: "replayPane" }).addTo(map);
+    const ships = shipCanvas({ padding: 0.5, pane: "replayPane" }).addTo(map);
+    tailCanvasRef.current = tailCanvas;
+    shipCanvasRef.current = ships;
+    (window as any).__replayMarkersMap = markersRef.current;
 
     return () => {
       markersRef.current.forEach((m) => m.remove());
@@ -289,8 +312,10 @@ export const ReplayLayer = React.memo(function ReplayLayer({
         bboxRectRef.current.remove();
         bboxRectRef.current = null;
       }
-      renderer.remove();
-      canvasRef.current = null;
+      ships.remove();
+      tailCanvas.remove();
+      shipCanvasRef.current = null;
+      tailCanvasRef.current = null;
     };
   }, [map]);
 
@@ -354,12 +379,12 @@ export const ReplayLayer = React.memo(function ReplayLayer({
     }
   }, [replayData, startSec, renderFrame, notifyListeners]);
 
-  // Re-paint current frame immediately when visual toggles (tails / selected vessel) change
+  // Re-paint current frame immediately when a visual choice changes
   useEffect(() => {
     if (!replayData) return;
     const active = renderFrame(clockBridge.currentSec);
     notifyListeners(clockBridge.currentSec, active);
-  }, [replayData, showWakeTails, wakeTailHours, selectedMmsi, focusMmsi, clockBridge, renderFrame, notifyListeners]);
+  }, [replayData, showWakeTails, wakeTailHours, selectedMmsi, focusMmsi, colour, isShown, clockBridge, renderFrame, notifyListeners]);
 
   // Zoom to the focused vessel's whole track when focus changes
   useEffect(() => {

@@ -81,6 +81,8 @@ export interface VesselReplayTrack {
   flag: string | null;
   dwt: number | null;
   dwt_source?: DwtSource | null;
+  tanker_type?: TankerType | null;
+  size_class?: SizeClass | null;
   operational_state: string | null;
   is_sanctioned: boolean;
   sanction?: SanctionMatch | null;

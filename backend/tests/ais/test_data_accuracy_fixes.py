@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import BigInteger, Column, Float, Integer, MetaData, Table, create_engine, select, text
+from sqlalchemy import BigInteger, Column, Float, Integer, MetaData, String, Table, create_engine, select, text
 
 from app.api.system import _volume_status
 from app.services import dark_fleet_detector as dfd
@@ -13,55 +13,55 @@ from app.utils.port_zones import (
     commercial_tanker_filter,
     is_inland_tank_barge,
 )
-from tests.data_checks.barge_ships import ALL_COMBINATIONS, is_shown
+from tests.data_checks.barge_ships import ALL_COMBINATIONS, COLUMNS, is_shown
 
 IMO = 9308065  # Passes the check digit
 NL, JP = 244000001, 431000001
-# (length, beam, dwt, imo, mmsi, shown)
+# (length, beam, dwt, dwt_source, imo, mmsi, shown)
 VESSELS = [
-    (110.0, 12.0, None, None, 205505590, False),   # BANCO, a Belgian barge: 11.45 m arrives as 12 m
-    (110.0, 11.45, 3500.0, None, NL, False),       # Rhine tank barge with DWT above the old 3000 override
-    (86.0, 9.5, None, None, NL, False),            # small inland barge, no DWT
-    (135.0, 23.0, None, None, 211000001, False),   # the widest on the Rhine
-    (110.0, 12.0, None, 1310720, NL, False),       # NADUAH: sends a number that is no IMO number
-    (110.0, 12.0, None, 0, NL, False),
-    (110.0, 12.0, None, None, 267130710, False),   # DARINA, on the Danube
-    (100.0, 11.0, 2600.0, 9424754, NL, True),      # TEMPEST: a valid IMO number protects at every width
-    (65.0, 10.0, None, 9852901, JP, True),
-    (64.0, 10.0, None, None, 431009162, True),     # EIHO: a Japanese coastal tanker without an IMO number
-    (74.0, 12.0, None, 903823200, 240897000, True),  # AEGEAN ACE: Greek, sends its IMO number with two zeros
-    (330.0, 60.0, 300000.0, None, NL, True),       # VLCC
-    (110.0, 23.5, None, None, NL, True),
-    (136.0, 12.0, None, None, NL, True),
-    (120.0, 11.0, 12000.0, None, NL, True),        # narrow but DWT says seagoing -> keep (bad AIS beam)
-    (None, None, None, None, NL, True),            # unknown dimensions are never excluded
-    (110.0, None, None, None, NL, True),           # missing beam never matches the barge rule
-    (None, 12.0, None, None, NL, True),            # nor a missing length
-    (40.0, 8.0, None, IMO, JP, False),             # harbor craft (< 60 m), excluded as before
+    (110.0, 12.0, None, None, None, 205505590, False),   # BANCO, a Belgian barge: 11.45 m arrives as 12 m
+    (110.0, 11.45, 3500.0, "registry", None, NL, False),       # Rhine tank barge with DWT above the old 3000 override
+    (86.0, 9.5, None, None, None, NL, False),            # small inland barge, no DWT
+    (135.0, 23.0, None, None, None, 211000001, False),   # the widest on the Rhine
+    (110.0, 12.0, None, None, 1310720, NL, False),       # NADUAH: sends a number that is no IMO number
+    (110.0, 12.0, None, None, 0, NL, False),
+    (110.0, 12.0, None, None, None, 267130710, False),   # DARINA, on the Danube
+    (135.0, 14.0, 9000.0, None, None, 205370590, False),  # KAAPSTAD: 9,000 t is our estimate from the size
+    (100.0, 11.0, 2600.0, "registry", 9424754, NL, True),      # TEMPEST: a valid IMO number protects at every width
+    (65.0, 10.0, None, None, 9852901, JP, True),
+    (64.0, 10.0, None, None, None, 431009162, True),     # EIHO: a Japanese coastal tanker without an IMO number
+    (74.0, 12.0, None, None, 903823200, 240897000, True),  # AEGEAN ACE: Greek, sends its IMO number with two zeros
+    (330.0, 60.0, 300000.0, "registry", None, NL, True),       # VLCC
+    (110.0, 23.5, None, None, None, NL, True),
+    (136.0, 12.0, None, None, None, NL, True),
+    (120.0, 11.0, 12000.0, "registry", None, NL, True),        # narrow but DWT says seagoing -> keep (bad AIS beam)
+    (None, None, None, None, None, NL, True),            # unknown dimensions are never excluded
+    (110.0, None, None, None, None, NL, True),           # missing beam never matches the barge rule
+    (None, 12.0, None, None, None, NL, True),            # nor a missing length
+    (40.0, 8.0, None, None, IMO, JP, False),             # harbor craft (< 60 m), excluded as before
 ]
 
 
-@pytest.mark.parametrize("length,beam,dwt,imo,mmsi,shown", VESSELS)
-def test_is_inland_tank_barge(length, beam, dwt, imo, mmsi, shown):
+@pytest.mark.parametrize("length,beam,dwt,dwt_source,imo,mmsi,shown", VESSELS)
+def test_is_inland_tank_barge(length, beam, dwt, dwt_source, imo, mmsi, shown):
     if length is not None and length < 60:
         return  # harbor craft is handled by the length rule, not the barge rule
-    assert is_inland_tank_barge(length, beam, dwt, imo=imo, mmsi=mmsi) is (not shown)
+    assert is_inland_tank_barge(length, beam, dwt, dwt_source=dwt_source, imo=imo, mmsi=mmsi) is (not shown)
 
 
 def test_sql_filters_agree_with_python():
     """The filter, its raw SQL form and the Python rule, over many sizes, numbers and countries."""
     engine = create_engine("sqlite://")
     table = Table("v", MetaData(), Column("id", Integer, primary_key=True), Column("length", Float), Column("beam", Float),
-                  Column("dwt", Float), Column("imo", BigInteger), Column("mmsi", BigInteger))
+                  Column("dwt", Float), Column("dwt_source", String), Column("imo", BigInteger), Column("mmsi", BigInteger))
     table.metadata.create_all(engine)
-    ships = [ship[:5] for ship in VESSELS] + ALL_COMBINATIONS
-    columns = ("length", "beam", "dwt", "imo", "mmsi")
+    ships = [ship[:6] for ship in VESSELS] + ALL_COMBINATIONS
     with engine.begin() as conn:
-        conn.execute(table.insert(), [{"id": i} | dict(zip(columns, ship)) for i, ship in enumerate(ships)])
+        conn.execute(table.insert(), [{"id": i} | dict(zip(COLUMNS, ship)) for i, ship in enumerate(ships)])
         in_filter = set(conn.execute(select(table.c.id).where(commercial_tanker_filter(table.c))).scalars())
         in_raw_sql = set(conn.execute(text(f"SELECT id FROM v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE}")).scalars())
     assert in_filter == in_raw_sql == {i for i, ship in enumerate(ships) if is_shown(*ship)}
-    assert {i for i, ship in enumerate(VESSELS) if ship[5]} == {i for i in in_filter if i < len(VESSELS)}
+    assert {i for i, ship in enumerate(VESSELS) if ship[6]} == {i for i in in_filter if i < len(VESSELS)}
 
 
 @pytest.mark.parametrize("fresh,c24,prev,expected", [

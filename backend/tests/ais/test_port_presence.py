@@ -1,6 +1,6 @@
 """Which source gives the average number of ships at a port on a past day."""
 
-from app.services.port_presence import choose_source, replay_error
+from app.services.port_presence import _silent_shares, choose_source, replay_error
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort
 
 
@@ -34,3 +34,11 @@ def test_the_replay_is_judged_by_the_ports_with_a_sure_history():
     assert replay_error(history, {1: ShipsInPort(45, 0), 2: ShipsInPort(999, 0)}) == 0.1
     assert replay_error(history, {}) == 1
     assert replay_error({2: UNSURE}, {2: ShipsInPort(5, 0)}) is None
+
+
+def test_the_log_shows_the_silent_share_of_ports_near_the_limit():
+    def port(heard, silent, silent_at_midnight=0):
+        return PortHistory(ShipsInPort(heard, 0), ShipsInPort(heard, 0), ShipsInPort(heard, 0), silent, silent_at_midnight)
+
+    history = {35: port(38.0, 62.0), 9: port(86.0, 14.0), 25: port(97.0, 3.0), 28: port(9.0, 1.0, 12), 1: port(0.0, 0.0)}
+    assert _silent_shares(history) == "35 62%*, 9 14%, 28 10%*"

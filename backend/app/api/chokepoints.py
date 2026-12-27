@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select, func, text, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.debug import require_debug_token
 from app.database import async_session, get_db
 from app.models import Chokepoint, ChokepointTransit
 from app.schemas import ChokepointResponse
@@ -426,7 +427,7 @@ async def get_recalculate_chokepoint_status():
     return _snapshot_recalc_state()
 
 
-@router.post("/recalculate")
+@router.post("/recalculate", dependencies=[Depends(require_debug_token)])
 async def recalculate_chokepoint_transits(
     response: Response,
     days: Optional[int] = Query(

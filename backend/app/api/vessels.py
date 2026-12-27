@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func, and_, desc, or_, String
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.debug import require_debug_token
 from app.database import get_db
 from app.models import (
     Vessel,
@@ -313,7 +314,7 @@ async def get_estimated_routes(request: EstimatedRoutesRequest):
     return EstimatedRoutesResponse(routes=await asyncio.to_thread(estimate_routes, request.legs))
 
 
-@router.post("/cleanup-positions")
+@router.post("/cleanup-positions", dependencies=[Depends(require_debug_token)])
 async def cleanup_positions(
     mmsi: Optional[int] = Query(None, description="Optional MMSI to clean; omit to scan all vessels"),
     dry_run: bool = Query(False, description="If true, report corrupted rows without modifying the DB"),
@@ -343,7 +344,7 @@ async def verify_vessel_uniqueness_endpoint(
     return await verify_vessel_uniqueness(db, active_within_hours=active_within_hours)
 
 
-@router.post("/cleanup-duplicates")
+@router.post("/cleanup-duplicates", dependencies=[Depends(require_debug_token)])
 async def cleanup_duplicates_endpoint(
     dry_run: bool = Query(False, description="If true, report duplicate/hijacked vessels and self-STS events without modifying the DB"),
     active_within_hours: int = Query(
@@ -362,7 +363,7 @@ async def cleanup_duplicates_endpoint(
     )
 
 
-@router.post("/cleanup-synthetic-duplicates")
+@router.post("/cleanup-synthetic-duplicates", dependencies=[Depends(require_debug_token)])
 async def cleanup_synthetic_duplicates_endpoint(
     dry_run: bool = Query(False, description="If true, report duplicate/hijacked vessels and self-STS events without modifying the DB"),
     db: AsyncSession = Depends(get_db),

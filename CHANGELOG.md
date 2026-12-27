@@ -5,6 +5,11 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 ## Next
 
 - Count tankers at 21 straits, only ships that really passed, and flag unusual ones
+- Port graph starts at 4 December: earlier days counted ships in the old port areas
+- Hide the largest river barges too, which our own weight estimate kept visible
+- Read and repair IMO numbers that ships send with two extra zeros
+- Ask for the admin key before a server job that changes data starts
+- Show the ship shapes in the replay; an oil drop marks crude ships
 - Port graph shows daily averages, and counts ships on their way to every port
 - Hide river barges that were counted as sea-going tankers
 - Weigh each loaded ship against its own empty and full draft

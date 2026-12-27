@@ -27,7 +27,7 @@ from app.utils.geo import (
     NULL_ISLAND_EPSILON_DEG,
 )
 from app.utils.mmsi_mid import has_valid_imo
-from app.utils.port_zones import commercial_tanker_filter
+from app.utils.port_zones import RIVER_MIDS, commercial_tanker_filter
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,10 @@ _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
 _FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
 _MAX_SHIPS_FAR_INLAND = 10  # 4 barges with a wrong size or none on 26 December 2026
+# Two letters and four digits, as OT5302. On 26 December 2026 97% of the river barges sent one. Of the ships that are
+# still shown about 25 did: barges with a wrong size, or just over the size of the rule
+_RIVER_CALLSIGN = "^[A-Z]{2}[0-9]{4}$"
+_MAX_RIVER_CALLSIGNS = 60
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
 # estimate_dwt_from_dimensions() in SQL, for hulls it accepts
@@ -428,15 +432,20 @@ CHECKS: tuple[DataCheck, ...] = (
     DataCheck(
         "river_barges_shown", NIGHTLY, WARNING,
         f"More than {_MAX_SHIPS_FAR_INLAND} ships on the map lie on the Rhine above Duisburg or on the upper Danube, where "
-        "sea-going tankers do not come. So river barges are shown and counted as tankers again.",
+        f"sea-going tankers do not come, or more than {_MAX_RIVER_CALLSIGNS} have the call sign of a river barge and no "
+        "IMO number. So river barges are shown and counted as tankers again.",
         f"""
-        WITH inland AS (
-            SELECT mmsi, name, imo, callsign, length, beam, last_lat, last_lon FROM vessels
-            WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
-              AND ((last_lat BETWEEN 47.4 AND 51.3 AND last_lon BETWEEN 6.3 AND 9)
-                   OR (last_lat BETWEEN 47.4 AND 49 AND last_lon BETWEEN 12.5 AND 19.2))
+        WITH shown AS (
+            SELECT mmsi, name, imo, callsign, length, beam, last_lat, last_lon,
+                   COALESCE((last_lat BETWEEN 47.4 AND 51.3 AND last_lon BETWEEN 6.3 AND 9)
+                            OR (last_lat BETWEEN 47.4 AND 49 AND last_lon BETWEEN 12.5 AND 19.2), false) AS far_inland,
+                   COALESCE(trim(callsign) ~ '{_RIVER_CALLSIGN}', false) AND NOT {_valid_imo("imo")}
+                       AND mmsi / 1000000 IN ({", ".join(map(str, RIVER_MIDS))}) AS river_callsign
+            FROM vessels WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
         )
-        SELECT * FROM inland WHERE (SELECT count(*) FROM inland) > {_MAX_SHIPS_FAR_INLAND}
+        SELECT * FROM shown
+        WHERE (far_inland AND (SELECT count(*) FROM shown WHERE far_inland) > {_MAX_SHIPS_FAR_INLAND})
+           OR (river_callsign AND (SELECT count(*) FROM shown WHERE river_callsign) > {_MAX_RIVER_CALLSIGNS})
         """,
     ),
     # At night on purpose: right after its first deploy the scan has thousands of old recordings to check, which

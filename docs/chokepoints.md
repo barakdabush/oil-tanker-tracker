@@ -38,7 +38,8 @@ Tankers per day, 13 to 19 December 2026, from our stored positions:
 A second week, 24 to 30 November, ours and PortWatch: Malacca 52 / 73, Dover 49 / 56, Gibraltar 41 / 40, Cape 16 / 15,
 Panama 12 / 12, Oresund 9 / 7, Hormuz 0.9 / 0.4, Bosporus 0.9 / 11. We hardly heard the Bosporus then.
 
-The rule that hides river barges (#298) changes little here: Oresund 11.4 to 11.7, Dover, Great Belt and Panama the same.
+The rules that hide river barges (#298, #303) change little here: Oresund 11.4 to 11.7; Dover, Great Belt, Panama,
+Gibraltar, the Cape and the Bosporus the same.
 
 Our count is a minimum. We lose many ships in the Bosporus. In Malacca (190 to East Asia, 288 back) and Gibraltar
 (172 in, 112 out) one direction is heard better, so the two directions there are not proven. In Hormuz ships switch
