@@ -22,6 +22,7 @@ When two goals conflict, this order decides: **correct â†’ honest about doubt â†
 6. **Do not call silence a fact.** Say whether a ship is dark or just outside our coverage. A port we could not hear
    had no data that day, not no ships.
 7. **One calculation, one place.** The same number must be the same on every screen. Use the shared function.
+   A changed rule reaches every screen, alert, forecast and stored day in the same release, or the pull request names what is left.
 8. **Units and time are explicit.** Store and compare in UTC. Show the unit. Do not compare a part of a day with a
    full one.
 9. **No looking ahead.** A forecast, and its test, may use only what was known at that moment. Compare it with a

@@ -165,7 +165,10 @@ async def _load_usual_silence(db: AsyncSession, since: date) -> dict[int, float]
     silence = func.percentile_cont(0.5).within_group(ChokepointPassage.silence_hours)
     rows = await db.execute(
         select(ChokepointPassage.chokepoint_id, silence)
-        .where(ChokepointPassage.passed_at >= datetime.combine(since, datetime.min.time(), timezone.utc))
+        .where(
+            ChokepointPassage.passed_at >= datetime.combine(since, datetime.min.time(), timezone.utc),
+            of_shown_ship(ChokepointPassage.mmsi),
+        )
         .group_by(ChokepointPassage.chokepoint_id)
     )
     return dict(rows.tuples().all())
