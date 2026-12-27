@@ -19,25 +19,22 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import and_, desc, func, select, text
+from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.news import _build_impact_matrix, _label_for_category
 from app.config import settings
 from app.database import get_db
 from app.models import (
-    AISGap,
     AIMarketBriefing,
-    CargoEvent,
     NewsEvent,
     NewsEventPriceImpact,
     OilMarketSnapshot,
     OilPrice,
-    STSEvent,
     StraitRiskDaily,
-    Vessel,
 )
-from app.services.ship_records import is_latest_record, of_shown_ship
+from app.services.chokepoint_traffic import load_counted_days
+from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
@@ -76,66 +73,34 @@ async def get_agent_intel_context(
     cutoff_date = (now - timedelta(days=max(days, 30))).date()
 
     # ── 1. Fleet & Physical Maritime Analytics ───────────────────────────────
-    total_vessels = (await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel)))).scalar() or 0
-    in_transit = (
-        await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel), Vessel.last_speed > 3))
-    ).scalar() or 0
-    at_port = (
-        await db.execute(select(func.count()).select_from(Vessel).where(is_latest_record(Vessel), Vessel.last_speed <= 1))
-    ).scalar() or 0
-    currently_dark = (
-        await db.execute(
-            select(func.count())
-            .select_from(AISGap)
-            .where(and_(AISGap.status.in_(["dark", "extended_dark"]), AISGap.gap_end.is_(None), of_shown_ship(AISGap.mmsi)))
-        )
-    ).scalar() or 0
-    ongoing_sts = (
-        await db.execute(
-            select(func.count())
-            .select_from(STSEvent)
-            .where(STSEvent.status.in_(["detected", "ongoing"]))
-        )
-    ).scalar() or 0
-    cargo_events_24h = (
-        await db.execute(
-            select(func.count()).select_from(CargoEvent).where(CargoEvent.created_at >= cutoff_24h)
-        )
-    ).scalar() or 0
-    daily_volume_barrels = float(
-        (
-            await db.execute(
-                select(func.coalesce(func.sum(CargoEvent.estimated_volume_barrels), 0)).where(
-                    CargoEvent.created_at >= cutoff_24h
-                )
-            )
-        ).scalar()
-        or 0.0
-    )
+    fleet = await load_fleet_status(db)
+    ongoing_sts = await count_ongoing_sts(db)
+    cargo_events_24h, daily_volume_barrels = await load_cargo_moved(db, cutoff_24h)
 
     cp_rows = (
         await db.execute(
             text(f"""
-                SELECT c.name, COUNT(*) AS cnt
+                SELECT c.id, c.name, COUNT(*) AS cnt
                 FROM chokepoint_passages cp
                 JOIN chokepoints c ON cp.chokepoint_id = c.id
                 JOIN vessels v ON v.mmsi = cp.mmsi
                 WHERE cp.passed_at >= :cutoff_24h AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-                GROUP BY c.name
+                GROUP BY c.id, c.name
                 ORDER BY cnt DESC
             """),
             {"cutoff_24h": cutoff_24h},
         )
     ).all()
-    chokepoint_transits_24h = {str(r.name): int(r.cnt) for r in cp_rows}
+    has_own_count = await load_counted_days(db, now.date())
+    chokepoint_transits_24h = {str(r.name): int(r.cnt) for r in cp_rows if r.id in has_own_count}
 
     analytics_ctx = AgentAnalyticsContext(
-        total_vessels=int(total_vessels),
-        in_transit=int(in_transit),
-        at_port=int(at_port),
-        currently_dark=int(currently_dark),
-        ongoing_sts=int(ongoing_sts),
-        cargo_events_24h=int(cargo_events_24h),
+        total_vessels=fleet.total_vessels,
+        in_transit=fleet.in_transit,
+        at_port=fleet.at_port,
+        currently_dark=fleet.currently_dark,
+        ongoing_sts=ongoing_sts,
+        cargo_events_24h=cargo_events_24h,
         daily_volume_barrels=round(daily_volume_barrels, 1),
         chokepoint_transits_24h=chokepoint_transits_24h,
     )

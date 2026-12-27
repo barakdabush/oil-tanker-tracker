@@ -1,4 +1,4 @@
-"""Most common vessel paths ("traffic lanes").
+"""Most common paths of the ships that are shown ("traffic lanes").
 
 Every vessel's track over the window is laid on a grid and the tracks are summed:
 a cell's score is how many *distinct* vessels passed through it. Cells many vessels
@@ -33,6 +33,8 @@ from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +84,7 @@ WITH pts AS (
       AND latitude BETWEEN -85 AND 85
       AND longitude BETWEEN -180 AND 180
       AND (speed IS NULL OR speed >= :min_speed)
+      AND mmsi IN (SELECT v.mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE})
       {pts_bbox}
     WINDOW w AS (PARTITION BY mmsi ORDER BY time)
 ),
@@ -114,9 +117,10 @@ ORDER BY vessels DESC
 LIMIT :max_cells
 """
 
-LANES_SQL = text(_LANES_SQL.format(pts_bbox="", cell_bbox=""))
+LANES_SQL = text(_LANES_SQL.format(COMMERCIAL_TANKER_SQL_PREDICATE=COMMERCIAL_TANKER_SQL_PREDICATE, pts_bbox="", cell_bbox=""))
 LANES_TILE_SQL = text(
     _LANES_SQL.format(
+        COMMERCIAL_TANKER_SQL_PREDICATE=COMMERCIAL_TANKER_SQL_PREDICATE,
         pts_bbox="AND latitude BETWEEN CAST(:s AS float8) - CAST(:margin AS float8)"
         " AND CAST(:n AS float8) + CAST(:margin AS float8)\n"
         "      AND longitude BETWEEN CAST(:w AS float8) - CAST(:margin AS float8)"

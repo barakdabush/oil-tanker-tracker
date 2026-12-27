@@ -21,29 +21,31 @@ them.
 
 ## Checked against IMF PortWatch
 
-Tankers per day, 13 to 19 December 2026, from our stored positions:
+Tankers per day, as stored on the live site on 27 December 2026:
 
-| Place | Before | Now | PortWatch |
-|---|---|---|---|
-| Malacca | 187 | 68 | 74 |
-| Dover | – | 49 | 51 |
-| Gibraltar | – | 41 | 38 |
-| Great Belt | – | 17 | not counted there |
-| Cape of Good Hope | 21 | 15 | 14 |
-| Panama Canal | 56 | 13 | 12 |
-| Oresund | – | 11 | 11 |
-| Bosporus | 28 | 11 | 16 |
-| Hormuz | 8 | 2.3 | 0.6 |
+| Place | Old way, 13-19 Dec | Now, 13-19 Dec | PortWatch | Now, 24-30 Nov | PortWatch |
+|---|---|---|---|---|---|
+| Malacca | 187 | 75.1 | 73.7 | 62.7 | 73.0 |
+| Dover | – | 60.0 | 51.3 | 63.1 | 55.7 |
+| Gibraltar | – | 43.7 | 38.3 | 43.7 | 40.3 |
+| Great Belt | – | 16.9 | not counted there | 19.9 | not counted there |
+| Cape of Good Hope | 21 | 14.7 | 14.1 | 15.6 | 15.4 |
+| Panama Canal | 56 | 13.4 | 12.0 | 12.0 | 11.7 |
+| Oresund | – | 11.7 | 10.6 | 9.4 | 7.3 |
+| Bosporus | 28 | 9.7 | 15.7 | 1.1 | 11.4 |
+| Hormuz | 8 | 3.0 | 0.6 | 1.6 | 0.4 |
 
-A second week, 24 to 30 November, ours and PortWatch: Malacca 52 / 73, Dover 49 / 56, Gibraltar 41 / 40, Cape 16 / 15,
-Panama 12 / 12, Oresund 9 / 7, Hormuz 0.9 / 0.4, Bosporus 0.9 / 11. We hardly heard the Bosporus then.
+**Dover is 17% above PortWatch, and the cause is not known.** The extra ships are real voyages: 71 of the 419
+passages have more than 3 hours of silence, at a speed of 5 to 14 knots, and no ship was found under two records.
+Perhaps PortWatch leaves out small ships: 107 of the passages are ships without a known deadweight.
 
-The rules that hide river barges (#298, #303) change little here: Oresund 11.4 to 11.7; Dover, Great Belt, Panama,
-Gibraltar, the Cape and the Bosporus the same.
+Before the release the count was tested on positions from a small box around each line only. That gave less (Dover 49,
+Malacca 68, Gibraltar 41), because a ship that went silent at the line and was heard again outside the box was lost.
+A test on a part of the positions must say so.
 
-Our count is a minimum. We lose many ships in the Bosporus. In Malacca (190 to East Asia, 288 back) and Gibraltar
-(172 in, 112 out) one direction is heard better, so the two directions there are not proven. In Hormuz ships switch
-off for hours; all 16 passages of that week were followed one by one.
+Our count is a minimum. We lose many ships in the Bosporus. In the test, one direction was heard better in Malacca
+(190 to East Asia, 288 back) and Gibraltar (172 in, 112 out), so the two directions there are not proven. In Hormuz
+ships switch off for hours; the 16 passages that the test found were followed one by one.
 
 ## Two sources, never added
 
@@ -54,6 +56,13 @@ We subscribe to the whole world already, so more AIS boxes do not help where no 
 Korea, Taiwan, Bohai, Luzon, Yucatan, Sunda, Lombok, Makassar, Mindoro and Tsugaru. There the screen says
 "We hear no ships here". A day counts as heard when at least 5 tankers, and at least a quarter of the usual number,
 were near the line (`chokepoint_hearing_daily`).
+
+`judge_own_count()` decides if our count is shown at all:
+
+- Fewer than 5 of the last 7 days heard, but ships did pass: "at least". That is Hormuz, where so few tankers sail
+  that a day looks like one we could not hear. The number is the ships of 7 days divided by 7.
+- Less than a quarter of PortWatch: no own count, as it would say more about our receivers than about the ships.
+  That is Taiwan (3 a day against 43), and a single day with ships near Suez.
 
 ## The recount of the past
 
