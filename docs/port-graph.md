@@ -10,8 +10,31 @@ A ship is in one group at a time, so the three lines can be added and no ship co
 | Line | A ship counts when |
 |---|---|
 | **Inside** | it lies in the berth area of the port |
-| **Waiting** | it lies in the anchorage of the port |
+| **Waiting** | it lies almost still in an anchorage. It waits for the port that it reports as its destination when that is within 100 km, and otherwise for the port of that anchorage |
 | **Coming** | it reports this port as its destination, it was heard in the last 48 hours, it is in no port or anchorage, and it does not lie still near this port already |
+
+More about Waiting:
+
+- **The place decides whether a ship waits, its destination only for which port.** On 27 December 2026, 592 ships waited. 377 named the port
+  of their anchorage, 17 another of our ports within 60 km (such as Singapore, from the anchorage of Pengerang), 18 one further away (one off Sohar
+  named Singapore, 5,400 km away: its next voyage) and 180 none that we know.
+- **A ship in a berth area is in that port**, whatever it reports.
+- A replay of past days uses the areas only, as past destinations are not stored. That concerns about 20 to 25 ships at all ports together.
+
+## Since when a ship lies there
+
+One rule (`port_clock.py`) for the ships now and for the waits of past days: **the clock keeps running while the ship lies in the same
+place.** It starts again when the ship
+
+- comes back more than 1 km from where it lay, or sailed for 3 hours or longer,
+- was silent for more than 48 hours, as it can have left and come back,
+- goes to its berth: that time has its own clock.
+
+A wrong speed for a moment, a short silence, or another destination does not restart it. The history of states itself is not changed.
+
+Before, every change of state restarted the clock. Checked on 27 December 2026 on 61 ships that waited at Houston, Fujairah, Rotterdam and Shinas: the
+time shown was over 3 hours from the time that they really lay within 1 km for 32 ships, and with this rule for 6. Most of those 6 moved
+to another spot of the anchorage while they waited. The time of finished visits (`port_calls`, `port_berthings`) does not use this rule yet.
 
 More about Coming:
 

@@ -177,7 +177,7 @@ async def test_classify_all_orders_by_mmsi_and_prefetches_open_history_once(monk
         res.scalars.return_value.all.return_value = rows
         return res
 
-    # Exactly 7 execute() calls even with 2 transitioning vessels (single prefetched open_history query)
+    # Exactly 8 execute() calls even with 2 transitioning vessels (single prefetched open_history query)
     execute_results = [
         make_result([]),          # 1. ports
         make_result([v1, v2]),    # 2. vessels
@@ -186,6 +186,7 @@ async def test_classify_all_orders_by_mmsi_and_prefetches_open_history_once(monk
         make_result([]),          # 5. nav_rows
         make_result([]),          # 6. cargo_rows
         make_result([]),          # 7. open_history_rows (prefetched for both MMSIs)
+        make_result([]),          # 7c. named ports
     ]
 
     captured_stmts = []
@@ -208,7 +209,7 @@ async def test_classify_all_orders_by_mmsi_and_prefetches_open_history_once(monk
     result = await vsc.VesselStateClassifier().classify_all()
 
     assert result == {"classified": 2, "transitions": 2}
-    assert len(captured_stmts) == 7
+    assert len(captured_stmts) == 8
     vessels_sql = str(captured_stmts[1].compile(dialect=postgresql.dialect()))
     assert "ORDER BY vessels.mmsi ASC" in vessels_sql
     assert session.add.call_count == 2

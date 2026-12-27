@@ -1,5 +1,6 @@
 """Ships inside, waiting at and coming to a port, on a real PostgreSQL (TEST_DATABASE_URL; no PostGIS needed)."""
 
+import json
 import os
 from datetime import date, datetime, timedelta, timezone
 
@@ -8,7 +9,7 @@ import psycopg2.extras
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
@@ -18,21 +19,22 @@ from app.services.port_code_links import link_codes_to_ports
 from app.services.port_overview import port_figures
 from app.services.port_inbound import has_destination_code, record_inbound_counts, vessels_inbound
 from app.api.ports import get_port_congestion, get_port_history, get_ports_summary, get_ports_trends, list_ports
-from app.services import port_presence
+from app.services import port_presence, vessel_state_classifier
 from app.services.alert_measurements import measure_port_queues, measure_port_waits
 from app.services.port_reception import silent_ports_before, silent_ports_now
 from app.services.port_presence import missing_days, record_port_day
 from app.services.port_stats_backfill import ZoneIndex
+from app.services.vessel_state_classifier import VesselStateClassifier
 from app.types.alert_rules import Measurement
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN
-from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, SHOWN_SHIPS_RULE, commercial_tanker_filter, parse_geojson_zone
 from tests.data_checks.barge_ships import ALL_COMBINATIONS, COLUMNS, is_shown
 
 _SERVER = make_url(os.environ.get("TEST_DATABASE_URL", settings.DATABASE_URL_SYNC)).set(drivername="postgresql")
 _URL = _SERVER.set(database="port_ships_test")
 _TABLES = (
     "vessels", "vessel_positions", "vessel_state_history", "port_daily_stats", "port_presence_daily", "port_inbound_daily",
-    "unlocode_ports", "vessel_schedules", "data_coverage_daily", "port_berthings", "cargo_events", "port_calls",
+    "unlocode_ports", "vessel_schedules", "ais_gaps", "sts_events", "data_coverage_daily", "port_berthings", "cargo_events", "port_calls",
 )
 DAY = datetime(2026, 12, 20, tzinfo=timezone.utc)
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
@@ -65,7 +67,7 @@ def _database():
         );
         CREATE FUNCTION ST_AsBinary(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
         CREATE FUNCTION ST_AsEWKB(BYTEA) RETURNS BYTEA LANGUAGE sql AS 'SELECT $1';
-        CREATE FUNCTION ST_AsGeoJSON(BYTEA) RETURNS TEXT LANGUAGE sql AS 'SELECT NULL::text';
+        CREATE FUNCTION ST_AsGeoJSON(BYTEA) RETURNS TEXT LANGUAGE sql AS 'SELECT encode($1, ''escape'')';
     """)
     engine = create_engine(_URL)
     Base.metadata.create_all(engine, tables=[Base.metadata.tables[name] for name in _TABLES])
@@ -105,12 +107,12 @@ def _barge(db, mmsi):
     _ship(db, mmsi, length=135, beam=14, dwt=9000)
 
 
-def _stay(db, mmsi, start_hour, end_hour, *, state="at_port", port=ROTTERDAM):
+def _stay(db, mmsi, start_hour, end_hour, *, state="at_port", port=ROTTERDAM, place=(None, None)):
     """Hours from the start of DAY; no end: still there."""
     end = None if end_hour is None else DAY + timedelta(hours=end_hour)
     db.execute(
-        "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at, ended_at) "
-        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s)", (mmsi, state, port, DAY + timedelta(hours=start_hour), end),
+        "INSERT INTO vessel_state_history (id, mmsi, state, port_id, started_at, ended_at, start_lat, start_lon) "
+        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, %s)", (mmsi, state, port, DAY + timedelta(hours=start_hour), end, *place),
     )
 
 
@@ -416,6 +418,73 @@ async def test_the_waits_at_the_end_of_the_day_leave_out_barges_and_parked_ships
     assert (day.median_wait_hours, day.avg_wait_hours) == (7.0, 138.0)
     db.execute("SELECT median_wait_hours, avg_wait_hours, calculation FROM port_presence_daily")
     assert db.fetchall() == [(7.0, 138.0, port_presence.CALCULATION)]
+
+
+async def test_a_silence_does_not_restart_the_wait_on_past_days(db, session):
+    place = (51.98, 3.7)
+    _ship(db, 1)
+    _stay(db, 1, -30, -10, state="anchored_waiting", place=place)
+    _stay(db, 1, -10, 14, state="dark", port=None, place=place)
+    _stay(db, 1, 14, None, state="anchored_waiting", place=place)
+    _midnight_count(db, 0, 1, days_ago=3)
+    _midnight_count(db, 0, 1)
+    waits = await port_presence._waits_at_the_end(session, DAY.date())
+    assert waits == {ROTTERDAM: [54.0]}
+
+
+@pytest.fixture
+def classifier(session, monkeypatch):
+    """The real classifier on this database, with one anchorage: Sohar's."""
+    square = {"type": "Polygon", "coordinates": [[[56.6, 24.4], [56.8, 24.4], [56.8, 24.6], [56.6, 24.6], [56.6, 24.4]]]}
+    zone = parse_geojson_zone(json.dumps(square))
+    monkeypatch.setattr(vessel_state_classifier, "parse_geojson_zone", lambda name: zone)
+    monkeypatch.setattr(vessel_state_classifier, "async_session", async_sessionmaker(session.bind, expire_on_commit=False))
+    return VesselStateClassifier()
+
+
+def _waiting_off_sohar(db, mmsi, names=None):
+    _ship(db, mmsi, speed=0.1, seen=datetime.now(timezone.utc))
+    db.execute("UPDATE vessels SET last_lat = 24.5, last_lon = 56.7 WHERE mmsi = %s", (mmsi,))
+    if names:
+        _voyage(db, mmsi, "on_time", code=names)
+
+
+async def test_a_waiting_ship_waits_for_the_port_that_it_names_when_that_is_near(db, session, classifier):
+    db.execute("UPDATE ports SET anchorage_boundary = 'x' WHERE id = %s", (SOHAR,))
+    db.execute("INSERT INTO ports VALUES (30, 'Shinas', 24.75, 56.48)")
+    db.execute(
+        "INSERT INTO unlocode_ports (locode, name, normalized_name, country_code, region, latitude, longitude, oil_port_id) VALUES "
+        "('OMSHN', 'Shinas', 'SHINAS', 'OM', '', 24.75, 56.48, 30), ('NLRTM', 'Rotterdam', 'ROTTERDAM', 'NL', '', 51.9, 4.48, 25), ('OMXXX', 'Not ours', 'NOT OURS', 'OM', '', 24, 56, NULL)"
+    )
+    for mmsi, names in ((1, "OMSHN"), (2, "NLRTM"), (3, "OMXXX"), (4, None)):
+        _waiting_off_sohar(db, mmsi, names)
+    await classifier.classify_all()
+    db.execute("SELECT mmsi, operational_state, current_port_id FROM vessels ORDER BY mmsi")
+    assert db.fetchall() == [(n, "anchored_waiting", port) for n, port in ((1, 30), (2, SOHAR), (3, SOHAR), (4, SOHAR))]
+
+
+async def test_the_clock_of_a_ship_that_is_heard_again_keeps_running(db, session, classifier):
+    db.execute("UPDATE ports SET anchorage_boundary = 'x' WHERE id = %s", (SOHAR,))
+    now = datetime.now(timezone.utc)
+    hours = (now - DAY) / timedelta(hours=1)
+    place = (24.5, 56.7)
+    for mmsi in (1, 2):
+        _waiting_off_sohar(db, mmsi)
+        _stay(db, mmsi, hours - 50, hours - 30, state="anchored_waiting", port=SOHAR, place=place)
+        _stay(db, mmsi, hours - 30, None if mmsi == 1 else hours - 10, state="dark", port=None, place=place)
+    # The second was heard again before this rule: its clock is corrected at the first run after a start
+    _stay(db, 2, hours - 10, None, state="anchored_waiting", port=SOHAR, place=place)
+    db.execute("UPDATE vessels SET operational_state = 'dark' WHERE mmsi = 1")
+    db.execute(
+        "UPDATE vessels SET operational_state = 'anchored_waiting', current_port_id = %s, state_since = %s WHERE mmsi = 2",
+        (SOHAR, now - timedelta(hours=10)),
+    )
+    for _ in range(2):  # The second run changes nothing
+        await classifier.classify_all()
+        db.execute("SELECT state_since FROM vessels ORDER BY mmsi")
+        assert [round((now - since) / timedelta(hours=1), 1) for since, in db.fetchall()] == [50.0, 50.0]
+    db.execute("SELECT count(*) FROM vessel_state_history")
+    assert db.fetchone() == (6,)  # What we heard stays as it was: only the new period of the first ship is added
 
 
 async def test_days_of_an_older_calculation_are_worked_out_again_and_shown_until_then(db, session):
