@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad
     # River tank barges (docs/inland-barges.md) are not seaborne oil flow. Excluded at read time only
     # (ingestion still stores them).
-    INLAND_BARGE_MAX_BEAM_M: float = 23.0
-    INLAND_BARGE_MAX_LENGTH_M: float = 135.0
+    INLAND_BARGE_MAX_BEAM_M: float = 24.0
+    INLAND_BARGE_MAX_LENGTH_M: float = 136.0
     INLAND_BARGE_MAX_DWT: float = 8000.0
 
     # Open-source Satellite SAR vessel detection settings (Strait of Hormuz & chokepoints)
