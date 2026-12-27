@@ -110,7 +110,7 @@ async def port_figures(
     live = {
         "inside": live_count("at_port"),
         "waiting": live_count("anchored_waiting"),
-        "inbound": inbound_count if await has_destination_code(db, port_id) else None,
+        "inbound": inbound_count if inbound_count or not unheard and await has_destination_code(db, port_id) else None,
     }
     by_day = {"inside": inside, "waiting": waiting, "inbound": inbound}
 

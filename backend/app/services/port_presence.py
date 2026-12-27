@@ -33,8 +33,7 @@ from sqlalchemy.orm import aliased
 from app.database import async_session
 from app.models import PortDailyStat, PortPresenceDaily, Vessel, VesselStateHistory
 from app.services.data_checks.runner import busy_reason
-from app.services.port_inbound import LIVE_RECENCY
-from app.services.port_reception import silent_ports_before
+from app.services.port_reception import LIVE_RECENCY, silent_ports_before
 from app.services.port_stats_backfill import count_ships_at, load_zones
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
 from app.types.port_presence import HISTORY, REPLAY, UNKNOWN, PortDay, PortHistory, ShipsInPort

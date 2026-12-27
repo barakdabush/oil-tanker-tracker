@@ -103,6 +103,10 @@ that it was made with. When `SHOWN_SHIPS_RULE` is raised, the worker does the da
 Counted every 10 minutes. `port_inbound_daily` keeps the sum and the number of runs. A day with fewer than 108 of its 144
 runs is "No data".
 
+**0 ships coming to a port that we do not hear is "No data" too**, by the same rule as for Inside and Waiting. On 27 December 2026, 12 ports
+showed such a 0, among them Ras Tanura and Kharg Island. A number above 0 stays, as we did hear those ships, but it can be too low. A run in
+which a port is unknown is left out, so a day that was partly unknown has too few runs, or an average of the other runs only.
+
 **The line starts again on the first full day after this change.** Earlier days had one count, by a rule that left out ships
 without an ETA and included river barges. Destinations of the past are not stored, so those days cannot be rebuilt, and mixing the two would look like
 a jump in the market. The line appears after 7 days. Until then the graph shows the number of now.

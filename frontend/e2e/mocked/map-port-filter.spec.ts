@@ -209,6 +209,7 @@ test('A port where we hear no ships shows "No data" and not 0', async ({ page })
   await expect(graph).toContainText('We hear no ships near this port');
   await expect(graph.locator('.port-graph-legend')).toContainText('Inside: no data');
   await expect(graph.locator('.port-graph-legend')).toContainText('Waiting: no data');
+  await expect(graph.locator('.port-graph-legend')).toContainText('Coming: no data');
   await expect(graph).not.toContainText('after 7 days');
   // Zoomed in, the map shows the number of ships at the port itself
   const badge = page.locator('.port-berth-counter-icon');
