@@ -503,6 +503,18 @@ CHECKS: tuple[DataCheck, ...] = (
         """,
     ),
     DataCheck(
+        "prices_on_a_closed_day", HOURLY, WARNING,
+        "A daily price is stored on a Saturday or Sunday, when the market is closed, so daily changes are wrong.",
+        """
+        SELECT 'oil_prices' AS daily_table, price_date AS day, NULL AS symbol
+        FROM oil_prices WHERE extract(isodow FROM price_date) > 5
+        UNION ALL SELECT 'oil_macro_daily', date, NULL FROM oil_macro_daily WHERE extract(isodow FROM date) > 5
+        -- Exchange rates stored before 27 December 2026 have Monday on Sunday in summer
+        UNION ALL SELECT 'market_bars_daily', bar_date, symbol FROM market_bars_daily
+        WHERE extract(isodow FROM bar_date) > 5 AND (symbol NOT LIKE '%=X' OR bar_date > '2026-12-27')
+        """,
+    ),
+    DataCheck(
         "missing_days", NIGHTLY, WARNING,
         "A daily table has no rows for a day of the last 30, so charts and forecasts have a hole there.",
         " UNION ALL ".join(
