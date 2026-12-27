@@ -35,7 +35,7 @@ price that means nothing: against the daily change of the price it is about 0.1.
 - The number of ships that sail still follows our coverage. The share does too, when a source hears mostly ports.
 - The speed does so a little, because it differs per sea. On 20 and 24 November and 19 and 23 December 2026, ships in the Baltic
   sailed at 10.6 to 11.5 knots and those at Singapore at 8.7 to 9.2. So compare days with the same ships, not the plain speed.
-- Strait passages are not repeated here: `/api/chokepoints/{id}/stats` has them per day (`chokepoints.md`).
+- Strait passages are not repeated here: `/api/chokepoints/{id}/history` has them per day, null when unknown (`chokepoints.md`).
 - Port congestion is not here yet. It comes from `port_presence_daily` when the snapshots change.
 
 ## The past
