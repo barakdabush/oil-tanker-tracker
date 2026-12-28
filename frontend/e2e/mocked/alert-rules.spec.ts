@@ -49,7 +49,7 @@ test("shows both values with their unit, and counts open alerts in the menu", as
   await expect(openAlert).toContainText("Cristobal");
   await expect(openAlert).toContainText("Alert started 5 hours ago");
   await expect(openAlert.getByTestId("alert-current")).toHaveText("↑ 24.0 hours");
-  await expect(openAlert.getByTestId("alert-before")).toHaveText("was 14.9 hours");
+  await expect(openAlert.getByTestId("alert-before")).toHaveText("usual 14.9 hours");
   await expect(openAlert).toHaveAttribute("href", "/ports?port_id=7");
   await expect(page.getByTestId("open-alerts-badge")).toHaveText("1");
 

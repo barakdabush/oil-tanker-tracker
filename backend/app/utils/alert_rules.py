@@ -5,7 +5,7 @@ from typing import Optional
 from app.types.alert_rules import Measurement, MetricSpec
 
 METRIC_SPECS: dict[str, MetricSpec] = {
-    # Average finished wait of the last 7 days against the 7 days before
+    # Typical finished wait of the last 7 days against that of the 30 days before
     "port_wait_hours": MetricSpec(target_kind="port", min_percent_baseline=2.0),
     # Ships waiting now against the median of the last 7 days
     "port_waiting_ships": MetricSpec(target_kind="port", min_percent_baseline=5.0),

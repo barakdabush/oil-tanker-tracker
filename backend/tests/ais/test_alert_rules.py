@@ -125,3 +125,18 @@ def test_threshold_must_be_positive(client):
         headers={"Authorization": "Bearer secret-token"},
     )
     assert response.status_code == 422
+
+
+async def test_port_wait_alert_compares_typical_waits_of_7_and_30_days():
+    """One ship that sat for weeks must not move the number, and the usual wait covers the 30 days before."""
+    def waits(is_recent, *hours):
+        return [SimpleNamespace(id=7, name="Fujairah", wait_hours=h, is_recent=is_recent) for h in hours]
+
+    blind_days = MagicMock()
+    blind_days.scalars.return_value.all.return_value = []
+    db = AsyncMock()
+    db.execute.side_effect = [blind_days, waits(True, 10, 12, 14, 16, 900) + waits(False, 2, 4, 6, 8, 10)]
+
+    assert await alert_measurements.measure_metric(db, "port_wait_hours", NOW) == [Measurement(7, "Fujairah", 13.0, 6.0)]
+    params = db.execute.call_args.args[1]
+    assert (params["current_start"], params["usual_start"]) == (NOW - timedelta(days=7), NOW - timedelta(days=37))

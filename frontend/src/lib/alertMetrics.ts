@@ -18,9 +18,9 @@ export const ALERT_METRICS: Record<AlertMetric, AlertMetricInfo> = {
   port_wait_hours: {
     icon: "⏱️",
     label: "Port wait time",
-    currentPeriod: "average of the last 7 days",
-    beforePeriod: "average of the 7 days before that",
-    beforeShort: "was",
+    currentPeriod: "the middle ship's wait in the last 7 days",
+    beforePeriod: "the same for the 30 days before",
+    beforeShort: "usual",
     targetKind: "port",
     unitLabel: "hours",
     defaultThreshold: 6,

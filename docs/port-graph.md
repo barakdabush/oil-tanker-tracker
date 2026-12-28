@@ -139,6 +139,10 @@ a jump in the market. The line appears after 7 days. Until then the graph shows 
 From the port visits and berths that are stored per ship. River barges are left out when the data is read, so this holds for every
 past day, on the port graph, the Ports page and in the alert on waiting times.
 
+The alert on waiting times compares the typical wait of the last 7 days with the typical wait of the 30 days before them. The typical
+wait is that of the middle ship, leaving out stays of a week or more when there are shorter ones (`typical_wait`). Both periods need
+5 finished waits. Until December 2026 it compared plain averages of two weeks, so one ship that sat for weeks could raise an alert.
+
 The two port figures that the price forecast uses (`port_wait_index_hours`, `port_congestion_pct`) still include barges, as the model was
 trained on such values. They change together with the model.
 

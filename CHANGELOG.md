@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Port wait alerts compare the typical wait with the last 30 days' usual
 - Alerts: grouped by subject, biggest change first, values written on the bars
 - Replay on the map how ships were counted at a strait
 - Show how long ships really wait, and at the port that they name

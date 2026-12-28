@@ -607,7 +607,7 @@ html, body {
   inset: -3px auto -3px 0;
   width: 3px;
   margin-left: -2px;
-  background: linear-gradient(var(--text-primary) 9px, transparent 9px calc(100% - 9px), var(--text-primary) 0);
+  background: linear-gradient(#fbbf24 9px, transparent 9px calc(100% - 9px), #fbbf24 0);
 }
 
 .triggered-alert-value {
@@ -618,17 +618,10 @@ html, body {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
 }
 
+/* The earlier value has the colour of its mark */
 .triggered-alert-before {
   margin-left: auto;
-}
-
-.triggered-alert-before::before {
-  content: "";
-  display: inline-block;
-  width: 3px;
-  height: 11px;
-  margin-right: 5px;
-  background: var(--text-primary);
+  color: #fbbf24;
 }
 
 .alert-group {

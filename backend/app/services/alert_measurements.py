@@ -4,6 +4,7 @@ A target is left out when either side is unknown: too few port calls, too short 
 history, or the tracker itself was blind. An outage must not look like a quiet port.
 """
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -14,6 +15,7 @@ from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
 from app.services.chokepoint_traffic import load_counted_days
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
+from app.services.port_days import typical_wait
 from app.services.port_reception import LIVE_RECENCY, silent_ports_now
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
@@ -23,24 +25,20 @@ from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE, commercial_tan
 BASELINE_DAYS = 7
 MIN_BASELINE_DAYS = 5
 MIN_CALLS_PER_PERIOD = 5
+USUAL_WAIT_DAYS = 30
 BRENT_SYMBOL = "BZ=F"
 # Until enough hours have passed, today is labelled blind however well the feeds work
 TODAY_COVERAGE_RELIABLE_HOUR = 8
 MAX_PRICE_AGE = timedelta(days=4)  # a long weekend
 
 _PORT_WAIT_SQL = text(f"""
-    SELECT p.id, p.name,
-           AVG(b.wait_hours) FILTER (WHERE b.berth_start >= :current_start) AS current_wait,
-           AVG(b.wait_hours) FILTER (WHERE b.berth_start < :current_start) AS previous_wait
+    SELECT p.id, p.name, b.wait_hours, b.berth_start >= :current_start AS is_recent
     FROM port_berthings b
     JOIN ports p ON p.id = b.port_id
     JOIN vessels v ON v.mmsi = b.mmsi AND {COMMERCIAL_TANKER_SQL_PREDICATE}
     WHERE b.arrival_known
-      AND b.berth_start >= :previous_start AND b.berth_start < :now
+      AND b.berth_start >= :usual_start AND b.berth_start < :now
       AND NOT (b.berth_start AT TIME ZONE 'UTC')::date = ANY(CAST(:blind_days AS date[]))
-    GROUP BY p.id, p.name
-    HAVING COUNT(*) FILTER (WHERE b.berth_start >= :current_start) >= :min_calls
-       AND COUNT(*) FILTER (WHERE b.berth_start < :current_start) >= :min_calls
 """)
 
 # days_ago 0 is the last 24 h, 1 the 24 h before that, and so on
@@ -69,19 +67,29 @@ async def _blind_days(db: AsyncSession, since: date, now: datetime) -> set[date]
 
 
 async def measure_port_waits(db: AsyncSession, now: datetime) -> list[Measurement]:
-    period = timedelta(days=BASELINE_DAYS)
-    previous_start = now - 2 * period
+    """The typical wait of the last 7 days against the typical wait of the 30 days before them."""
+    current_start = now - timedelta(days=BASELINE_DAYS)
+    usual_start = current_start - timedelta(days=USUAL_WAIT_DAYS)
     rows = await db.execute(
         _PORT_WAIT_SQL,
         {
             "now": now,
-            "current_start": now - period,
-            "previous_start": previous_start,
-            "blind_days": sorted(await _blind_days(db, previous_start.date(), now)),
-            "min_calls": MIN_CALLS_PER_PERIOD,
+            "current_start": current_start,
+            "usual_start": usual_start,
+            "blind_days": sorted(await _blind_days(db, usual_start.date(), now)),
         },
     )
-    return [Measurement(r.id, r.name, float(r.current_wait), float(r.previous_wait)) for r in rows]
+    names: dict[int, str] = {}
+    recent: dict[int, list[float]] = defaultdict(list)
+    usual: dict[int, list[float]] = defaultdict(list)
+    for r in rows:
+        names[r.id] = r.name
+        (recent if r.is_recent else usual)[r.id].append(float(r.wait_hours))
+    return [
+        Measurement(port_id, name, typical_wait(recent[port_id]), typical_wait(usual[port_id]))
+        for port_id, name in names.items()
+        if min(len(recent[port_id]), len(usual[port_id])) >= MIN_CALLS_PER_PERIOD
+    ]
 
 
 async def _waiting_now(db: AsyncSession, now: datetime) -> dict[int, int]:
