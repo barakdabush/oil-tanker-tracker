@@ -288,9 +288,10 @@ export default function PortVolumeChart({ portId, days }: { portId: number; days
           <ExternalComparison external={ext} />
 
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>
-            Ours: each port call (berth and anchorage zones) compares the tanker&apos;s draft before arrival with the draft reported up to
-            12 h after it sailed; deeper means it loaded. Barrels are corrected for oil being lighter than seawater and counted on the
-            departure day.
+            Ours: each port call (berth and anchorage zones) compares the tanker&apos;s draft before arrival with the draft reported
+            after it sailed; deeper means it loaded. An empty tanker carries ballast water (sea water that keeps it stable), which is not
+            counted as oil. Barrels are estimates, counted on the departure day. The last 5 days can still rise, as many crews report
+            the new draft late.
             {ext && ` PortWatch is the IMF's own estimate from satellite AIS (tonnes, converted at ${ext.barrels_per_tonne} bbl/t): a second opinion, not official statistics.`}
           </div>
         </>

@@ -427,6 +427,49 @@ def estimate_cargo_on_board(
     )
 
 
+def _laden_share(draft_m: float, limits: tuple[float, float]) -> float:
+    """0 at the draft of an empty ship, 1 at a laden one, and in between where the draft does not tell."""
+    ballast_max, laden_min = limits
+    return min(1.0, max(0.0, (draft_m - ballast_max) / (laden_min - ballast_max)))
+
+
+def estimate_cargo_moved(
+    draft_before: float,
+    draft_after: float,
+    *,
+    own_empty_draft: Optional[float],
+    own_full_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    is_gas_carrier: bool = False,
+) -> Optional[float]:
+    """Barrels loaded or discharged between two drafts of a ship.
+
+    An empty ship is deep because of ballast water, which she pumps out while she loads. So from empty to laden the
+    draft changes much less than the cargo, and the cargo is what a laden ship at the deeper draft carries. When she
+    was laden before as well, or empty after as well, the change of the draft is all there is to go by.
+    Gas carriers are too light for that, so for them it is always the change of the draft.
+    """
+    by_draft = estimate_cargo_volume(length_m or 0.0, beam_m or 0.0, draft_after - draft_before)
+    capacity = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
+    limits = get_class_laden_ballast_thresholds(_effective_hull_length(length_m, beam_m))
+    if capacity is None or not by_draft:
+        return by_draft or None
+    by_draft = min(by_draft, capacity)
+    if is_gas_carrier or limits is None:
+        return by_draft
+    light, deep = sorted((draft_before, draft_after))
+    on_board = estimate_cargo_on_board(
+        deep, own_empty_draft=own_empty_draft, own_full_draft=own_full_draft, length_m=length_m, beam_m=beam_m, dwt=dwt,
+        assume_laden=True,
+    )
+    if on_board is None:
+        return by_draft
+    from_empty_to_laden = _laden_share(deep, limits) * (1 - _laden_share(light, limits))
+    return round(by_draft + from_empty_to_laden * max(0.0, on_board.barrels - by_draft), 0)
+
+
 DWT_SOURCE_REGISTRY = "registry"
 DWT_SOURCE_US_FLEET = "us_fleet_list"
 DWT_SOURCE_HORMUZ_NOW = "hormuz_now"

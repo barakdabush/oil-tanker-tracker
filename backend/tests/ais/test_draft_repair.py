@@ -107,7 +107,7 @@ async def test_sts_events_are_not_assessed_until_the_drafts_are_repaired(monkeyp
     ],
 )
 async def test_only_events_that_are_shown_to_be_wrong_are_deleted(monkeypatch, stored, kept):
-    async def no_drafts(self, session, calls):
+    async def no_drafts(self, session, calls, ships):
         return {}
 
     deleted = []

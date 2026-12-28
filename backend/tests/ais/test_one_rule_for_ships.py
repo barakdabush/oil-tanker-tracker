@@ -60,6 +60,8 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/gnss_spoofing_detector.py::run_once": (2, _COLLECTS),
     "services/oil_on_water_estimator.py::compute": (1, "looks up the silence of ships that were chosen by the rule"),
     "services/gfw_identity_fetcher.py::_sts_imos": (1, _COLLECTS),
+    "services/late_call_drafts.py::look_again": (1, _COLLECTS),
+    "services/late_call_drafts.py::_weigh_events_again": (1, _COLLECTS),
     "services/passage_history.py::_cargo_can_be_known": (1, "only whether any ship has its own draft range"),
     "services/passage_monitor.py::_last_positions_before": (1, "positions of ships that were chosen before"),
     "services/passage_monitor.py::store_hearing": (1, _RECEPTION),

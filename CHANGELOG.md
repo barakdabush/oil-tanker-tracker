@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Count about twice the oil per loading, and loadings that crews report days later
 - Check our US crude exports against the official weekly figure of the EIA
 - Compare the oil flow estimate with a method that no longer reads too low
 - Show on a Data Quality tab which tankers have known capacity and cargo

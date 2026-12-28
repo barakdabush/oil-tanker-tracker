@@ -37,8 +37,15 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
   already places ships in berth / anchorage polygons and logs intervals in
   `vessel_state_history`; a call is a run of in-port intervals at one port with at least one
   berthed interval (breaks under 3 h are merged).
-- **Draft out is read up to 12 h after departure**, and a call is judged 6 h after it ends,
-  because crews often update the AIS draft only after sailing.
+- **Draft out is read up to 12 h after departure**, and a call is judged 6 h after it ends. Without a change by then it is
+  looked at again for 5 days (`late_call_drafts.py`), as many crews report the new draft days later. Such a late change must
+  be at least 1 m and a quarter of a full cargo, and come before the ship's next berth or ship-to-ship meeting.
+- **Ballast water is not left out of the cargo.** An empty tanker carries sea water, and pumps it out while it loads. So from
+  empty to laden, the cargo is what a laden ship at the new draft carries (`estimate_cargo_moved`), about twice what the
+  change of the draft shows. For a part cargo and for gas carriers the change of the draft is still used.
+  **Not done yet:** barrels of ship-to-ship transfers still use the change of the draft only, so they read low.
+- **All stored calls and events were corrected** once (`data_repairs`: `late_call_drafts`), so the charts have no jump. The
+  barrels of the last 5 days can still rise.
 - **Every call is kept in `port_calls`** (`loading` / `unloading` / `no_change` / `no_draft`).
   Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
   the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the

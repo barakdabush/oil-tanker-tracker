@@ -18,8 +18,21 @@ cannot do that, as it uses AIS too.
 - A call without a usable draft has no barrels. The table counts these calls.
 - It tests loadings at US ports. It does not prove the estimate for the whole world.
 
-## First result
+## Results
 
-Week to 18 December 2026, from the public API of the live site: ours 222, official 3,961 thousand barrels a day, so
-**about 6%** (6 loadings). Loadings of large tankers of unknown type added nothing. One week is little, but the gap is far
-too large for chance or missing ports. Until it is closed, port barrels are not a level to quote for the US.
+Three weeks to 18 December 2026, official 3,928 thousand barrels a day on average:
+
+| Method | Ours of the official figure |
+|---|---|
+| Before | 6.8% |
+| Only the ballast water corrected | 14.0% |
+| Only late drafts read | 10.7% |
+| Both | **21.7%** |
+
+Measured with the real detector on the real tracks of 170 foreign crude tankers that were at Houston, Port Arthur or Corpus
+Christi, read from the public API. The port stays were made again from the positions, so it is close to production but not the
+same: for the week to 18 December the old method gave 274 there and 222 on the live site.
+
+Of 15 loadings found by a late draft, 14 go from an empty to a laden draft. We saw 34 loadings in three weeks. The official
+figure needs about 130 of that size, so most of what is missing is ships that we do not see loading, not barrels per ship.
+Do not quote port barrels as a level for the US.
