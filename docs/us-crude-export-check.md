@@ -18,4 +18,8 @@ cannot do that, as it uses AIS too.
 - A call without a usable draft has no barrels. The table counts these calls.
 - It tests loadings at US ports. It does not prove the estimate for the whole world.
 
-The share itself is **not measured yet**: it needs the production database.
+## First result
+
+Week to 18 December 2026, from the public API of the live site: ours 222, official 3,961 thousand barrels a day, so
+**about 6%** (6 loadings). Loadings of large tankers of unknown type added nothing. One week is little, but the gap is far
+too large for chance or missing ports. Until it is closed, port barrels are not a level to quote for the US.
