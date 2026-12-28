@@ -75,6 +75,7 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/sentinel1_sar_detector.py::_load_ais_candidates": (1, "names an object on a radar image, which can be any ship"),
     "services/sentinel1_sar_detector.py::_load_prior_dark_points": (1, "objects on a radar image without a known ship"),
     "services/ship_records.py::mark_replaced_records": (1, _COLLECTS),
+    "services/us_crude_exports.py::load_crude_export_check": (1, "only the time of the first call at a US port"),
     "services/vessel_search.py::find_past_identities": (2, "old names of ships; the list that uses them has the rule"),
     "services/vessel_state_classifier.py::_classify_once": (4, f"{_COLLECTS}; {_MIDNIGHT}"),
 }

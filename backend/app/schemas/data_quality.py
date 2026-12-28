@@ -1,6 +1,6 @@
 """How complete our data is."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from pydantic import BaseModel
@@ -24,3 +24,27 @@ class CargoCoverageResponse(BaseModel):
     window_days: int
     total: CargoCoverage
     sizes: list[CargoCoverage]
+
+
+class CrudeExportWeek(BaseModel):
+    """One week, Saturday to Friday. Barrels are thousands a day."""
+
+    week_ending: date
+    official_kbd: float  # EIA
+    ours_kbd: Optional[float] = None  # loaded by crude tankers. None: we were not listening all week
+    ours_possible_kbd: Optional[float] = None  # plus large tankers of unknown type
+    loadings: int = 0
+    unmeasured_calls: int = 0  # crude tankers whose draft before or after the call is unknown
+
+
+class CrudeExportPort(BaseModel):
+    name: str
+    ours_kbd: float  # over the compared weeks
+
+
+class CrudeExportCheck(BaseModel):
+    weeks: list[CrudeExportWeek]  # oldest first
+    compared_weeks: int
+    share_pct: Optional[float] = None  # ours of the official figure, over the compared weeks
+    share_possible_pct: Optional[float] = None
+    ports: list[CrudeExportPort]

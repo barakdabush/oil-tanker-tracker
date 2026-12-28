@@ -2,15 +2,19 @@
 
 import { useEffect, useState } from "react";
 import CargoCoverageChart from "@/components/data-quality/CargoCoverageChart";
-import { getCargoCoverage } from "@/lib/api";
-import type { CargoCoverageResponse } from "@/lib/types";
+import CrudeExportChart from "@/components/data-quality/CrudeExportChart";
+import { getCargoCoverage, getCrudeExportCheck } from "@/lib/api";
+import type { CargoCoverageResponse, CrudeExportCheck } from "@/lib/types";
 
 export default function DataQualityPage() {
   const [coverage, setCoverage] = useState<CargoCoverageResponse | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [coverageFailed, setCoverageFailed] = useState(false);
+  const [exportCheck, setExportCheck] = useState<CrudeExportCheck | null>(null);
+  const [exportCheckFailed, setExportCheckFailed] = useState(false);
 
   useEffect(() => {
-    getCargoCoverage().then(setCoverage).catch(() => setFailed(true));
+    getCargoCoverage().then(setCoverage).catch(() => setCoverageFailed(true));
+    getCrudeExportCheck().then(setExportCheck).catch(() => setExportCheckFailed(true));
   }, []);
 
   return (
@@ -23,7 +27,12 @@ export default function DataQualityPage() {
         {coverage ? (
           <CargoCoverageChart coverage={coverage} />
         ) : (
-          <p role="status">{failed ? "Data quality could not be loaded. Try again later." : "Loading…"}</p>
+          <p role="status">{coverageFailed ? "Data quality could not be loaded. Try again later." : "Loading…"}</p>
+        )}
+        {exportCheck ? (
+          <CrudeExportChart check={exportCheck} />
+        ) : (
+          exportCheckFailed && <p role="status">The check against US exports could not be loaded. Try again later.</p>
         )}
       </div>
     </>

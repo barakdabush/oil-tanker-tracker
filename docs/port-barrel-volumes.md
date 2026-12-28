@@ -84,7 +84,7 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
    transit direction (`cargo_inference.py`) and satellite detections for those flows.
-5. **Calibrate against official data** (JODI monthly exports, EIA weekly imports) and publish
+5. **Calibrate against official data** (US crude exports: done, see [us-crude-export-check.md](us-crude-export-check.md); JODI monthly exports, EIA weekly imports) and publish
    a scorecard: the "Beat the Number" feature.
 
 ## Global oil on water (own estimator)

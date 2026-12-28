@@ -69,7 +69,7 @@ _FRESH_SOURCES = (
     *SHIPS[:1],
     _PORT,
     f"""INSERT INTO oil_fundamentals_weekly (report_date, eia_crude_stocks_kbbl, eia_cushing_stocks_kbbl,
-        eia_spr_stocks_kbbl, eia_refinery_util_pct, cftc_mm_net) VALUES ({_DAY} - 12, 1, 1, 1, 1, 1)""",
+        eia_spr_stocks_kbbl, eia_refinery_util_pct, eia_crude_exports_kbd, cftc_mm_net) VALUES ({_DAY} - 12, 1, 1, 1, 1, 1, 1)""",
     f"INSERT INTO oil_prices (price_date, brent_close_usd, wti_close_usd) VALUES ({_DAY} - 4, 70, 66)",
     f"INSERT INTO oil_macro_daily (date, dxy_close) VALUES ({_DAY} - 4, 100)",
     f"INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', {_DAY} - 4, 70)",

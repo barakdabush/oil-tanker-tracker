@@ -151,6 +151,7 @@ _PIPELINES = (
     ("EIA Cushing stocks", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_cushing_stocks_kbbl IS NOT NULL", "16 days"),
     ("EIA strategic reserve", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_spr_stocks_kbbl IS NOT NULL", "16 days"),
     ("EIA refinery use", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_refinery_util_pct IS NOT NULL", "16 days"),
+    ("EIA crude exports", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_crude_exports_kbd IS NOT NULL", "16 days"),
     ("CFTC positions", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE cftc_mm_net IS NOT NULL", "16 days"),
     # Trading days, so a long weekend is normal
     ("Brent price", "SELECT max(price_date) FROM oil_prices WHERE brent_close_usd IS NOT NULL", "6 days"),

@@ -1,0 +1,18 @@
+.card { composes: card from "./CargoCoverageChart.module.css"; margin-top: 16px; }
+.legend { composes: legend from "./CargoCoverageChart.module.css"; }
+.note { composes: note from "./CargoCoverageChart.module.css"; }
+.tableWrap { composes: tableWrap from "./CargoCoverageChart.module.css"; }
+
+.official { background: #338ced; }
+.ours { background: #e76624; }
+.possible { background: repeating-linear-gradient(45deg, #e76624 0 2px, transparent 2px 5px); }
+.missing { background: repeating-linear-gradient(45deg, #64748b 0 1px, transparent 1px 6px); }
+
+.unit { font-size: 11px; color: var(--text-secondary); margin-bottom: 8px; }
+.chart { display: flex; gap: 6px; }
+.week { flex: 1 1 0; min-width: 0; text-align: center; }
+.columns { display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 180px; border-bottom: 1px solid var(--border); }
+.columns > div { flex: 0 1 18px; border-radius: 4px 4px 0 0; }
+.stack { display: flex; flex-direction: column; overflow: hidden; }
+.stack > div { flex-basis: 0; }
+.week span { display: block; margin-top: 4px; font-size: 10px; line-height: 1.2; color: var(--text-secondary); }

@@ -1723,3 +1723,21 @@ export interface CargoCoverageResponse {
   total: CargoCoverage;
   sizes: CargoCoverage[];
 }
+
+/** One week, Saturday to Friday, in thousand barrels a day. `ours_*` is null when we were not listening all week */
+export interface CrudeExportWeek {
+  week_ending: string;
+  official_kbd: number;
+  ours_kbd: number | null;
+  ours_possible_kbd: number | null;
+  loadings: number;
+  unmeasured_calls: number;
+}
+
+export interface CrudeExportCheck {
+  weeks: CrudeExportWeek[];
+  compared_weeks: number;
+  share_pct: number | null;
+  share_possible_pct: number | null;
+  ports: { name: string; ours_kbd: number }[];
+}
