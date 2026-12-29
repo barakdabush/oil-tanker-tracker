@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- See at a glance which way a ship travelled along its path
 - Replay on the map how ships were counted at a strait
 - Show how long ships really wait, and at the port that they name
 - Ask IMF PortWatch for data only when it has something new, in few requests
