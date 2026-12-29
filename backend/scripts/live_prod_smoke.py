@@ -123,12 +123,17 @@ def check_dashboard_and_chokepoints(base: str, timeout: int, retries: int) -> st
 def check_fleet_status(base: str, timeout: int, retries: int) -> str:
     _, fs = fetch_json(f"{base}/api/analytics/fleet-status", timeout=timeout, retries=retries)
     require(isinstance(fs, dict), "Expected dict from /api/analytics/fleet-status")
-    required_fields = ("total_vessels", "in_transit", "at_port", "currently_dark", "loaded", "ballast")
-    for field in required_fields:
+    groups = (
+        "in_transit", "at_port", "waiting", "stopped_at_sea", "state_unknown",
+        "currently_dark", "out_of_range", "silent_not_judged",
+    )
+    for field in ("total_vessels", *groups, "loaded", "ballast"):
         val = fs.get(field)
         require(isinstance(val, int) and not isinstance(val, bool) and val >= 0, f"Invalid {field}: {val!r}")
 
     require(fs["total_vessels"] > 0, f"Expected total_vessels > 0 in live DB, got {fs['total_vessels']}")
+    in_groups = sum(fs[group] for group in groups)
+    require(in_groups == fs["total_vessels"], f"The groups hold {in_groups} ships, not {fs['total_vessels']}")
     require(
         fs["loaded"] + fs["ballast"] <= fs["total_vessels"],
         f"loaded ({fs['loaded']}) + ballast ({fs['ballast']}) > total_vessels ({fs['total_vessels']})",

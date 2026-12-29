@@ -174,8 +174,10 @@ def test_clean_ofac_program_and_csv_parser():
 
 @pytest.mark.asyncio
 async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts(monkeypatch):
-    ships = SimpleNamespace(_mapping={"total_vessels": 120, "in_transit": 70, "at_port": 35, "loaded": 55, "ballast": 42})
-    silent = SimpleNamespace(_mapping={"currently_dark": 9, "out_of_range": 4})
+    ships = SimpleNamespace(_mapping={
+        "total_vessels": 120, "in_transit": 60, "at_port": 25, "waiting": 10, "stopped_at_sea": 6, "state_unknown": 1,
+        "currently_dark": 9, "out_of_range": 4, "silent_not_judged": 5, "loaded": 55, "ballast": 42,
+    })
 
     def one_row(row):
         res = MagicMock()
@@ -183,17 +185,18 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         return res
 
     db_fleet = MagicMock()
-    db_fleet.execute = AsyncMock(side_effect=[one_row(ships), one_row(silent)])
+    db_fleet.execute = AsyncMock(side_effect=[one_row(ships)])
     fleet = await get_fleet_status(db=db_fleet)
     assert fleet.total_vessels == 120
-    assert fleet.in_transit == 70
-    assert fleet.at_port == 35
+    assert fleet.in_transit == 60
+    assert fleet.at_port == 25
+    assert fleet.waiting == 10
     assert fleet.loaded == 55
     assert fleet.ballast == 42
     assert fleet.currently_dark == 9
     assert fleet.out_of_range == 4
 
-    # Sequence of queries in get_dashboard: ships, silent ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
+    # Sequence of queries in get_dashboard: ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
     straits = [SimpleNamespace(congestion_status="congested"), SimpleNamespace(congestion_status="unknown")]
     monkeypatch.setattr("app.api.analytics.get_chokepoint_statuses", AsyncMock(return_value=straits))
     call_no = 0
@@ -202,11 +205,11 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         nonlocal call_no
         call_no += 1
         res = MagicMock()
-        if call_no <= 2:
-            return one_row((ships, silent)[call_no - 1])
-        if call_no == 3:
+        if call_no == 1:
+            return one_row(ships)
+        if call_no == 2:
             res.scalar.return_value = 3
-        elif call_no == 4:
+        elif call_no == 3:
             res.all.return_value = []
         else:
             return one_row((40, 5_000_000.0))

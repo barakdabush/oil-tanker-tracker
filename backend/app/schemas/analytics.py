@@ -26,11 +26,20 @@ class TopRoute(BaseModel):
 
 
 class FleetStatus(BaseModel):
+    """Every ship is in one of the groups, so from in_transit to silent_not_judged they add up to total_vessels."""
+
     total_vessels: int
+    # Heard in the last 6 hours
     in_transit: int
-    at_port: int
+    at_port: int  # at a berth
+    waiting: int  # at anchor near a port
+    stopped_at_sea: int
+    state_unknown: int
+    # Silent for longer
     currently_dark: int  # silent where our AIS coverage would have heard them
-    out_of_range: int = 0  # silent outside AIS coverage (not evidence of AIS being off)
+    out_of_range: int  # silent outside AIS coverage (not evidence of AIS being off)
+    silent_not_judged: int  # nobody worked out why, mostly ships last heard long ago
+    # The last known cargo of all ships, whichever group they are in
     loaded: int
     ballast: int
 

@@ -177,7 +177,7 @@ def build_deterministic_fallback(ctx: dict) -> tuple[str, dict]:
         f"{analytics.get('currently_dark', 0)} active dark-fleet alerts."
     )
     key_points = [
-        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at port, {analytics.get('currently_dark', 0)} dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
+        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at berth, {analytics.get('waiting', 0)} waiting at anchor, {analytics.get('currently_dark', 0)} dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
         f"24h News Intel: {news.get('events_24h', 0)} events ({news.get('high_impact_events_24h', 0)} high-rank), net pressure {net_p:+.2f} ({pressure}).",
     ]
     top_evs = news.get("top_events") or []

@@ -9,7 +9,10 @@ from pydantic import BaseModel, Field
 class AgentAnalyticsContext(BaseModel):
     total_vessels: int = 0
     in_transit: int = 0
-    at_port: int = 0
+    at_port: int = 0  # at a berth
+    waiting: int = 0  # at anchor near a port
+    stopped_at_sea: int = 0
+    out_of_range: int = 0  # silent where we rarely hear ships
     currently_dark: int = 0
     ongoing_sts: int = 0
     cargo_events_24h: int = 0
