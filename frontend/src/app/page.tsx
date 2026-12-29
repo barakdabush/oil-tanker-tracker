@@ -2,40 +2,22 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import type { DashboardStats, NewsEventResponse } from "@/lib/types";
+import type { DashboardStats, FleetStatus, NewsEventResponse } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
 import BottomLineCard from "@/components/BottomLineCard";
 import OilOnWaterCard from "@/components/OilOnWaterCard";
 import SimilarEventsHistory from "@/components/similar-events/SimilarEventsHistory";
 import { sharedScalePct } from "@/lib/similarEvents";
 
-// Mock data for when backend is unavailable
-const ZERO_STATS: DashboardStats = {
-  fleet: {
-    total_vessels: 0,
-    in_transit: 0,
-    at_port: 0,
-    waiting: 0,
-    stopped_at_sea: 0,
-    state_unknown: 0,
-    currently_dark: 0,
-    silent_unclear: 0,
-    out_of_range: 0,
-    silent_not_judged: 0,
-    loaded: 0,
-    ballast: 0,
-  },
-  active_alerts: 0,
-  ongoing_sts_events: 0,
-  congested_chokepoints: 0,
-  recent_cargo_events: [],
-  daily_volume_barrels: 0,
-};
-
 function formatBarrels(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M bbl";
   if (n >= 1_000) return (n / 1_000).toFixed(0) + "K bbl";
   return n.toFixed(0) + " bbl";
+}
+
+/** The other ships are silent. Every ship is in one group. */
+function heardNow(fleet: FleetStatus): number {
+  return fleet.in_transit + fleet.at_port + fleet.waiting + fleet.stopped_at_sea + fleet.state_unknown;
 }
 
 function timeAgo(dateStr: string | null): string {
@@ -49,7 +31,7 @@ function timeAgo(dateStr: string | null): string {
 }
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState<DashboardStats>(ZERO_STATS);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [topNews, setTopNews] = useState<NewsEventResponse[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -71,8 +53,11 @@ export default function DashboardPage() {
       });
   }, []);
 
-  const fleet = stats.fleet;
   const newsScalePct = sharedScalePct(topNews.map((ev) => ev.prediction));
+  /** "—" while loading and after a failed request: unknown is not 0. */
+  const count = (ships: number | undefined) => ships?.toLocaleString() ?? "—";
+  const fleet = stats?.fleet;
+  const missing = loading ? "Loading…" : "Could not load";
 
   return (
     <>
@@ -95,9 +80,11 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-blue)" } as React.CSSProperties}
           >
             <div className="stat-card-label">Total Fleet</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.total_vessels.toLocaleString()}</div>
+            <div className="stat-card-value">{count(fleet?.total_vessels)}</div>
             <div className="stat-card-icon">🚢</div>
-            <div className="stat-card-sub">Tracked commercial tankers</div>
+            <div className="stat-card-sub">
+              {fleet ? `Tankers we ever heard · ${count(heardNow(fleet))} of them in the last 6 hours` : missing}
+            </div>
           </div>
 
           <div
@@ -105,39 +92,39 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-cyan)" } as React.CSSProperties}
           >
             <div className="stat-card-label">In Transit</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.in_transit.toLocaleString()}</div>
+            <div className="stat-card-value">{count(fleet?.in_transit)}</div>
             <div className="stat-card-icon">🌊</div>
-            <div className="stat-card-sub">Vessels underway &gt; 3 knots</div>
+            <div className="stat-card-sub">{fleet ? "Sailing, heard in the last 6 hours" : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-emerald)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">At Port</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.at_port.toLocaleString()}</div>
+            <div className="stat-card-label">At Berth</div>
+            <div className="stat-card-value">{count(fleet?.at_port)}</div>
             <div className="stat-card-icon">⚓</div>
-            <div className="stat-card-sub">Loading or unloading</div>
+            <div className="stat-card-sub">{fleet ? `${count(fleet.waiting)} more wait at anchor near a port` : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-red)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">Dark Fleet</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.currently_dark.toLocaleString()}</div>
+            <div className="stat-card-label">Possibly Dark</div>
+            <div className="stat-card-value">{count(fleet?.currently_dark)}</div>
             <div className="stat-card-icon">⚫</div>
-            <div className="stat-card-sub">AIS transponder off</div>
+            <div className="stat-card-sub">{fleet ? "Went silent while sailing where we hear ships" : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">Daily Volume</div>
-            <div className="stat-card-value">{loading ? "—" : formatBarrels(stats.daily_volume_barrels)}</div>
+            <div className="stat-card-label">Port Cargo, 24 h</div>
+            <div className="stat-card-value">{stats ? formatBarrels(stats.daily_volume_barrels) : "—"}</div>
             <div className="stat-card-icon">🛢️</div>
-            <div className="stat-card-sub">Estimated barrels moved</div>
+            <div className="stat-card-sub">{stats ? "Estimate: loaded plus unloaded at ports we hear" : missing}</div>
           </div>
 
           <div
@@ -145,12 +132,12 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-purple)" } as React.CSSProperties}
           >
             <div className="stat-card-label">Active Alerts</div>
-            <div className="stat-card-value">{loading ? "—" : stats.active_alerts.toLocaleString()}</div>
+            <div className="stat-card-value">{count(stats?.active_alerts)}</div>
             <div className="stat-card-icon">🚨</div>
             <div className="stat-card-sub">
-              {loading
-                ? "Loading alert breakdown…"
-                : `${stats.ongoing_sts_events} STS · ${stats.congested_chokepoints} busy straits · ${fleet.currently_dark.toLocaleString()} dark`}
+              {stats
+                ? `Possibly dark ${count(stats.fleet.currently_dark)} · Unusual straits ${count(stats.unusual_chokepoints)} · Possible ship-to-ship transfers ${count(stats.ongoing_sts_events)} · My alerts ${count(stats.rule_alerts)}`
+                : missing}
             </div>
           </div>
         </div>

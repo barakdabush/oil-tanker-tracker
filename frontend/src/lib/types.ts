@@ -732,7 +732,12 @@ export interface DashboardStats {
   fleet: FleetStatus;
   active_alerts: number;
   ongoing_sts_events: number;
+  /** Clearly more ships than normal. */
   congested_chokepoints: number;
+  /** Clearly more or fewer ships than normal. */
+  unusual_chokepoints: number;
+  /** Open alerts of the user's rules, without those about an unusual chokepoint. */
+  rule_alerts: number;
   recent_cargo_events: CargoEvent[];
   daily_volume_barrels: number;
 }

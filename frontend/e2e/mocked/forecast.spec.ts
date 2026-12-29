@@ -182,10 +182,15 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await page.route("**/api/analytics/dashboard*", async (route) => {
       await route.fulfill({
         json: {
-          fleet: { total_vessels: 9000, in_transit: 5400, at_port: 3600, currently_dark: 420, loaded: 2800, ballast: 2600 },
-          active_alerts: 12,
+          fleet: {
+            total_vessels: 9000, in_transit: 3400, at_port: 1600, waiting: 700, stopped_at_sea: 300, state_unknown: 0,
+            currently_dark: 420, silent_unclear: 580, out_of_range: 1500, silent_not_judged: 500, loaded: 2800, ballast: 2600,
+          },
+          active_alerts: 440,
           ongoing_sts_events: 18,
           congested_chokepoints: 2,
+          unusual_chokepoints: 2,
+          rule_alerts: 0,
           recent_cargo_events: [],
           daily_volume_barrels: 14500000,
         },

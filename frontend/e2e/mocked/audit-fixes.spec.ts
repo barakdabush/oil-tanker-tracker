@@ -170,6 +170,11 @@ const MOCK_FORECAST_AUDIT = {
   },
 };
 
+const FLEET = {
+  total_vessels: 11065, in_transit: 2420, at_port: 1373, waiting: 912, stopped_at_sea: 640, state_unknown: 20,
+  currently_dark: 240, silent_unclear: 1690, out_of_range: 2600, silent_not_judged: 1170, loaded: 4100, ballast: 3320,
+};
+
 test.describe("Web App Audit Fixes E2E", () => {
   test("System tab separates AIS feeds from scalar telemetry and scrolls cleanly on mobile", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -239,10 +244,12 @@ test.describe("Web App Audit Fixes E2E", () => {
       await dashGate;
       await route.fulfill({
         json: {
-          fleet: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 4100, ballast: 3320 },
-          active_alerts: 1251,
+          fleet: FLEET,
+          active_alerts: 253,
           ongoing_sts_events: 9,
-          congested_chokepoints: 2,
+          congested_chokepoints: 1,
+          unusual_chokepoints: 3,
+          rule_alerts: 1,
           recent_cargo_events: [],
           daily_volume_barrels: 12400000,
         },
@@ -253,12 +260,12 @@ test.describe("Web App Audit Fixes E2E", () => {
 
     await page.goto("/");
     // While dashboard fetch is pending, fake "0 bbl" is NOT flashed
-    await expect(page.getByText("Loading alert breakdown…")).toBeVisible();
+    await expect(page.getByText("Loading…", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("0 bbl")).toHaveCount(0);
 
     resolveDash();
     await expect(page.getByText("11,065")).toBeVisible();
-    await expect(page.getByText("9 STS · 2 busy straits · 1,240 dark")).toBeVisible();
+    await expect(page.getByText("Possibly dark 240 · Unusual straits 3 · Possible ship-to-ship transfers 9 · My alerts 1")).toBeVisible();
     // Cargo-event table and duplicate Alert Summary panel were dropped
     await expect(page.getByText("Recent Cargo Events")).toHaveCount(0);
     await expect(page.getByText("Alert Summary")).toHaveCount(0);
@@ -437,7 +444,7 @@ test.describe("Web App Audit Fixes E2E", () => {
 
   test("Alerts page uses true dark KPI, drops long vessel tables, and labels chokepoint zone count", async ({ page }) => {
     await page.route("**/api/analytics/fleet-status*", (route) =>
-      route.fulfill({ json: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 0, ballast: 0 } })
+      route.fulfill({ json: FLEET })
     );
     // Dates relative to today so they always fall inside the 30-day trend window
     const dayIso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
@@ -478,7 +485,9 @@ test.describe("Web App Audit Fixes E2E", () => {
     );
 
     await page.goto("/alerts");
-    await expect(page.getByText("1,240")).toBeVisible();
+    const dark = page.locator(".stat-card", { hasText: "Possibly Dark" });
+    await expect(dark.locator(".stat-card-value")).toHaveText("240");
+    await expect(dark).toContainText("1,690 others silent in port, at anchor or unclear");
     await expect(page.getByText("Dark Fleet Monitor")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /Ship-to-Ship Transfers/ })).toHaveCount(0);
     // 30-day trend charts replace the tables
