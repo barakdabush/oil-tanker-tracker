@@ -34,7 +34,8 @@ from app.models import (
     StraitRiskDaily,
 )
 from app.services.chokepoint_traffic import load_counted_days
-from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.fleet_counts import load_cargo_moved, load_fleet_status
+from app.services.sts_open_meetings import count_ongoing_meetings
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
@@ -74,7 +75,7 @@ async def get_agent_intel_context(
 
     # ── 1. Fleet & Physical Maritime Analytics ───────────────────────────────
     fleet = await load_fleet_status(db)
-    ongoing_sts = await count_ongoing_sts(db)
+    ongoing_sts = await count_ongoing_meetings(db, now)
     cargo_events_24h, daily_volume_barrels = await load_cargo_moved(db, cutoff_24h)
 
     cp_rows = (

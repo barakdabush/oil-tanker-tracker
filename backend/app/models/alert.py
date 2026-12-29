@@ -97,6 +97,18 @@ class STSEvent(Base):
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
 
 
+class STSOpenMeeting(Base):
+    """Two tankers that are alongside each other now (app/services/sts_open_meetings.py). When they part it is
+    an STSEvent and leaves this table."""
+
+    __tablename__ = "sts_open_meetings"
+
+    vessel_a_mmsi = Column(BigInteger, ForeignKey("vessels.mmsi", ondelete="CASCADE"), primary_key=True)
+    vessel_b_mmsi = Column(BigInteger, ForeignKey("vessels.mmsi", ondelete="CASCADE"), primary_key=True)
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    last_together_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class GNSSSpoofingEvent(Base):
     """Detected regional GNSS spoofing / electronic warfare (EW) sink event."""
 

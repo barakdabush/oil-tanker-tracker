@@ -73,12 +73,12 @@ async def test_dashboard_and_the_ai_briefing_name_the_same_numbers(both, session
     assert briefing.ongoing_sts == dashboard.ongoing_sts_events
 
 
-async def test_sts_counts_need_two_shown_ships_and_an_open_event(both, session):
+async def test_sts_counts_need_two_shown_ships(both, session):
     both.execute(ship(TANKER + 1))
-    for other, end in ((TANKER + 1, "NULL"), (TANKER + 1, "now()"), (BARGE, "NULL")):
+    for other in (TANKER + 1, BARGE):
         both.execute(
-            "INSERT INTO sts_events (id, vessel_a_mmsi, vessel_b_mmsi, status, start_time, end_time) "
-            f"VALUES (gen_random_uuid(), {TANKER}, {other}, 'detected', now() - interval '3 hours', {end})"
+            "INSERT INTO sts_open_meetings (vessel_a_mmsi, vessel_b_mmsi, started_at, last_together_at) "
+            f"VALUES ({TANKER}, {other}, now() - interval '3 hours', now())"
         )
     assert (await get_dashboard(db=session)).ongoing_sts_events == 1
     assert (await get_agent_intel_context(days=3, top_events=1, db=session)).analytics.ongoing_sts == 1

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import Select, and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AISGap, CargoEvent, STSEvent, Vessel
+from app.models import AISGap, CargoEvent, Vessel
 from app.schemas import FleetStatus
 from app.services.ship_records import is_latest_record, of_shown_ship
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
@@ -68,16 +68,6 @@ async def load_fleet_status(db: AsyncSession) -> FleetStatus:
     """Each ship counts once. River barges and small craft are left out."""
     row = (await db.execute(fleet_query(datetime.now(timezone.utc)))).one()
     return FleetStatus(**row._mapping)
-
-
-async def count_ongoing_sts(db: AsyncSession) -> int:
-    query = select(func.count()).where(
-        STSEvent.status.in_(["detected", "ongoing"]),
-        STSEvent.end_time.is_(None),
-        of_shown_ship(STSEvent.vessel_a_mmsi),
-        of_shown_ship(STSEvent.vessel_b_mmsi),
-    )
-    return (await db.execute(query)).scalar() or 0
 
 
 async def load_cargo_moved(db: AsyncSession, since: datetime) -> tuple[int, float]:

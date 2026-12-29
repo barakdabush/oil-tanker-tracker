@@ -51,6 +51,14 @@ def _reset_active_encounters():
 
 
 @pytest.fixture(autouse=True)
+def record_open_meetings(monkeypatch):
+    """The list of ongoing meetings is written in its own session and has its own tests."""
+    record = AsyncMock()
+    monkeypatch.setattr(sts_mod, "record_open_meetings", record)
+    return record
+
+
+@pytest.fixture(autouse=True)
 def _no_sts_evidence_queries(monkeypatch):
     """These tests script every DB result, so keep heading/draft/sanction lookups out of them."""
     monkeypatch.setattr(sts_mod, "latest_headings", AsyncMock(return_value={}))
@@ -465,7 +473,9 @@ async def test_sts_detector_discards_spoofing_sink_while_detecting_real_sts_and_
 
 
 @pytest.mark.asyncio
-async def test_sts_detector_aborts_in_flight_encounter_and_purges_orphan_when_sink_expands(monkeypatch):
+async def test_sts_detector_aborts_in_flight_encounter_and_purges_orphan_when_sink_expands(
+    monkeypatch, record_open_meetings
+):
     """If pair (A, B) started in _active_encounters at sink P and an earlier sibling row
     persisted 5 min ago at P, and now ships C & D snap onto P:
     - (A, B) is purged from _active_encounters (never persisted), AND
@@ -518,6 +528,8 @@ async def test_sts_detector_aborts_in_flight_encounter_and_purges_orphan_when_si
     await STSDetector().detect()
 
     assert sts_mod._active_encounters == {}
+    _, still_open, together, before, _ = record_open_meetings.await_args.args
+    assert (still_open, together, before) == ({}, set(), {pair_key})  # So it is no ongoing transfer any more
     sess.add.assert_not_called()
     assert len(executed) == 4
     assert str(executed[3]).upper().startswith("DELETE FROM STS_EVENTS")

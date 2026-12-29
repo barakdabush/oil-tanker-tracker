@@ -16,10 +16,11 @@ from app.models import (
 )
 from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
 from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
-from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.fleet_counts import load_cargo_moved, load_fleet_status
 from app.services.oil_stock import load_latest_oil_snapshot, summarize_oil_stock
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import of_shown_ship
+from app.services.sts_open_meetings import count_ongoing_meetings
 from app.schemas import (
     FlowDataPoint, VolumeOverTime, TopRoute,
     FleetStatus, DashboardStats, CargoEventResponse,
@@ -38,7 +39,7 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     """Get dashboard summary stats."""
     now = datetime.now(timezone.utc)
     fleet = await load_fleet_status(db)
-    ongoing_sts = await count_ongoing_sts(db)
+    ongoing_sts = await count_ongoing_meetings(db, now)
 
     # Live congested chokepoints (shared logic with /api/alerts/chokepoints)
     chokepoints = await get_chokepoint_statuses(db)
