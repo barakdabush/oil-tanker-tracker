@@ -87,6 +87,9 @@ export default function AlertsPage() {
     });
   }, []);
 
+  const fewerShips = chokepoints.filter((c) => c.congestion_status === "low").length;
+  const moreShips = chokepoints.filter((c) => c.congestion_status === "congested").length;
+
   const spoofKpis = spoofingOverview?.kpis;
   const spoofEvents = spoofingOverview?.events ?? [];
 
@@ -94,7 +97,7 @@ export default function AlertsPage() {
     <>
       <div className="page-header">
         <h2>Alerts</h2>
-        <p>GNSS electronic warfare interference, dark fleet, ship-to-ship transfers, and chokepoint congestion</p>
+        <p>GNSS electronic warfare interference, possibly dark ships, ship-to-ship transfers, and unusual traffic in the straits</p>
       </div>
 
       <div className="page-body">
@@ -135,9 +138,11 @@ export default function AlertsPage() {
             <div className="stat-card-icon">⚠️</div>
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}>
-            <div className="stat-card-label">Congested</div>
-            <div className="stat-card-value">{chokepoints.filter((c) => c.congestion_status === "congested").length}</div>
-            <div className="stat-card-sub">Chokepoints with more ships than normal</div>
+            <div className="stat-card-label">Unusual Straits</div>
+            <div className="stat-card-value">{chokepoints.length > 0 ? fewerShips + moreShips : "—"}</div>
+            <div className="stat-card-sub">
+              {chokepoints.length > 0 ? `${fewerShips} with fewer ships than normal · ${moreShips} with more` : "Not known"}
+            </div>
             <div className="stat-card-icon">🚧</div>
           </div>
         </div>

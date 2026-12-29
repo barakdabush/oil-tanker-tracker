@@ -106,18 +106,25 @@ def check_dashboard_and_chokepoints(base: str, timeout: int, retries: int) -> st
         f"Chokepoint congestion mismatch: dashboard={dash_congested} vs alerts/chokepoints={cp_congested}",
     )
 
+    unusual = sum(1 for c in cps if isinstance(c, dict) and c.get("congestion_status") in ("low", "congested"))
+    require(
+        dash.get("unusual_chokepoints") == unusual,
+        f"Unusual chokepoints mismatch: dashboard={dash.get('unusual_chokepoints')} vs alerts/chokepoints={unusual}",
+    )
+
     fleet = dash.get("fleet")
     require(isinstance(fleet, dict), "Missing fleet object in dashboard")
     expected_alerts = (
         int(fleet.get("currently_dark", 0))
         + int(dash.get("ongoing_sts_events", 0))
-        + int(dash_congested)
+        + unusual
+        + int(dash.get("rule_alerts", 0))
     )
     require(
         dash.get("active_alerts") == expected_alerts,
         f"active_alerts mismatch: got {dash.get('active_alerts')}, expected {expected_alerts}",
     )
-    return f"congested_chokepoints={cp_congested} active_alerts={expected_alerts}"
+    return f"congested_chokepoints={cp_congested} unusual_chokepoints={unusual} active_alerts={expected_alerts}"
 
 
 def check_fleet_status(base: str, timeout: int, retries: int) -> str:

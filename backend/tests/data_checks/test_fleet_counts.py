@@ -5,6 +5,7 @@ import pytest
 from app.api.alerts import list_dark_fleet
 from app.api.analytics import get_dashboard, get_fleet_status
 from app.schemas import FleetStatus
+from app.services.alert_rule_evaluator import count_open_alerts
 from tests.data_checks.cases import ship
 
 GROUPS = FleetStatus.model_fields.keys() - {"total_vessels", "loaded", "ballast"}
@@ -82,3 +83,19 @@ async def test_a_ship_silent_in_port_or_for_an_unclear_reason_is_not_dark(db, gr
     listed = await list_dark_fleet(status=None, limit=50, db=session)
     assert (len(listed), [gap.mmsi for gap in listed if gap.possibly_dark]) == (7, [311000001])
     assert listed[0].mmsi == 311000001  # Before the longer silences that say less
+
+
+async def test_open_alerts_of_the_rules_count_once_per_subject(db, session):
+    db.execute(
+        "INSERT INTO alert_rules (id, metric, direction, threshold, unit) VALUES "
+        "(1, 'chokepoint_transits', 'any', 20, 'percent'), (2, 'chokepoint_transits', 'down', 40, 'percent'), "
+        "(3, 'port_wait_hours', 'any', 5, 'absolute')"
+    )
+    for rule, target, resolved in ((1, 7, "NULL"), (2, 7, "NULL"), (1, 8, "NULL"), (3, 7, "NULL"), (3, 9, "now()")):
+        db.execute(
+            "INSERT INTO triggered_alerts (rule_id, target_id, target_name, current_value, baseline_value, started_at, "
+            f"last_measured_at, resolved_at) VALUES ({rule}, {target}, 'X', 1, 9, now(), now(), {resolved})"
+        )
+    assert await count_open_alerts(session, []) == 3  # Strait 7, strait 8 and port 7
+    assert await count_open_alerts(session, [7]) == 2
+    assert (await get_dashboard(db=session)).active_alerts == 3

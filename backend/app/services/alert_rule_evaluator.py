@@ -2,9 +2,10 @@
 
 import asyncio
 import logging
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import distinct, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +45,19 @@ async def _open_alert(db: AsyncSession, rule: AlertRule, m: Measurement, now: da
         # The API and the worker may evaluate the same rule at once
         .on_conflict_do_nothing(index_elements=["rule_id", "target_id"], index_where=text("resolved_at IS NULL"))
     )
+
+
+async def count_open_alerts(db: AsyncSession, straits_counted: Collection[int]) -> int:
+    """Open alerts of the rules. Two rules about the same thing count once, and so does a strait that the
+    caller counts already."""
+    about_a_counted_strait = (AlertRule.metric == "chokepoint_transits") & TriggeredAlert.target_id.in_(straits_counted)
+    query = (
+        select(func.count(distinct(tuple_(AlertRule.metric, TriggeredAlert.target_id))))
+        .select_from(TriggeredAlert)
+        .join(AlertRule, AlertRule.id == TriggeredAlert.rule_id)
+        .where(TriggeredAlert.resolved_at.is_(None), ~about_a_counted_strait)
+    )
+    return (await db.execute(query)).scalar() or 0
 
 
 async def apply_rule(db: AsyncSession, rule: AlertRule, measurements: list[Measurement], now: datetime) -> None:

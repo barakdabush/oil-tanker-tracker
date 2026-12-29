@@ -14,7 +14,8 @@ from app.models import (
     Vessel, CargoEvent, VoyageLeg, Port,
     DataCoverageDaily, MarketBarDaily, OilMarketSnapshot,
 )
-from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
+from app.services.alert_rule_evaluator import count_open_alerts
+from app.services.chokepoint_traffic import UNUSUAL_STATUSES, get_chokepoint_statuses, load_counted_days
 from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
 from app.services.fleet_counts import load_cargo_moved, load_fleet_status
 from app.services.oil_stock import load_latest_oil_snapshot, summarize_oil_stock
@@ -41,8 +42,10 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
     fleet = await load_fleet_status(db)
     ongoing_sts = await count_ongoing_meetings(db, now)
 
-    # Live congested chokepoints (shared logic with /api/alerts/chokepoints)
+    # The same verdicts as on the Alerts and Chokepoints pages
     chokepoints = await get_chokepoint_statuses(db)
+    unusual_straits = [c.id for c in chokepoints if c.congestion_status in UNUSUAL_STATUSES]
+    rule_alerts = await count_open_alerts(db, unusual_straits)
     congested_chokepoints = sum(1 for c in chokepoints if c.congestion_status == "congested")
 
     # Recent cargo events (last 24h)
@@ -66,14 +69,15 @@ async def get_dashboard(db: AsyncSession = Depends(get_db)):
 
     _, daily_volume = await load_cargo_moved(db, cutoff_24h)
 
-    # Active alerts = dark + ongoing sts + congested chokepoints
-    active_alerts = fleet.currently_dark + ongoing_sts + congested_chokepoints
+    active_alerts = fleet.currently_dark + ongoing_sts + len(unusual_straits) + rule_alerts
 
     return DashboardStats(
         fleet=fleet,
         active_alerts=active_alerts,
         ongoing_sts_events=ongoing_sts,
         congested_chokepoints=congested_chokepoints,
+        unusual_chokepoints=len(unusual_straits),
+        rule_alerts=rule_alerts,
         recent_cargo_events=cargo_events_formatted,
         daily_volume_barrels=daily_volume,
     )

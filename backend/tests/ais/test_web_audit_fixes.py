@@ -196,8 +196,11 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert fleet.currently_dark == 7
     assert fleet.out_of_range == 4
 
-    # Sequence of queries in get_dashboard: ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
-    straits = [SimpleNamespace(congestion_status="congested"), SimpleNamespace(congestion_status="unknown")]
+    # Sequence of queries in get_dashboard: ships, ongoing_sts, alerts of the rules, recent_cargo_events, cargo of 24 hours
+    straits = [
+        SimpleNamespace(id=number, congestion_status=status)
+        for number, status in enumerate(("congested", "low", "normal", "unknown"), start=1)
+    ]
     monkeypatch.setattr("app.api.analytics.get_chokepoint_statuses", AsyncMock(return_value=straits))
     call_no = 0
 
@@ -210,6 +213,9 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         if call_no == 2:
             res.scalar.return_value = 3
         elif call_no == 3:
+            assert stmt.compile().params["target_id_1"] == [1, 2]  # Their alerts are not counted twice
+            res.scalar.return_value = 1
+        elif call_no == 4:
             res.all.return_value = []
         else:
             return one_row((40, 5_000_000.0))
@@ -221,8 +227,9 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert dash.fleet.loaded == 55
     assert dash.fleet.ballast == 42
     assert dash.congested_chokepoints == 1
+    assert dash.unusual_chokepoints == 2  # A strait with far fewer ships is news as well
     assert dash.daily_volume_barrels == 5_000_000
-    assert dash.active_alerts == 7 + 3 + 1  # ships out of range or silent in port are no alerts
+    assert dash.active_alerts == 7 + 3 + 2 + 1  # ships out of range or silent in port are no alerts
     assert dash.fleet.out_of_range == 4
     assert dash.daily_volume_barrels == 5_000_000.0
 

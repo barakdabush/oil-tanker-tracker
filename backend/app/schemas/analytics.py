@@ -47,9 +47,11 @@ class FleetStatus(BaseModel):
 
 class DashboardStats(BaseModel):
     fleet: FleetStatus
-    active_alerts: int
+    active_alerts: int  # possibly dark ships + ongoing_sts_events + unusual_chokepoints + rule_alerts
     ongoing_sts_events: int
-    congested_chokepoints: int
+    congested_chokepoints: int  # clearly more ships than normal
+    unusual_chokepoints: int  # clearly more or fewer
+    rule_alerts: int  # open alerts of the alert rules, without those about an unusual chokepoint
     recent_cargo_events: list[CargoEventResponse]
     daily_volume_barrels: float
 
