@@ -226,7 +226,7 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await expect(page.getByText("Computing Multi-Day Oil Price Wave Forecast")).toHaveCount(0);
   });
 
-  test("News page displays Bottom-Line verdict, Predicted Oil Impact banner, and expands Historical Memory analogs", async ({ page }) => {
+  test("News page displays Bottom-Line verdict and lists the similar past events", async ({ page }) => {
     await page.route("**/api/news/summary*", async (route) => {
       await route.fulfill({
         json: {
@@ -304,12 +304,7 @@ test.describe("Bottom-Line Oil Price Predictor & News Analog Memory UI", () => {
     await expect(verdictCard).toContainText("/ 100");
     await expect(page.getByTestId("forecast-replay-chart")).toBeVisible();
 
-    const banner = page.getByTestId("event-prediction-banner").first();
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText("Brent +1.42% (24h)");
-    await expect(banner).toContainText("6 analogs");
-
-    await page.getByRole("button", { name: /View analogs/i }).first().click();
+    await page.getByRole("button", { name: /View similar events/i }).first().click();
     await expect(page.getByText("Tanker struck by drone near Strait of Hormuz")).toBeVisible();
   });
 });

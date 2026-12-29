@@ -278,7 +278,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     await context.close();
   });
 
-  test("News page omits DeepModelCard and Upside Spike Risk, and clarifies Tone vs Past analogs", async ({ page }) => {
+  test("News page omits DeepModelCard and Upside Spike Risk, and keeps the tone of the words apart from the past price moves", async ({ page }) => {
     await page.route("**/api/news/summary*", (route) =>
       route.fulfill({
         json: {
@@ -372,9 +372,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
     await expect(page.getByText(/Upside Spike Risk/i)).toHaveCount(0);
     await expect(page.getByText("Tone: ▲ Bullish")).toBeVisible();
-    const banner = page.getByTestId("event-prediction-banner").first();
-    await expect(banner).toContainText("Past analogs:");
-    await expect(banner).toContainText("Brent -0.35% (7d)");
+    await expect(page.getByTestId("similar-events-history").first()).toHaveText("Too few similar events");
   });
 
   test("Analytics keeps only the flow charts and hides empty Top Routes", async ({ page }) => {

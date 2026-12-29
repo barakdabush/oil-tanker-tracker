@@ -153,17 +153,17 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     guard.assertClean();
   });
 
-  test('/news News omits DeepModelCard and uses clean Past analogs labeling', async ({ page }) => {
+  test('/news News omits DeepModelCard and shows past events as history', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
     await page.goto('/news');
     await expect(page.locator('h1, h2').first()).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('deep-model-card')).toHaveCount(0);
 
-    const banner = page.getByTestId('event-prediction-banner').first();
-    if ((await banner.count()) > 0) {
-      await expect(banner).toBeVisible({ timeout: 15_000 });
-      await expect(banner).toContainText('Past analogs:');
+    const history = page.getByTestId('similar-events-history').first();
+    if ((await history.count()) > 0) {
+      await expect(history).toBeVisible({ timeout: 15_000 });
+      await expect(history).toContainText(/similar events/i);
     }
 
     guard.assertClean();

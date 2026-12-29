@@ -1067,6 +1067,16 @@ export interface SimilarNewsAnalog {
   ret_7d_pct: number | null;
 }
 
+/** Real price moves after similar past events. The figures are null when there are too few events. */
+export interface SimilarEventHistory {
+  event_count: number;
+  event_day_count: number;
+  min_event_days: number;
+  median_pct: number | null;
+  lowest_pct: number | null;
+  highest_pct: number | null;
+}
+
 export interface HorizonPrediction {
   horizon: string;
   expected_return_pct: number;
@@ -1083,6 +1093,7 @@ export interface HorizonPrediction {
   error_pct?: number | null;
   abs_error_pct?: number | null;
   direction_correct?: boolean | null;
+  history?: SimilarEventHistory | null;
 }
 
 export interface EventPricePrediction {

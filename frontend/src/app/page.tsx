@@ -6,6 +6,8 @@ import type { DashboardStats, NewsEventResponse } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
 import BottomLineCard from "@/components/BottomLineCard";
 import OilOnWaterCard from "@/components/OilOnWaterCard";
+import SimilarEventsHistory from "@/components/similar-events/SimilarEventsHistory";
+import { sharedScalePct } from "@/lib/similarEvents";
 
 // Mock data for when backend is unavailable
 const ZERO_STATS: DashboardStats = {
@@ -64,6 +66,7 @@ export default function DashboardPage() {
   }, []);
 
   const fleet = stats.fleet;
+  const newsScalePct = sharedScalePct(topNews.map((ev) => ev.prediction));
 
   return (
     <>
@@ -149,10 +152,10 @@ export default function DashboardPage() {
         {/* Oil on water: barrels aboard the tracked fleet, with its trend */}
         <OilOnWaterCard />
 
-        {/* Top Market-Moving News & Predicted Oil Impact */}
+        {/* Top news, with what the oil price did after similar past events */}
         <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>
-          <div className="panel-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3>📰 Top Market-Moving News &amp; Predicted Oil Impact</h3>
+          <div className="panel-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <h3>📰 Top Oil News &amp; Past Price Moves</h3>
             <Link href="/news" style={{ fontSize: 12, color: "#38bdf8", textDecoration: "none" }}>
               Open News Intelligence →
             </Link>
@@ -167,13 +170,6 @@ export default function DashboardPage() {
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "12px 16px" }}>
               {topNews.map((ev) => {
-                const pred = ev.prediction;
-                const moveColor =
-                  pred && pred.expected_return_pct >= 0.25
-                    ? "#34d399"
-                    : pred && pred.expected_return_pct <= -0.25
-                      ? "#f87171"
-                      : "#94a3b8";
                 return (
                   <div
                     key={ev.id}
@@ -195,27 +191,20 @@ export default function DashboardPage() {
                       </div>
                       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                         {ev.event_type_label} · {timeAgo(ev.first_seen_at)}
-                        {pred ? ` · ${pred.narrative}` : ""}
                       </div>
                     </div>
-                    {pred && (
+                    {ev.prediction && (
                       <div
                         style={{
-                          padding: "5px 10px",
+                          padding: "7px 10px",
                           borderRadius: 8,
                           background: "rgba(2, 6, 23, 0.65)",
-                          border: `1px solid ${moveColor}44`,
-                          textAlign: "right",
-                          minWidth: 120,
+                          border: "1px solid var(--border)",
+                          flex: "0 1 250px",
+                          minWidth: 220,
                         }}
                       >
-                        <div style={{ fontSize: 13, fontWeight: 800, color: moveColor }}>
-                          Brent {pred.expected_return_pct >= 0 ? "+" : ""}
-                          {pred.expected_return_pct.toFixed(2)}%
-                        </div>
-                        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                          next {pred.peak_horizon} · {pred.confidence_pct.toFixed(0)}% conf
-                        </div>
+                        <SimilarEventsHistory prediction={ev.prediction} oilName="Brent" scalePct={newsScalePct} />
                       </div>
                     )}
                   </div>
