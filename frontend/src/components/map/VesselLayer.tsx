@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
-import { useMap, Polyline, CircleMarker, Popup } from "react-leaflet";
+import { useMap, Polyline, CircleMarker, Popup, Pane } from "react-leaflet";
 import type { Vessel } from "@/lib/types";
 import {
   getVesselColor,
@@ -14,6 +14,7 @@ import {
   type TrailClickResolution,
 } from "./utils";
 import { isTrailBreak, splitTrailSegments } from "./trailGaps";
+import { TrailArrows } from "./TrailArrows";
 import { shipCanvas, shipMarker, type ShipLook, type ShipMarker } from "./ShipMarker";
 import { bindShipTooltip, hullLook } from "./shipLook";
 import { bowOf, fillOf, kindOf } from "./shipTypes";
@@ -392,6 +393,11 @@ export const AnimatedTrail = React.memo(function AnimatedTrail({
           }}
         />
       ))}
+
+      {/* An own pane: lines added for new positions would cover the arrows */}
+      <Pane name="trail-arrows-pane" style={{ zIndex: 410 }}>
+        <TrailArrows points={trailPoints} />
+      </Pane>
 
       {inspectedPoint && (
         <>
