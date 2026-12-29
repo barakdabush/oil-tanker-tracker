@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 class ForecastPillar(BaseModel):
     key: str
     label: str
-    score: float  # -100 (strongly bearish) .. +100 (strongly bullish)
+    score: Optional[float] = None  # -100 (strongly bearish) .. +100 (strongly bullish), None when withheld
     weight: float  # 0..1
-    direction: str  # "bullish" | "bearish" | "neutral"
+    direction: str  # "bullish" | "bearish" | "neutral" | "withheld"
     summary: str
     metrics: list[str] = []
 
@@ -19,7 +19,7 @@ class ForecastPillar(BaseModel):
 class ForecastDriver(BaseModel):
     source_type: str  # "news" | "chokepoint" | "dark_fleet" | "market"
     title: str
-    impact_direction: str  # "bullish" | "bearish" | "neutral"
+    impact_direction: str  # "bullish" | "bearish" | "neutral" | "withheld"
     expected_move_pct: Optional[float] = None
     horizon: Optional[str] = None
     confidence_pct: Optional[float] = None
@@ -134,7 +134,7 @@ class BottomLineForecastResponse(BaseModel):
     current_price_usd: Optional[float] = None
     price_date: Optional[date] = None
     daily_vol_pct: float
-    composite_score: float  # -100 .. +100
+    composite_score: Optional[float] = None  # -100 .. +100, None when the forecast is withheld
     primary_horizon: str = "3d"
     verdict: str
     direction: str

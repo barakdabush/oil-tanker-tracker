@@ -15,8 +15,9 @@ agent's executive summaries and key points:
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import desc, select, text
@@ -35,6 +36,7 @@ from app.models import (
 )
 from app.services.chokepoint_traffic import load_counted_days
 from app.services.fleet_counts import load_cargo_moved, load_fleet_status
+from app.services.forecast_reports import load_gated_forecast
 from app.services.sts_open_meetings import count_ongoing_meetings
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
@@ -47,7 +49,9 @@ from app.schemas.agent_intel import (
     BriefingCreateRequest,
     BriefingResponse,
 )
+from app.schemas.forecast import BottomLineForecastResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -59,6 +63,39 @@ def _pct_change(latest: Optional[float], prev: Optional[float]) -> Optional[floa
 
 def _to_pct(log_ret: Optional[float]) -> Optional[float]:
     return round(log_ret * 100.0, 2) if log_ret is not None else None
+
+
+def _forecast_for_agent(forecast: BottomLineForecastResponse) -> dict[str, Any]:
+    """The gated forecast in short. When it is withheld: only that, why, and what was measured."""
+    if forecast.forecast_withheld:
+        return {
+            "symbol": forecast.symbol,
+            "current_price_usd": forecast.current_price_usd,
+            "forecast_withheld": True,
+            "withheld_reason": forecast.withheld_reason,
+            "observations": {pillar.label: pillar.metrics for pillar in forecast.pillars},
+        }
+    return {
+        "symbol": forecast.symbol,
+        "current_price_usd": forecast.current_price_usd,
+        "forecast_withheld": False,
+        "composite_score": forecast.composite_score,
+        "directional_verdict": forecast.verdict,
+        "headline_summary": forecast.headline_summary,
+        "pillars": [
+            {"label": p.label, "score": p.score, "direction": p.direction, "summary": p.summary}
+            for p in forecast.pillars
+        ],
+        "horizons": {
+            hk: {
+                "predicted_return_pct": hv.predicted_return_pct,
+                "price_range_usd": [hv.price_low_usd, hv.price_high_usd],
+                "har_ovx_volatility": hv.volatility_alert.model_dump() if hv.volatility_alert else None,
+                "supply_shock_spike": hv.spike_radar.model_dump() if hv.spike_radar else None,
+            }
+            for hk, hv in forecast.horizons.items()
+        },
+    }
 
 
 @router.get("/context", response_model=AgentIntelContextResponse)
@@ -320,33 +357,11 @@ async def get_agent_intel_context(
         impact_matrix_brent=compact_matrix,
     )
 
-    # ── 4. Verified ML Risk Signals & 4-Pillar Forecast for AI Analyst ───────
-    forecast_ml_ctx: dict = {}
+    # ── 4. Price forecast, only as far as the validation gate shows it on the site ───────
     try:
-        from app.services.oil_price_predictor import build_bottom_line_forecast
-
-        bl = await build_bottom_line_forecast(db, symbol="BZ=F")
-        forecast_ml_ctx = {
-            "symbol": bl.symbol,
-            "current_price_usd": bl.current_price_usd,
-            "composite_score": bl.composite_score,
-            "directional_verdict": bl.verdict,
-            "headline_summary": bl.headline_summary,
-            "pillars": [
-                {"label": p.label, "score": p.score, "direction": p.direction, "summary": p.summary}
-                for p in bl.pillars
-            ],
-            "horizons": {
-                hk: {
-                    "predicted_return_pct": hv.predicted_return_pct,
-                    "price_range_usd": [hv.price_low_usd, hv.price_high_usd],
-                    "har_ovx_volatility": hv.volatility_alert.model_dump() if hv.volatility_alert else None,
-                    "supply_shock_spike": hv.spike_radar.model_dump() if hv.spike_radar else None,
-                }
-                for hk, hv in bl.horizons.items()
-            },
-        }
+        forecast_ml_ctx = _forecast_for_agent(await load_gated_forecast("BZ=F"))
     except Exception:
+        logger.exception("No price forecast for the AI analyst")
         forecast_ml_ctx = {}
 
     return AgentIntelContextResponse(

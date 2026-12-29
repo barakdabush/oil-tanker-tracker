@@ -206,6 +206,20 @@ def build_deterministic_fallback(ctx: dict) -> tuple[str, dict]:
     }
 
 
+def forecast_instruction(ctx: dict) -> str:
+    """Tell the analyst when there is no validated price forecast to report.
+
+    It stands before the JSON, because a long JSON is cut off and the forecast is at its end.
+    """
+    forecast = ctx.get("forecast_ml") or {}
+    if forecast.get("forecast_withheld") is False:
+        return ""
+    return (
+        "NO VALIDATED PRICE FORECAST TODAY. The forecast is withheld or not available. Follow the rules under "
+        "'When the forecast is withheld': no price target, expected move, chance or predicted direction.\n\n"
+    )
+
+
 def call_llm_analyst(
     prompt_md: str,
     ctx: dict,
@@ -214,7 +228,8 @@ def call_llm_analyst(
 ) -> tuple[str, dict]:
     url, api_key, model = provider
     user_content = (
-        "Analyze the following Oil Tanker Monitor intelligence snapshot and produce the briefing:\n\n"
+        forecast_instruction(ctx)
+        + "Analyze the following Oil Tanker Monitor intelligence snapshot and produce the briefing:\n\n"
         "<market_intel_context>\n"
         + json.dumps(ctx, indent=2, default=str)[:28000]
         + "\n</market_intel_context>"

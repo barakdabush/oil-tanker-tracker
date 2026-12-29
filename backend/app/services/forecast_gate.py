@@ -19,7 +19,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.config import settings
-from app.schemas.forecast import BottomLineForecastResponse, DeepModelForecast, ModelGate
+from app.schemas.forecast import (
+    BottomLineForecastResponse,
+    DeepModelForecast,
+    ForecastDriver,
+    ForecastPillar,
+    ModelGate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +178,23 @@ def withhold_notice(gate: ModelGate, label: str) -> str:
     return f"{label} forecast withheld: it has not cleared our validation limits. " + "; ".join(gate.reasons)
 
 
+def _observed_part_of_pillar(pillar: ForecastPillar, news_counts: str) -> ForecastPillar:
+    """The news pillar is itself a predicted price move, so only its counts stay."""
+    if pillar.key != "news_analogs":
+        return pillar
+    return pillar.model_copy(
+        update={"score": None, "direction": "withheld", "summary": news_counts, "metrics": [news_counts]}
+    )
+
+
+def _observed_part_of_driver(driver: ForecastDriver) -> ForecastDriver:
+    """A driver without its expected move. The direction and text of a news driver are predicted too."""
+    updates: dict[str, Any] = {"expected_move_pct": None, "horizon": None, "confidence_pct": None}
+    if driver.source_type == "news":
+        updates.update(impact_direction="withheld", detail="Recent headline. Its expected effect on the price is withheld.")
+    return driver.model_copy(update=updates)
+
+
 def apply_forecast_gate(
     resp: BottomLineForecastResponse,
     deep_model: Optional[DeepModelForecast],
@@ -179,8 +202,11 @@ def apply_forecast_gate(
 ) -> BottomLineForecastResponse:
     """Return a copy of ``resp`` with failing models removed. Never mutates the cached ``resp``.
 
-    A withheld 4-pillar forecast keeps pillars/drivers as context but drops every predicted
-    price, return and band. A withheld deep model is dropped entirely.
+    A withheld 4-pillar forecast keeps what was measured (headlines, counts, past price moves) and
+    drops every predicted price, return, band and chance, also in the pillars and drivers. The
+    composite score goes too, because the predicted effect of the news is part of it. The swing and
+    spike signals are inside the horizons, so they are withheld with them: the site hides them too.
+    A withheld deep model is dropped entirely.
     """
     if not settings.FORECAST_GATE_ENABLED:
         return resp.model_copy(update={"deep_model": deep_model})
@@ -189,10 +215,17 @@ def apply_forecast_gate(
     if not gates["deep_ensemble"].show:
         updates["deep_model"] = None
     if not gates["four_pillar"].show:
+        news_counts = (
+            f"{resp.active_news_count_48h} news events in the last 48 hours, "
+            f"{resp.analog_memory_size} events in the history"
+        )
         updates.update(
             WITHHELD_OUTLOOK,
             horizons={},
             forecast_withheld=True,
             withheld_reason=withhold_notice(gates["four_pillar"], "Headline"),
+            composite_score=None,
+            pillars=[_observed_part_of_pillar(p, news_counts) for p in resp.pillars],
+            top_drivers=[_observed_part_of_driver(d) for d in resp.top_drivers],
         )
     return resp.model_copy(update=updates)
