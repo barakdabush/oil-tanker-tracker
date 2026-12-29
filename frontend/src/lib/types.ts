@@ -1581,7 +1581,8 @@ export interface OilOnWaterCurrent {
   ships_unknown: number;
   random_sigma_bbl: number;
   systematic_bbl: number;
-  by_group: Record<string, OilOnWaterBucket>;
+  /** By what the ship does; out_of_range and dark ships are silent. Absent in older estimates. */
+  by_state?: Record<string, OilOnWaterBucket>;
   by_basis: Record<string, OilOnWaterBucket>;
   laden_share_by_class: Record<string, number>;
   untracked_extrapolated_bbl: number;

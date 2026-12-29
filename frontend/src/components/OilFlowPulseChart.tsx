@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import BargesHiddenNote from "@/components/BargesHiddenNote";
+import OilAtSeaNote, { type OilAtSea } from "@/components/oil-flow/OilAtSeaNote";
+import OilAtSeaTile from "@/components/oil-flow/OilAtSeaTile";
 import { getApiUrl } from "@/lib/config";
 
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
@@ -18,7 +20,7 @@ const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.Respo
 
 type FlowStatus = "normal" | "elevated" | "tightening" | "disrupted" | "low_data";
 
-interface OilFlowHeadline {
+interface OilFlowHeadline extends OilAtSea {
   estimated_oil_moved_24h_mbbl: number;
   baseline_30d_mbbl_d: number | null;
   baseline_days: number;
@@ -29,10 +31,6 @@ interface OilFlowHeadline {
   unknown_transits_24h: number;
   laden_share_pct: number | null;
   coverage_pct: number | null;
-  floating_storage_vessels: number;
-  floating_storage_mbbl: number;
-  in_transit_laden_vessels: number;
-  in_transit_laden_mbbl: number;
 }
 
 interface ChokepointFlowRow {
@@ -98,18 +96,23 @@ interface FeatureDef {
   color: string;
   chartType: "area" | "bar";
   description: string;
+  /** With all straits chosen, a ship counts once at each strait it passes. */
+  countsPerStrait?: boolean;
   format: (v: number) => string;
 }
+
+const COUNTS_PER_STRAIT = "A ship counts at each strait it passes.";
 
 const FEATURES: FeatureDef[] = [
   {
     key: "laden_mbbl",
-    label: "Estimated Oil Moved (M bbl / day)",
-    shortLabel: "Oil Moved (M bbl)",
+    label: "Oil Through Straits (M bbl / day)",
+    shortLabel: "Oil Through Straits",
     unit: "M bbl",
     color: "#06b6d4",
     chartType: "area",
-    description: "Deduplicated commercial laden tanker barrels crossing tracked chokepoints per UTC day.",
+    description: "Estimated barrels on loaded tankers that passed a strait, per UTC day.",
+    countsPerStrait: true,
     format: (v) => `${v.toFixed(2)}M bbl`,
   },
   {
@@ -119,7 +122,8 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#10b981",
     chartType: "bar",
-    description: "Unique commercial tankers classified as laden (full) transiting chokepoints per day.",
+    description: "Loaded tankers that passed a strait, per day.",
+    countsPerStrait: true,
     format: (v) => `${Math.round(v)} ships`,
   },
   {
@@ -129,7 +133,8 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#3b82f6",
     chartType: "bar",
-    description: "Unique commercial tankers classified as ballast (empty) transiting chokepoints per day.",
+    description: "Empty tankers that passed a strait, per day.",
+    countsPerStrait: true,
     format: (v) => `${Math.round(v)} ships`,
   },
   {
@@ -149,7 +154,8 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#818cf8",
     chartType: "bar",
-    description: "All deduplicated commercial tanker chokepoint transits per day (laden + ballast + unknown).",
+    description: "All tankers that passed a strait, per day: loaded, empty and unknown.",
+    countsPerStrait: true,
     format: (v) => `${Math.round(v)} ships`,
   },
   {
@@ -179,17 +185,17 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#a855f7",
     chartType: "area",
-    description: "Daily snapshot count of laden tankers held stationary for 7+ days.",
+    description: "Loaded tankers that lay still at sea, outside ports, for 7+ days. Counted over the whole day, so it can be higher than the number now.",
     format: (v) => `${Math.round(v)} ships`,
   },
   {
     key: "dark_vessels",
-    label: "Dark / AIS-Off Tankers",
-    shortLabel: "Dark Ships",
+    label: "Silent Tankers, Also in Port",
+    shortLabel: "Silent Ships",
     unit: "ships",
     color: "#ef4444",
     chartType: "area",
-    description: "Daily snapshot count of tracked tankers with AIS dark gaps (>6h).",
+    description: "Tankers that sent no signal for 6+ hours where we normally hear ships. It includes ships in port or at anchor, so silent does not mean hiding.",
     format: (v) => `${Math.round(v)} ships`,
   },
 ];
@@ -265,10 +271,11 @@ export default function OilFlowPulseChart() {
   const hasNoDataDays = Boolean(data?.daily_series?.some((d) => d[selectedFeature] == null));
 
   const headline = data?.headline;
+  const isAllStraits = chokepointId == null;
   const bargesHiddenFrom = selectedFeature === "dark_vessels" ? data?.barges_hidden_from : null;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
   const selectedCpName =
-    chokepointId == null
+    isAllStraits
       ? "All Tracked Chokepoints"
       : data?.chokepoints.find((c) => c.chokepoint_id === chokepointId)?.name || "Selected Chokepoint";
 
@@ -329,7 +336,7 @@ export default function OilFlowPulseChart() {
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "#22d3ee", letterSpacing: 0.4 }}>
-                  Oil Moved (Last 24h)
+                  Oil Through Straits (Last 24h)
                 </span>
                 <span
                   style={{
@@ -362,6 +369,9 @@ export default function OilFlowPulseChart() {
                   "Building 30d baseline"
                 )}
               </div>
+              {isAllStraits && (
+                <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--text-muted)" }}>{COUNTS_PER_STRAIT}</div>
+              )}
             </div>
 
             {/* Laden vs Ballast Split */}
@@ -386,49 +396,23 @@ export default function OilFlowPulseChart() {
               </div>
             </div>
 
-            {/* Floating Storage */}
-            <div
-              style={{
-                padding: "14px 16px",
-                borderRadius: 10,
-                background: "rgba(15, 23, 42, 0.45)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>
-                Floating Storage (≥7d)
-              </div>
-              <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4, color: "#c084fc", fontVariantNumeric: "tabular-nums" }}>
-                {headline.floating_storage_mbbl.toFixed(1)}{" "}
-                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>M bbl</span>
-              </div>
-              <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--text-muted)" }}>
-                <strong>{headline.floating_storage_vessels}</strong> laden tankers stationary ≥7 days
-              </div>
-            </div>
-
-            {/* Laden Underway Now */}
-            <div
-              style={{
-                padding: "14px 16px",
-                borderRadius: 10,
-                background: "rgba(15, 23, 42, 0.45)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>
-                Laden Underway Now
-              </div>
-              <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4, color: "#f8fafc", fontVariantNumeric: "tabular-nums" }}>
-                {headline.in_transit_laden_mbbl.toFixed(1)}{" "}
-                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)" }}>M bbl</span>
-              </div>
-              <div style={{ fontSize: 11.5, marginTop: 4, color: "var(--text-muted)" }}>
-                <strong>{headline.in_transit_laden_vessels}</strong> laden commercial tankers at sea
-              </div>
-            </div>
+            <OilAtSeaTile
+              title="Floating Storage (≥7d)"
+              color="#c084fc"
+              mbbl={headline.floating_storage_mbbl}
+              ships={headline.floating_storage_vessels}
+              shipsText="loaded tankers lying still at sea for 7+ days"
+            />
+            <OilAtSeaTile
+              title="Loaded and Sailing"
+              color="#f8fafc"
+              mbbl={headline.in_transit_laden_mbbl}
+              ships={headline.in_transit_laden_vessels}
+              shipsText="loaded tankers heard in the last 6 h"
+            />
           </div>
         )}
+        {headline && <OilAtSeaNote oil={headline} />}
 
         {/* Unified Feature Selector Controls */}
         <div
@@ -519,6 +503,7 @@ export default function OilFlowPulseChart() {
 
         <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 10 }}>
           {featureDef.description}
+          {isAllStraits && featureDef.countsPerStrait && ` ${COUNTS_PER_STRAIT}`}
           {completedAvg != null && (
             <>
               {" "}
@@ -682,7 +667,7 @@ export default function OilFlowPulseChart() {
                   <thead>
                     <tr>
                       <th>Chokepoint</th>
-                      <th>24h Oil Moved</th>
+                      <th>Oil Through (24h)</th>
                       <th>30d Avg / Day</th>
                       <th>vs 30d</th>
                       <th>Laden / Ballast (24h)</th>

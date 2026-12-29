@@ -105,14 +105,22 @@ AIS, never PortWatch/JODI/EIA (those stay a scorecard).
   draft estimate with σ = 20% of capacity; no draft at all → laden share of live ships of the
   same hull class (prior) × 95% of capacity.
 - **Who counts:** heard within 6 h = live; silent up to 30 days = carried forward with its last
-  state (grouped as out_of_range or dark using the coverage verdicts from #223); silent longer =
+  cargo (as out_of_range or dark, using the coverage verdicts from #223); silent longer =
   expired, left out of the total and shown separately as an extrapolation.
 - **Range:** 2 × random σ (cancels across thousands of ships) plus systematic terms: 20% of
   carried-forward barrels and 10 points of laden share on no-draft ships. On live data
   (Dec 2026) this gave about 900M bbl, 705M–1,095M; the systematic part dominates.
+- **Split by state:** `by_state` divides the same ships and barrels by what each ship does, with the
+  states of `vessel_state_classifier.py` (floating storage = loaded, offshore, still for 7+ days). A
+  silent ship may sail or lie still, so it is a part of its own. The parts add up to the total.
+- **Oil flow chart:** its tiles "Floating Storage" and "Loaded and Sailing" are two of these parts
+  (`services/oil_stock.py`). Until late December 2026 they were deadweight × 6.6 barrels for ships heard in 24 h, and
+  floating storage also counted ships anchored at a port for 7+ days, so the tiles changed then. An estimate from before the
+  split has no parts: the tiles say "Unknown". "Oil Through Straits" is another quantity: a ship counts at each strait it
+  passes, so the sum of all straits is not the oil moved in the world.
 - **Plumbing:** `OilOnWaterEstimator` in the worker snapshots every 30 min into
   `oil_on_water_snapshots`; `GET /api/analytics/oil-on-water?days=30` serves current detail and
-  history; `OilOnWaterCard` sits on the analytics page.
+  history; `OilOnWaterCard` sits on the Dashboard.
 - **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
   number (barrels moved per day) from loads/discharges.
 
