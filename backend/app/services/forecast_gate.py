@@ -26,6 +26,13 @@ logger = logging.getLogger(__name__)
 # Feature keys produced by the backtest -> gate keys exposed in the API.
 GATED_FEATURES = {"combined": "four_pillar", "deep_ensemble": "deep_ensemble"}
 
+# What a withheld headline forecast says instead of an outlook
+WITHHELD_OUTLOOK = {
+    "headline_summary": "Price forecast withheld until the model clears validation.",
+    "verdict": "Withheld",
+    "direction": "neutral",
+}
+
 
 @dataclass(frozen=True)
 class GateThresholds:
@@ -183,11 +190,9 @@ def apply_forecast_gate(
         updates["deep_model"] = None
     if not gates["four_pillar"].show:
         updates.update(
+            WITHHELD_OUTLOOK,
             horizons={},
             forecast_withheld=True,
             withheld_reason=withhold_notice(gates["four_pillar"], "Headline"),
-            headline_summary="Price forecast withheld until the model clears validation.",
-            verdict="Withheld",
-            direction="neutral",
         )
     return resp.model_copy(update=updates)

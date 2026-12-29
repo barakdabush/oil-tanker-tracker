@@ -49,6 +49,7 @@ from app.schemas.forecast import (
     SupplyShockSpikeSignal,
     VolatilityAlertSignal,
 )
+from app.services.forecast_gate import WITHHELD_OUTLOOK
 from app.services.gbt_oil_model import (
     compute_oos_feature_importance,
     predict_har_volatility_from_artifact,
@@ -327,11 +328,46 @@ def _compute_ml_risk_signals(
     return signals
 
 
+def _headline_summary(
+    primary: HorizonForecast,
+    pillars: list[ForecastPillar],
+    current_price: Optional[float],
+) -> str:
+    """One sentence: where the price is expected to go, and which signal weighs most."""
+    price_clause = (
+        f" (~${primary.predicted_price_usd:.2f} vs ${current_price:.2f} now)"
+        if (primary.predicted_price_usd is not None and current_price is not None)
+        else ""
+    )
+    strongest_pillar = max(pillars, key=lambda p: abs(p.score))
+    weakest_counter = min(pillars, key=lambda p: p.score if primary.direction == "bullish" else -p.score)
+
+    counter_clause = ""
+    if (primary.direction == "bullish" and weakest_counter.score <= -15) or (
+        primary.direction == "bearish" and weakest_counter.score >= 15
+    ):
+        counter_clause = f", partly offset by {weakest_counter.label.lower()}"
+
+    vol_clause = ""
+    if primary.volatility_alert and primary.volatility_alert.alert_state == "High Volatility Alert":
+        vol_clause = " High price swings remain likely."
+
+    return (
+        f"5d outlook is {primary.wave_state.lower()}{price_clause} — "
+        f"driven primarily by {strongest_pillar.label.lower()}{counter_clause}.{vol_clause}"
+    )
+
+
 async def build_bottom_line_forecast(
     db: AsyncSession,
     symbol: str = "BZ=F",
+    with_horizons: bool = True,
 ) -> BottomLineForecastResponse:
-    """Build the unified Bottom-Line Oil Price Forecast for Brent (BZ=F) or WTI (CL=F)."""
+    """Build the unified Bottom-Line Oil Price Forecast for Brent (BZ=F) or WTI (CL=F).
+
+    ``with_horizons=False`` skips the predicted prices and risk models, for when the validation gate
+    would drop them. The rest is the same. Customers get this through ``load_gated_forecast``.
+    """
     now = datetime.now(timezone.utc)
     sym_label = "Brent Crude" if symbol == "BZ=F" else "WTI Crude"
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
@@ -848,24 +884,25 @@ async def build_bottom_line_forecast(
                 ),
             )
 
-    # 6. Build 5-year daily feature table (Prices + Macro/Demand/Curve + CFTC/EIA + 5y PortWatch + 5y News)
-    gbt_daily_rows = _assemble_gbt_daily_rows(
-        price_rows=price_rows,
-        macro_by_date=macro_by_date,
-        pw_by_date=pw_by_date,
-        fundamentals_rows=fundamentals_rows,
-        news_records=memory.records,
-    )
+    # 6. Multi-day Forecasts (3d / 5d / 7d): 4-Pillar Fundamentals + Persisted HAR-OVX-ML Volatility + Spike Radar
+    ml_risk_signals: dict[str, tuple[dict[str, Any], datetime, dict[str, Any], datetime]] = {}
+    if with_horizons:
+        from app.services.ml_model_trainer import load_latest_artifacts
 
-    # 7. Multi-day Forecasts (3d / 5d / 7d): 4-Pillar Fundamentals + Persisted HAR-OVX-ML Volatility + Spike Radar
-    from app.services.ml_model_trainer import load_latest_artifacts
-
-    saved_artifacts = await load_latest_artifacts(db, symbol=symbol)
-    ml_risk_signals = await run_heavy(_compute_ml_risk_signals, gbt_daily_rows, price_key, saved_artifacts, now)
+        # 5-year daily feature table (Prices + Macro/Demand/Curve + CFTC/EIA + 5y PortWatch + 5y News)
+        gbt_daily_rows = _assemble_gbt_daily_rows(
+            price_rows=price_rows,
+            macro_by_date=macro_by_date,
+            pw_by_date=pw_by_date,
+            fundamentals_rows=fundamentals_rows,
+            news_records=memory.records,
+        )
+        saved_artifacts = await load_latest_artifacts(db, symbol=symbol)
+        ml_risk_signals = await run_heavy(_compute_ml_risk_signals, gbt_daily_rows, price_key, saved_artifacts, now)
     news_ret_map = {"3d": news_ret_3d, "5d": (news_ret_3d + news_ret_7d) / 2.0, "7d": news_ret_7d}
     horizons_out: dict[str, HorizonForecast] = {}
 
-    for h_label, h_days in FORECAST_HORIZONS:
+    for h_label, h_days in FORECAST_HORIZONS if with_horizons else ():
         h_scale = math.sqrt(h_days)
         non_news_score = (
             cp_pillar.score * cp_pillar.weight
@@ -981,29 +1018,15 @@ async def build_bottom_line_forecast(
             spike_radar=spike_signal,
         )
 
-    primary = horizons_out["5d"]
-    price_clause = (
-        f" (~${primary.predicted_price_usd:.2f} vs ${current_price:.2f} now)"
-        if (primary.predicted_price_usd is not None and current_price is not None)
-        else ""
-    )
-    strongest_pillar = max(pillars, key=lambda p: abs(p.score))
-    weakest_counter = min(pillars, key=lambda p: p.score if primary.direction == "bullish" else -p.score)
-
-    counter_clause = ""
-    if (primary.direction == "bullish" and weakest_counter.score <= -15) or (
-        primary.direction == "bearish" and weakest_counter.score >= 15
-    ):
-        counter_clause = f", partly offset by {weakest_counter.label.lower()}"
-
-    vol_clause = ""
-    if primary.volatility_alert and primary.volatility_alert.alert_state == "High Volatility Alert":
-        vol_clause = " High price swings remain likely."
-
-    headline_summary = (
-        f"5d outlook is {primary.wave_state.lower()}{price_clause} — "
-        f"driven primarily by {strongest_pillar.label.lower()}{counter_clause}.{vol_clause}"
-    )
+    if horizons_out:
+        primary = horizons_out["5d"]
+        outlook = {
+            "verdict": primary.verdict,
+            "direction": primary.direction,
+            "headline_summary": _headline_summary(primary, pillars, current_price),
+        }
+    else:
+        outlook = {**WITHHELD_OUTLOOK, "forecast_withheld": True}
 
     top_drivers = (news_drivers + physical_drivers)[:5]
 
@@ -1016,9 +1039,7 @@ async def build_bottom_line_forecast(
         daily_vol_pct=daily_vol_pct,
         composite_score=composite_score,
         primary_horizon="5d",
-        verdict=primary.verdict,
-        direction=primary.direction,
-        headline_summary=headline_summary,
+        **outlook,
         horizons=horizons_out,
         pillars=pillars,
         top_drivers=top_drivers,

@@ -29,7 +29,7 @@ def fresh_reports(monkeypatch):
 
     monkeypatch.setattr(heavy_reports, "async_session", no_database)
     monkeypatch.setattr(settings, "ADMIN_DEBUG_TOKEN", "secret-token")
-    for name in ("bottom_line_reports", "replay_reports", "feature_importance_reports", "diagnostic_reports"):
+    for name in ("replay_reports", "feature_importance_reports", "diagnostic_reports"):
         monkeypatch.setattr(forecast_api, name, SharedReports(ttl_seconds=600, max_entries=8))
 
 

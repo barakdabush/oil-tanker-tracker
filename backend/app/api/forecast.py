@@ -11,15 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.debug import require_debug_token
 from app.database import get_db
 from app.schemas.forecast import BottomLineForecastResponse, ForecastReplayResponse
-from app.services.forecast_gate import apply_forecast_gate
 from app.services.forecast_reports import (
-    bottom_line_reports,
+    deep_model_reports,
     diagnostic_reports,
     feature_importance_reports,
+    load_gated_forecast,
     replay_reports,
 )
 from app.services.oil_price_predictor import (
-    build_bottom_line_forecast,
     build_feature_importance_report,
     build_forecast_replay,
     build_model_benchmark_report,
@@ -31,14 +30,9 @@ router = APIRouter()
 @router.get("/bottom-line", response_model=BottomLineForecastResponse)
 async def get_bottom_line_forecast(
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
-    db: AsyncSession = Depends(get_db),
 ):
     """Return the unified Bottom-Line oil price forecast (3d, 5d, 7d) for Brent (BZ=F) or WTI (CL=F)."""
-    resp = await bottom_line_reports.get(symbol, lambda own_db: build_bottom_line_forecast(own_db, symbol=symbol))
-    from app.services.deep_oil_forecaster import get_deep_model_forecast
-
-    deep_model = await get_deep_model_forecast(db, symbol=symbol, spot_override=resp.current_price_usd)
-    return apply_forecast_gate(resp, deep_model)
+    return await load_gated_forecast(symbol)
 
 
 @router.get("/replay", response_model=ForecastReplayResponse)
@@ -164,7 +158,9 @@ async def upload_deep_model_bundle(
         raise HTTPException(status_code=400, detail="Empty bundle body.")
     from app.services.deep_oil_forecaster import store_deep_model_bundle
 
-    return await store_deep_model_bundle(db, raw)
+    stored = await store_deep_model_bundle(db, raw)
+    deep_model_reports.clear()
+    return stored
 
 
 @router.get("/deep-scorecard")
