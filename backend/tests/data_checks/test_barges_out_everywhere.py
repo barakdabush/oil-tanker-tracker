@@ -11,8 +11,10 @@ from app.api.analytics import (
 )
 from app.api.ports import get_port_activity, get_port_volumes
 from app.api.schedules import get_delayed_ports, get_global_schedule_summary
+from app.models import OilOnWaterSnapshot
 from app.services import global_oil_feature_builder as builder
 from app.services.chokepoint_traffic import _load_usual_silence
+from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.services.traffic_lanes import LaneParams, compute_traffic_lanes
 from tests.data_checks.cases import ship
 
@@ -97,6 +99,17 @@ async def test_cargo_charts(both, session):
 
 
 async def test_oil_flow_chart(both, session):
+    now = datetime.now(timezone.utc)
+    oil = await OilOnWaterEstimator().compute(session, now)
+    session.add(
+        OilOnWaterSnapshot(
+            time=now, total_bbl=oil.total_bbl, low_bbl=oil.low_bbl, high_bbl=oil.high_bbl,
+            ships_counted=oil.ships_counted, ships_live=oil.ships_live, ships_carried=oil.ships_carried,
+            ships_expired=oil.ships_expired, untracked_extrapolated_bbl=oil.untracked_extrapolated_bbl,
+            detail=oil.as_dict(),
+        )
+    )
+    await session.flush()
     pulse = await get_oil_flow_pulse(days=7, chokepoint_id=None, db=session)
     assert pulse["headline"]["in_transit_laden_vessels"] == 1
     assert sum(day["cargo_events_mbbl"] for day in pulse["daily_series"]) == 2

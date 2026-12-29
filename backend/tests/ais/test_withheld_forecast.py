@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.api import agent_intel
 from app.database import get_db
 from app.main import app
+from app.schemas import FleetStatus
 from app.schemas.agent_intel import AgentIntelContextResponse
 from app.schemas.forecast import DeepModelForecast, ModelGate
 from app.services import forecast_reports, heavy_reports, ml_model_trainer, oil_price_predictor
@@ -97,9 +98,10 @@ def world(monkeypatch):
         monkeypatch.setattr(forecast_reports, name, SharedReports(ttl_seconds=600, max_entries=4))
 
     # The other parts of the analyst's context are not under test
-    monkeypatch.setattr(agent_intel, "load_fleet_status", AsyncMock(return_value=type(
-        "Fleet", (), dict(total_vessels=1, in_transit=1, at_port=0, currently_dark=0))))
-    monkeypatch.setattr(agent_intel, "count_ongoing_sts", AsyncMock(return_value=0))
+    monkeypatch.setattr(agent_intel, "load_fleet_status", AsyncMock(return_value=FleetStatus(
+        total_vessels=1, in_transit=1, at_port=0, waiting=0, stopped_at_sea=0, state_unknown=0, currently_dark=0,
+        silent_unclear=0, out_of_range=0, silent_not_judged=0, loaded=1, ballast=0)))
+    monkeypatch.setattr(agent_intel, "count_ongoing_meetings", AsyncMock(return_value=0))
     monkeypatch.setattr(agent_intel, "load_cargo_moved", AsyncMock(return_value=(0, 0.0)))
     monkeypatch.setattr(agent_intel, "load_counted_days", AsyncMock(return_value={}))
     monkeypatch.setattr(agent_intel, "_build_impact_matrix", AsyncMock(return_value=type("Matrix", (), {"rows": []})))

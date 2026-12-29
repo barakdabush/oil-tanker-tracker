@@ -4,6 +4,10 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- The site stays responsive during forecasts, and AI briefings no longer use a withheld price forecast
+- Dashboard counts what ships do now, and calls a ship dark only with good reason
+- News shows what oil really did after similar events, not an untested prediction
+- Oil at sea is the same number on the Analytics page and the Dashboard
 - Count about twice the oil per loading, and loadings that crews report days later
 - Check our US crude exports against the official weekly figure of the EIA
 - Compare the oil flow estimate with a method that no longer reads too low

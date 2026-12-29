@@ -1339,7 +1339,7 @@ export interface BottomLineForecastResponse {
   current_price_usd: number | null;
   price_date: string | null;
   daily_vol_pct: number;
-  composite_score: number;
+  composite_score: number | null; // null while the forecast is withheld
   primary_horizon: string;
   verdict: string;
   direction: "bullish" | "bearish" | "neutral";
