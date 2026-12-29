@@ -37,6 +37,7 @@ from app.schemas.news import (
     NewsEventResponse,
     NewsSummaryResponse,
 )
+from app.services.heavy_reports import run_heavy
 from app.services.news_clusterer import EVENT_CATEGORIES
 from app.services.news_embedder import NewsEmbedder, is_embedding_configured
 from app.services.news_fetcher import NewsFetcher
@@ -284,11 +285,11 @@ async def list_news_events(
 
     if include_predictions and hydrated:
         memory = await build_news_analog_memory(db, symbol=symbol)
-        now_utc = datetime.now(timezone.utc)
-        for item in hydrated:
-            rec = memory.by_id.get(item.id)
-            if rec is not None:
-                item.prediction = memory.predict_for_event(rec, symbol=symbol, reference_time=now_utc)
+        known = [item for item in hydrated if item.id in memory.by_id]
+        records = [memory.by_id[item.id] for item in known]
+        predictions = await run_heavy(memory.predict_for_events, records, symbol, datetime.now(timezone.utc))
+        for item, prediction in zip(known, predictions, strict=True):
+            item.prediction = prediction
 
     return hydrated
 
@@ -304,7 +305,7 @@ async def get_event_prediction(
     rec = memory.by_id.get(event_id)
     if rec is None:
         raise HTTPException(status_code=404, detail="News event not found")
-    return memory.predict_for_event(rec, symbol=symbol, reference_time=datetime.now(timezone.utc))
+    return await run_heavy(memory.predict_for_event, rec, symbol=symbol, reference_time=datetime.now(timezone.utc))
 
 
 @router.get("/impact-matrix", response_model=ImpactMatrixResponse)
@@ -542,7 +543,7 @@ async def get_news_analog_backtest(
 ):
     """Strictly out-of-sample walk-forward accuracy report for the similarity-based News Analog Predictor."""
     memory = await build_news_analog_memory(db, symbol=symbol)
-    results = memory.evaluate_walkforward_accuracy(symbol=symbol, sample_limit=sample_limit)
+    results = await run_heavy(memory.evaluate_walkforward_accuracy, symbol=symbol, sample_limit=sample_limit)
     return {
         "symbol": symbol,
         "analog_memory_size": len(memory.records),
