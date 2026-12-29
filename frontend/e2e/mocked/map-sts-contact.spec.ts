@@ -145,6 +145,8 @@ test.describe("Map STS Close-Contact Area Highlight", () => {
     const trailA = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-a");
     const trailB = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-b");
     const contactLine = page.locator(".leaflet-sts-trail-pane-pane path.sts-contact-line");
+    // The recorded tracks of both ships carry direction arrows
+    await expect(page.locator(".leaflet-sts-trail-pane-pane path.trail-arrows[d*='L']").first()).toBeAttached();
 
     await expect(trailA).toHaveCount(1);
     await expect(trailB).toHaveCount(1);

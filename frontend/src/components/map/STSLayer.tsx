@@ -5,6 +5,7 @@ import type { Position, STSEvent, TrailResponse, Vessel } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
 import { stsTypeInfo } from "../sts/stsTypes";
 import { splitTrailSegments } from "./trailGaps";
+import { TrailArrows } from "./TrailArrows";
 import {
   STS_COLOR_A,
   STS_COLOR_B,
@@ -432,6 +433,8 @@ export const STSLayer = React.memo(function STSLayer({
                   pathOptions={{ color: STS_COLOR_B, weight: 4, opacity: 0.9, className: "sts-trail-b" }}
                 />
               )}
+              <TrailArrows points={ctxA} />
+              <TrailArrows points={ctxB} />
 
               {investigation.contact.segments.map((seg, idx) => {
                 const segLabel = `STS Close Contact (≤${STS_CLOSE_CONTACT_ENTER_M}m) · min ${Math.round(seg.minDistanceM)} m · ${formatDuration(new Date(seg.startMs).toISOString(), new Date(seg.endMs).toISOString())}`;
