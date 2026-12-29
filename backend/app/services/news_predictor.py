@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.news import NewsEvent, NewsEventPriceImpact, NewsImpactPrior
 from app.schemas.news import EventPricePrediction, HorizonPrediction, SimilarNewsAnalog
+from app.services.heavy_reports import run_heavy
 from app.services.news_clusterer import (
     EVENT_CATEGORIES,
     clean_news_text,
@@ -551,6 +552,15 @@ class NewsAnalogMemory:
             analogs=top_analog_items,
         )
 
+    def predict_for_events(
+        self,
+        events: list[HistoricalEventRecord],
+        symbol: str,
+        reference_time: datetime,
+    ) -> list[EventPricePrediction]:
+        """Predict every event in turn. Slow: each one is compared with the whole memory."""
+        return [self.predict_for_event(e, symbol=symbol, reference_time=reference_time) for e in events]
+
     def evaluate_walkforward_accuracy(
         self,
         symbol: str = "BZ=F",
@@ -710,4 +720,4 @@ async def build_news_analog_memory(
             )
         )
 
-    return NewsAnalogMemory(records=records, priors_by_cat=dict(priors_by_cat))
+    return await run_heavy(NewsAnalogMemory, records=records, priors_by_cat=dict(priors_by_cat))

@@ -20,7 +20,6 @@ using pure ``numpy`` (zero heavy ML dependencies, zero future leakage).
 from __future__ import annotations
 
 import math
-import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -52,6 +51,8 @@ from app.schemas.forecast import (
 )
 from app.services.gbt_oil_model import (
     compute_oos_feature_importance,
+    predict_har_volatility_from_artifact,
+    predict_spike_from_artifact,
     run_economic_directional_meta,
     run_har_volatility_ensemble,
     run_walkforward_regularized_wave,
@@ -59,6 +60,7 @@ from app.services.gbt_oil_model import (
     run_walkforward_volatility_alert,
     run_walkforward_wave_classifier,
 )
+from app.services.heavy_reports import run_heavy
 from app.services.news_predictor import build_news_analog_memory
 from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
@@ -274,8 +276,55 @@ def run_walkforward_ridge(
     )
 
 
-_BOTTOM_LINE_CACHE: dict[str, tuple[float, BottomLineForecastResponse]] = {}
-_BOTTOM_LINE_CACHE_TTL_SEC = 600.0
+def _compute_ml_risk_signals(
+    gbt_daily_rows: list[dict[str, Any]],
+    price_key: str,
+    saved_artifacts: dict[tuple[str, str], dict[str, Any]],
+    now: datetime,
+) -> dict[str, tuple[dict[str, Any], datetime, dict[str, Any], datetime]]:
+    """Per horizon: big-swing signal, its training time, upward-spike signal, its training time.
+
+    Slow without saved models, because it then trains step by step through five years of days.
+    """
+    signals: dict[str, tuple[dict[str, Any], datetime, dict[str, Any], datetime]] = {}
+    for h_label, h_days in FORECAST_HORIZONS:
+        # Verified ML #1: HAR-OVX-ML Volatility Regime Ensemble (fast inference from persisted weights)
+        vol_art = saved_artifacts.get(("har_volatility", h_label))
+        if vol_art is not None:
+            har_vol = predict_har_volatility_from_artifact(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                trained_pair=vol_art["model"],
+                saved_metrics=vol_art["metrics"],
+            )
+            vol_trained_at = vol_art["trained_at"]
+        else:
+            har_vol = run_har_volatility_ensemble(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                horizon_days=h_days,
+            )
+            vol_trained_at = now
+
+        # Verified ML #2: Non-Linear Supply-Shock Upward Spike Detector (fast inference from persisted weights)
+        sp_art = saved_artifacts.get(("spike_radar", h_label))
+        if sp_art is not None:
+            spike_det = predict_spike_from_artifact(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                trained_clf=sp_art["model"],
+                saved_metrics=sp_art["metrics"],
+            )
+            sp_trained_at = sp_art["trained_at"]
+        else:
+            spike_det = run_walkforward_spike_detector(
+                daily_rows=gbt_daily_rows,
+                price_key=price_key,
+                horizon_days=h_days,
+            )
+            sp_trained_at = now
+        signals[h_label] = (har_vol, vol_trained_at, spike_det, sp_trained_at)
+    return signals
 
 
 async def build_bottom_line_forecast(
@@ -283,11 +332,6 @@ async def build_bottom_line_forecast(
     symbol: str = "BZ=F",
 ) -> BottomLineForecastResponse:
     """Build the unified Bottom-Line Oil Price Forecast for Brent (BZ=F) or WTI (CL=F)."""
-    now_mono = time.monotonic()
-    cached = _BOTTOM_LINE_CACHE.get(symbol)
-    if cached and (now_mono - cached[0]) < _BOTTOM_LINE_CACHE_TTL_SEC:
-        return cached[1]
-
     now = datetime.now(timezone.utc)
     sym_label = "Brent Crude" if symbol == "BZ=F" else "WTI Crude"
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
@@ -450,8 +494,9 @@ async def build_bottom_line_forecast(
     news_horizon_weighted: dict[str, list[tuple[float, float]]] = {"24h": [], "3d": [], "7d": []}
     news_drivers: list[ForecastDriver] = []
 
-    for rec in active_events[:25]:
-        pred = memory.predict_for_event(rec, symbol=symbol, reference_time=now)
+    leading_events = active_events[:25]
+    predictions = await run_heavy(memory.predict_for_events, leading_events, symbol, now)
+    for rec, pred in zip(leading_events, predictions):
         age_hours = max(0.0, (now - rec.first_seen_at).total_seconds() / 3600.0)
         decay = math.exp(-age_hours / 36.0)
         rank_w = max(0.2, rec.prior_rank_score / 100.0)
@@ -813,13 +858,10 @@ async def build_bottom_line_forecast(
     )
 
     # 7. Multi-day Forecasts (3d / 5d / 7d): 4-Pillar Fundamentals + Persisted HAR-OVX-ML Volatility + Spike Radar
-    from app.services.gbt_oil_model import (
-        predict_har_volatility_from_artifact,
-        predict_spike_from_artifact,
-    )
     from app.services.ml_model_trainer import load_latest_artifacts
 
     saved_artifacts = await load_latest_artifacts(db, symbol=symbol)
+    ml_risk_signals = await run_heavy(_compute_ml_risk_signals, gbt_daily_rows, price_key, saved_artifacts, now)
     news_ret_map = {"3d": news_ret_3d, "5d": (news_ret_3d + news_ret_7d) / 2.0, "7d": news_ret_7d}
     horizons_out: dict[str, HorizonForecast] = {}
 
@@ -836,41 +878,7 @@ async def build_bottom_line_forecast(
             2,
         )
 
-        # Verified ML #1: HAR-OVX-ML Volatility Regime Ensemble (fast inference from persisted weights)
-        vol_art = saved_artifacts.get(("har_volatility", h_label))
-        if vol_art is not None:
-            har_vol = predict_har_volatility_from_artifact(
-                daily_rows=gbt_daily_rows,
-                price_key=price_key,
-                trained_pair=vol_art["model"],
-                saved_metrics=vol_art["metrics"],
-            )
-            vol_trained_at = vol_art["trained_at"]
-        else:
-            har_vol = run_har_volatility_ensemble(
-                daily_rows=gbt_daily_rows,
-                price_key=price_key,
-                horizon_days=h_days,
-            )
-            vol_trained_at = now
-
-        # Verified ML #2: Non-Linear Supply-Shock Upward Spike Detector (fast inference from persisted weights)
-        sp_art = saved_artifacts.get(("spike_radar", h_label))
-        if sp_art is not None:
-            spike_det = predict_spike_from_artifact(
-                daily_rows=gbt_daily_rows,
-                price_key=price_key,
-                trained_clf=sp_art["model"],
-                saved_metrics=sp_art["metrics"],
-            )
-            sp_trained_at = sp_art["trained_at"]
-        else:
-            spike_det = run_walkforward_spike_detector(
-                daily_rows=gbt_daily_rows,
-                price_key=price_key,
-                horizon_days=h_days,
-            )
-            sp_trained_at = now
+        har_vol, vol_trained_at, spike_det, sp_trained_at = ml_risk_signals[h_label]
 
         vol_prob = har_vol.get("live_prob_pct")
         vol_th = har_vol.get("threshold_pct")
@@ -999,7 +1007,7 @@ async def build_bottom_line_forecast(
 
     top_drivers = (news_drivers + physical_drivers)[:5]
 
-    result = BottomLineForecastResponse(
+    return BottomLineForecastResponse(
         symbol=symbol,
         symbol_label=sym_label,
         as_of=now,
@@ -1019,8 +1027,6 @@ async def build_bottom_line_forecast(
         latest_briefing_bias=latest_briefing.market_bias if latest_briefing else None,
         latest_briefing_summary=latest_briefing.executive_summary if latest_briefing else None,
     )
-    _BOTTOM_LINE_CACHE[symbol] = (now_mono, result)
-    return result
 
 
 def _assemble_gbt_daily_rows(
@@ -1242,7 +1248,8 @@ async def build_feature_importance_report(
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
     horizon_days = {"3d": 3, "5d": 5, "7d": 7, "14d": 14}.get(horizon, 5)
     daily_rows, _ = await _load_5y_daily_rows(db, symbol=symbol)
-    report = compute_oos_feature_importance(
+    report = await run_heavy(
+        compute_oos_feature_importance,
         daily_rows=daily_rows,
         price_key=price_key,
         horizon_days=horizon_days,
@@ -1258,77 +1265,55 @@ async def build_feature_importance_report(
     }
 
 
+def _pack_wave_result(res: Any) -> dict[str, Any]:
+    return {
+        "indep_hit_rate_pct": res.indep_hit_rate_pct,
+        "indep_samples": res.indep_samples,
+        "indep_p_value": res.indep_p_value,
+        "rolling_hit_rate_pct": res.signal_hit_rate_pct,
+        "rolling_samples": res.signal_samples,
+        "mae_pct": res.mae_pct,
+    }
+
+
 async def build_model_benchmark_report(db: AsyncSession) -> dict[str, Any]:
     """Head-to-head full-4y OOS benchmark: Expanding vs Rolling 300d vs Extreme-Only vs Volatility Alert."""
     daily_rows, coverage = await _load_5y_daily_rows(db, symbol="BZ=F")
     results: dict[str, dict[str, Any]] = {}
 
-    def _pack(res) -> dict[str, Any]:
-        return {
-            "indep_hit_rate_pct": res.indep_hit_rate_pct,
-            "indep_samples": res.indep_samples,
-            "indep_p_value": res.indep_p_value,
-            "rolling_hit_rate_pct": res.signal_hit_rate_pct,
-            "rolling_samples": res.signal_samples,
-            "mae_pct": res.mae_pct,
-        }
-
+    # One model at a time, so other slow work can take its turn in between
     for sym, price_key in (("BZ=F", "brent_close_usd"), ("CL=F", "wti_close_usd")):
+        async def wave(horizon_days: int, **options: Any) -> dict[str, Any]:
+            return _pack_wave_result(
+                await run_heavy(
+                    run_walkforward_regularized_wave,
+                    daily_rows, price_key=price_key, horizon_days=horizon_days, **options,
+                )
+            )
+
         sym_out: dict[str, Any] = {}
         for h_label, h_days in FORECAST_HORIZONS:
-            exp_10f = run_walkforward_regularized_wave(
-                daily_rows, price_key=price_key, horizon_days=h_days
-            )
-            rol_10f = run_walkforward_regularized_wave(
-                daily_rows, price_key=price_key, horizon_days=h_days, train_window_days=300
-            )
-            rol_ext = run_walkforward_regularized_wave(
-                daily_rows,
-                price_key=price_key,
-                horizon_days=h_days,
-                train_window_days=300,
-                min_prob=0.55,
-                min_margin=0.22,
-            )
-            vol_alert = run_walkforward_volatility_alert(
-                daily_rows, price_key=price_key, horizon_days=h_days, train_window_days=300
-            )
-            har_vol = run_har_volatility_ensemble(
-                daily_rows, price_key=price_key, horizon_days=h_days
-            )
-            spike_det = run_walkforward_spike_detector(
-                daily_rows, price_key=price_key, horizon_days=h_days
-            )
-            econ_dir = run_economic_directional_meta(
-                daily_rows, price_key=price_key, horizon_days=h_days
-            )
+            model_input = {"daily_rows": daily_rows, "price_key": price_key, "horizon_days": h_days}
             sym_out[h_label] = {
-                "expanding_10f": _pack(exp_10f),
-                "rolling_300d_10f": _pack(rol_10f),
-                "rolling_300d_extreme": _pack(rol_ext),
-                "big_move_volatility": vol_alert,
-                "har_volatility_ensemble": har_vol,
-                "upward_spike_detector": spike_det,
-                "economic_directional": econ_dir,
+                "expanding_10f": await wave(h_days),
+                "rolling_300d_10f": await wave(h_days, train_window_days=300),
+                "rolling_300d_extreme": await wave(h_days, train_window_days=300, min_prob=0.55, min_margin=0.22),
+                "big_move_volatility": await run_heavy(
+                    run_walkforward_volatility_alert, **model_input, train_window_days=300
+                ),
+                "har_volatility_ensemble": await run_heavy(run_har_volatility_ensemble, **model_input),
+                "upward_spike_detector": await run_heavy(run_walkforward_spike_detector, **model_input),
+                "economic_directional": await run_heavy(run_economic_directional_meta, **model_input),
             }
         # Test monthly fundamental horizons (20d & 30d) per Baumeister & Kilian literature
-        sym_out["20d_fundamental"] = _pack(
-            run_walkforward_regularized_wave(daily_rows, price_key=price_key, horizon_days=20)
-        )
-        sym_out["30d_fundamental"] = _pack(
-            run_walkforward_regularized_wave(daily_rows, price_key=price_key, horizon_days=30)
-        )
+        sym_out["20d_fundamental"] = await wave(20)
+        sym_out["30d_fundamental"] = await wave(30)
         results[sym] = sym_out
     return {
         "data_coverage": coverage,
         "horizons": [h for h, _ in FORECAST_HORIZONS],
         "benchmarks": results,
     }
-
-
-_REPLAY_CACHE: dict[tuple[str, str, int], tuple[float, ForecastReplayResponse]] = {}
-_REPLAY_CACHE_TTL_SEC = 300.0
-_REPLAY_CACHE_MAX_ENTRIES = 64
 
 
 async def build_forecast_replay(
@@ -1343,12 +1328,6 @@ async def build_forecast_replay(
     (+3d, +5d, +7d) for each individual pillar (News, Chokepoints, Dark Fleet, Macro) and Combined,
     plus automatic error grading and winner selection whenever real outcomes have matured.
     """
-    cache_key = (symbol, as_of_date.isoformat() if as_of_date else "live", window_days)
-    now_mono = time.monotonic()
-    cached = _REPLAY_CACHE.get(cache_key)
-    if cached and (now_mono - cached[0]) < _REPLAY_CACHE_TTL_SEC:
-        return cached[1]
-
     sym_label = "Brent Crude" if symbol == "BZ=F" else "WTI Crude"
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
 
@@ -1436,8 +1415,9 @@ async def build_forecast_replay(
     active_events.sort(key=lambda r: r.prior_rank_score, reverse=True)
 
     news_horizon_weighted: dict[str, list[tuple[float, float]]] = {"24h": [], "3d": [], "7d": []}
-    for rec in active_events[:25]:
-        pred = memory.predict_for_event(rec, symbol=symbol, reference_time=anchor_dt_utc)
+    leading_events = active_events[:25]
+    predictions = await run_heavy(memory.predict_for_events, leading_events, symbol, anchor_dt_utc)
+    for rec, pred in zip(leading_events, predictions):
         age_hours = max(0.0, (anchor_dt_utc - rec.first_seen_at).total_seconds() / 3600.0)
         decay = math.exp(-age_hours / 36.0)
         rank_w = max(0.2, rec.prior_rank_score / 100.0)
@@ -1832,7 +1812,7 @@ async def build_forecast_replay(
     ]
     selectable_dates = [pt.date for pt in actual_prices]
 
-    result = ForecastReplayResponse(
+    return ForecastReplayResponse(
         symbol=symbol,
         symbol_label=sym_label,
         anchor_date=anchor_date,
@@ -1846,11 +1826,3 @@ async def build_forecast_replay(
         winner_key=winner_key,
         winner_label=winner_label,
     )
-
-    if len(_REPLAY_CACHE) >= _REPLAY_CACHE_MAX_ENTRIES:
-        _REPLAY_CACHE.clear()
-    _REPLAY_CACHE[cache_key] = (now_mono, result)
-    return result
-
-
-

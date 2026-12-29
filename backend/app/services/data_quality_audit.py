@@ -30,7 +30,8 @@ from app.services.gbt_oil_model import (
     ORTHOGONAL_FEATURE_NAMES,
     build_gbt_feature_matrix,
 )
-from app.services.news_predictor import build_news_analog_memory
+from app.services.heavy_reports import plain_rows, run_heavy
+from app.services.news_predictor import HistoricalEventRecord, build_news_analog_memory
 from app.services.oil_price_predictor import _assemble_gbt_daily_rows
 from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
@@ -256,7 +257,6 @@ def audit_feature_matrix(
 async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
     """Run full end-to-end data quality & integrity audit across all forecasting tables & ML features."""
     now = datetime.now(timezone.utc)
-    today = now.date()
     cutoff_5y = (now - timedelta(days=1850)).date()
 
     price_rows = list(
@@ -300,6 +300,22 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
         ).all()
     )
     memory = await build_news_analog_memory(db, symbol="BZ=F")
+    return await run_heavy(
+        _audit_loaded_tables,
+        now, plain_rows(price_rows), plain_rows(macro_rows), plain_rows(fund_rows), pw_rows, memory.records,
+    )
+
+
+def _audit_loaded_tables(
+    now: datetime,
+    price_rows: list[Any],
+    macro_rows: list[Any],
+    fund_rows: list[Any],
+    pw_rows: list[Any],
+    news_records: list[HistoricalEventRecord],
+) -> dict[str, Any]:
+    """Audit the loaded rows of every forecasting table and the features built from them."""
+    today = now.date()
 
     # 1. Oil Prices Audit
     p_dates = [p.price_date for p in price_rows]
@@ -420,8 +436,8 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
     ]
 
     # 5. News Events Temporal Coverage Audit
-    news_by_year = Counter(r.market_aligned_at.year for r in memory.records)
-    news_nonzero_dir = sum(1 for r in memory.records if abs(r.effective_direction) > 0.05)
+    news_by_year = Counter(r.market_aligned_at.year for r in news_records)
+    news_nonzero_dir = sum(1 for r in news_records if abs(r.effective_direction) > 0.05)
 
     # 6. Full 47-Feature Matrix Audit
     daily_rows = _assemble_gbt_daily_rows(
@@ -429,7 +445,7 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
         macro_by_date=macro_by_date,
         pw_by_date=pw_by_date,
         fundamentals_rows=fund_rows,
-        news_records=memory.records,
+        news_records=news_records,
     )
     feature_audits = audit_feature_matrix(daily_rows, price_key="brent_close_usd")
 
@@ -490,8 +506,8 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
             "eia_weeks": len(eia_rows),
         },
         "news_coverage": {
-            "total_events": len(memory.records),
-            "nonzero_direction_pct": round((news_nonzero_dir / max(1, len(memory.records))) * 100.0, 1),
+            "total_events": len(news_records),
+            "nonzero_direction_pct": round((news_nonzero_dir / max(1, len(news_records))) * 100.0, 1),
             "events_by_year": dict(sorted(news_by_year.items())),
         },
         "findings": findings,
@@ -524,7 +540,21 @@ async def build_spike_forensics_report(
     price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
     daily_rows, _ = await _load_5y_daily_rows(db, symbol=symbol)
     memory = await build_news_analog_memory(db, symbol=symbol)
+    return await run_heavy(
+        _find_spikes, daily_rows, memory.records, symbol, price_key, top_n, horizon_days, min_separation_days
+    )
 
+
+def _find_spikes(
+    daily_rows: list[dict[str, Any]],
+    news_records: list[HistoricalEventRecord],
+    symbol: str,
+    price_key: str,
+    top_n: int,
+    horizon_days: int,
+    min_separation_days: int,
+) -> dict[str, Any]:
+    """Pick the largest rises that are far enough apart, and describe the days before each."""
     priced = [r for r in daily_rows if r.get(price_key) is not None and float(r[price_key]) > 0]
     n = len(priced)
     if n < horizon_days + 30:
@@ -566,7 +596,7 @@ async def build_spike_forensics_report(
         # Pre-spike 7-day window news headlines (strictly <= start_d, zero leakage)
         win_start = start_d - timedelta(days=7)
         pre_news = [
-            r for r in memory.records
+            r for r in news_records
             if win_start <= r.market_aligned_at.date() <= start_d
         ]
         pre_news.sort(key=lambda r: r.prior_rank_score, reverse=True)

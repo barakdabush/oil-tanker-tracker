@@ -74,7 +74,6 @@ async def collect_samples(
             anchors = anchors[-max_dates:]
         print(f"[{symbol}] replaying {len(anchors)} anchor dates", file=sys.stderr)
         for i, anchor in enumerate(anchors, 1):
-            opp._REPLAY_CACHE.clear()
             async with async_session() as db:
                 replay = await opp.build_forecast_replay(db, symbol=symbol, as_of_date=anchor, window_days=30)
             if replay.anchor_date != anchor or replay.anchor_price_usd <= 0:

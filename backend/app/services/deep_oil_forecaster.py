@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.market_bars import MarketBarDaily
 from app.models.ml_artifact import MLModelArtifact
 from app.schemas.forecast import DeepHorizonForecast, DeepModelForecast
+from app.services.heavy_reports import run_heavy
 
 logger = logging.getLogger(__name__)
 
@@ -477,9 +478,10 @@ async def _load_cached_bundle(db: AsyncSession) -> Optional[_LoadedBundle]:
         key = f"db:{art.trained_at.isoformat() if art.trained_at else '0'}:{len(art.model_blob)}"
         if _BUNDLE_CACHE is not None and _BUNDLE_CACHE.key == key:
             return _BUNDLE_CACHE
-        _BUNDLE_CACHE = load_bundle_bytes(bytes(art.model_blob), cache_key=key)
-        logger.info("loaded deep_quantile ONNX bundle from DB (%d models)", len(_BUNDLE_CACHE.sessions))
-        return _BUNDLE_CACHE
+        bundle = await run_heavy(load_bundle_bytes, bytes(art.model_blob), cache_key=key)
+        logger.info("loaded deep_quantile ONNX bundle from DB (%d models)", len(bundle.sessions))
+        _BUNDLE_CACHE = bundle
+        return bundle
 
     local_path = os.environ.get("DEEP_MODEL_BUNDLE_PATH")
     if local_path and Path(local_path).is_file():
@@ -487,9 +489,10 @@ async def _load_cached_bundle(db: AsyncSession) -> Optional[_LoadedBundle]:
         key = f"file:{p}:{p.stat().st_mtime_ns}"
         if _BUNDLE_CACHE is not None and _BUNDLE_CACHE.key == key:
             return _BUNDLE_CACHE
-        _BUNDLE_CACHE = load_bundle_bytes(p.read_bytes(), cache_key=key)
-        logger.info("loaded deep_quantile ONNX bundle from %s (%d models)", p, len(_BUNDLE_CACHE.sessions))
-        return _BUNDLE_CACHE
+        bundle = await run_heavy(load_bundle_bytes, p.read_bytes(), cache_key=key)
+        logger.info("loaded deep_quantile ONNX bundle from %s (%d models)", p, len(bundle.sessions))
+        _BUNDLE_CACHE = bundle
+        return bundle
 
     return None
 
@@ -497,7 +500,7 @@ async def _load_cached_bundle(db: AsyncSession) -> Optional[_LoadedBundle]:
 async def store_deep_model_bundle(db: AsyncSession, raw_bytes: bytes) -> dict[str, Any]:
     """Validate and upsert a gzipped ONNX ensemble bundle into ``ml_model_artifacts``."""
     global _BUNDLE_CACHE
-    loaded = load_bundle_bytes(raw_bytes, cache_key="upload")
+    loaded = await run_heavy(load_bundle_bytes, raw_bytes, cache_key="upload")
     meta = loaded.meta
     cutoff_str = meta.get("data_cutoff")
     cutoff_date = date.fromisoformat(cutoff_str) if isinstance(cutoff_str, str) and len(cutoff_str) >= 10 else None
@@ -570,7 +573,8 @@ async def get_deep_model_forecast(
             nv_rows = (await db.execute(nv_q.group_by("d"))).all()
             news_counts = {r[0]: float(r[1]) for r in nv_rows if r[0] is not None}
 
-        return predict_deep_model_from_bars(
+        return await run_heavy(
+            predict_deep_model_from_bars,
             bars_by_sym, symbol, bundle, spot_override=spot_override, news_counts_by_date=news_counts
         )
     except Exception as exc:

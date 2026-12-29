@@ -37,6 +37,7 @@ from app.services.gbt_oil_model import (
     run_har_volatility_ensemble,
     run_walkforward_spike_detector,
 )
+from app.services.heavy_reports import run_heavy
 from app.services.news_predictor import build_news_analog_memory
 from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
 
@@ -96,7 +97,7 @@ async def load_latest_artifacts(
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         try:
-            model_obj = deserialize_model(r.model_blob)
+            model_obj = await run_heavy(deserialize_model, r.model_blob)
         except Exception as exc:
             logger.warning(
                 "Failed to deserialize MLModelArtifact %s/%s/%s: %s",
@@ -244,7 +245,7 @@ async def train_all_models(
     symbols: tuple[str, ...] = TRAIN_SYMBOLS,
 ) -> dict[str, Any]:
     """Train and persist all 6 ML risk models per symbol (with OOS safety gate)."""
-    from app.services.oil_price_predictor import _BOTTOM_LINE_CACHE
+    from app.services.forecast_reports import bottom_line_reports
 
     t0 = time.monotonic()
     saved = 0
@@ -261,7 +262,7 @@ async def train_all_models(
 
         for h_label, h_days in TRAIN_HORIZONS:
             # 1. HAR-OVX-ML Volatility Ensemble
-            vol_res, vol_pair, vol_n = await asyncio.to_thread(
+            vol_res, vol_pair, vol_n = await run_heavy(
                 run_har_volatility_ensemble,
                 daily_rows,
                 price_key,
@@ -294,7 +295,7 @@ async def train_all_models(
                 logger.warning("MLModelTrainer: skipped %s har_volatility %s (auc=%s)", sym, h_label, vol_auc)
 
             # 2. Supply-Shock Spike Radar
-            sp_res, sp_clf, sp_n = await asyncio.to_thread(
+            sp_res, sp_clf, sp_n = await run_heavy(
                 run_walkforward_spike_detector,
                 daily_rows,
                 price_key,
@@ -328,7 +329,7 @@ async def train_all_models(
 
         await db.commit()
         clear_artifact_cache(sym)
-        _BOTTOM_LINE_CACHE.pop(sym, None)
+        bottom_line_reports.clear()
 
     elapsed = round(time.monotonic() - t0, 1)
     logger.info("MLModelTrainer: saved=%d skipped=%d in %.1fs", saved, skipped, elapsed)

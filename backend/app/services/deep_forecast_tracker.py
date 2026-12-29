@@ -22,6 +22,7 @@ from app.database import async_session
 from app.models.deep_forecast_snapshot import DeepForecastSnapshot
 from app.models.market_bars import MarketBarDaily
 from app.services.deep_oil_forecaster import _load_cached_bundle, predict_deep_model_from_bars
+from app.services.heavy_reports import run_heavy
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,7 @@ async def record_and_score_snapshots(db: AsyncSession) -> dict[str, int]:
                     for s, bl in bars_by_sym.items()
                 }
                 try:
-                    fc = await asyncio.to_thread(predict_deep_model_from_bars, trunc, sym, bundle)
+                    fc = await run_heavy(predict_deep_model_from_bars, trunc, sym, bundle)
                     recorded += await _upsert_forecast_snapshots(db, fc)
                 except Exception as exc:
                     logger.debug("skip snapshot %s %s: %s", sym, d, exc)
