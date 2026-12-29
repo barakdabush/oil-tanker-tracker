@@ -36,6 +36,7 @@ from app.services.news_clusterer import (
     is_commentary_headline,
     normalize_domain_token,
 )
+from app.services.similar_event_history import summarize_similar_event_moves
 
 PREDICTION_HORIZONS: tuple[tuple[str, int, str], ...] = (
     ("4h", 4, "ret_4h"),
@@ -444,6 +445,9 @@ class NewsAnalogMemory:
                 error_pct=error_pct,
                 abs_error_pct=abs_error_pct,
                 direction_correct=direction_correct,
+                history=summarize_similar_event_moves(
+                    (cand.market_aligned_at, cand.returns[h_code]) for _, cand in eligible
+                ),
             )
             horizons_out[h_code] = hp
 

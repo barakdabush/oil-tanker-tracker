@@ -53,6 +53,17 @@ class SimilarNewsAnalog(BaseModel):
     ret_7d_pct: Optional[float] = None
 
 
+class SimilarEventHistory(BaseModel):
+    """Real price moves after similar past events. The figures are None when there are too few events."""
+
+    event_count: int = 0
+    event_day_count: int = 0  # Different start days: headlines of one day saw the same price move
+    min_event_days: int
+    median_pct: Optional[float] = None
+    lowest_pct: Optional[float] = None
+    highest_pct: Optional[float] = None
+
+
 class HorizonPrediction(BaseModel):
     horizon: str
     expected_return_pct: float
@@ -70,6 +81,7 @@ class HorizonPrediction(BaseModel):
     error_pct: Optional[float] = None
     abs_error_pct: Optional[float] = None
     direction_correct: Optional[bool] = None
+    history: Optional[SimilarEventHistory] = None
 
 
 class EventPricePrediction(BaseModel):
