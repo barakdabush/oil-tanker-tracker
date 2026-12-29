@@ -87,8 +87,6 @@ export default function AlertsPage() {
     });
   }, []);
 
-  const totalDarkCount = fleetStatus?.currently_dark ?? 0;
-
   const spoofKpis = spoofingOverview?.kpis;
   const spoofEvents = spoofingOverview?.events ?? [];
 
@@ -120,9 +118,13 @@ export default function AlertsPage() {
             <div className="stat-card-icon">📡</div>
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-red)" } as React.CSSProperties}>
-            <div className="stat-card-label">Dark Vessels</div>
-            <div className="stat-card-value">{totalDarkCount.toLocaleString()}</div>
-            <div className="stat-card-sub">AIS transponder off &gt; 6h</div>
+            <div className="stat-card-label">Possibly Dark</div>
+            <div className="stat-card-value">{fleetStatus?.currently_dark.toLocaleString() ?? "—"}</div>
+            <div className="stat-card-sub">
+              Went silent while sailing where we hear ships
+              {fleetStatus?.silent_unclear != null &&
+                ` · ${fleetStatus.silent_unclear.toLocaleString()} others silent in port, at anchor or unclear`}
+            </div>
             <div className="stat-card-icon">⚫</div>
           </div>
           <div className="stat-card" style={{ "--card-accent": "var(--accent-purple)" } as React.CSSProperties}>

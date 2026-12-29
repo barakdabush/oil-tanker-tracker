@@ -65,7 +65,8 @@ async def test_a_hidden_barge_is_not_dark_and_not_in_the_list_of_its_port(db, se
     db.execute(ship(244000002, **in_port, imo=9308065))
     for mmsi, status in ((244000001, "dark"), (244000002, "dark"), (244000001, "out_of_coverage")):
         db.execute(
-            "INSERT INTO ais_gaps (id, mmsi, gap_start, status, spoofing_suspected) VALUES (gen_random_uuid(), %s, now(), %s, false)",
+            "INSERT INTO ais_gaps (id, mmsi, gap_start, status, silence_reason, spoofing_suspected) "
+            "VALUES (gen_random_uuid(), %s, now(), %s, 'silent_inside_coverage', false)",
             (mmsi, status),
         )
 

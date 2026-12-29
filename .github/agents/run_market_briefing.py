@@ -174,10 +174,10 @@ def build_deterministic_fallback(ctx: dict) -> tuple[str, dict]:
         f"${wti if wti is not None else 'N/A'}. News flow over the last 24h shows "
         f"{news.get('events_24h', 0)} clustered events ({pressure}, score {net_p:+.2f}) "
         f"with {analytics.get('total_vessels', 0)} tracked tankers and "
-        f"{analytics.get('currently_dark', 0)} active dark-fleet alerts."
+        f"{analytics.get('currently_dark', 0)} possibly dark (silent at sea where ships are normally heard)."
     )
     key_points = [
-        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at berth, {analytics.get('waiting', 0)} waiting at anchor, {analytics.get('currently_dark', 0)} dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
+        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at berth, {analytics.get('waiting', 0)} waiting at anchor, {analytics.get('currently_dark', 0)} possibly dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
         f"24h News Intel: {news.get('events_24h', 0)} events ({news.get('high_impact_events_24h', 0)} high-rank), net pressure {net_p:+.2f} ({pressure}).",
     ]
     top_evs = news.get("top_events") or []

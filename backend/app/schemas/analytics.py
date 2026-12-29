@@ -36,7 +36,8 @@ class FleetStatus(BaseModel):
     stopped_at_sea: int
     state_unknown: int
     # Silent for longer
-    currently_dark: int  # silent where our AIS coverage would have heard them
+    currently_dark: int  # possibly AIS off: went silent while sailing where we hear ships (app/utils/dark_ships.py)
+    silent_unclear: int  # silent in port, at anchor or for a reason that we do not know
     out_of_range: int  # silent outside AIS coverage (not evidence of AIS being off)
     silent_not_judged: int  # nobody worked out why, mostly ships last heard long ago
     # The last known cargo of all ships, whichever group they are in

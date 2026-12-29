@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from app.utils.dark_ships import is_possibly_dark
 
 
 class AISGapResponse(BaseModel):
@@ -25,6 +27,12 @@ class AISGapResponse(BaseModel):
     motion_source: Optional[str] = None
     motion_speed_kn: Optional[float] = None
     motion_course: Optional[float] = None
+
+    @computed_field
+    @property
+    def possibly_dark(self) -> bool:
+        """Silent now, and since it sailed where we hear ships. A dark gap can also be a ship silent in port."""
+        return is_possibly_dark(self.status, self.silence_reason)
 
     class Config:
         from_attributes = True

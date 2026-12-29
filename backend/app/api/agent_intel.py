@@ -102,6 +102,7 @@ async def get_agent_intel_context(
         stopped_at_sea=fleet.stopped_at_sea,
         out_of_range=fleet.out_of_range,
         currently_dark=fleet.currently_dark,
+        silent_unclear=fleet.silent_unclear,
         ongoing_sts=ongoing_sts,
         cargo_events_24h=cargo_events_24h,
         daily_volume_barrels=round(daily_volume_barrels, 1),

@@ -11,6 +11,7 @@ from app.models import AISGap, CargoEvent, STSEvent, Vessel
 from app.schemas import FleetStatus
 from app.services.ship_records import is_latest_record, of_shown_ship
 from app.services.vessel_state_classifier import DARK_AGE_HOURS
+from app.utils.dark_ships import possibly_dark, silent_for_unclear_reason
 from app.utils.port_calls import BERTHED_STATE
 from app.utils.port_zones import commercial_tanker_filter
 
@@ -39,8 +40,8 @@ def fleet_query(now: datetime) -> Select:
     )
     heard = func.coalesce(Vessel.last_seen >= now - timedelta(hours=DARK_AGE_HOURS), False)
     state_known = func.coalesce(Vessel.operational_state.in_(_KNOWN_STATES), False)
-    dark = open_gap.c.status.in_(["dark", "extended_dark"])
-    out_of_range = open_gap.c.status == "out_of_coverage"
+    out_of_range = func.coalesce(open_gap.c.status == "out_of_coverage", False)
+    judged = or_(possibly_dark(open_gap.c), silent_for_unclear_reason(open_gap.c), out_of_range)
 
     def ships(*conditions):
         return func.count().filter(*conditions)
@@ -50,9 +51,10 @@ def fleet_query(now: datetime) -> Select:
             func.count().label("total_vessels"),
             *(ships(heard, Vessel.operational_state.in_(states)).label(group) for group, states in STATES_BY_GROUP.items()),
             ships(heard, ~state_known).label("state_unknown"),
-            ships(~heard, dark).label("currently_dark"),
+            ships(~heard, possibly_dark(open_gap.c)).label("currently_dark"),
+            ships(~heard, silent_for_unclear_reason(open_gap.c)).label("silent_unclear"),
             ships(~heard, out_of_range).label("out_of_range"),
-            ships(~heard, ~func.coalesce(or_(dark, out_of_range), False)).label("silent_not_judged"),
+            ships(~heard, ~judged).label("silent_not_judged"),
             ships(Vessel.cargo_status == "laden").label("loaded"),
             ships(Vessel.cargo_status == "ballast").label("ballast"),
         )

@@ -13,7 +13,8 @@ class AgentAnalyticsContext(BaseModel):
     waiting: int = 0  # at anchor near a port
     stopped_at_sea: int = 0
     out_of_range: int = 0  # silent where we rarely hear ships
-    currently_dark: int = 0
+    currently_dark: int = 0  # possibly AIS off: went silent while sailing where we hear ships
+    silent_unclear: int = 0  # silent in port, at anchor or for a reason that we do not know
     ongoing_sts: int = 0
     cargo_events_24h: int = 0
     daily_volume_barrels: float = 0.0

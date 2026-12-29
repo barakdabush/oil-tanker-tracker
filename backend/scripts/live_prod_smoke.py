@@ -125,7 +125,7 @@ def check_fleet_status(base: str, timeout: int, retries: int) -> str:
     require(isinstance(fs, dict), "Expected dict from /api/analytics/fleet-status")
     groups = (
         "in_transit", "at_port", "waiting", "stopped_at_sea", "state_unknown",
-        "currently_dark", "out_of_range", "silent_not_judged",
+        "currently_dark", "silent_unclear", "out_of_range", "silent_not_judged",
     )
     for field in ("total_vessels", *groups, "loaded", "ballast"):
         val = fs.get(field)
@@ -168,17 +168,17 @@ def check_sanctions(base: str, timeout: int, retries: int) -> str:
 def check_dark_fleet(base: str, timeout: int, retries: int) -> str:
     _, rows = fetch_json(f"{base}/api/alerts/dark-fleet?limit=50", timeout=timeout, retries=retries)
     require(isinstance(rows, list), "Expected list from /api/alerts/dark-fleet")
-    prev_rank = -1
+    prev_rank = (False, -1)
     named = 0
     for idx, row in enumerate(rows):
         require(isinstance(row, dict), f"Row {idx} is not a dict")
         require("vessel_name" in row, f"Missing vessel_name key on row {idx} (MMSI {row.get('mmsi')})")
         if row.get("vessel_name"):
             named += 1
-        rank = DARK_SEVERITY_ORDER.get(str(row.get("status", "")), 99)
+        rank = (not row.get("possibly_dark"), DARK_SEVERITY_ORDER.get(str(row.get("status", "")), 99))
         require(
             rank >= prev_rank,
-            f"Dark fleet not sorted by severity at index {idx}: {row.get('status')!r} after rank {prev_rank}",
+            f"Dark fleet not sorted with possibly dark ships first, then by severity, at index {idx}: {row.get('status')!r} after rank {prev_rank}",
         )
         prev_rank = rank
     return f"rows={len(rows)} named={named}"

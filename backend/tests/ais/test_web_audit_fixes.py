@@ -176,7 +176,7 @@ def test_clean_ofac_program_and_csv_parser():
 async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts(monkeypatch):
     ships = SimpleNamespace(_mapping={
         "total_vessels": 120, "in_transit": 60, "at_port": 25, "waiting": 10, "stopped_at_sea": 6, "state_unknown": 1,
-        "currently_dark": 9, "out_of_range": 4, "silent_not_judged": 5, "loaded": 55, "ballast": 42,
+        "currently_dark": 7, "silent_unclear": 2, "out_of_range": 4, "silent_not_judged": 5, "loaded": 55, "ballast": 42,
     })
 
     def one_row(row):
@@ -193,7 +193,7 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert fleet.waiting == 10
     assert fleet.loaded == 55
     assert fleet.ballast == 42
-    assert fleet.currently_dark == 9
+    assert fleet.currently_dark == 7
     assert fleet.out_of_range == 4
 
     # Sequence of queries in get_dashboard: ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
@@ -222,7 +222,7 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert dash.fleet.ballast == 42
     assert dash.congested_chokepoints == 1
     assert dash.daily_volume_barrels == 5_000_000
-    assert dash.active_alerts == 9 + 3 + 1  # out-of-range ships are not alerts
+    assert dash.active_alerts == 7 + 3 + 1  # ships out of range or silent in port are no alerts
     assert dash.fleet.out_of_range == 4
     assert dash.daily_volume_barrels == 5_000_000.0
 

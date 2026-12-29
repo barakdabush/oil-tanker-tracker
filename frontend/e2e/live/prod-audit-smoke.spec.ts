@@ -181,7 +181,7 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     const fleetResp = await fleetRespPromise;
     const fleetJson = await fleetResp.json();
 
-    const darkKpiValue = page.locator('.stat-card', { hasText: 'Dark Vessels' }).locator('.stat-card-value');
+    const darkKpiValue = page.locator('.stat-card', { hasText: 'Possibly Dark' }).locator('.stat-card-value');
     await expect(darkKpiValue).toHaveText(Number(fleetJson.currently_dark).toLocaleString(), { timeout: 15_000 });
 
     // Every chokepoint says how many tankers passed, or that we hear none there

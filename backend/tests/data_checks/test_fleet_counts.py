@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.api.alerts import list_dark_fleet
 from app.api.analytics import get_dashboard, get_fleet_status
 from app.schemas import FleetStatus
 from tests.data_checks.cases import ship
@@ -63,3 +64,21 @@ async def test_a_ship_that_is_heard_again_is_not_dark(db, groups):
     db.execute(ship(311000001, operational_state="'in_transit_laden'"))
     db.execute(_gap(311000001, "dark", "silent_inside_coverage"))
     assert await groups() == {"in_transit": 1}
+
+
+async def test_a_ship_silent_in_port_or_for_an_unclear_reason_is_not_dark(db, groups, session):
+    reasons = (
+        "silent_inside_coverage", "silent_near_port", "silent_while_stationary", "silent_motion_unknown", "coverage_unknown",
+        "probably_changed_mmsi",
+    )
+    for number, reason in enumerate(reasons):
+        db.execute(_silent(311000001 + number))
+        db.execute(_gap(311000001 + number, "dark" if number == 0 else "extended_dark", reason, hours=30 + number))
+    db.execute(_silent(311000010))
+    db.execute(_gap(311000010, "dark", "x").replace("'x'", "NULL"))
+    assert await groups() == {"currently_dark": 1, "silent_unclear": 6}
+    assert (await get_dashboard(db=session)).active_alerts == 1
+
+    listed = await list_dark_fleet(status=None, limit=50, db=session)
+    assert (len(listed), [gap.mmsi for gap in listed if gap.possibly_dark]) == (7, [311000001])
+    assert listed[0].mmsi == 311000001  # Before the longer silences that say less

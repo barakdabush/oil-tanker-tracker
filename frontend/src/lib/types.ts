@@ -380,6 +380,8 @@ export interface AISGap {
   status: "monitoring" | "dark" | "extended_dark" | "resolved";
   spoofing_suspected: boolean;
   near_port_on_reappear: string | null;
+  /** Went silent while sailing where we hear ships. A dark gap can also be a ship silent in port. */
+  possibly_dark: boolean;
 }
 
 // ─── STS Event Types ────────────────────────────────────────────────────────
@@ -710,9 +712,18 @@ export interface TopRoute {
 export interface FleetStatus {
   total_vessels: number;
   in_transit: number;
+  /** At a berth. */
   at_port: number;
+  /** At anchor near a port. */
+  waiting: number;
+  stopped_at_sea: number;
+  state_unknown: number;
+  /** Possibly AIS off: went silent while sailing where we hear ships. */
   currently_dark: number;
-  out_of_range?: number;
+  /** Silent in port, at anchor or for a reason that we do not know. */
+  silent_unclear: number;
+  out_of_range: number;
+  silent_not_judged: number;
   loaded: number;
   ballast: number;
 }
