@@ -17,6 +17,7 @@ from app.models import (
 from app.services.chokepoint_traffic import get_chokepoint_statuses, load_counted_days
 from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
 from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.oil_stock import load_latest_oil_snapshot, summarize_oil_stock
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
 from app.services.ship_records import of_shown_ship
 from app.schemas import (
@@ -410,10 +411,11 @@ async def get_oil_flow_pulse(
 ):
     """Headline seaborne oil flow pulse + selectable daily feature time-series.
 
-    Computes deduplicated commercial-tanker laden barrels moved across tracked
-    chokepoints (last 24h rolling vs 30-day completed-day baseline), laden vs.
-    ballast split, floating storage (laden stationary >=7d), per-chokepoint
-    breakdown, and a unified daily feature series (X = days, Y = chosen feature).
+    Computes deduplicated commercial-tanker laden barrels through tracked
+    chokepoints (last 24h rolling vs 30-day completed-day baseline; a ship counts at
+    each strait it passes), laden vs. ballast split, per-chokepoint breakdown, and a
+    unified daily feature series (X = days, Y = chosen feature). The oil at sea and its
+    parts come from the latest oil-on-water snapshot, and are null when it lacks them.
     """
     from app.utils.cargo import LADEN_BARRELS_PER_DWT
 
@@ -529,41 +531,8 @@ async def get_oil_flow_pulse(
     ).all()
     rolling_24h_rows = [r for r in rolling_24h_rows if r.chokepoint_id in counted]
 
-    # 3. Live floating storage & in-transit laden oil on water (last 24h active laden tankers)
-    live_water = (
-        await db.execute(
-            text(f"""
-                SELECT
-                    COUNT(*) FILTER (
-                        WHERE operational_state = 'floating_storage'
-                           OR (
-                               operational_state IN ('anchored_waiting', 'idle_drifting')
-                               AND state_since IS NOT NULL
-                               AND state_since <= NOW() - INTERVAL '7 days'
-                           )
-                    ) AS floating_storage_vessels,
-                    COALESCE(SUM(COALESCE(dwt, 0.0) * :bbl_per_dwt) FILTER (
-                        WHERE operational_state = 'floating_storage'
-                           OR (
-                               operational_state IN ('anchored_waiting', 'idle_drifting')
-                               AND state_since IS NOT NULL
-                               AND state_since <= NOW() - INTERVAL '7 days'
-                           )
-                    ), 0.0) AS floating_storage_bbl,
-                    COUNT(*) FILTER (WHERE operational_state = 'in_transit_laden') AS in_transit_laden_vessels,
-                    COALESCE(SUM(COALESCE(dwt, 0.0) * :bbl_per_dwt) FILTER (
-                        WHERE operational_state = 'in_transit_laden'
-                    ), 0.0) AS in_transit_laden_bbl
-                FROM vessels v
-                WHERE last_seen >= NOW() - INTERVAL '24 hours'
-                  AND superseded_by_mmsi IS NULL
-                  AND {COMMERCIAL_TANKER_SQL_PREDICATE}
-                  AND cargo_status = 'laden'
-                  AND (COALESCE(length, 0) >= 120 OR COALESCE(dwt, 0) >= 10000)
-            """),
-            {"bbl_per_dwt": LADEN_BARRELS_PER_DWT},
-        )
-    ).one()
+    # 3. Oil at sea now, from the same estimate as the oil on water card
+    oil_stock = summarize_oil_stock(await load_latest_oil_snapshot(db))
 
     # 4. Daily contextual series: port cargo, floating storage + dark ships, Brent close
     cargo_day = func.date(func.timezone("UTC", func.coalesce(CargoEvent.departure_time, CargoEvent.created_at)))
@@ -729,11 +698,6 @@ async def get_oil_flow_pulse(
         else None
     )
 
-    live_fs_vessels = int(live_water.floating_storage_vessels or 0)
-    live_fs_mbbl = round(float(live_water.floating_storage_bbl or 0.0) / 1e6, 2)
-    live_transit_vessels = int(live_water.in_transit_laden_vessels or 0)
-    live_transit_mbbl = round(float(live_water.in_transit_laden_bbl or 0.0) / 1e6, 2)
-
     # Build contiguous daily series for the requested `days` window
     series_start = today_utc - timedelta(days=days - 1)
     daily_series = []
@@ -746,7 +710,6 @@ async def get_oil_flow_pulse(
         if d_str in brent_daily_map:
             last_brent = brent_daily_map[d_str]
         snap = snap_daily_map.get(d_str, {})
-        fs_val = live_fs_vessels if d == today_utc else snap.get("floating_storage_vessels")
 
         if slot:
             known = slot["laden"] + slot["ballast"]
@@ -770,7 +733,7 @@ async def get_oil_flow_pulse(
                     "coverage_pct": cov,
                     "avg_laden_dwt_kt": avg_dwt_kt,
                     "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
-                    "floating_storage_vessels": fs_val,
+                    "floating_storage_vessels": snap.get("floating_storage_vessels"),
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
                 }
@@ -789,7 +752,7 @@ async def get_oil_flow_pulse(
                     "coverage_pct": None,
                     "avg_laden_dwt_kt": None,
                     "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
-                    "floating_storage_vessels": fs_val,
+                    "floating_storage_vessels": snap.get("floating_storage_vessels"),
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
                 }
@@ -810,10 +773,7 @@ async def get_oil_flow_pulse(
             "unknown_transits_24h": unknown_24h,
             "laden_share_pct": laden_share_24h,
             "coverage_pct": coverage_24h,
-            "floating_storage_vessels": live_fs_vessels,
-            "floating_storage_mbbl": live_fs_mbbl,
-            "in_transit_laden_vessels": live_transit_vessels,
-            "in_transit_laden_mbbl": live_transit_mbbl,
+            **oil_stock,
         },
         "chokepoints": chokepoints_out,
         "daily_series": daily_series,
@@ -838,9 +798,7 @@ async def get_oil_on_water(
     from app.services.oil_on_water_estimator import OilOnWaterEstimator
 
     now_utc = datetime.now(timezone.utc)
-    latest = (
-        await db.execute(select(OilOnWaterSnapshot).order_by(desc(OilOnWaterSnapshot.time)).limit(1))
-    ).scalar_one_or_none()
+    latest = await load_latest_oil_snapshot(db)
     if latest is not None:
         as_of, current = latest.time, dict(latest.detail)
     else:  # no snapshot yet (fresh deploy): compute one now, without storing it

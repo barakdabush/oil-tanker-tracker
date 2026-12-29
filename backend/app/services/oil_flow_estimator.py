@@ -7,11 +7,12 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, desc, select, text
+from sqlalchemy import and_, select, text
 
 from app.config import settings
 from app.database import async_session
-from app.models import OilFlowEstimate, OilOnWaterSnapshot, Vessel
+from app.models import OilFlowEstimate, Vessel
+from app.services.oil_stock import load_latest_oil_snapshot
 from app.utils.oil_flow import WINDOW_DAYS, FlowEstimate, ShipSpec, band_of_class, estimate_flow
 from app.utils.oil_on_water import OCEAN_MIN_DWT, OCEAN_MIN_LENGTH_M
 from app.utils.port_zones import commercial_tanker_filter
@@ -88,9 +89,7 @@ class OilFlowEstimator:
             for r in sorted(rows, key=lambda r: r.mmsi not in ship_of):  # On a shared day the record heard last wins
                 daily[ship_of.get(r.mmsi, r.mmsi)][r.day] = r.draft
 
-        stock = (
-            await session.execute(select(OilOnWaterSnapshot).order_by(desc(OilOnWaterSnapshot.time)).limit(1))
-        ).scalar_one_or_none()
+        stock = await load_latest_oil_snapshot(session)
         if stock is not None and now - stock.time > STOCK_MAX_AGE:
             logger.warning(f"Oil flow: latest oil-on-water snapshot is from {stock.time}; flow not published")
             stock = None
