@@ -32,6 +32,7 @@ from app.models import (
     VesselSchedule,
     VesselStateHistory,
 )
+from app.services.floating_storage import can_store_oil, is_storage_place
 from app.services.state_intervals import load_lying_since
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.services.mmsi_changes import CHANGED_MMSI
@@ -640,8 +641,13 @@ class VesselStateClassifier:
                                 nearest_port_id = pid
 
                     age_hours = (now - v.last_seen).total_seconds() / 3600.0 if v.last_seen else 999.0
-                    stationary_days = 0.0
-                    if v.operational_state in LYING_AT_SEA_STATES and v.state_since:
+                    stationary_days = 0.0  # Only of ships that can be floating storage
+                    if (
+                        v.operational_state in LYING_AT_SEA_STATES
+                        and v.state_since
+                        and can_store_oil(v)
+                        and is_storage_place(v.last_lat, v.last_lon)
+                    ):
                         stationary_days = (now - v.state_since).total_seconds() / 86400.0
 
                     small_craft = is_small_barge_or_harbor_craft(

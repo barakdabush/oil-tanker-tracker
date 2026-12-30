@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Floating storage counts only large oil tankers outside ports
 - Daily charts count possibly dark and floating storage ships correctly, also for past days
 - Removed price forecasts that never beat a simple guess; only proven big-move odds remain
 - Ships on the UK sanctions list now show as sanctioned, beside the US list

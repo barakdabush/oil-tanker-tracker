@@ -18,7 +18,7 @@ const NO_SPLIT = Object.fromEntries(Object.keys(STOCK).map((name) => [name, null
 async function openAnalytics(page: Page, stock: object) {
   const daily_series = [3, 2, 1].map((n) => ({
     date: day(n), is_partial_day: false, laden_mbbl: 80 + n, laden_transits: 90, ballast_transits: 80, unknown_transits: 5, total_transits: 175,
-    laden_share_pct: 53, coverage_pct: 97, avg_laden_dwt_kt: 100, cargo_events_mbbl: 1, floating_storage_vessels: 20, dark_vessels: 950, brent_close: 70,
+    laden_share_pct: 53, coverage_pct: 97, avg_laden_dwt_kt: 100, cargo_events_mbbl: 1, floating_storage_vessels: n > 2 ? 4 : 9, is_floating_storage_step: n === 2, dark_vessels: 950, brent_close: 70,
   }));
   await page.route("**/api/**", (r) =>
     new URL(r.request().url()).pathname.endsWith("/oil-flow-pulse")
@@ -61,4 +61,15 @@ test("oil through all straits says that a ship counts at each strait, one strait
   await expect(perStrait).toHaveCount(0);
   await page.getByLabel("Select daily feature").selectOption("dark_vessels");
   await expect(page.getByText("They may have turned their signal off")).toBeVisible();
+});
+
+test("floating storage marks the day on which it changed only because we hear other ships", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await openAnalytics(page, STOCK);
+  const note = page.getByTestId("floating-storage-step");
+  await expect(page.getByText("Oil Through Straits (Last 24h)")).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await page.getByLabel("Select daily feature").selectOption("floating_storage_vessels");
+  await expect(note).toContainText("is not news");
+  await expect(page.locator('.recharts-reference-line line[stroke="#94a3b8"]')).toHaveCount(1);
 });

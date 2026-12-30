@@ -86,6 +86,19 @@ def counted_days(monkeypatch):
     return days
 
 
+@pytest.fixture(autouse=True)
+def coverage_steps(monkeypatch):
+    """The days on which we heard far more or fewer ships"""
+    days = set()
+
+    async def load(_db, since):
+        all_days = [since + timedelta(days=n) for n in range((TODAY - since).days)]
+        return [(SimpleNamespace(day=day), day in days) for day in all_days]
+
+    monkeypatch.setattr("app.api.analytics.load_days", load)
+    return days
+
+
 async def _yesterday(db):
     result = await get_oil_flow_pulse(days=30, chokepoint_id=None, db=db)
     return next(day for day in result["daily_series"] if day["date"] == str(YESTERDAY))
@@ -157,3 +170,12 @@ async def test_todays_floating_storage_is_counted_like_the_days_before(monkeypat
     monkeypatch.setitem(SERIES, "oil_market_snapshots", [*SERIES["oil_market_snapshots"], today])
     result = await get_oil_flow_pulse(days=30, chokepoint_id=None, db=_FakeDB(oil_snapshot=_snapshot()))
     assert [day["floating_storage_vessels"] for day in result["daily_series"][-2:]] == [4, 5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days_ago", [3, 28])  # The second change was before the first day of the chart
+async def test_floating_storage_is_marked_a_week_after_our_coverage_changed(coverage_steps, days_ago):
+    marked = TODAY - timedelta(days=days_ago)
+    coverage_steps.add(marked - timedelta(days=7))
+    result = await get_oil_flow_pulse(days=30, chokepoint_id=None, db=_FakeDB())
+    assert [day["date"] for day in result["daily_series"] if day["is_floating_storage_step"]] == [str(marked)]

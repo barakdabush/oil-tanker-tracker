@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AISGap, Vessel, VesselStateHistory
+from app.services.floating_storage import can_store_oil, is_storage_place
 from app.services.ship_records import of_shown_ship
 from app.services.state_intervals import MAX_STAY, load_state_intervals
 from app.utils.dark_ships import SUSPICIOUS_REASONS, was_possibly_dark
@@ -80,7 +81,10 @@ async def count_floating_storage(session: AsyncSession, first: date, last: date)
         return {}
     first = max(first, _first_whole_day(states_since + FLOATING_STORAGE_AFTER))
     query = (
-        select(Vessel.mmsi, _SHIP, Vessel.last_seen)
+        select(
+            Vessel.mmsi, _SHIP.label("ship"), Vessel.last_seen,
+            Vessel.name, Vessel.length, Vessel.beam, Vessel.max_draft, Vessel.dwt, Vessel.is_gas_carrier,
+        )
         .join(VesselStateHistory, VesselStateHistory.mmsi == Vessel.mmsi)
         .where(
             VesselStateHistory.state.in_(LYING_AT_SEA_STATES),
@@ -92,12 +96,13 @@ async def count_floating_storage(session: AsyncSession, first: date, last: date)
         )
         .distinct()
     )
-    ships = (await session.execute(query)).all()
+    ships = [ship for ship in (await session.execute(query)).all() if can_store_oil(ship)]
     times = []
     for start in range(0, len(ships), _SHIPS_AT_ONCE):
         chunk = ships[start : start + _SHIPS_AT_ONCE]
         periods = await load_state_intervals(session, [ship.mmsi for ship in chunk], _midnight(first) - MAX_STAY)
-        for mmsi, ship, last_seen in chunk:
-            of_ship = sorted(periods[mmsi], key=lambda period: period.started_at)
-            times += [(ship, *when) for when in floating_storage_times(of_ship, last_seen + SILENT_AFTER)]
+        for ship in chunk:
+            of_ship = sorted(periods[ship.mmsi], key=lambda period: period.started_at)
+            found = floating_storage_times(of_ship, ship.last_seen + SILENT_AFTER, is_storage_place)
+            times += [(ship.ship, *when) for when in found]
     return _ships_per_day(times, first, last)
