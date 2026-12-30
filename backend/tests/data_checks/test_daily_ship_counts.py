@@ -66,6 +66,28 @@ async def test_floating_storage_stays_floating_storage(db, jobs_use_the_test_dat
         assert db.fetchall() == [("floating_storage", 8)]
 
 
+async def test_small_ships_gas_carriers_and_ships_in_port_are_not_floating_storage(db, session, jobs_use_the_test_database):
+    """All of these were counted on 30 December 2026: 65 ships, of which 9 were large oil tankers outside a port."""
+    lying = {
+        "last_lat": 10, "last_lon": 60, "last_speed": 0.1, "draft": 16, "min_draft": 8, "max_draft": 16.5,
+        "operational_state": "'floating_storage'", "state_since": "now() - interval '9 days'",
+    }
+    ships = {
+        STORAGE: {},
+        STORAGE + 1: {"length": 183, "beam": 32, "draft": 12, "max_draft": 12.5, "min_draft": 6},
+        STORAGE + 2: {"is_gas_carrier": "true"},
+        STORAGE + 3: {"last_lat": 59.896, "last_lon": 10.735},  # Oslo
+    }
+    for mmsi, columns in ships.items():
+        db.execute(ship(mmsi, **(lying | columns)))
+        db.execute(_state(mmsi, "floating_storage", 9))
+    db.execute(f"UPDATE vessel_state_history SET start_lat = 59.896, start_lon = 10.735 WHERE mmsi = {STORAGE + 3}")
+    assert (await count_floating_storage(session, day(1), day(1))) == {day(1): 1}
+    await vessel_state_classifier.VesselStateClassifier().classify_all()
+    db.execute("SELECT mmsi - %s, operational_state FROM vessels ORDER BY mmsi", (STORAGE,))
+    assert db.fetchall() == [(0, "floating_storage"), (1, "idle_drifting"), (2, "idle_drifting"), (3, "idle_drifting")]
+
+
 async def test_the_week_goes_on_after_a_short_silence_and_after_a_restart(db, jobs_use_the_test_database):
     _lying_loaded(db, 3)  # The clock as the old rule left it
     for period in (("idle_drifting", 9, 4), ("out_of_range", 4, 3), ("idle_drifting", 3)):

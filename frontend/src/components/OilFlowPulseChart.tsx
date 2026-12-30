@@ -61,6 +61,8 @@ interface DailyFeaturePoint {
   avg_laden_dwt_kt: number | null;
   cargo_events_mbbl: number | null;
   floating_storage_vessels: number | null;
+  /** A week earlier we began to hear far more or fewer ships, so a jump is no news. */
+  is_floating_storage_step?: boolean;
   dark_vessels: number | null;
   brent_close: number | null;
 }
@@ -183,7 +185,7 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#a855f7",
     chartType: "area",
-    description: "Loaded tankers that lay still at sea, outside ports, for 7+ days. A short silence does not start the week again. Counted over the whole day, so it can be higher than the number now.",
+    description: "Loaded oil tankers of 60,000+ tonnes that lay still at sea, outside ports, for 7+ days. Estimate. Counted over the whole day, so it can be higher than the number now.",
     format: (v) => `${Math.round(v)} ships`,
   },
   {
@@ -266,6 +268,10 @@ export default function OilFlowPulseChart() {
     [data]
   );
 
+  const storageStepDays =
+    selectedFeature === "floating_storage_vessels"
+      ? (data?.daily_series ?? []).filter((d) => d.is_floating_storage_step).map((d) => d.date)
+      : [];
   const hasNoDataDays = Boolean(data?.daily_series?.some((d) => d[selectedFeature] == null));
 
   const headline = data?.headline;
@@ -398,7 +404,7 @@ export default function OilFlowPulseChart() {
               color="#c084fc"
               mbbl={headline.floating_storage_mbbl}
               ships={headline.floating_storage_vessels}
-              shipsText="loaded tankers lying still at sea for 7+ days"
+              shipsText="large oil tankers, loaded and still at sea for 7+ days"
             />
             <OilAtSeaTile
               title="Loaded and Sailing"
@@ -584,6 +590,9 @@ export default function OilFlowPulseChart() {
                       strokeOpacity={0.7}
                     />
                   )}
+                  {storageStepDays.map((day) => (
+                    <ReferenceLine key={day} yAxisId="left" x={day} stroke="#94a3b8" strokeDasharray="2 3" />
+                  ))}
                   {featureDef.chartType === "bar" ? (
                     <Bar
                       yAxisId="left"
@@ -626,6 +635,11 @@ export default function OilFlowPulseChart() {
           New way of counting since late December 2026: only ships that really passed a strait. All days are counted this way,
           so the numbers are lower than before.
         </div>
+        {storageStepDays.length > 0 && (
+          <div data-testid="floating-storage-step" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
+            Dotted line: a week earlier we began to hear far more or fewer ships, so a change here and in the days after is not news.
+          </div>
+        )}
         {hasNoDataDays && (
           <div data-testid="oil-flow-no-data" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 4 }}>
             Empty days: no data. It does not mean that no ships passed.

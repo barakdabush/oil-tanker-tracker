@@ -82,5 +82,10 @@ def _periods(*rows):
     ([(IDLE, 0, 168, "laden"), (STORAGE, 168, 169, "laden"), (IDLE, 169, 190, "laden")], [(168, 169), (169, 190)]),
 ], ids=str)
 def test_floating_storage_starts_after_a_week(rows, hours):
-    found = floating_storage_times(_periods(*rows), heard_until=START + timedelta(hours=300))
+    found = floating_storage_times(_periods(*rows), START + timedelta(hours=300), is_storage_place=lambda *_: True)
     assert [tuple((moment - START) / timedelta(hours=1) for moment in when) for when in found] == hours
+
+
+def test_a_period_in_a_port_is_no_floating_storage():
+    periods = _periods((IDLE, 0, 200, "laden"))
+    assert list(floating_storage_times(periods, START + timedelta(hours=300), is_storage_place=lambda *_: False)) == []

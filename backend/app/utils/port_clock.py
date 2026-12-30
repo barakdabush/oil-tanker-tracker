@@ -5,7 +5,7 @@ The clock of a ship keeps running through these as long as it lies in the same p
 """
 
 from datetime import datetime, timedelta
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 from app.utils.geo import haversine_km
 from app.utils.port_calls import IN_PORT_STATES, LYING_AT_SEA_STATES, MAX_BREAK, SILENT_STATES, StateInterval
@@ -56,13 +56,19 @@ def lying_since(periods: Sequence[StateInterval]) -> datetime:
     return since
 
 
-def floating_storage_times(periods: Sequence[StateInterval], heard_until: datetime) -> Iterator[tuple[datetime, datetime]]:
+def floating_storage_times(
+    periods: Sequence[StateInterval],
+    heard_until: datetime,
+    is_storage_place: Callable[[Optional[float], Optional[float]], bool],
+) -> Iterator[tuple[datetime, datetime]]:
     """The times at which the ship was floating storage: loaded, and still at sea for a week. ``periods``: oldest first.
 
     A period without an end goes on until the ship was heard last, as nobody ends it when we stop looking at a ship.
     """
     for i, period in enumerate(periods):
         if period.state not in LYING_AT_SEA_STATES or period.cargo_status != "laden":
+            continue
+        if not is_storage_place(period.latitude, period.longitude):
             continue
         start = max(period.started_at, lying_since(periods[: i + 1]) + FLOATING_STORAGE_AFTER)
         end = period.ended_at or heard_until

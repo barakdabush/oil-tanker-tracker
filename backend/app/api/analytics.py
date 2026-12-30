@@ -16,6 +16,7 @@ from app.models import (
 )
 from app.services.alert_rule_evaluator import count_open_alerts
 from app.services.chokepoint_traffic import UNUSUAL_STATUSES, get_chokepoint_statuses, load_counted_days
+from app.services.fleet_movement import load_days
 from app.services.method_changes import cargo_calculation_changed_at
 from app.services.fleet_counts import load_cargo_moved, load_fleet_status
 from app.services.oil_stock import load_latest_oil_snapshot, summarize_oil_stock
@@ -27,6 +28,7 @@ from app.schemas import (
     FleetStatus, DashboardStats, CargoEventResponse,
     IngestionDataPoint, PositionSourceStat,
 )
+from app.utils.port_clock import FLOATING_STORAGE_AFTER
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.utils.utc_days import start_of_day
 
@@ -568,6 +570,10 @@ async def get_oil_flow_pulse(
         for r in snap_rows
     }
 
+    # A ship that we hear for the first time can be floating storage a week later
+    movement_days = await load_days(db, today_utc - timedelta(days=days + 1) - FLOATING_STORAGE_AFTER)
+    storage_step_days = {row.day + FLOATING_STORAGE_AFTER for row, is_coverage_step in movement_days if is_coverage_step}
+
     blind_rows = await _optional_rows(
         db, "days without positions",
         select(DataCoverageDaily.stat_date.label("day")).where(
@@ -743,6 +749,7 @@ async def get_oil_flow_pulse(
                     "avg_laden_dwt_kt": avg_dwt_kt,
                     "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": snap.get("floating_storage_vessels"),
+                    "is_floating_storage_step": d in storage_step_days,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
                 }
@@ -762,6 +769,7 @@ async def get_oil_flow_pulse(
                     "avg_laden_dwt_kt": None,
                     "cargo_events_mbbl": cargo_daily_map.get(d_str, None if d in blind_days else 0.0),
                     "floating_storage_vessels": snap.get("floating_storage_vessels"),
+                    "is_floating_storage_step": d in storage_step_days,
                     "dark_vessels": snap.get("dark_vessels"),
                     "brent_close": last_brent,
                 }
