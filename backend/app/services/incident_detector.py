@@ -55,6 +55,7 @@ WATCHED_PIPELINES = {
     "Oil Prices (Brent / WTI)",
     "IMF PortWatch Transits",
     "OFAC SDN Sanctions",
+    "UK Sanctions List",
     "Oil Market Snapshots",
 }
 
@@ -153,6 +154,7 @@ _LOGGER_CADENCE_SECONDS: dict[str, int] = {
     "app.services.portwatch_fetcher": 6 * 3600,
     "app.services.gfw_sar_fetcher": 6 * 3600,
     "app.services.ofac_fetcher": 12 * 3600,
+    "app.services.uk_sanctions_fetcher": 12 * 3600,
     "app.services.vessel_registry_fetcher": 24 * 3600,
     "app.services.draft_history": 6 * 3600,
 }
