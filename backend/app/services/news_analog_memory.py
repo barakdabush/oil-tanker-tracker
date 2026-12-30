@@ -260,6 +260,7 @@ class NewsAnalogMemory:
             is_over = event.market_aligned_at + window <= now
             horizons[h_code] = SimilarEventWindow(
                 horizon=h_code,
+                is_over=is_over,
                 actual_return_pct=_to_pct(event.returns.get(h_code)) if is_over else None,
                 history=summarize_similar_event_moves(
                     (cand.market_aligned_at, cand.returns[h_code])

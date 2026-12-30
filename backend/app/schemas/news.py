@@ -68,7 +68,8 @@ class SimilarEventWindow(BaseModel):
     """One window after the start of an event: the moves after similar past events, and after this event."""
 
     horizon: str
-    actual_return_pct: Optional[float] = None  # None until the window is over
+    is_over: bool
+    actual_return_pct: Optional[float] = None  # None until the window is over, or without a known price
     history: SimilarEventHistory
 
 

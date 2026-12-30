@@ -105,7 +105,8 @@ def test_news_shows_what_happened_after_similar_events_and_no_expected_move(monk
     [item] = TestClient(app).get("/api/news/events").json()
 
     assert item["similar_events"]["horizons"]["3d"]["history"]["event_count"] == 8
-    assert item["similar_events"]["horizons"]["3d"]["actual_return_pct"] is None  # Not over yet
+    assert item["similar_events"]["horizons"]["3d"]["is_over"] is False
+    assert item["similar_events"]["horizons"]["3d"]["actual_return_pct"] is None
     assert len(item["similar_events"]["analogs"]) == 5
     assert forecast_fields(item) == {"llm_confidence"}  # How sure the AI is of the direction of the news itself
 
