@@ -33,7 +33,7 @@ _SIZE_BY_HULL_CLASS = {
     "ULCC": "VLCC", "VLCC": "VLCC", "Suezmax": "Suezmax", "Aframax": "Aframax", "LR1": "Panamax", "MR": "MR",
     "Handysize": "Handy", "Coastal": "Small",
 }
-_CRUDE_SIZES = ("VLCC", "Suezmax", "Aframax")
+CRUDE_SIZES = ("VLCC", "Suezmax", "Aframax")
 _LARGEST_OIL_SIZES = ("VLCC", "Suezmax")
 _TANKER_WORDS = ("tank", "gas", "lng", "lpg", "oil", "asphalt")
 _NOT_OIL_OR_GAS = ("water", "wine", "juice", "edible", "vegetable", "co2")
@@ -125,6 +125,6 @@ def classify_tanker(
             return gas
     if feed_type:
         return feed_type, SOURCE_HORMUZ_NOW
-    if size in _CRUDE_SIZES:
+    if size in CRUDE_SIZES:
         return CRUDE, SOURCE_SIZE
     return None, None

@@ -1,38 +1,43 @@
-"""Live smoke check for /api/forecast/bottom-line accepts a gate-withheld forecast."""
+"""The check of the live site after a deploy: the chance of a big move works, the removed forecasts stay away."""
 
 import pytest
 
 from scripts import live_prod_smoke
+from scripts.live_prod_smoke import SmokeFailure
 
-SHOWN = {"symbol": "BZ=F", "horizons": {"5d": {}}, "verdict": "Bullish", "current_price_usd": 80.0}
-WITHHELD = {
-    "symbol": "BZ=F", "horizons": {}, "verdict": "Withheld", "forecast_withheld": True,
-    "withheld_reason": "Headline forecast withheld: No backtest report found",
-    "model_gates": {"four_pillar": {"status": "unvalidated", "show": False}},
+OUTLOOK = {
+    "latest": {"target_date": "2026-12-30", "headline_model": "stage2", "probabilities_pct": {"climatology": 20.0, "stage2": 31.5}},
+    "backtest": {"n": 500},
 }
 
 
-def _patch(monkeypatch, payload):
-    monkeypatch.setattr(live_prod_smoke, "fetch_json", lambda url, timeout=20, retries=3: (200, payload))
-
-
-def test_shown_forecast_passes(monkeypatch):
-    _patch(monkeypatch, SHOWN)
-    assert "verdict=Bullish" in live_prod_smoke.check_forecast_bottom_line("http://x", 10, 1)
-
-
-def test_withheld_forecast_passes(monkeypatch):
-    _patch(monkeypatch, WITHHELD)
-    assert "withheld" in live_prod_smoke.check_forecast_bottom_line("http://x", 10, 1)
+@pytest.mark.parametrize("outlook", [OUTLOOK, {**OUTLOOK, "latest": None}])
+def test_a_working_outlook_passes(monkeypatch, outlook):
+    monkeypatch.setattr(live_prod_smoke, "fetch_json", lambda *_, **__: (200, outlook))
+    live_prod_smoke.check_spike_outlook("http://x", 10, 1)
 
 
 @pytest.mark.parametrize("broken", [
-    {**WITHHELD, "withheld_reason": ""},
-    {**WITHHELD, "model_gates": {}},
-    {**WITHHELD, "horizons": {"5d": {}}},
-    {**SHOWN, "horizons": {}},
+    {}, {"latest": OUTLOOK["latest"]},
+    {**OUTLOOK, "latest": {**OUTLOOK["latest"], "probabilities_pct": {"stage2": 31.5}}},
+    {**OUTLOOK, "latest": {**OUTLOOK["latest"], "headline_model": "stage9"}},
 ])
-def test_invalid_payloads_fail(monkeypatch, broken):
-    _patch(monkeypatch, broken)
-    with pytest.raises(live_prod_smoke.SmokeFailure):
-        live_prod_smoke.check_forecast_bottom_line("http://x", 10, 1)
+def test_a_chance_without_its_normal_rate_or_headline_fails(monkeypatch, broken):
+    monkeypatch.setattr(live_prod_smoke, "fetch_json", lambda *_, **__: (200, broken))
+    with pytest.raises(SmokeFailure):
+        live_prod_smoke.check_spike_outlook("http://x", 10, 1)
+
+
+@pytest.mark.parametrize("status, passes", [(404, True), (500, False), (200, False)])
+def test_only_not_found_proves_that_a_forecast_is_gone(monkeypatch, status, passes):
+    def fetch(url, **_):
+        if status == 200:
+            return 200, {}
+        raise SmokeFailure(f"HTTP {status} from {url}: ")
+
+    monkeypatch.setattr(live_prod_smoke, "fetch_json", fetch)
+    if passes:
+        live_prod_smoke.check_removed_forecasts("http://x", 10, 1)
+    else:
+        with pytest.raises(SmokeFailure):
+            live_prod_smoke.check_removed_forecasts("http://x", 10, 1)

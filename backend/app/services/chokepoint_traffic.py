@@ -58,6 +58,8 @@ _LONG_SILENCE_HOURS = 3.0
 UNKNOWN = "unknown"
 _NO_OWN_COUNT = OwnCount("none", frozenset(), False)
 _STATUS_BY_LEVEL = {"far_below": "low", "below": "low", "normal": "normal", "above": "congested", "unknown": "unknown"}
+# Clearly fewer or more ships than normal, the same three levels that the Chokepoints page names (describeUnusual)
+UNUSUAL_STATUSES = frozenset(_STATUS_BY_LEVEL[level] for level in ("far_below", "below", "above"))
 
 
 def compare_with_normal(daily: DailyCounts, last_day: date, normal_days: int, min_normal_days: int) -> TrafficComparison:

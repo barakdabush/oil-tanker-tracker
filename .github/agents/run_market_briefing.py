@@ -126,16 +126,6 @@ def parse_briefing_output(raw_text: str) -> tuple[str, dict]:
             pass
         text = text[: match.start()].strip()
 
-    bias = str(parsed.get("market_bias") or "neutral").lower().strip()
-    if bias not in ("bullish", "bearish", "neutral", "mixed"):
-        bias = "neutral"
-
-    conf_raw = parsed.get("confidence")
-    try:
-        conf = max(0.0, min(1.0, float(conf_raw))) if conf_raw is not None else None
-    except (TypeError, ValueError):
-        conf = None
-
     summary = str(parsed.get("executive_summary") or "").strip()
     if not summary:
         # Fallback: first non-heading paragraph of markdown
@@ -146,8 +136,6 @@ def parse_briefing_output(raw_text: str) -> tuple[str, dict]:
     watch_items = [str(x).strip() for x in (parsed.get("watch_items") or []) if str(x).strip()]
 
     structured = {
-        "market_bias": bias,
-        "confidence": conf,
         "executive_summary": summary,
         "key_points": key_points,
         "watch_items": watch_items,
@@ -164,20 +152,19 @@ def build_deterministic_fallback(ctx: dict) -> tuple[str, dict]:
     brent = prices.get("brent_usd")
     wti = prices.get("wti_usd")
     brent_1d = prices.get("brent_change_1d_pct")
-    pressure = news.get("pressure_label") or "Balanced / Neutral"
+    pressure = news.get("pressure_label") or "label unknown"
     net_p = news.get("net_pressure_24h", 0.0)
 
-    bias = "bullish" if net_p >= 0.4 else ("bearish" if net_p <= -0.4 else "neutral")
     summary = (
         f"Brent sits at ${brent if brent is not None else 'N/A'} "
         f"({f'{brent_1d:+.2f}%' if brent_1d is not None else 'n/a'} 1d) and WTI at "
         f"${wti if wti is not None else 'N/A'}. News flow over the last 24h shows "
         f"{news.get('events_24h', 0)} clustered events ({pressure}, score {net_p:+.2f}) "
         f"with {analytics.get('total_vessels', 0)} tracked tankers and "
-        f"{analytics.get('currently_dark', 0)} active dark-fleet alerts."
+        f"{analytics.get('currently_dark', 0)} possibly dark (silent at sea where ships are normally heard)."
     )
     key_points = [
-        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at port, {analytics.get('currently_dark', 0)} dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
+        f"Fleet status: {analytics.get('in_transit', 0)} in transit, {analytics.get('at_port', 0)} at berth, {analytics.get('waiting', 0)} waiting at anchor, {analytics.get('currently_dark', 0)} possibly dark, {analytics.get('ongoing_sts', 0)} ongoing STS.",
         f"24h News Intel: {news.get('events_24h', 0)} events ({news.get('high_impact_events_24h', 0)} high-rank), net pressure {net_p:+.2f} ({pressure}).",
     ]
     top_evs = news.get("top_events") or []
@@ -198,12 +185,19 @@ def build_deterministic_fallback(ctx: dict) -> tuple[str, dict]:
         + "\n".join(f"- {w}" for w in watch_items)
     )
     return md, {
-        "market_bias": bias,
-        "confidence": None,
         "executive_summary": summary,
         "key_points": key_points,
         "watch_items": watch_items,
     }
+
+
+def briefing_context(ctx: dict) -> dict:
+    """The context for the analyst: the big-move chance first, because a long JSON is cut off, and no price forecast.
+
+    Until a new backend is live, the old one still sends price forecasts as ``forecast_ml``.
+    """
+    rest = {key: value for key, value in ctx.items() if key not in ("spike_outlook", "forecast_ml")}
+    return {"spike_outlook": ctx.get("spike_outlook"), **rest}
 
 
 def call_llm_analyst(
@@ -216,7 +210,7 @@ def call_llm_analyst(
     user_content = (
         "Analyze the following Oil Tanker Monitor intelligence snapshot and produce the briefing:\n\n"
         "<market_intel_context>\n"
-        + json.dumps(ctx, indent=2, default=str)[:28000]
+        + json.dumps(briefing_context(ctx), indent=2, default=str)[:28000]
         + "\n</market_intel_context>"
     )
     payload = {
@@ -334,7 +328,7 @@ def main() -> int:
 
     header = (
         f"## 🛢️ Oil Tanker Monitor — AI Market Briefing\n\n"
-        f"**Bias:** `{structured['market_bias'].upper()}` · **Model:** `{model_used}` · "
+        f"**Model:** `{model_used}` · "
         f"**Window:** `{args.days}d`{tok_part} · **Generated:** `{ctx.get('generated_at', '')}`\n\n"
     )
     full_md = header + markdown + "\n"
@@ -350,13 +344,12 @@ def main() -> int:
         body = {
             "window_days": args.days,
             "model_used": model_used,
-            "market_bias": structured["market_bias"],
-            "confidence": structured["confidence"],
             "executive_summary": structured["executive_summary"],
             "key_points": structured["key_points"],
             "watch_items": structured["watch_items"],
             "full_markdown": full_md,
             "context_snapshot": {
+                "context_version": ctx.get("context_version"),  # The site shows only briefings of the current one
                 "generated_at": ctx.get("generated_at"),
                 "prices": (ctx.get("market_intel") or {}).get("prices"),
                 "events_24h": (ctx.get("news_intel") or {}).get("events_24h"),

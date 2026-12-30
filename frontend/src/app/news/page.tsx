@@ -1,22 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import ForecastReplayChart from "@/components/ForecastReplayChart";
 import CalcInfoBadge from "@/components/CalcInfoBadge";
+import NewsPressureCard from "@/components/NewsPressureCard";
+import SimilarEventsHistory from "@/components/similar-events/SimilarEventsHistory";
+import SimilarEventsTable from "@/components/similar-events/SimilarEventsTable";
 import AdminKeyPrompt from "@/components/admin/AdminKeyPrompt";
 import { useAdminKey } from "@/components/admin/useAdminKey";
 import { startAdminJob } from "@/lib/api";
 import { groupNearDuplicateStories } from "@/lib/newsGrouping";
+import { formatMove, HISTORY_WINDOW, sharedScalePct } from "@/lib/similarEvents";
 import { getApiUrl } from "@/lib/config";
 import type {
   AIMarketBriefingResponse,
-  BottomLineForecastResponse,
   EventPriceReaction,
   HorizonStatCell,
   ImpactMatrixResponse,
   NewsEventResponse,
   NewsSummaryResponse,
+  SimilarPastEvents,
 } from "@/lib/types";
 
 const HORIZON_LABELS: Record<string, string> = {
@@ -46,14 +48,6 @@ function fmtPct(val: number | null | undefined, fromLogRet = false): string {
   if (val === null || val === undefined) return "—";
   const pct = fromLogRet ? val * 100 : val;
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
-}
-
-function normalizedPressureScore(summary: NewsSummaryResponse | null): number {
-  if (!summary) return 0;
-  if (typeof summary.net_pressure_score === "number") {
-    return Math.max(-100, Math.min(100, Math.round(summary.net_pressure_score)));
-  }
-  return Math.max(-100, Math.min(100, Math.round(Math.tanh((summary.net_pressure_24h ?? 0) / 4.0) * 100)));
 }
 
 function cellBgForZ(cell: HorizonStatCell | undefined): string {
@@ -136,74 +130,23 @@ function fmtTargetDateTime(iso: string | null | undefined): string {
   });
 }
 
-interface ActionableStance {
-  badge: string;
-  color: string;
-  bg: string;
-  border: string;
-  reason: string;
+function similarEventsInputs(similar: SimilarPastEvents): string[] {
+  const history = similar.horizons[HISTORY_WINDOW]?.history;
+  const startPrice = similar.price_t0 != null ? `$${similar.price_t0.toFixed(2)}` : "unknown";
+  return [
+    `Price at the start of this event: ${startPrice}, ${fmtTargetDateTime(similar.anchored_at) || "time unknown"}.`,
+    ...(history
+      ? [
+          `${history.event_count} similar past events with a known price 3 days later. They started on ${history.event_day_count} different days.`,
+          `We show figures from ${history.min_event_days} different days on, as headlines of one day saw the same price move.`,
+        ]
+      : []),
+  ];
 }
 
-function computeActionableStance(
-  forecast: BottomLineForecastResponse | null,
-  summary: NewsSummaryResponse | null,
-  pressureScore: number
-): ActionableStance {
-  const primaryH = forecast
-    ? forecast.horizons[forecast.primary_horizon] ??
-      forecast.horizons["5d"] ??
-      Object.values(forecast.horizons)[0]
-    : null;
-  const volAlert = primaryH?.volatility_alert ?? null;
-
-  const isHighVol =
-    volAlert?.alert_state === "High Volatility Alert" || (volAlert?.live_prob_pct ?? 0) >= 65;
-
-  const dir = primaryH?.direction ?? (pressureScore >= 20 ? "bullish" : pressureScore <= -20 ? "bearish" : "neutral");
-
-  if (dir === "bullish") {
-    return {
-      badge: isHighVol ? "▲ BUY BIAS · HIGH VOL" : "▲ BUY BIAS",
-      color: "#34d399",
-      bg: "rgba(16, 185, 129, 0.16)",
-      border: "rgba(16, 185, 129, 0.4)",
-      reason:
-        forecast?.headline_summary ||
-        "Supply-risk headlines and physical signals lean upward — watch position sizing if volatility is high.",
-    };
-  }
-  if (dir === "bearish") {
-    return {
-      badge: isHighVol ? "▼ SELL BIAS · HIGH VOL" : "▼ SELL BIAS",
-      color: "#f87171",
-      bg: "rgba(239, 68, 68, 0.16)",
-      border: "rgba(239, 68, 68, 0.4)",
-      reason:
-        forecast?.headline_summary ||
-        "Easing supply risk and softer macro signals point downward.",
-    };
-  }
-  if (isHighVol) {
-    const swingPct = volAlert?.threshold_pct ? `±${volAlert.threshold_pct}%` : "large";
-    return {
-      badge: "⚡ HOLD & HEDGE",
-      color: "#fbbf24",
-      bg: "rgba(245, 158, 11, 0.16)",
-      border: "rgba(245, 158, 11, 0.4)",
-      reason: `Mixed directional signals, but elevated risk of a ${swingPct} price swing.`,
-    };
-  }
-  return {
-    badge: "● HOLD / WAIT",
-    color: "#cbd5e1",
-    bg: "rgba(148, 163, 184, 0.16)",
-    border: "rgba(148, 163, 184, 0.35)",
-    reason:
-      forecast?.headline_summary ||
-      (summary?.pressure_label
-        ? `Signals are balanced (${summary.pressure_label}) — wait for a clearer catalyst.`
-        : "No strong directional edge right now — wait for a clearer catalyst."),
-  };
+function thisTimeNote(similar: SimilarPastEvents, oilName: string): string | null {
+  const actualPct = similar.horizons[HISTORY_WINDOW]?.actual_return_pct;
+  return actualPct != null ? `${oilName} moved ${formatMove(actualPct)} in the 3 days after this event.` : null;
 }
 
 function ReactionStrip({ impact, label }: { impact: EventPriceReaction | null; label: string }) {
@@ -269,11 +212,11 @@ const NEWS_PREVIEW_CARDS = 10;
 
 export default function NewsIntelligencePage() {
   const [summary, setSummary] = useState<NewsSummaryResponse | null>(null);
-  const [forecast, setForecast] = useState<BottomLineForecastResponse | null>(null);
   const [matrix, setMatrix] = useState<ImpactMatrixResponse | null>(null);
   const [events, setEvents] = useState<NewsEventResponse[]>([]);
   const [showAllEvents, setShowAllEvents] = useState(false);
-  const [briefing, setBriefing] = useState<AIMarketBriefingResponse | null>(null);
+  // Undefined: not loaded. Null: no briefing yet
+  const [briefing, setBriefing] = useState<AIMarketBriefingResponse | null | undefined>(undefined);
   const [symbol, setSymbol] = useState<"BZ=F" | "CL=F">("BZ=F");
   const [days, setDays] = useState<7 | 14 | 30 | 90>(14);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -285,7 +228,6 @@ export default function NewsIntelligencePage() {
   const [showAdminMenu, setShowAdminMenu] = useState<boolean>(false);
   const admin = useAdminKey();
   const [loading, setLoading] = useState<boolean>(true);
-  const [forecastLoading, setForecastLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [recomputing, setRecomputing] = useState<boolean>(false);
 
@@ -296,7 +238,7 @@ export default function NewsIntelligencePage() {
         days: String(days),
         sort_by: sortBy,
         symbol,
-        include_predictions: "true",
+        include_similar_events: "true",
         limit: "60",
       });
       if (categoryFilter !== "all") evParams.set("event_type", categoryFilter);
@@ -332,35 +274,6 @@ export default function NewsIntelligencePage() {
     loadData();
   }, [loadData]);
 
-  // Load bottom-line ML forecast independently so it never blocks fast news/summary rendering
-  useEffect(() => {
-    const controller = new AbortController();
-    const API = getApiUrl();
-    setForecastLoading(true);
-    fetch(`${API}/api/forecast/bottom-line?symbol=${encodeURIComponent(symbol)}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: BottomLineForecastResponse | null) => {
-        if (!controller.signal.aborted && data) {
-          // A forecast withheld by the validation gate is treated as absent (no empty placeholders).
-          setForecast(data.forecast_withheld ? null : data);
-        }
-      })
-      .catch((err) => {
-        if ((err as Error)?.name !== "AbortError") {
-          console.error("Failed to load bottom-line forecast:", err);
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setForecastLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, [symbol]);
-
   const handleRefresh = async () => {
     setRefreshing(true);
     await loadData();
@@ -385,18 +298,6 @@ export default function NewsIntelligencePage() {
     return matrix.rows.map((r) => ({ code: r.event_type, label: r.event_type_label }));
   }, [matrix]);
 
-  const pressureScore = normalizedPressureScore(summary);
-  const stance = useMemo(
-    () => computeActionableStance(forecast, summary, pressureScore),
-    [forecast, summary, pressureScore]
-  );
-
-  const primaryH = forecast
-    ? forecast.horizons[forecast.primary_horizon] ??
-      forecast.horizons["5d"] ??
-      Object.values(forecast.horizons)[0]
-    : null;
-  const volAlert = primaryH?.volatility_alert ?? null;
   const symbolShort = symbol === "BZ=F" ? "Brent" : "WTI";
 
   const visibleKeyPoints = briefing
@@ -416,27 +317,7 @@ export default function NewsIntelligencePage() {
   // Near-duplicate headlines fold into one story card (see lib/newsGrouping.ts)
   const stories = useMemo(() => groupNearDuplicateStories(events), [events]);
 
-  const trackRecord = useMemo(() => {
-    let graded = 0;
-    let hits = 0;
-    let errSum = 0;
-    for (const ev of events) {
-      const pred = ev.prediction;
-      if (!pred) continue;
-      const peakHp = pred.horizons[pred.peak_horizon];
-      if (peakHp && peakHp.actual_return_pct != null && peakHp.abs_error_pct != null) {
-        graded += 1;
-        errSum += peakHp.abs_error_pct;
-        if (peakHp.direction_correct) hits += 1;
-      }
-    }
-    if (graded === 0) return null;
-    return {
-      graded,
-      hitRatePct: Math.round((hits / graded) * 100),
-      avgErrPct: (errSum / graded).toFixed(2),
-    };
-  }, [events]);
+  const historyScalePct = useMemo(() => sharedScalePct(events.map((ev) => ev.similar_events)), [events]);
 
   return (
     <div style={{ padding: "20px 22px", overflowY: "auto", height: "100%", maxWidth: 1200, margin: "0 auto" }}>
@@ -453,10 +334,10 @@ export default function NewsIntelligencePage() {
       >
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 700, marginBottom: 2 }}>
-            📰 News &amp; Oil Outlook
+            📰 Oil News
           </h1>
           <p style={{ color: "var(--text-secondary)", fontSize: 13 }}>
-            Real-time oil headlines paired with tanker signals &amp; historical price reactions.
+            Oil headlines, and what the oil price did after similar news in the past.
           </p>
         </div>
 
@@ -572,385 +453,8 @@ export default function NewsIntelligencePage() {
 
       <AdminKeyPrompt admin={admin} />
 
-      {/* 1. HERO: Bottom-Line Verdict + 3 Clear Gauges with Explicit Units & Ranges */}
-      <div
-        data-testid="news-bottom-line-card"
-        style={{
-          background:
-            "linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(17, 24, 39, 0.94) 60%, rgba(30, 41, 59, 0.88) 100%)",
-          border: `1px solid ${stance.border}`,
-          borderRadius: 14,
-          padding: "18px 20px",
-          marginBottom: 18,
-          boxShadow: "0 10px 28px rgba(0, 0, 0, 0.25)",
-        }}
-      >
-        {/* Verdict & Price Row */}
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-            flexWrap: "wrap",
-            gap: 14,
-            marginBottom: 14,
-          }}
-        >
-          <div style={{ flex: "1 1 280px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  letterSpacing: 0.7,
-                  textTransform: "uppercase",
-                  color: "var(--text-muted)",
-                }}
-              >
-                Bottom Line ({symbolShort})
-              </span>
-              <CalcInfoBadge
-                size="md"
-                title={`Bottom Line Verdict & ${primaryH?.horizon ?? "5d"} Target (${symbolShort})`}
-                subtitle="How live physical, news, and market signals are combined into the stance badge and target price."
-                rawData={[
-                  "48h News Analogs (35% weight): recent high-impact news matched against historical oil price reactions.",
-                  "Chokepoint & Tanker Flows (30% weight): Strait of Hormuz, Bab el-Mandeb, and Cape of Good Hope AIS transits + IMF PortWatch daily volumes + Straits.live risk index.",
-                  "Dark Fleet & Supply Chain (20% weight): AIS gaps, STS transfers, idle tankers (>48h), and floating storage counts.",
-                  "Market Momentum & Macro (15% weight): trailing 3d/7d futures momentum, crack spreads, and trailing 20-day realized daily volatility.",
-                ]}
-                steps={[
-                  {
-                    heading: "1. Four-Pillar Composite Score (-100 to +100)",
-                    body: "Each pillar z-scores its live raw metrics against trailing baselines, maps them to [-100, +100], and combines them with fixed transparent weights.",
-                    formula: "Composite = 0.35 × News + 0.30 × Chokepoints + 0.20 × DarkFleet + 0.15 × Macro/Momentum",
-                  },
-                  {
-                    heading: "2. Expected % Return, Target Price & 1σ Likely Range",
-                    body: "The composite score scales with trailing 20d volatility and horizon √days to produce the expected return and target price. The likely range is ±1σ around the target.",
-                    formula: "Target = Spot × (1 + expected_return%) | Likely Range = Target ± (1σ_daily × √horizon_days)",
-                  },
-                  {
-                    heading: "3. Actionable Stance Badge",
-                    body: "Bullish / Bearish direction sets BUY BIAS or SELL BIAS (appending HIGH VOL when swing risk ≥ 65%). If direction is neutral but Big Swing Risk ≥ 65%, stance upgrades to HOLD & HEDGE; otherwise HOLD / WAIT.",
-                  },
-                ]}
-                liveNote={
-                  forecast && primaryH
-                    ? `Spot $${forecast.current_price_usd?.toFixed(2) ?? "—"} → ${primaryH.horizon} target $${primaryH.predicted_price_usd?.toFixed(2) ?? "—"} (${primaryH.predicted_return_pct >= 0 ? "+" : ""}${primaryH.predicted_return_pct.toFixed(2)}%), direction=${primaryH.direction}, confidence=${Math.round(primaryH.confidence_pct)}%, analog memory=${forecast.analog_memory_size} events.`
-                    : null
-                }
-              />
-              <span
-                style={{
-                  padding: "4px 12px",
-                  borderRadius: 999,
-                  background: stance.bg,
-                  color: stance.color,
-                  border: `1px solid ${stance.border}`,
-                  fontSize: 13,
-                  fontWeight: 800,
-                  letterSpacing: 0.3,
-                }}
-              >
-                {stance.badge}
-              </span>
-            </div>
-            <p style={{ fontSize: 13.5, color: "var(--text-primary)", lineHeight: 1.5, margin: 0 }}>
-              {stance.reason}
-            </p>
-          </div>
-
-          {/* Spot -> 5d Target Price Box */}
-          {forecast && primaryH && (
-            <div
-              style={{
-                padding: "10px 14px",
-                borderRadius: 10,
-                background: "rgba(2, 6, 23, 0.55)",
-                border: "1px solid rgba(148, 163, 184, 0.16)",
-                minWidth: 195,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                <span style={{ fontSize: 10.5, color: "var(--text-muted)", textTransform: "uppercase", fontWeight: 600 }}>
-                  {symbolShort} {primaryH.horizon} Outlook
-                </span>
-                <Link href="/market" style={{ fontSize: 11, color: "#38bdf8", textDecoration: "none", fontWeight: 600 }}>
-                  Full Model →
-                </Link>
-              </div>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 14, color: "var(--text-secondary)", fontWeight: 600 }}>
-                  {forecast.current_price_usd != null ? `$${forecast.current_price_usd.toFixed(2)}` : "—"}
-                </span>
-                <span style={{ color: "var(--text-muted)", fontSize: 12 }}>→</span>
-                <span style={{ fontSize: 19, fontWeight: 800, color: "#f8fafc" }}>
-                  {primaryH.predicted_price_usd != null ? `$${primaryH.predicted_price_usd.toFixed(2)}` : "—"}
-                </span>
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color:
-                      primaryH.predicted_return_pct > 0.2
-                        ? "#34d399"
-                        : primaryH.predicted_return_pct < -0.2
-                          ? "#f87171"
-                          : "#94a3b8",
-                  }}
-                >
-                  ({primaryH.predicted_return_pct >= 0 ? "+" : ""}
-                  {primaryH.predicted_return_pct.toFixed(1)}%)
-                </span>
-              </div>
-              {primaryH.price_low_usd != null && primaryH.price_high_usd != null && (
-                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                  Likely range: ${primaryH.price_low_usd.toFixed(0)}–${primaryH.price_high_usd.toFixed(0)}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 2 Clear Gauges with Explicit Scales */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-            gap: 10,
-          }}
-        >
-          {/* Gauge 1: 24h News Pressure (-100 to +100) */}
-          <div
-            style={{
-              padding: "11px 13px",
-              borderRadius: 10,
-              background: "rgba(2, 6, 23, 0.5)",
-              border: "1px solid rgba(148, 163, 184, 0.14)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
-                24h News Pressure
-                <CalcInfoBadge
-                  title="24h News Pressure (-100 to +100)"
-                  subtitle="Measures net bullish vs. bearish headline weight over the last 24 hours."
-                  rawData={[
-                    "All deduplicated canonical news_events published in the last 24 hours.",
-                    "Each event's effective_direction (-1.0 bearish to +1.0 bullish, from domain rules + optional LLM).",
-                    "Each event's prior_rank_score (0–100 importance weight based on severity, source tier, corroboration, chokepoint criticality, and novelty).",
-                  ]}
-                  steps={[
-                    {
-                      heading: "1. Importance-Weighted Sum",
-                      body: "High-impact stories count more than low-impact chatter. Bullish supply-risk headlines add positive pressure; bearish/easing headlines subtract.",
-                      formula: "raw_pressure = Σ (effective_direction × prior_rank_score / 100)",
-                    },
-                    {
-                      heading: "2. Smooth Normalization to [-100, +100]",
-                      body: "A hyperbolic tangent maps the unbounded sum onto a readable -100 to +100 gauge so extreme news days saturate cleanly instead of blowing up the scale.",
-                      formula: "score = round(tanh(raw_pressure / 4.0) × 100)",
-                    },
-                    {
-                      heading: "3. Regime Label",
-                      body: "raw_pressure ≥ +0.4 → Bullish Supply Risk; ≤ -0.4 → Bearish / Easing; in between → Balanced / Neutral.",
-                    },
-                  ]}
-                  liveNote={
-                    summary
-                      ? `${summary.events_24h} events (${summary.high_impact_events_24h} high-impact) → raw sum = ${summary.net_pressure_24h >= 0 ? "+" : ""}${summary.net_pressure_24h.toFixed(2)} → normalized score = ${pressureScore > 0 ? `+${pressureScore}` : pressureScore}/100 (${summary.pressure_label}).`
-                      : null
-                  }
-                />
-              </span>
-              <span
-                style={{
-                  fontSize: 14,
-                  fontWeight: 800,
-                  color: pressureScore >= 10 ? "#34d399" : pressureScore <= -10 ? "#f87171" : "#cbd5e1",
-                }}
-              >
-                {pressureScore > 0 ? `+${pressureScore}` : pressureScore}{" "}
-                <span style={{ fontSize: 10.5, fontWeight: 500, color: "var(--text-muted)" }}>/ 100</span>
-              </span>
-            </div>
-            {/* Diverging -100..+100 Bar */}
-            <div
-              style={{
-                position: "relative",
-                height: 6,
-                borderRadius: 999,
-                background: "rgba(148, 163, 184, 0.18)",
-                overflow: "hidden",
-                marginBottom: 6,
-              }}
-            >
-              <div
-                style={{
-                  position: "absolute",
-                  left: "50%",
-                  top: 0,
-                  bottom: 0,
-                  width: 1,
-                  background: "rgba(255,255,255,0.3)",
-                }}
-              />
-              <div
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  bottom: 0,
-                  left: pressureScore >= 0 ? "50%" : `${50 - Math.abs(pressureScore) / 2}%`,
-                  width: `${Math.abs(pressureScore) / 2}%`,
-                  background: pressureScore >= 0 ? "#34d399" : "#f87171",
-                  borderRadius: 999,
-                }}
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
-              <span>{summary?.pressure_label ?? "Loading…"}</span>
-              <span>
-                {summary?.events_24h ?? 0} news · {summary?.high_impact_events_24h ?? 0} high
-              </span>
-            </div>
-          </div>
-
-          {/* Gauge 2: Big Swing Risk (0–100%) */}
-          <div
-            style={{
-              padding: "11px 13px",
-              borderRadius: 10,
-              background: "rgba(2, 6, 23, 0.5)",
-              border: "1px solid rgba(148, 163, 184, 0.14)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
-                Big Swing Risk ({primaryH?.horizon ?? "5d"})
-                <CalcInfoBadge
-                  title={`Big Swing Risk — HAR-OVX-ML Volatility (${primaryH?.horizon ?? "5d"})`}
-                  subtitle="Probability of a large price move in EITHER direction (up or down)."
-                  rawData={[
-                    "CBOE Crude Oil Volatility Index (^OVX) implied volatility.",
-                    "Multi-horizon realized volatility (1-day, 5-day, and 20-day) computed from daily Brent/WTI futures closes.",
-                    "Volatility shock ratio (short-term realized vol vs. 20d baseline) & oil_market_snapshots regime features.",
-                  ]}
-                  steps={[
-                    {
-                      heading: "1. Walk-Forward HAR-OVX-ML Ensemble",
-                      body: "A leak-free expanding-window Logistic Regression + Gradient Boosted Trees ensemble is trained strictly on past dates to predict whether |future return| exceeds the swing threshold.",
-                      formula: `P(|return_${primaryH?.horizon ?? "5d"}| ≥ ${volAlert?.threshold_pct ?? "threshold"}%) → 0–100%`,
-                    },
-                    {
-                      heading: "2. Alert States & Model Quality",
-                      body: "Probabilities ≥ 75% trigger High Volatility Alert; ≤ 25% signal Calm Regime. Accuracy & ROC-AUC are measured strictly out-of-sample on non-overlapping future windows.",
-                    },
-                  ]}
-                  liveNote={
-                    volAlert
-                      ? `Live probability ${volAlert.live_prob_pct != null ? `${Math.round(volAlert.live_prob_pct)}%` : "—"} (${volAlert.alert_state}) for ≥ ±${volAlert.threshold_pct ?? "—"}% swing.${volAlert.explanation ? ` ${volAlert.explanation}` : ""}`
-                      : null
-                  }
-                />
-              </span>
-              <span
-                style={{
-                  fontSize: 14,
-                  fontWeight: 800,
-                  color:
-                    volAlert?.alert_state === "High Volatility Alert"
-                      ? "#fbbf24"
-                      : volAlert?.alert_state === "Calm Regime"
-                        ? "#34d399"
-                        : "#38bdf8",
-                }}
-              >
-                {volAlert?.live_prob_pct != null ? `${Math.round(volAlert.live_prob_pct)}%` : "—"}
-              </span>
-            </div>
-            <div
-              style={{
-                height: 6,
-                borderRadius: 999,
-                background: "rgba(148, 163, 184, 0.18)",
-                overflow: "hidden",
-                marginBottom: 6,
-              }}
-            >
-              <div
-                style={{
-                  width: `${Math.min(100, Math.max(0, volAlert?.live_prob_pct ?? 0))}%`,
-                  height: "100%",
-                  background:
-                    volAlert?.alert_state === "High Volatility Alert"
-                      ? "#fbbf24"
-                      : volAlert?.alert_state === "Calm Regime"
-                        ? "#34d399"
-                        : "#38bdf8",
-                  borderRadius: 999,
-                }}
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--text-muted)" }}>
-              <span>{volAlert?.alert_state ?? (forecastLoading ? "Computing ML…" : "Unavailable")}</span>
-              <span>{volAlert?.threshold_pct != null ? `±${volAlert.threshold_pct}% move` : "0–100% chance"}</span>
-            </div>
-            {volAlert && (volAlert.tier1_accuracy_pct != null || volAlert.indep_accuracy_pct != null || volAlert.roc_auc != null) && (
-              <div
-                title={volAlert.explanation || "Out-of-sample walk-forward model performance"}
-                style={{
-                  marginTop: 5,
-                  paddingTop: 5,
-                  borderTop: "1px solid rgba(148, 163, 184, 0.12)",
-                  fontSize: 10.5,
-                  color: "var(--text-secondary)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  gap: 6,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span>
-                  Model quality:{" "}
-                  <strong style={{ color: "#34d399" }}>
-                    {volAlert.tier1_accuracy_pct != null
-                      ? `${Math.round(volAlert.tier1_accuracy_pct)}% acc`
-                      : volAlert.indep_accuracy_pct != null
-                        ? `${Math.round(volAlert.indep_accuracy_pct)}% acc`
-                        : "—"}
-                  </strong>
-                  {volAlert.roc_auc != null ? ` · AUC ${volAlert.roc_auc.toFixed(2)}` : ""}
-                </span>
-                {volAlert.trained_at && (
-                  <span style={{ color: "var(--text-muted)" }}>
-                    Trained {timeAgoShort(volAlert.trained_at)}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-        </div>
-
-        <div
-          style={{
-            marginTop: 10,
-            fontSize: 10.5,
-            color: "var(--text-muted)",
-            display: "flex",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 8,
-          }}
-        >
-          <span>Scales: News Pressure (-100 Bearish to +100 Bullish) · Big Swing Risk (0–100% probability).</span>
-          <span>Signal summary for research &amp; learning — not financial advice.</span>
-        </div>
-      </div>
-
-      {/* 1.5 INTERACTIVE PRICE vs. FORECAST TIME-MACHINE & PER-FEATURE SANDBOX */}
-      <ForecastReplayChart symbol={symbol} />
+      {/* 1. What the headlines say, in one gauge */}
+      <NewsPressureCard summary={summary} loading={loading} />
 
       {/* 2. SHORT AI MARKET BRIEF ("What This Means Today") */}
       <div
@@ -973,14 +477,14 @@ export default function NewsIntelligencePage() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h2 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>🤖 AI Market Brief — What This Means</h2>
+            <h2 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>🤖 AI Market Brief</h2>
             <CalcInfoBadge
               title="AI Market Brief"
-              subtitle="Twice-daily analyst synthesis of news, tanker flows, and market prices."
+              subtitle="A summary by AI, twice a day, of the news, the tankers and the oil price so far."
               rawData={[
                 "Last 14 days of ranked news_events and their category impact scores.",
                 "Live chokepoint transit counts, dark-fleet / AIS anomaly alerts, and PortWatch tanker volumes.",
-                "Latest Brent (BZ=F) and WTI (CL=F) spot prices + Bottom-Line forecast outputs.",
+                "Latest Brent (BZ=F) and WTI (CL=F) prices, and the chance of a big move from the Market page.",
               ]}
               steps={[
                 {
@@ -988,50 +492,20 @@ export default function NewsIntelligencePage() {
                   body: "The backend packages the 14-day structured data snapshot (headlines, physical tanker metrics, and price moves) into a single prompt context.",
                 },
                 {
-                  heading: "2. Scheduled LLM Synthesis (07:00 & 19:00 UTC)",
-                  body: "An AI analyst model summarizes the dominant narrative into an executive summary, directional bias (bullish / bearish / neutral / mixed), confidence %, key takeaways, and invalidation watch items.",
+                  heading: "2. Written by AI (about 07:20 and 19:20 UTC)",
+                  body: "An AI model writes a summary, the main points and what to watch. It is told to give no price forecast of its own.",
                 },
               ]}
               liveNote={
                 briefing
-                  ? `Generated by ${briefing.model_used || "AI analyst"} over a ${briefing.window_days}d window (${briefing.market_bias}${briefing.confidence != null ? `, ${Math.round(briefing.confidence * 100)}% confidence` : ""}).`
+                  ? `Generated by ${briefing.model_used || "AI analyst"} from the data of the last ${briefing.window_days} days.`
                   : null
               }
             />
-            {briefing && (
-              <span
-                style={{
-                  padding: "2px 8px",
-                  borderRadius: 999,
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  textTransform: "uppercase",
-                  background:
-                    briefing.market_bias === "bullish"
-                      ? "rgba(16, 185, 129, 0.16)"
-                      : briefing.market_bias === "bearish"
-                        ? "rgba(239, 68, 68, 0.16)"
-                        : "rgba(148, 163, 184, 0.16)",
-                  color:
-                    briefing.market_bias === "bullish"
-                      ? "#34d399"
-                      : briefing.market_bias === "bearish"
-                        ? "#f87171"
-                        : "#cbd5e1",
-                }}
-              >
-                {briefing.market_bias}
-                {briefing.confidence !== null ? ` · ${Math.round(briefing.confidence * 100)}%` : ""}
-              </span>
-            )}
           </div>
           {briefing && (
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
               Updated {timeAgoShort(briefing.created_at)}
-              {forecast?.current_price_usd != null &&
-              Date.now() - new Date(briefing.created_at).getTime() > 4 * 3600_000
-                ? ` · Live ${symbolShort} $${forecast.current_price_usd.toFixed(2)}`
-                : ""}
             </span>
           )}
         </div>
@@ -1090,7 +564,7 @@ export default function NewsIntelligencePage() {
                       marginBottom: 6,
                     }}
                   >
-                    What Would Change This View
+                    What to Watch
                   </div>
                   <ul
                     style={{
@@ -1132,8 +606,12 @@ export default function NewsIntelligencePage() {
             )}
           </div>
         ) : (
-          <p style={{ fontSize: 12, color: "var(--text-secondary)", margin: 0 }}>
-            No AI briefing published yet. Briefings are generated twice daily (07:00 &amp; 19:00 UTC).
+          <p data-testid="briefing-pending" style={{ fontSize: 13, color: "var(--text-secondary)", margin: 0 }}>
+            {loading
+              ? "Loading the briefing…"
+              : briefing === null
+                ? "A new briefing is on its way. We write one twice a day, at about 07:20 and 19:20 UTC."
+                : "The briefing could not be loaded right now."}
           </p>
         )}
       </div>
@@ -1165,13 +643,12 @@ export default function NewsIntelligencePage() {
               </h2>
               <CalcInfoBadge
                 size="md"
-                title={`How News Scores, Predictions & Accuracy Are Calculated (${symbolShort})`}
-                subtitle="Raw inputs and exact math behind the 0–100 Impact Score, per-news price forecast, and Right/Missed grading."
+                title={`News scores and similar past events (${symbolShort})`}
+                subtitle="The 0–100 impact score, and what the oil price did after similar past events."
                 rawData={[
                   "Raw articles ingested from RSS / Google News / GDELT, deduplicated and clustered into canonical news_events.",
                   "Market-aligned timestamp (weekend headlines shift to Sunday 22:00 UTC market open) paired with 1h/daily Brent (BZ=F) & WTI (CL=F) futures bars.",
-                  "Historical analog memory: prior non-commentary news_events at least 7 days older whose +4h/+24h/+3d/+7d price outcomes already matured before this event (strict anti-leakage).",
-                  "Walk-forward category priors (news_impact_priors) used for Empirical Bayes shrinkage when analogs are sparse.",
+                  "Past events: news at least 7 days older than the headline, with a known price 4 hours, 24 hours, 3 days or 7 days later. Opinion pieces are left out.",
                 ]}
                 steps={[
                   {
@@ -1180,44 +657,23 @@ export default function NewsIntelligencePage() {
                     formula: "Rank = (35·sev + 20·tier + 20·log(1+src)/log(9) + 15·cp + 10·nov) × (0.55 + 0.45·nov)",
                   },
                   {
-                    heading: "2. Similarity Matching (Top 12 Past Analogs)",
-                    body: "Compares this headline to older matured events using text similarity (TF-IDF unigrams+bigrams cosine, or dense embeddings when available) plus chokepoint Jaccard, entity Jaccard, category match, and direction alignment. Opposite-polarity matches are penalized by ×0.45.",
+                    heading: "2. Similar past events (at most 12)",
+                    body: "Compares this headline to older events using text similarity (TF-IDF unigrams+bigrams cosine, or dense embeddings when available) plus chokepoint Jaccard, entity Jaccard, category match, and direction alignment. Opposite-polarity matches are penalized by ×0.45.",
                     formula: "sim = 0.50·Text + 0.15·Chokepoints + 0.15·Entities + 0.10·Category + 0.10·Direction",
                   },
                   {
-                    heading: "3. Expected % Move (sim² Weighted + Empirical Bayes Shrinkage)",
-                    body: "Up to 12 analogs above threshold are weighted by sim² so closer matches dominate, then shrunk toward the category historical prior so thin samples don't overfit. Peak horizon maximizes |expected%| × confidence.",
-                    formula: "w = Σsim / (Σsim + 2.0) | Expected% = w · mean_sim²(analogs) + (1 − w) · category_prior%",
+                    heading: "3. What the oil price did after them",
+                    body: "The median is the middle one of the real price moves, and the range runs from the lowest to the highest. Every event counts the same. The bars show 3 days and all use the same scale.",
                   },
                   {
-                    heading: "4. Right vs. Missed Grading & Track Record",
-                    body: "Once target_at = market_aligned_at + horizon passes, we compare predicted % against actual futures return. If |predicted| ≥ 0.25%, Right = same sign (+/+ or −/−). If |predicted| < 0.25% (Neutral), Right = |actual| < 0.75%. The Past Accuracy badge summarizes graded peak-horizon calls in this view.",
+                    heading: "4. This is history, not a forecast",
+                    body: "We have not shown that similar past events tell where the price goes next. With too few similar events we show no figure.",
                   },
                 ]}
-                liveNote={
-                  trackRecord
-                    ? `Current view (${days}d): ${trackRecord.graded} graded peak-horizon calls · ${trackRecord.hitRatePct}% right · avg ${trackRecord.avgErrPct}% absolute error.`
-                    : null
-                }
               />
-              {trackRecord && (
-                <span
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    padding: "2px 8px",
-                    borderRadius: 999,
-                    background: "rgba(56, 189, 248, 0.12)",
-                    color: "#7dd3fc",
-                    border: "1px solid rgba(56, 189, 248, 0.28)",
-                  }}
-                >
-                  Past {days}d Accuracy: {trackRecord.hitRatePct}% right · avg {trackRecord.avgErrPct}% off (n={trackRecord.graded})
-                </span>
-              )}
             </div>
             <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "2px 0 0" }}>
-              Impact scored 0–100 · Live forecasts show exact target dates; past horizons grade themselves against real prices.
+              Impact scored 0–100 · Below each headline: what {symbolShort} did after similar past events.
             </p>
           </div>
 
@@ -1350,7 +806,7 @@ export default function NewsIntelligencePage() {
                         {tier.label} · {Math.round(ev.prior_rank_score)}/100
                       </span>
                       <span
-                        title="Headline wording tone — historical analog price reaction is shown in the forecast strip below"
+                        title="Headline wording tone — what the price did after similar past events is shown below"
                         style={{
                           padding: "2px 8px",
                           borderRadius: 999,
@@ -1404,7 +860,7 @@ export default function NewsIntelligencePage() {
                       color: "var(--text-primary)",
                       cursor: "pointer",
                       lineHeight: 1.4,
-                      marginBottom: ev.prediction ? 9 : 4,
+                      marginBottom: ev.similar_events ? 9 : 4,
                     }}
                   >
                     {ev.headline}
@@ -1420,171 +876,64 @@ export default function NewsIntelligencePage() {
                     </div>
                   )}
 
-                  {/* Predicted Oil Impact Strip (Live Forecast vs. Retroactive Check) */}
-                  {ev.prediction ? (() => {
-                    const pred = ev.prediction;
-                    const displayHorizonKey = pred.active_horizon || pred.peak_horizon;
-                    const activeHp = pred.horizons[displayHorizonKey] ?? pred.horizons[pred.peak_horizon];
-                    const hasActual = activeHp && activeHp.actual_return_pct != null;
-                    const isLiveBanner = pred.is_live !== false && !hasActual;
-                    const targetLabel = fmtTargetDateTime(activeHp?.target_at);
-                    const predRet = activeHp ? activeHp.expected_return_pct : pred.expected_return_pct;
-                    const predHorizon = activeHp ? activeHp.horizon : pred.peak_horizon;
-                    const predDir =
-                      predRet >= 0.25 ? "bullish" : predRet <= -0.25 ? "bearish" : "neutral";
-                    return (
-                      <div
-                        data-testid="event-prediction-banner"
-                        style={{
-                          padding: "8px 11px",
-                          borderRadius: 8,
-                          background: hasActual
-                            ? activeHp.direction_correct
-                              ? "rgba(16, 185, 129, 0.09)"
-                              : "rgba(239, 68, 68, 0.09)"
-                            : predDir === "bullish"
-                              ? "rgba(16, 185, 129, 0.09)"
-                              : predDir === "bearish"
-                                ? "rgba(239, 68, 68, 0.09)"
-                                : "rgba(100, 116, 139, 0.11)",
-                          border: hasActual
-                            ? activeHp.direction_correct
-                              ? "1px solid rgba(16, 185, 129, 0.28)"
-                              : "1px solid rgba(239, 68, 68, 0.28)"
-                            : predDir === "bullish"
-                              ? "1px solid rgba(16, 185, 129, 0.25)"
-                              : predDir === "bearish"
-                                ? "1px solid rgba(239, 68, 68, 0.25)"
-                                : "1px solid rgba(148, 163, 184, 0.2)",
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 10,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
-                          {hasActual ? (
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: "2px 7px",
-                                borderRadius: 999,
-                                background: activeHp.direction_correct
-                                  ? "rgba(16, 185, 129, 0.18)"
-                                  : "rgba(239, 68, 68, 0.18)",
-                                color: activeHp.direction_correct ? "#34d399" : "#f87171",
-                              }}
-                            >
-                              {activeHp.direction_correct ? "✅ Right" : "❌ Missed"}
-                            </span>
-                          ) : (
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: "2px 7px",
-                                borderRadius: 999,
-                                background: "rgba(56, 189, 248, 0.14)",
-                                color: "#38bdf8",
-                              }}
-                            >
-                              {isLiveBanner ? "⏳ Live" : "⏱ Checked"}
-                            </span>
-                          )}
-
-                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Past analogs:</span>
-                          <strong
-                            style={{
-                              color:
-                                predDir === "bullish"
-                                  ? "#34d399"
-                                  : predDir === "bearish"
-                                    ? "#f87171"
-                                    : "#cbd5e1",
-                            }}
-                          >
-                            {symbolShort}{" "}
-                            {predRet >= 0 ? "+" : ""}
-                            {predRet.toFixed(2)}% ({predHorizon})
-                          </strong>
-
-                          {hasActual && activeHp.actual_return_pct != null && (
-                            <span style={{ fontSize: 12, color: "var(--text-primary)", fontWeight: 600 }}>
-                              → Actual {activeHp.actual_return_pct >= 0 ? "+" : ""}
-                              {activeHp.actual_return_pct.toFixed(2)}%
-                              {activeHp.abs_error_pct != null ? (
-                                <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                                  {" "}({activeHp.abs_error_pct.toFixed(2)}% diff)
-                                </span>
-                              ) : null}
-                            </span>
-                          )}
-
-                          {targetLabel && (
-                            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                              · {hasActual || activeHp?.is_matured ? targetLabel : `by ${targetLabel}`}
-                            </span>
-                          )}
-
-                          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                            · {activeHp?.analog_count ?? pred.analog_count} analogs
-                          </span>
-
-                          <CalcInfoBadge
-                            title={`How This Event's ${predHorizon} Forecast Was Calculated`}
-                            subtitle={ev.headline}
-                            rawData={[
-                              `Event category: ${ev.event_type_label} | Rule/effective direction: ${ev.effective_direction >= 0 ? "+" : ""}${ev.effective_direction.toFixed(2)} | Severity: ${ev.effective_severity.toFixed(2)}.`,
-                              `Anchor price (t0): ${pred.price_t0 != null ? `$${pred.price_t0.toFixed(2)}` : "unavailable"} at ${fmtTargetDateTime(pred.anchored_at) || "market open"}.`,
-                              `Matched ${activeHp?.analog_count ?? pred.analog_count} matured past analogs (≥7d older) via ${pred.similarity_mode === "dense_embedding" ? "Dense Semantic Embeddings + Metadata" : "TF-IDF + Metadata"} (avg match ${Math.round(pred.avg_similarity * 100)}%).`,
-                            ]}
-                            steps={[
-                              {
-                                heading: "1. Analog Return Aggregation & Shrinkage",
-                                body: `Matched past events are weighted by sim² and blended with the ${ev.event_type_label} historical prior using Empirical Bayes weight Σsim / (Σsim + 2.0).`,
-                                formula: `Predicted (${predHorizon}) = ${predRet >= 0 ? "+" : ""}${predRet.toFixed(2)}% | Range: ${activeHp ? `${activeHp.range_low_pct >= 0 ? "+" : ""}${activeHp.range_low_pct.toFixed(2)}% to ${activeHp.range_high_pct >= 0 ? "+" : ""}${activeHp.range_high_pct.toFixed(2)}%` : "—"}`,
-                              },
-                              {
-                                heading: "2. Confidence & Directional Agreement",
-                                body: "Confidence combines total analog similarity mass (45%), directional agreement across analogs (35%), and average similarity (20%), capped between 18% and 92%.",
-                                formula: `Confidence = ${Math.round(activeHp?.confidence_pct ?? pred.confidence_pct)}%${activeHp?.directional_agreement_pct != null ? ` | Analog agreement = ${Math.round(activeHp.directional_agreement_pct)}%` : ""}`,
-                              },
-                              {
-                                heading: "3. Grading Rule (Right vs. Missed)",
-                                body:
-                                  Math.abs(predRet) < 0.25
-                                    ? "Because |predicted| < 0.25% (Neutral call), this forecast is graded Right if |actual return| < 0.75%."
-                                    : "Because |predicted| ≥ 0.25%, this forecast is graded Right if the actual futures return moves in the same direction (same sign).",
-                              },
-                            ]}
-                            liveNote={
-                              hasActual && activeHp?.actual_return_pct != null
-                                ? `Actual ${symbolShort} move at +${predHorizon}: ${activeHp.actual_return_pct >= 0 ? "+" : ""}${activeHp.actual_return_pct.toFixed(2)}% (${activeHp.abs_error_pct?.toFixed(2) ?? "—"}% abs error) → ${activeHp.direction_correct ? "✅ Right" : "❌ Missed"}.`
-                                : `Live forecast awaiting +${predHorizon} maturity (${targetLabel || "pending"}).`
-                            }
+                  {/* What the oil price did after similar past events */}
+                  {ev.similar_events ? (
+                    <div
+                      style={{
+                        padding: "8px 11px",
+                        borderRadius: 8,
+                        background: "rgba(100, 116, 139, 0.11)",
+                        border: "1px solid rgba(148, 163, 184, 0.2)",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: "0 1 320px", minWidth: 0 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <SimilarEventsHistory
+                            similar={ev.similar_events}
+                            oilName={symbolShort}
+                            scalePct={historyScalePct}
                           />
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(isOpen ? null : ev.id)}
-                          style={{
-                            fontSize: 11.5,
-                            color: "#38bdf8",
-                            background: "transparent",
-                            border: "none",
-                            cursor: "pointer",
-                            padding: "2px 4px",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {isOpen ? "Hide details ▲" : "View analogs ▼"}
-                        </button>
+                        <CalcInfoBadge
+                          title={`${symbolShort} after similar events`}
+                          subtitle={ev.headline}
+                          rawData={similarEventsInputs(ev.similar_events)}
+                          steps={[
+                            {
+                              heading: "Median and range",
+                              body: "The middle, the lowest and the highest of the real price moves. Every event counts the same.",
+                            },
+                            {
+                              heading: "This is history, not a forecast",
+                              body: "We have not shown that similar past events tell where the price goes next.",
+                            },
+                          ]}
+                          liveNote={thisTimeNote(ev.similar_events, symbolShort)}
+                        />
                       </div>
-                    );
-                  })() : (
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedId(isOpen ? null : ev.id)}
+                        style={{
+                          fontSize: 11.5,
+                          color: "#38bdf8",
+                          background: "transparent",
+                          border: "none",
+                          cursor: "pointer",
+                          padding: "2px 4px",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {isOpen ? "Hide details ▲" : "View similar events ▼"}
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => setExpandedId(isOpen ? null : ev.id)}
@@ -1602,7 +951,7 @@ export default function NewsIntelligencePage() {
                     </button>
                   )}
 
-                  {/* Expandable Learning Drawer: Predicted vs Actual Scorecard + Past Analogs + Sources */}
+                  {/* Details: similar past events, the move after this event, and sources */}
                   {isOpen && (
                     <div
                       style={{
@@ -1616,143 +965,9 @@ export default function NewsIntelligencePage() {
                         gap: 12,
                       }}
                     >
-                      {ev.prediction?.narrative && (
-                        <div style={{ fontSize: 12.5, color: "var(--text-primary)", lineHeight: 1.45 }}>
-                          <strong>Why:</strong> {ev.prediction.narrative}
-                          {ev.prediction.anchored_at && (
-                            <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 6 }}>
-                              (Anchored {fmtTargetDateTime(ev.prediction.anchored_at)}
-                              {ev.prediction.price_t0 != null ? ` at $${ev.prediction.price_t0.toFixed(2)}` : ""})
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      {ev.similar_events && <SimilarEventsTable similar={ev.similar_events} oilName={symbolShort} />}
 
-                      {/* 4-Horizon Predicted vs. Actual Scorecard */}
-                      {ev.prediction && Object.keys(ev.prediction.horizons).length > 0 && (
-                        <div>
-                          <div
-                            style={{
-                              fontSize: 11,
-                              fontWeight: 700,
-                              marginBottom: 6,
-                              color: "#fbbf24",
-                              textTransform: "uppercase",
-                              letterSpacing: 0.4,
-                            }}
-                          >
-                            🎯 Predicted vs. Actual Scorecard ({symbolShort})
-                          </div>
-                          <div style={{ overflowX: "auto" }}>
-                            <table
-                              style={{
-                                width: "100%",
-                                borderCollapse: "collapse",
-                                fontSize: 11,
-                                background: "rgba(15, 23, 42, 0.65)",
-                                borderRadius: 6,
-                              }}
-                            >
-                              <thead>
-                                <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-muted)" }}>
-                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Window</th>
-                                  <th style={{ textAlign: "left", padding: "6px 8px" }}>Target Date</th>
-                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Predicted</th>
-                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Actual</th>
-                                  <th style={{ textAlign: "right", padding: "6px 8px" }}>Distance</th>
-                                  <th style={{ textAlign: "center", padding: "6px 8px" }}>Result</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {(["4h", "24h", "3d", "7d"] as const).map((hKey) => {
-                                  const hp = ev.prediction?.horizons[hKey];
-                                  if (!hp) return null;
-                                  const hasAct = hp.actual_return_pct != null;
-                                  return (
-                                    <tr key={hKey} style={{ borderBottom: "1px solid rgba(148, 163, 184, 0.1)" }}>
-                                      <td style={{ padding: "6px 8px", fontWeight: 700, color: "var(--text-primary)" }}>
-                                        +{hKey}
-                                      </td>
-                                      <td style={{ padding: "6px 8px", color: "var(--text-secondary)" }}>
-                                        {fmtTargetDateTime(hp.target_at) || "—"}
-                                      </td>
-                                      <td
-                                        style={{
-                                          padding: "6px 8px",
-                                          textAlign: "right",
-                                          fontWeight: 600,
-                                          color:
-                                            hp.expected_return_pct > 0.1
-                                              ? "#34d399"
-                                              : hp.expected_return_pct < -0.1
-                                                ? "#f87171"
-                                                : "#cbd5e1",
-                                        }}
-                                      >
-                                        {hp.expected_return_pct >= 0 ? "+" : ""}
-                                        {hp.expected_return_pct.toFixed(2)}%
-                                        {hp.predicted_price_usd != null ? (
-                                          <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                                            {" "}(${hp.predicted_price_usd.toFixed(2)})
-                                          </span>
-                                        ) : null}
-                                      </td>
-                                      <td
-                                        style={{
-                                          padding: "6px 8px",
-                                          textAlign: "right",
-                                          fontWeight: 600,
-                                          color: !hasAct
-                                            ? "var(--text-muted)"
-                                            : (hp.actual_return_pct ?? 0) > 0.1
-                                              ? "#34d399"
-                                              : (hp.actual_return_pct ?? 0) < -0.1
-                                                ? "#f87171"
-                                                : "#cbd5e1",
-                                        }}
-                                      >
-                                        {hasAct && hp.actual_return_pct != null ? (
-                                          <>
-                                            {hp.actual_return_pct >= 0 ? "+" : ""}
-                                            {hp.actual_return_pct.toFixed(2)}%
-                                            {hp.actual_price_usd != null ? (
-                                              <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>
-                                                {" "}(${hp.actual_price_usd.toFixed(2)})
-                                              </span>
-                                            ) : null}
-                                          </>
-                                        ) : hp.is_matured ? (
-                                          "No price"
-                                        ) : (
-                                          "⏳ Pending"
-                                        )}
-                                      </td>
-                                      <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-secondary)" }}>
-                                        {hp.abs_error_pct != null ? `${hp.abs_error_pct.toFixed(2)}%` : "—"}
-                                      </td>
-                                      <td style={{ padding: "6px 8px", textAlign: "center", fontWeight: 700 }}>
-                                        {hasAct ? (
-                                          hp.direction_correct ? (
-                                            <span style={{ color: "#34d399" }}>✅ Right</span>
-                                          ) : (
-                                            <span style={{ color: "#f87171" }}>❌ Missed</span>
-                                          )
-                                        ) : hp.is_matured ? (
-                                          <span style={{ color: "var(--text-muted)" }}>—</span>
-                                        ) : (
-                                          <span style={{ color: "#38bdf8" }}>⏳ Live</span>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      )}
-
-                      {ev.prediction && ev.prediction.analogs.length > 0 && (
+                      {ev.similar_events && ev.similar_events.analogs.length > 0 && (
                         <div>
                           <div
                             style={{
@@ -1764,7 +979,7 @@ export default function NewsIntelligencePage() {
                               letterSpacing: 0.4,
                             }}
                           >
-                            🧠 Similar Past Events &amp; Actual {symbolShort} Moves
+                            🧠 Closest Past Events &amp; Actual {symbolShort} Moves
                           </div>
                           <div style={{ overflowX: "auto" }}>
                             <table
@@ -1787,7 +1002,7 @@ export default function NewsIntelligencePage() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {ev.prediction.analogs.map((an) => (
+                                {ev.similar_events.analogs.map((an) => (
                                   <tr
                                     key={an.event_id}
                                     style={{ borderBottom: "1px solid rgba(148, 163, 184, 0.1)" }}

@@ -152,9 +152,10 @@ async def test_register_is_still_used_when_the_us_list_fails(monkeypatch):
 def test_feeds_never_replace_a_sourced_deadweight():
     row = {"mmsi": 1, "dwt": 47_300.0, "dwt_source": "hormuz_now", "length": 183.0}
     sql = str(_vessel_upsert([row], set(row)).compile(dialect=postgresql.dialect()))
-    for column in ("dwt", "dwt_source"):
+    for number, column in enumerate(("dwt", "dwt_source"), start=1):
         assert (
-            f"{column} = CASE WHEN (vessels.dwt_source IS NOT NULL) THEN vessels.{column} "
+            f"{column} = CASE WHEN (vessels.dwt_source IS NOT NULL AND (vessels.dwt_source != %(dwt_source_{number})s "
+            f"OR excluded.dwt_source IS NULL)) THEN vessels.{column} "
             f"ELSE coalesce(excluded.{column}, vessels.{column}) END"
         ) in sql
     assert "length = coalesce(excluded.length, vessels.length)" in sql

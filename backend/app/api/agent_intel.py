@@ -15,11 +15,12 @@ agent's executive summaries and key points:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+import logging
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import desc, select, text
+from sqlalchemy import Select, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.news import _build_impact_matrix, _label_for_category
@@ -34,7 +35,10 @@ from app.models import (
     StraitRiskDaily,
 )
 from app.services.chokepoint_traffic import load_counted_days
-from app.services.fleet_counts import count_ongoing_sts, load_cargo_moved, load_fleet_status
+from app.services.fleet_counts import load_cargo_moved, load_fleet_status
+from app.services.news_pressure import measure_news_pressure
+from app.services.spike_forecaster import build_spike_outlook
+from app.services.sts_open_meetings import count_ongoing_meetings
 from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 from app.schemas.agent_intel import (
     AgentAnalyticsContext,
@@ -43,10 +47,13 @@ from app.schemas.agent_intel import (
     AgentNewsEventDigest,
     AgentNewsIntelContext,
     AgentPriceSummary,
+    AgentSpikeOutlook,
+    BRIEFING_CONTEXT_VERSION,
     BriefingCreateRequest,
     BriefingResponse,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -58,6 +65,26 @@ def _pct_change(latest: Optional[float], prev: Optional[float]) -> Optional[floa
 
 def _to_pct(log_ret: Optional[float]) -> Optional[float]:
     return round(log_ret * 100.0, 2) if log_ret is not None else None
+
+
+def _spike_outlook_for_agent(outlook: dict[str, Any], today: date) -> Optional[AgentSpikeOutlook]:
+    """The big-move chance for a session that is not over, as long as it beats the simple guess. Else None."""
+    latest, backtest = outlook["latest"], outlook["backtest"]
+    if not latest or not latest["target_date"] or date.fromisoformat(latest["target_date"]) < today:
+        return None
+    model = latest["headline_model"]
+    chances = latest["probabilities_pct"]
+    better_than_guess = (backtest.get("skill_pct") or {}).get(model)
+    if model not in chances or "climatology" not in chances or not better_than_guess or better_than_guess <= 0:
+        return None
+    return AgentSpikeOutlook(
+        session_date=latest["target_date"],
+        big_move_from_pct=latest["threshold_pct"],
+        chance_pct=chances[model],
+        simple_guess_pct=chances["climatology"],
+        backtest_sessions=backtest["n"],
+        better_than_simple_guess_pct=better_than_guess,
+    )
 
 
 @router.get("/context", response_model=AgentIntelContextResponse)
@@ -74,7 +101,7 @@ async def get_agent_intel_context(
 
     # ── 1. Fleet & Physical Maritime Analytics ───────────────────────────────
     fleet = await load_fleet_status(db)
-    ongoing_sts = await count_ongoing_sts(db)
+    ongoing_sts = await count_ongoing_meetings(db, now)
     cargo_events_24h, daily_volume_barrels = await load_cargo_moved(db, cutoff_24h)
 
     cp_rows = (
@@ -98,7 +125,11 @@ async def get_agent_intel_context(
         total_vessels=fleet.total_vessels,
         in_transit=fleet.in_transit,
         at_port=fleet.at_port,
+        waiting=fleet.waiting,
+        stopped_at_sea=fleet.stopped_at_sea,
+        out_of_range=fleet.out_of_range,
         currently_dark=fleet.currently_dark,
+        silent_unclear=fleet.silent_unclear,
         ongoing_sts=ongoing_sts,
         cargo_events_24h=cargo_events_24h,
         daily_volume_barrels=round(daily_volume_barrels, 1),
@@ -234,15 +265,7 @@ async def get_agent_intel_context(
         ).scalars().all()
     )
     high_impact_24h = sum(1 for e in evs_24h if (e.prior_rank_score or 0.0) >= 55.0)
-    net_pressure = round(
-        sum((e.effective_direction or 0.0) * ((e.prior_rank_score or 0.0) / 100.0) for e in evs_24h),
-        2,
-    )
-    pressure_label = (
-        "Bullish Supply Risk"
-        if net_pressure >= 0.4
-        else ("Bearish / Easing" if net_pressure <= -0.4 else "Balanced / Neutral")
-    )
+    pressure = measure_news_pressure(evs_24h)
 
     ranked_events = list(
         (
@@ -309,40 +332,18 @@ async def get_agent_intel_context(
     news_ctx = AgentNewsIntelContext(
         events_24h=len(evs_24h),
         high_impact_events_24h=high_impact_24h,
-        net_pressure_24h=net_pressure,
-        pressure_label=pressure_label,
+        net_pressure_24h=pressure.net,
+        pressure_label=pressure.label,
         top_events=top_digests,
         impact_matrix_brent=compact_matrix,
     )
 
-    # ── 4. Verified ML Risk Signals & 4-Pillar Forecast for AI Analyst ───────
-    forecast_ml_ctx: dict = {}
+    # ── 4. Chance of a big next move, the only forecast that beat a simple guess ───────
     try:
-        from app.services.oil_price_predictor import build_bottom_line_forecast
-
-        bl = await build_bottom_line_forecast(db, symbol="BZ=F")
-        forecast_ml_ctx = {
-            "symbol": bl.symbol,
-            "current_price_usd": bl.current_price_usd,
-            "composite_score": bl.composite_score,
-            "directional_verdict": bl.verdict,
-            "headline_summary": bl.headline_summary,
-            "pillars": [
-                {"label": p.label, "score": p.score, "direction": p.direction, "summary": p.summary}
-                for p in bl.pillars
-            ],
-            "horizons": {
-                hk: {
-                    "predicted_return_pct": hv.predicted_return_pct,
-                    "price_range_usd": [hv.price_low_usd, hv.price_high_usd],
-                    "har_ovx_volatility": hv.volatility_alert.model_dump() if hv.volatility_alert else None,
-                    "supply_shock_spike": hv.spike_radar.model_dump() if hv.spike_radar else None,
-                }
-                for hk, hv in bl.horizons.items()
-            },
-        }
+        spike_outlook = _spike_outlook_for_agent(await build_spike_outlook(db), now.date())
     except Exception:
-        forecast_ml_ctx = {}
+        logger.exception("No big-move chance for the AI analyst")
+        spike_outlook = None
 
     return AgentIntelContextResponse(
         generated_at=now,
@@ -350,7 +351,7 @@ async def get_agent_intel_context(
         analytics=analytics_ctx,
         market_intel=market_ctx,
         news_intel=news_ctx,
-        forecast_ml=forecast_ml_ctx,
+        spike_outlook=spike_outlook,
     )
 
 
@@ -370,8 +371,6 @@ async def create_briefing(
     briefing = AIMarketBriefing(
         window_days=payload.window_days,
         model_used=(payload.model_used or "")[:128] or None,
-        market_bias=payload.market_bias,
-        confidence=payload.confidence,
         executive_summary=payload.executive_summary.strip(),
         key_points=[p.strip() for p in payload.key_points if p and p.strip()][:12],
         watch_items=[w.strip() for w in payload.watch_items if w and w.strip()][:8],
@@ -384,12 +383,18 @@ async def create_briefing(
     return BriefingResponse.model_validate(briefing)
 
 
+def _shown_briefings() -> Select:
+    """Briefings made from the current context. Older ones repeat forecasts that we removed: kept, but not served."""
+    version = AIMarketBriefing.context_snapshot["context_version"].astext
+    return select(AIMarketBriefing).where(version == str(BRIEFING_CONTEXT_VERSION))
+
+
 @router.get("/briefings/latest", response_model=Optional[BriefingResponse])
 async def get_latest_briefing(db: AsyncSession = Depends(get_db)):
-    """Return the most recent stored AI market briefing (or null if none yet)."""
+    """Return the most recent AI market briefing that may be shown (or null if none yet)."""
     row = (
         await db.execute(
-            select(AIMarketBriefing).order_by(desc(AIMarketBriefing.created_at)).limit(1)
+            _shown_briefings().order_by(desc(AIMarketBriefing.created_at)).limit(1)
         )
     ).scalar_one_or_none()
     return BriefingResponse.model_validate(row) if row else None
@@ -403,7 +408,7 @@ async def list_briefings(
     """List recent AI market briefings ordered newest first."""
     rows = (
         await db.execute(
-            select(AIMarketBriefing).order_by(desc(AIMarketBriefing.created_at)).limit(limit)
+            _shown_briefings().order_by(desc(AIMarketBriefing.created_at)).limit(limit)
         )
     ).scalars().all()
     return [BriefingResponse.model_validate(r) for r in rows]

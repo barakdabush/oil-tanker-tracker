@@ -404,15 +404,12 @@ def test_agent_intel_routes_and_briefing_parser():
 
     raw_llm = (
         "### Executive Summary\n\nBrent rose +1.8% after Hormuz tensions.\n\n"
-        'BRIEFING_JSON: {"market_bias": "bullish", "confidence": 0.78, '
-        '"executive_summary": "Brent rose +1.8% after Hormuz tensions.", '
+        'BRIEFING_JSON: {"executive_summary": "Brent rose +1.8% after Hormuz tensions.", '
         '"key_points": ["Hormuz transits down 14%", "Brent +1.4% at +4h"], '
         '"watch_items": ["Monitor 24h Hormuz AIS recovery"]}'
     )
     md, structured = mod.parse_briefing_output(raw_llm)
     assert "BRIEFING_JSON" not in md
-    assert structured["market_bias"] == "bullish"
-    assert structured["confidence"] == 0.78
     assert len(structured["key_points"]) == 2
     assert len(structured["watch_items"]) == 1
 
@@ -420,10 +417,9 @@ def test_agent_intel_routes_and_briefing_parser():
     fb_md, fb_struct = mod.build_deterministic_fallback({
         "analytics": {"total_vessels": 420, "in_transit": 250, "at_port": 170, "currently_dark": 12, "ongoing_sts": 3},
         "market_intel": {"prices": {"brent_usd": 76.5, "wti_usd": 72.1, "brent_change_1d_pct": 1.2}},
-        "news_intel": {"events_24h": 8, "high_impact_events_24h": 2, "net_pressure_24h": 0.85, "pressure_label": "Bullish Supply Risk", "top_events": []},
+        "news_intel": {"events_24h": 8, "high_impact_events_24h": 2, "net_pressure_24h": 0.85, "pressure_label": "Mostly bullish headlines", "top_events": []},
     })
     assert "Executive Summary" in fb_md
-    assert fb_struct["market_bias"] == "bullish"
     assert len(fb_struct["key_points"]) >= 2
 
 
@@ -745,3 +741,39 @@ def test_date_only_timestamp_detection_and_close_alignment():
     exact = datetime(2026, 12, 9, 14, 20, 0, tzinfo=timezone.utc)
     assert align_event_time(exact) == exact
     assert align_event_time(wed) == datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+
+
+def test_news_clusterer_filters_noise_and_avoids_hormuz_false_attack():
+    # Educational/FAQ article should be rejected as non-market noise
+    faq = classify_article("How does EIA compare different types of energy?")
+    assert not faq.relevant
+
+    # Routine energy brief mentioning Strait of Hormuz should be rejected
+    brief = classify_article("Energy briefs–oil traffic in the Strait of Hormuz - Oklahoma Energy Today")
+    assert not brief.relevant
+
+    # Genuine Hormuz tanker explosion MUST still be classified as chokepoint_attack_blockade (bullish)
+    attack = classify_article("Three tankers explode in Strait of Hormuz after missile strike")
+    assert attack.relevant
+    assert attack.event_type == "chokepoint_attack_blockade"
+    assert attack.direction > 0.5
+
+    # Supply increase headline should NOT be tagged as refinery outage
+    supply_inc = classify_article("Saudi Arabia Sees Smaller Economic Slump as More Oil Reaches Market")
+    assert supply_inc.relevant
+    assert supply_inc.event_type != "refinery_pipeline_outage"
+    assert supply_inc.direction < 0
+
+
+def test_policy_and_oil_company_news_get_their_own_category():
+    # US Policy / Trump announcement classification
+    trump_ev = classify_article("Trump threatens secondary tariffs on oil buyers as White House declares energy emergency")
+    assert trump_ev.relevant
+    assert trump_ev.event_type == "us_policy_tariffs_trump"
+    assert trump_ev.direction > 0
+
+    # Big Oil Majors / Saudi Aramco OSP classification
+    aramco_ev = classify_article("Saudi Aramco hikes OSP official selling price for Asian crude buyers")
+    assert aramco_ev.relevant
+    assert aramco_ev.event_type == "oil_majors_noc_guidance"
+    assert aramco_ev.direction > 0

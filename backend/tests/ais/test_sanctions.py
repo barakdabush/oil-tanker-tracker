@@ -15,9 +15,9 @@ OLD, NEW = 613442805, 631010156
 
 
 def _list(*rows):
-    """The OFAC list as (imo, mmsi) pairs."""
+    """The US list as (imo, mmsi) pairs."""
     result = MagicMock()
-    result.all.return_value = [(imo, mmsi, "BAY GLOBAL", "IRAN] [SDGT", "3EAB7") for imo, mmsi in rows]
+    result.all.return_value = [("US", imo, mmsi, "BAY GLOBAL", "IRAN] [SDGT", "3EAB7", None, None) for imo, mmsi in rows]
     return MagicMock(execute=AsyncMock(return_value=result))
 
 
@@ -60,8 +60,9 @@ async def test_what_carries_a_listing(case, own_imo, hull, listed, expected):
 
 @pytest.mark.asyncio
 async def test_many_ships_take_one_query_and_a_direct_listing_wins(monkeypatch):
-    possible = sanctions._match(sanctions._Listing("BAY GLOBAL", "IRAN", IMO), "imo", IMO, OLD, certain=False)
-    monkeypatch.setattr(sanctions, "_checked", {5: possible, 3: possible})
+    possible = sanctions._match(sanctions._Listing("US", "BAY GLOBAL", "IRAN", IMO), "imo", IMO, OLD, certain=False)
+    checked = sanctions._Checked(None, {"US": possible})
+    monkeypatch.setattr(sanctions, "_checked", {5: checked, 3: checked})
     session = _list((None, NEW))
     found = await sanctions.find_sanctions(session, [_ship(), _ship(3), _ship(4)])
     assert {mmsi: match.certain for mmsi, match in found.items()} == {NEW: True, 3: False}
@@ -69,7 +70,7 @@ async def test_many_ships_take_one_query_and_a_direct_listing_wins(monkeypatch):
 
 
 def test_a_possible_listing_is_not_shown_as_sanctioned():
-    listing = sanctions._Listing("BAY GLOBAL", "IRAN", IMO)
+    listing = sanctions._Listing("US", "BAY GLOBAL", "IRAN", IMO)
     vessel = Vessel(mmsi=NEW)
     possible = vessels_api._to_vessel_response(vessel, sanctions._match(listing, "imo", IMO, OLD, certain=False))
     assert (possible.is_sanctioned, possible.sanctions_program, possible.sanction.same_ship_mmsi) == (False, None, OLD)
@@ -83,7 +84,7 @@ T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 def _db(periods, track=()):
     """Answers in the order asked: the list, what the MMSI sent as (imo, first day, last day), its positions."""
     answers = [
-        [(OTHER_IMO, NEW, "LISTED", "IRAN", None)],
+        [("US", OTHER_IMO, NEW, "LISTED", "IRAN", None, None, None)],
         [(imo, T0 + timedelta(days=first), T0 + timedelta(days=last)) for imo, first, last in periods],
         [(lat, 60.0, T0 + timedelta(hours=hour)) for hour, lat in track],
     ]
@@ -117,7 +118,7 @@ async def test_many_ships_refuse_a_reused_mmsi_too(monkeypatch):
     monkeypatch.setattr(sanctions, "_checked", {})
     assert not await sanctions.find_sanctions(_list((OTHER_IMO, NEW)), [_ship(imo=IMO)])
     assert await sanctions.find_sanctions(_list((OTHER_IMO, NEW)), [_ship()])
-    monkeypatch.setattr(sanctions, "_checked", {NEW: None})  # its IMO is known from what it sent before
+    monkeypatch.setattr(sanctions, "_checked", {NEW: sanctions._Checked(None, {"US": None})})  # its IMO is known from what it sent before
     assert not await sanctions.find_sanctions(_list((OTHER_IMO, NEW)), [_ship()])
     assert sanctions.refused_mmsis() == [NEW]
 

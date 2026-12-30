@@ -273,12 +273,13 @@ async def _repair_calls(session: AsyncSession, calls: list[tuple[Optional[PortCa
         source = call or event
         arrival, port_id = source.arrival_time or source.departure_time, source.port_id
         windows.append((source.mmsi, CallWindow(port_id, arrival, arrival, source.departure_time)))
-    drafts = await CargoDetector()._call_drafts(session, windows)
+    ships = {mmsi: await session.get(Vessel, mmsi) for mmsi, _ in windows}
+    drafts = await CargoDetector()._call_drafts(session, windows, ships)
     changed = 0
     for i, (call, event) in enumerate(calls):
         mmsi, window = windows[i]
-        ship = await session.get(Vessel, mmsi)
-        draft_in, draft_out = (_valid_or_none(d, ship.length) for d in drafts.get(i, (None, None)))
+        ship = ships[mmsi]
+        draft_in, draft_out = drafts.get(i, (None, None))
         if event is not None:  # The positions may be gone. Then the event's own drafts are what is left
             if draft_in is None and event.draft_arrival:
                 draft_in = correct_draft(event.draft_arrival, window.arrival_time, ship.length, set())

@@ -1,4 +1,4 @@
-"""Daily OHLCV bar fetcher for the deep forecaster.
+"""Daily OHLCV bar fetcher, for the chance of a big oil price move and the Brent price in the analytics.
 
 Pulls full Open/High/Low/Close/Volume history (up to ~20y, ``range=max``) from Yahoo Finance
 for the energy complex plus cross-market covariates, and upserts into ``market_bars_daily``.
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 RUN_INTERVAL_SECONDS = 6 * 60 * 60
 
-# Pooled forecast targets (energy complex) + covariate-only series.
+# The energy complex, and series that move with it.
 ENERGY_ASSET_SYMBOLS: tuple[str, ...] = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F")
 COVARIATE_SYMBOLS: tuple[str, ...] = (
     "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX",

@@ -21,7 +21,7 @@ from sqlalchemy import BigInteger, Boolean, Float, String, and_, column, func, n
 from sqlalchemy.dialects import postgresql
 
 from app.config import settings
-from app.utils.cargo import sourced_dwt
+from app.utils.cargo import DWT_SOURCE_SISTERS, own_dwt
 from app.utils.mmsi_mid import MID_TO_ISO2, has_valid_imo, is_valid_imo
 
 # Type alias: (bbox=(min_lon, min_lat, max_lon, max_lat), polygons=[rings...])
@@ -84,13 +84,13 @@ def is_inland_tank_barge(
     """True for a ship from a country with rivers, without a valid IMO number, that has river size or a river call sign.
 
     A missing beam or length is not a river size, so vessels with incomplete static data are kept. A deadweight without a
-    source is our own guess from the size (9,000 t for 135 x 14 m), so it says nothing more about the ship.
+    source, or borrowed from sister ships, is our own guess from the size, so it says nothing more about the ship.
     ``commercial_tanker_filter`` is the same rule in SQL.
     """
     has_river_size = 0 < (beam_m or 0) <= INLAND_BARGE_MAX_BEAM_M and 0 < (length_m or 0) <= INLAND_BARGE_MAX_LENGTH_M
     return (
         (has_river_size or re.match(RIVER_CALLSIGN, (callsign or "").strip()) is not None)
-        and (sourced_dwt(dwt, dwt_source) or 0.0) < INLAND_BARGE_MAX_DWT
+        and (own_dwt(dwt, dwt_source) or 0.0) < INLAND_BARGE_MAX_DWT
         and mmsi // _MMSI_AFTER_MID in RIVER_MIDS
         and not is_valid_imo(imo)
     )
@@ -123,7 +123,11 @@ def commercial_tanker_filter(vessel_model: Any):
     callsign = func.trim(func.coalesce(vessel_model.callsign, ""))
     is_barge = and_(
         or_(has_river_size, callsign.regexp_match(RIVER_CALLSIGN)),
-        or_(vessel_model.dwt_source.is_(None), func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT),
+        or_(
+            vessel_model.dwt_source.is_(None),
+            vessel_model.dwt_source == DWT_SOURCE_SISTERS,
+            func.coalesce(vessel_model.dwt, 0) < INLAND_BARGE_MAX_DWT,
+        ),
         or_(*(vessel_model.mmsi.between(mid * _MMSI_AFTER_MID, (mid + 1) * _MMSI_AFTER_MID - 1) for mid in RIVER_MIDS)),
         not_(has_valid_imo(vessel_model.imo)),
     )

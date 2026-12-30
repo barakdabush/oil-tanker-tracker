@@ -12,7 +12,7 @@ test("the oil chart marks where double counting stopped", async ({ page }) => {
     if (!new URL(r.request().url()).pathname.endsWith("/oil-on-water")) return r.fulfill({ status: 404, json: {} });
     const current = {
       total_bbl: 1.1e9, low_bbl: 1e9, high_bbl: 1.2e9, ships_counted: 1200, ships_live: 900, ships_carried: 300, ships_expired: 50,
-      ships_laden: 500, ships_ballast: 500, ships_unknown: 200, random_sigma_bbl: 1e7, systematic_bbl: 5e7, by_group: {}, by_basis: {},
+      ships_laden: 500, ships_ballast: 500, ships_unknown: 200, random_sigma_bbl: 1e7, systematic_bbl: 5e7, by_basis: {},
       laden_share_by_class: {}, untracked_extrapolated_bbl: 0,
     };
     return r.fulfill({
@@ -40,7 +40,7 @@ test("the oil cards say from which day cargo is worked out in a new way", async 
     if (path.endsWith("/oil-on-water")) {
       const current = {
         total_bbl: 1e9, low_bbl: 9e8, high_bbl: 1.1e9, ships_counted: 1200, ships_live: 900, ships_carried: 300, ships_expired: 50,
-        ships_laden: 500, ships_ballast: 500, ships_unknown: 200, random_sigma_bbl: 1e7, systematic_bbl: 5e7, by_group: {}, by_basis: {},
+        ships_laden: 500, ships_ballast: 500, ships_unknown: 200, random_sigma_bbl: 1e7, systematic_bbl: 5e7, by_basis: {},
         laden_share_by_class: {}, untracked_extrapolated_bbl: 0,
       };
       return r.fulfill({ json: { as_of: changed, method: "x", current, calculation_changed_at: changed, history: [point(3, 1e9), point(1, 1e9)] } });

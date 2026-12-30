@@ -37,8 +37,15 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
   already places ships in berth / anchorage polygons and logs intervals in
   `vessel_state_history`; a call is a run of in-port intervals at one port with at least one
   berthed interval (breaks under 3 h are merged).
-- **Draft out is read up to 12 h after departure**, and a call is judged 6 h after it ends,
-  because crews often update the AIS draft only after sailing.
+- **Draft out is read up to 12 h after departure**, and a call is judged 6 h after it ends. Without a change by then it is
+  looked at again for 5 days (`late_call_drafts.py`), as many crews report the new draft days later. Such a late change must
+  be at least 1 m and a quarter of a full cargo, and come before the ship's next berth or ship-to-ship meeting.
+- **Ballast water is not left out of the cargo.** An empty tanker carries sea water, and pumps it out while it loads. So from
+  empty to laden, the cargo is what a laden ship at the new draft carries (`estimate_cargo_moved`), about twice what the
+  change of the draft shows. For a part cargo and for gas carriers the change of the draft is still used.
+  **Not done yet:** barrels of ship-to-ship transfers still use the change of the draft only, so they read low.
+- **All stored calls and events were corrected** once (`data_repairs`: `late_call_drafts`), so the charts have no jump. The
+  barrels of the last 5 days can still rise.
 - **Every call is kept in `port_calls`** (`loading` / `unloading` / `no_change` / `no_draft`).
   Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
   the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the
@@ -84,7 +91,7 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
    the crew never updated. They could fall back to class-typical cargo with a wide range.
 4. **Gulf blind spot.** Hormuz-area positions come from hormuz.now, which has no draft; use
    transit direction (`cargo_inference.py`) and satellite detections for those flows.
-5. **Calibrate against official data** (JODI monthly exports, EIA weekly imports) and publish
+5. **Calibrate against official data** (US crude exports: done, see [us-crude-export-check.md](us-crude-export-check.md); JODI monthly exports, EIA weekly imports) and publish
    a scorecard: the "Beat the Number" feature.
 
 ## Global oil on water (own estimator)
@@ -98,14 +105,22 @@ AIS, never PortWatch/JODI/EIA (those stay a scorecard).
   draft estimate with σ = 20% of capacity; no draft at all → laden share of live ships of the
   same hull class (prior) × 95% of capacity.
 - **Who counts:** heard within 6 h = live; silent up to 30 days = carried forward with its last
-  state (grouped as out_of_range or dark using the coverage verdicts from #223); silent longer =
+  cargo (as out_of_range or dark, using the coverage verdicts from #223); silent longer =
   expired, left out of the total and shown separately as an extrapolation.
 - **Range:** 2 × random σ (cancels across thousands of ships) plus systematic terms: 20% of
   carried-forward barrels and 10 points of laden share on no-draft ships. On live data
   (Dec 2026) this gave about 900M bbl, 705M–1,095M; the systematic part dominates.
+- **Split by state:** `by_state` divides the same ships and barrels by what each ship does, with the
+  states of `vessel_state_classifier.py` (floating storage = loaded, offshore, still for 7+ days). A
+  silent ship may sail or lie still, so it is a part of its own. The parts add up to the total.
+- **Oil flow chart:** its tiles "Floating Storage" and "Loaded and Sailing" are two of these parts
+  (`services/oil_stock.py`). Until late December 2026 they were deadweight × 6.6 barrels for ships heard in 24 h, and
+  floating storage also counted ships anchored at a port for 7+ days, so the tiles changed then. An estimate from before the
+  split has no parts: the tiles say "Unknown". "Oil Through Straits" is another quantity: a ship counts at each strait it
+  passes, so the sum of all straits is not the oil moved in the world.
 - **Plumbing:** `OilOnWaterEstimator` in the worker snapshots every 30 min into
   `oil_on_water_snapshots`; `GET /api/analytics/oil-on-water?days=30` serves current detail and
-  history; `OilOnWaterCard` sits on the analytics page.
+  history; `OilOnWaterCard` sits on the Dashboard.
 - **Next:** narrow the systematic band with draft-change history of silent ships, and a flow
   number (barrels moved per day) from loads/discharges.
 

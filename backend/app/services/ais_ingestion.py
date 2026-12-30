@@ -207,6 +207,7 @@ from app.utils.cargo import (
     estimate_dwt_from_dimensions,
     is_another_ships_dwt,
     is_draft_physically_valid,
+    own_dwt,
 )
 
 
@@ -548,7 +549,7 @@ async def start_ais_ingestion():
                     row.dwt, row.dwt_source, row.length, row.beam
                 ):
                     _known_dwts[row.mmsi] = row.dwt
-                    if row.dwt_source:
+                    if own_dwt(row.dwt, row.dwt_source):
                         _sourced_dwts.add(row.mmsi)
                 if row.length is not None and row.length > 0:
                     _known_lengths[row.mmsi] = row.length

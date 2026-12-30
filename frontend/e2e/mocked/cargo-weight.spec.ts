@@ -24,6 +24,7 @@ test("vessel panel shows the cargo weight and where the deadweight comes from", 
             cargo_status: "laden", cargo_tonnes: 200000, cargo_tonnes_low: 150000, cargo_tonnes_high: 250000, cargo_fill: 0.74,
           }),
           ship(222222222, "EMPTY TWO", { dwt: 48900, dwt_source: "gross_tonnage", cargo_status: "ballast", cargo_tonnes: 0, cargo_tonnes_low: 0, cargo_tonnes_high: 0, cargo_fill: 0 }),
+          ship(444444444, "SAME SIZE", { dwt: 50000, dwt_source: "sister_ships", cargo_tonnes: null }),
           ship(333333333, "NO SOURCE", { dwt: null, dwt_source: null, cargo_tonnes: null }),
         ],
       },
@@ -41,6 +42,8 @@ test("vessel panel shows the cargo weight and where the deadweight comes from", 
   await openShip(page, "EMPTY TWO", 222222222);
   await expect(cargo).toContainText("Empty");
   await expect(deadweight).toHaveText("≈ 49K t · est. from tonnage");
+  await openShip(page, "SAME SIZE", 444444444);
+  await expect(deadweight).toHaveText("≈ 50K t · est. from same-size ships");
   await openShip(page, "NO SOURCE", 333333333);
   await expect(cargo).toHaveCount(0);
   await expect(deadweight).toHaveText("Unknown");

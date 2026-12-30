@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { getOilOnWater } from "@/lib/api";
+import { formatBarrelsShort } from "@/lib/barrels";
 import type { OilOnWaterResponse } from "@/lib/types";
 
 const ComposedChart = dynamic(() => import("recharts").then((m) => m.ComposedChart), { ssr: false });
@@ -26,13 +27,8 @@ function formatTick(t: number, spanMs: number): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function mbbl(n: number): string {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
-  return `${Math.round(n / 1e6).toLocaleString()}M`;
-}
-
 /** Small amounts need a decimal, or they would read as 0M. */
-const mbblStep = (n: number) => (n < 10e6 ? `${(n / 1e6).toFixed(1)}M` : mbbl(n));
+const mbblStep = (n: number) => (n < 10e6 ? `${(n / 1e6).toFixed(1)}M` : formatBarrelsShort(n));
 
 export default function OilOnWaterCard() {
   const [data, setData] = useState<OilOnWaterResponse | null>(null);
@@ -93,10 +89,10 @@ export default function OilOnWaterCard() {
       <div style={{ padding: "8px 16px 0" }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 12 }}>
           <span data-testid="oil-on-water-total" style={{ fontSize: 36, fontWeight: 700, color: "var(--text-primary)" }}>
-            {mbbl(c.total_bbl)} bbl
+            {formatBarrelsShort(c.total_bbl)} bbl
           </span>
           <span style={{ fontSize: 15, color: "var(--text-secondary)" }}>
-            range {mbbl(c.low_bbl)} – {mbbl(c.high_bbl)}
+            range {formatBarrelsShort(c.low_bbl)} – {formatBarrelsShort(c.high_bbl)}
           </span>
         </div>
         <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.5 }}>
@@ -104,13 +100,13 @@ export default function OilOnWaterCard() {
           6 h ({liveShare}%), {c.ships_carried.toLocaleString()} carried forward while silent. Not included:{" "}
           {c.ships_expired.toLocaleString()} tankers unheard for 30+ days
           {c.untracked_extrapolated_bbl > 0 && (
-            <> (if they look like tracked ships of their size: about {mbbl(c.untracked_extrapolated_bbl)} more)</>
+            <> (if they look like tracked ships of their size: about {formatBarrelsShort(c.untracked_extrapolated_bbl)} more)</>
           )}
           .
         </p>
         <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-          Range = per-ship error (±{mbbl(2 * c.random_sigma_bbl)}, mostly cancels) plus systematic error (±
-          {mbbl(c.systematic_bbl)}: silent ships may have loaded or discharged; laden share assumed for ships without a
+          Range = per-ship error (±{formatBarrelsShort(2 * c.random_sigma_bbl)}, mostly cancels) plus systematic error (±
+          {formatBarrelsShort(c.systematic_bbl)}: silent ships may have loaded or discharged; laden share assumed for ships without a
           draft).
         </p>
       </div>

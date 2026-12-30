@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 # Raise it when a change of this file gives other values: all days are then worked out again
 CALCULATION = 1
-MOVING_KNOTS = 3.0  # As in the live figures (fleet_counts.py)
+MOVING_KNOTS = 3.0  # The live figures (fleet_counts.py) use the state of the ship instead
 # Speeds of sailing tankers differ by 3 knots (standard deviation), so with 100 ships the average is sure to 0.6
 MIN_SHIPS = 100
 # The market does not change the number of ships we hear by a fifth in one day. Our sources do

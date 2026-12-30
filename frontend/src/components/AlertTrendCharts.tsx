@@ -123,8 +123,8 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
     >
       <ChartPanel
         testId="dark-trend-chart"
-        title="⚫ Dark tankers per day"
-        subtitle={`Distinct tankers with AIS off > 6h during each day · last ${TREND_DAYS} days`}
+        title="⚫ Silent tankers per day"
+        subtitle={`Silent > 6h where we hear ships, also in port or at anchor · last ${TREND_DAYS} days`}
         note={<BargesHiddenNote from={bargesHiddenFrom} />}
       >
         {snapshots === null ? (
@@ -140,12 +140,12 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
               <RechartsTooltip
                 contentStyle={tooltipStyle}
                 itemStyle={{ color: "var(--text-primary)" }}
-                formatter={(value) => [`${Number(value).toLocaleString()} tankers`, "Dark"]}
+                formatter={(value) => [`${Number(value).toLocaleString()} tankers`, "Silent"]}
               />
               {bargesHiddenFrom && <ReferenceLine x={bargesHiddenFrom} stroke="var(--text-secondary)" strokeDasharray="2 3" />}
               <Line
                 dataKey="dark"
-                name="Dark"
+                name="Silent"
                 stroke={SERIES_COLOR}
                 strokeWidth={2}
                 dot={false}

@@ -379,6 +379,20 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             "status": _freshness_status(ofac_fetch, 24.0),
         })
 
+        # UK sanctions. The date is the one on the list itself, which can stay the same for weeks
+        uk_row = (await db.execute(text("""
+            SELECT list_date, checked_at, ships FROM sanctions_list_copies WHERE listed_by = 'UK'
+        """))).first()
+        pipelines.append({
+            "name": "UK Sanctions List",
+            "source": "UK government (FCDO)",
+            "latest_at": uk_row.list_date.isoformat() if uk_row else None,
+            "fetched_at": uk_row.checked_at.isoformat() if uk_row else None,
+            "count": uk_row.ships if uk_row else 0,
+            "count_label": "vessels",
+            "status": _freshness_status(uk_row.checked_at if uk_row else None, 24.0),
+        })
+
         # Dark fleet / STS / Market snapshots
         gap_row = (await db.execute(text("SELECT MAX(created_at) AS latest_at, COUNT(*) AS cnt FROM ais_gaps"))).first()
         pipelines.append({

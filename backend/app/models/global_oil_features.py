@@ -160,4 +160,5 @@ class OilFundamentalsWeekly(Base):
     eia_cushing_stocks_kbbl = Column(Float)    # Cushing, OK hub stocks (thousand barrels)
     eia_spr_stocks_kbbl = Column(Float)        # Strategic Petroleum Reserve (thousand barrels)
     eia_refinery_util_pct = Column(Float)      # US Refinery Utilization %
+    eia_crude_exports_kbd = Column(Float)      # US crude exports, average of the week (thousand barrels a day)
     fetched_at = Column(TIMESTAMP(timezone=True), server_default=text("NOW()"))

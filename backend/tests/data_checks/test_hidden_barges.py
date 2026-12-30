@@ -60,12 +60,13 @@ async def test_charts_mark_the_first_day_without_barges(db, session):
 async def test_a_hidden_barge_is_not_dark_and_not_in_the_list_of_its_port(db, session):
     """Its open gap stays open for good, as the detector no longer looks at it."""
     db.execute("INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Rotterdam', 51.9, 4.2)")
-    in_port = {"length": 110, "beam": 12, "current_port_id": 1, "operational_state": "'at_port'", "last_speed": 0}
+    in_port = {"length": 110, "beam": 12, "current_port_id": 1, "operational_state": "'at_port'", "last_speed": 0, "last_seen": "now() - interval '9 hours'"}
     db.execute(ship(244000001, **in_port))
     db.execute(ship(244000002, **in_port, imo=9308065))
     for mmsi, status in ((244000001, "dark"), (244000002, "dark"), (244000001, "out_of_coverage")):
         db.execute(
-            "INSERT INTO ais_gaps (id, mmsi, gap_start, status, spoofing_suspected) VALUES (gen_random_uuid(), %s, now(), %s, false)",
+            "INSERT INTO ais_gaps (id, mmsi, gap_start, status, silence_reason, spoofing_suspected) "
+            "VALUES (gen_random_uuid(), %s, now(), %s, 'silent_inside_coverage', false)",
             (mmsi, status),
         )
 

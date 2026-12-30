@@ -9,7 +9,6 @@ Provides:
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -28,7 +27,6 @@ from app.models.news import (
     NewsImpactPrior,
 )
 from app.schemas.news import (
-    EventPricePrediction,
     EventPriceReaction,
     HorizonStatCell,
     ImpactMatrixResponse,
@@ -36,13 +34,16 @@ from app.schemas.news import (
     NewsArticleItem,
     NewsEventResponse,
     NewsSummaryResponse,
+    SimilarPastEvents,
 )
+from app.services.heavy_reports import run_heavy
+from app.services.news_analog_memory import build_news_analog_memory
 from app.services.news_clusterer import EVENT_CATEGORIES
 from app.services.news_embedder import NewsEmbedder, is_embedding_configured
 from app.services.news_fetcher import NewsFetcher
 from app.services.news_impact_analyzer import NewsImpactAnalyzer, POST_HORIZONS
 from app.services.news_llm_enricher import NewsLLMEnricher, is_llm_configured
-from app.services.news_predictor import build_news_analog_memory
+from app.services.news_pressure import measure_news_pressure
 
 router = APIRouter()
 
@@ -257,11 +258,11 @@ async def list_news_events(
     min_rank: float = Query(0.0, ge=0.0, le=100.0),
     sort_by: str = Query("rank", pattern="^(rank|recent|learned)$"),
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
-    include_predictions: bool = Query(True),
+    include_similar_events: bool = Query(True),
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List ranked canonical oil & maritime news events with multi-horizon Brent/WTI impacts & analog predictions."""
+    """List ranked canonical oil & maritime news events with the Brent/WTI moves after them and after similar past events."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     q = select(NewsEvent).where(
         NewsEvent.first_seen_at >= cutoff,
@@ -282,29 +283,29 @@ async def list_news_events(
     events = list((await db.execute(q.limit(limit))).scalars().all())
     hydrated = await _hydrate_events(db, events, include_articles=True)
 
-    if include_predictions and hydrated:
+    if include_similar_events and hydrated:
         memory = await build_news_analog_memory(db, symbol=symbol)
-        now_utc = datetime.now(timezone.utc)
-        for item in hydrated:
-            rec = memory.by_id.get(item.id)
-            if rec is not None:
-                item.prediction = memory.predict_for_event(rec, symbol=symbol, reference_time=now_utc)
+        known = [item for item in hydrated if item.id in memory.by_id]
+        records = [memory.by_id[item.id] for item in known]
+        histories = await run_heavy(memory.history_for_events, records, symbol, datetime.now(timezone.utc))
+        for item, history in zip(known, histories, strict=True):
+            item.similar_events = history
 
     return hydrated
 
 
-@router.get("/events/{event_id}/prediction", response_model=EventPricePrediction)
-async def get_event_prediction(
+@router.get("/events/{event_id}/similar-events", response_model=SimilarPastEvents)
+async def get_similar_past_events(
     event_id: int,
     symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return similarity-based historical analog price prediction for a single news event."""
+    """What the oil price did after the past events most like one news event."""
     memory = await build_news_analog_memory(db, symbol=symbol)
     rec = memory.by_id.get(event_id)
     if rec is None:
         raise HTTPException(status_code=404, detail="News event not found")
-    return memory.predict_for_event(rec, symbol=symbol, reference_time=datetime.now(timezone.utc))
+    return await run_heavy(memory.history_for_event, rec, symbol=symbol, reference_time=datetime.now(timezone.utc))
 
 
 @router.get("/impact-matrix", response_model=ImpactMatrixResponse)
@@ -339,15 +340,7 @@ async def get_news_summary(db: AsyncSession = Depends(get_db)):
     ).scalar() or 0
 
     high_impact_24h = sum(1 for e in evs_24h if e.prior_rank_score >= 55.0)
-    net_pressure = sum((e.effective_direction or 0.0) * (e.prior_rank_score / 100.0) for e in evs_24h)
-    net_pressure = round(net_pressure, 2)
-    net_pressure_score = max(-100, min(100, int(round(math.tanh(net_pressure / 4.0) * 100.0))))
-    if net_pressure >= 0.4:
-        pressure_label = "Bullish Supply Risk"
-    elif net_pressure <= -0.4:
-        pressure_label = "Bearish / Easing"
-    else:
-        pressure_label = "Balanced / Neutral"
+    pressure = measure_news_pressure(evs_24h)
 
     top_ev_resp = (await _hydrate_events(db, evs_24h[:1], include_articles=False))[0] if evs_24h else None
 
@@ -359,9 +352,9 @@ async def get_news_summary(db: AsyncSession = Depends(get_db)):
         events_24h=len(evs_24h),
         high_impact_events_24h=high_impact_24h,
         total_events_30d=int(total_30d),
-        net_pressure_24h=net_pressure,
-        net_pressure_score=net_pressure_score,
-        pressure_label=pressure_label,
+        net_pressure_24h=pressure.net,
+        net_pressure_score=pressure.score,
+        pressure_label=pressure.label,
         top_event_24h=top_ev_resp,
         strongest_learned_driver=strongest,
         llm_enabled=llm_active,
@@ -532,22 +525,3 @@ async def trigger_embedding_backfill(
         "embedding_enabled": True,
         **stats,
     }
-
-
-@router.get("/backtest")
-async def get_news_analog_backtest(
-    symbol: str = Query("BZ=F", pattern="^(BZ=F|CL=F)$"),
-    sample_limit: int = Query(250, ge=30, le=1000),
-    db: AsyncSession = Depends(get_db),
-):
-    """Strictly out-of-sample walk-forward accuracy report for the similarity-based News Analog Predictor."""
-    memory = await build_news_analog_memory(db, symbol=symbol)
-    results = memory.evaluate_walkforward_accuracy(symbol=symbol, sample_limit=sample_limit)
-    return {
-        "symbol": symbol,
-        "analog_memory_size": len(memory.records),
-        "matured_events": sum(1 for r in memory.records if r.returns),
-        "embeddings_populated": len(memory.dense_vecs),
-        "horizons": results,
-    }
-

@@ -2,7 +2,7 @@
 
 How many tankers sail, and how fast, per finished UTC day. Table `fleet_movement_daily`, API
 `/api/global-oil-features/fleet-movement`, code `backend/app/services/fleet_movement.py`.
-"Average Fleet Speed" on the Market page is `moving_speed_kn`. No forecast uses these numbers, and none used the old speed.
+"Average Fleet Speed" on the Market page is `moving_speed_kn`.
 
 ## Why
 

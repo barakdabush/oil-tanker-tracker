@@ -11,8 +11,10 @@ from app.api.analytics import (
 )
 from app.api.ports import get_port_activity, get_port_volumes
 from app.api.schedules import get_delayed_ports, get_global_schedule_summary
+from app.models import OilOnWaterSnapshot
 from app.services import global_oil_feature_builder as builder
 from app.services.chokepoint_traffic import _load_usual_silence
+from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.services.traffic_lanes import LaneParams, compute_traffic_lanes
 from tests.data_checks.cases import ship
 
@@ -73,12 +75,12 @@ async def test_dashboard_and_the_ai_briefing_name_the_same_numbers(both, session
     assert briefing.ongoing_sts == dashboard.ongoing_sts_events
 
 
-async def test_sts_counts_need_two_shown_ships_and_an_open_event(both, session):
+async def test_sts_counts_need_two_shown_ships(both, session):
     both.execute(ship(TANKER + 1))
-    for other, end in ((TANKER + 1, "NULL"), (TANKER + 1, "now()"), (BARGE, "NULL")):
+    for other in (TANKER + 1, BARGE):
         both.execute(
-            "INSERT INTO sts_events (id, vessel_a_mmsi, vessel_b_mmsi, status, start_time, end_time) "
-            f"VALUES (gen_random_uuid(), {TANKER}, {other}, 'detected', now() - interval '3 hours', {end})"
+            "INSERT INTO sts_open_meetings (vessel_a_mmsi, vessel_b_mmsi, started_at, last_together_at) "
+            f"VALUES ({TANKER}, {other}, now() - interval '3 hours', now())"
         )
     assert (await get_dashboard(db=session)).ongoing_sts_events == 1
     assert (await get_agent_intel_context(days=3, top_events=1, db=session)).analytics.ongoing_sts == 1
@@ -97,6 +99,17 @@ async def test_cargo_charts(both, session):
 
 
 async def test_oil_flow_chart(both, session):
+    now = datetime.now(timezone.utc)
+    oil = await OilOnWaterEstimator().compute(session, now)
+    session.add(
+        OilOnWaterSnapshot(
+            time=now, total_bbl=oil.total_bbl, low_bbl=oil.low_bbl, high_bbl=oil.high_bbl,
+            ships_counted=oil.ships_counted, ships_live=oil.ships_live, ships_carried=oil.ships_carried,
+            ships_expired=oil.ships_expired, untracked_extrapolated_bbl=oil.untracked_extrapolated_bbl,
+            detail=oil.as_dict(),
+        )
+    )
+    await session.flush()
     pulse = await get_oil_flow_pulse(days=7, chokepoint_id=None, db=session)
     assert pulse["headline"]["in_transit_laden_vessels"] == 1
     assert sum(day["cargo_events_mbbl"] for day in pulse["daily_series"]) == 2

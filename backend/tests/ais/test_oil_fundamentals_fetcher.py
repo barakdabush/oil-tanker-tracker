@@ -39,3 +39,17 @@ async def test_empty_answer_falls_back_to_the_public_page(monkeypatch):
     values, hosts = await _fetch(monkeypatch, weeks=0)
     assert values == {}
     assert hosts == ["api.eia.gov", "www.eia.gov"]
+
+
+def test_eia_weekly_page_is_read_without_a_key():
+    from app.services.oil_fundamentals_fetcher import parse_eia_weekly_html
+
+    sample_html = """
+    <tr>
+      <td class='B6'>&nbsp;&nbsp;2025-Jan</td>
+      <td class='B5'>01/03&nbsp;</td><td class='B3'>414,642&nbsp;</td>
+      <td class='B5'>01/10&nbsp;</td><td class='B3'>412,680&nbsp;</td>
+    </tr>
+    """
+    parsed = parse_eia_weekly_html(sample_html, start_date=date(2025, 1, 1))
+    assert parsed == {date(2025, 1, 3): 414642.0, date(2025, 1, 10): 412680.0}

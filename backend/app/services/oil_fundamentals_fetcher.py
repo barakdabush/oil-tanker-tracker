@@ -9,6 +9,7 @@ Sources:
    - Cushing, OK Hub Crude Stocks (``W_EPC0_SAX_YCUOK_MBBL``)
    - US Strategic Petroleum Reserve (``WCSSTUS1``)
    - US Refinery Utilization % (``WPULEUS3``)
+   - US Crude Exports (``WCREXUS2``), only to check our own numbers against
 
 Upserts into ``oil_fundamentals_weekly`` keyed by ``report_date``.
 """
@@ -41,6 +42,7 @@ EIA_SERIES_MAP: dict[str, str] = {
     "eia_cushing_stocks_kbbl": "W_EPC0_SAX_YCUOK_MBBL",
     "eia_spr_stocks_kbbl": "WCSSTUS1",
     "eia_refinery_util_pct": "WPULEUS3",
+    "eia_crude_exports_kbd": "WCREXUS2",
 }
 
 RUN_INTERVAL_SECONDS = 6 * 60 * 60
@@ -259,6 +261,7 @@ class OilFundamentalsFetcher:
                 "eia_cushing_stocks_kbbl": eia_by_col["eia_cushing_stocks_kbbl"].get(d),
                 "eia_spr_stocks_kbbl": eia_by_col["eia_spr_stocks_kbbl"].get(d),
                 "eia_refinery_util_pct": eia_by_col["eia_refinery_util_pct"].get(d),
+                "eia_crude_exports_kbd": eia_by_col["eia_crude_exports_kbd"].get(d),
                 "fetched_at": now,
             })
 

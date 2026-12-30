@@ -89,7 +89,7 @@ def test_totals_range_and_buckets():
     assert est.ships_counted == 90 and est.ships_live == 80 and est.ships_carried == 10
     assert est.ships_expired == 5
     assert math.isclose(est.total_bbl, 50 * CAP, rel_tol=1e-6)
-    assert est.by_group["out_of_range"]["bbl"] == pytest.approx(10 * CAP)
+    assert est.by_state["out_of_range"]["bbl"] == pytest.approx(10 * CAP)
     assert est.by_basis["ballast"]["ships"] == 40
     # Systematic: 20% of carried barrels (no prior ships here).
     assert est.systematic_bbl == pytest.approx(0.2 * 10 * CAP)
@@ -98,7 +98,7 @@ def test_totals_range_and_buckets():
     # 5 expired VLCCs extrapolated at the average counted VLCC (50 laden of 90 counted).
     assert est.untracked_extrapolated_bbl == pytest.approx(5 * 50 * CAP / 90)
     d = est.as_dict()
-    assert d["total_bbl"] == round(50 * CAP) and "by_group" in d and "laden_share_by_class" in d
+    assert d["total_bbl"] == round(50 * CAP) and "by_state" in d and "laden_share_by_class" in d
 
 
 def test_random_error_shrinks_relative_to_total_as_fleet_grows():

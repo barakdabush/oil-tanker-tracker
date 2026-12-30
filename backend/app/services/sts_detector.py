@@ -26,6 +26,7 @@ from app.services.sts_evidence import (
     latest_headings,
     refresh_evidence,
 )
+from app.services.sts_open_meetings import DETECTOR_INTERVAL, record_open_meetings
 from app.types.sts import HullFix
 from app.utils.geo import haversine_km
 from app.utils.sts_geometry import (
@@ -232,7 +233,7 @@ def track_contact(encounter: dict, touching: bool, now: datetime) -> None:
 
 
 def stored_rule(encounter: dict) -> str:
-    """``contact`` only when the original rule was met, so the forecast series keeps its meaning."""
+    """``contact`` only when the original rule was met, so the daily series keeps its meaning."""
     rule = encounter.get("rule", "contact")
     if encounter.get("comparable", rule == "contact"):
         return "contact"
@@ -256,12 +257,12 @@ class STSDetector:
         """Run STS detection every 10 minutes."""
         while True:
             try:
-               await self.detect()
+                await self.detect()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"STS detection error: {e}")
-            await asyncio.sleep(600)  # 10 minutes
+            await asyncio.sleep(DETECTOR_INTERVAL.total_seconds())
 
     async def _record_encounters(self, session, candidate_pairs, *, oil_ports, port_zones, stats) -> set:
         """Open or refresh the encounters among nearby pairs; return the keys still together."""
@@ -320,6 +321,7 @@ class STSDetector:
         """Find tanker pairs in close proximity far from ports."""
         start_time = time.time()
         stats = {"encounters": 0, "confirmed": 0, "spoofing_sinks": 0, "spoof_suppressed": 0}
+        open_before = set(_active_encounters)
         async with async_session() as session:
             # Get all commercial tanker vessels with recent positions that are nearly stationary
             cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -818,6 +820,8 @@ class STSDetector:
 
             stats["confirmed"] += await refresh_evidence(session)
             await session.commit()
+
+        await record_open_meetings(async_session, _active_encounters, found_pairs, open_before, now_utc)
 
         duration = time.time() - start_time
         if any(stats.values()):

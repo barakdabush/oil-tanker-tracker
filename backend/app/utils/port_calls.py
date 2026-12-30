@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 IN_PORT_STATES = ("at_port", "anchored_waiting")
 BERTHED_STATE = "at_port"
@@ -24,6 +24,12 @@ MAX_BREAK = timedelta(hours=3)
 # Wait this long after departure before judging the call: crews often update the
 # AIS draft only after sailing.
 DEPARTURE_SETTLE = timedelta(hours=6)
+
+# Many crews report the new draft days after sailing. Later than this it may belong to something else.
+LATE_DRAFT = timedelta(days=5)
+# A late change must be a real cargo, as crews also change the ballast at sea
+LATE_MIN_CHANGE_M = 1.0
+LATE_MIN_SHARE_OF_CAPACITY = 0.25
 
 # Call outcomes
 LOADING = "loading"
@@ -173,3 +179,23 @@ def classify_call_cargo(
     if change < -threshold_m:
         return UNLOADING
     return NO_CHANGE
+
+
+@dataclass(frozen=True)
+class CallDrafts:
+    """The drafts a ship reported around one port call. None or empty: she reported none."""
+
+    before: Optional[float]  # last one before the call
+    after: Optional[float]  # last one up to 12 hours after departure
+    at_berth: Optional[float]  # last one during the stay, for a ship that then fell silent
+    late: tuple[float, ...]  # the ones after that, oldest first, until her next stop or ship-to-ship meeting
+
+
+def pick_departure_draft(drafts: CallDrafts, threshold_m: float, is_cargo: Callable[[float, float], bool]) -> Optional[float]:
+    """The draft the ship left with. ``is_cargo(before, after)``: whether a late change is large enough to be cargo."""
+    if drafts.before is None:
+        return drafts.after
+    if drafts.after is not None and abs(drafts.after - drafts.before) > threshold_m:
+        return drafts.after
+    unsure = drafts.late if drafts.after is not None else (drafts.at_berth, *drafts.late)
+    return next((draft for draft in unsure if draft is not None and is_cargo(drafts.before, draft)), drafts.after)

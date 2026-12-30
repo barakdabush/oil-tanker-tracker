@@ -18,6 +18,7 @@ from app.services.hull_identity import load_hull
 from app.services.journey_analysis import build_steps, load_port_places, place_name
 from app.services.sts_classification import classify_events
 from app.services.sanctions import find_hull_sanction
+from app.services.sanctions_lists import load_list_ages
 from app.types.hull import Hull
 from app.types.sts import CargoAssessment
 from app.utils.ais_destination import is_port_like, readable_destination
@@ -220,6 +221,7 @@ async def build_sts_journey(session: AsyncSession, event: STSEventResponse, days
             await _describe_ship(session, v, hull, track, window, place, place_label, ports, flow.from_mmsi, now, draft_before)
             for v, hull, track, (draft_before, _) in zip(vessels, hulls, tracks, drafts)
         ],
+        "sanctions_lists": await load_list_ages(session),
         "separation": separation_series(*tracks, window),
         "silence": {
             "mmsi": vessels[silence.ship].mmsi,

@@ -13,7 +13,7 @@ every reader must apply the same read-time filters:
    ``app.services.sts_meetings``.
 
 The alerts API and the daily market snapshot both use :func:`load_valid_sts_events`, so the
-Alerts page, the Market correlations and the forecast all see the same counts.
+Alerts page and the Market correlations see the same counts.
 """
 
 from __future__ import annotations

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder, count_valid_sts_for_day
-from app.services.oil_price_predictor import _consistent_sts
 from app.services.sts_event_filter import count_sts_by_day
 
 
@@ -130,12 +129,3 @@ async def test_recompute_sts_history_rewrites_only_changed_days():
     assert params["sts_events_24h"] == 6
     assert params["sts_confirmed_24h"] == 3
     session.commit.assert_awaited_once()
-
-
-def test_forecast_ignores_sts_counts_before_detector_rules_settled():
-    from app.config import settings
-
-    since = settings.STS_SERIES_CONSISTENT_SINCE
-    assert _consistent_sts(since - timedelta(days=1), 220) is None
-    assert _consistent_sts(since, 3) == 3
-    assert _consistent_sts(since, None) is None

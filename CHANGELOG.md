@@ -4,6 +4,18 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Removed price forecasts that never beat a simple guess; only proven big-move odds remain
+- Ships on the UK sanctions list now show as sanctioned, beside the US list
+- The site stays responsive while news is compared with past events
+- Dashboard counts what ships do now, and calls a ship dark only with good reason
+- News shows what oil really did after similar events, not an untested prediction
+- Oil at sea is the same number on the Analytics page and the Dashboard
+- Count about twice the oil per loading, and loadings that crews report days later
+- Check our US crude exports against the official weekly figure of the EIA
+- Compare the oil flow estimate with a method that no longer reads too low
+- Show on a Data Quality tab which tankers have known capacity and cargo
+- Show estimated cargo weight for more tankers, using ships of the same size
+- Measure how many tankers per size have type, cargo weight and status
 - See at a glance which way a ship travelled along its path
 - Replay on the map how ships were counted at a strait
 - Show how long ships really wait, and at the port that they name

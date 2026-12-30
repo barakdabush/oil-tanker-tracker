@@ -174,8 +174,10 @@ def test_clean_ofac_program_and_csv_parser():
 
 @pytest.mark.asyncio
 async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts(monkeypatch):
-    ships = SimpleNamespace(_mapping={"total_vessels": 120, "in_transit": 70, "at_port": 35, "loaded": 55, "ballast": 42})
-    silent = SimpleNamespace(_mapping={"currently_dark": 9, "out_of_range": 4})
+    ships = SimpleNamespace(_mapping={
+        "total_vessels": 120, "in_transit": 60, "at_port": 25, "waiting": 10, "stopped_at_sea": 6, "state_unknown": 1,
+        "currently_dark": 7, "silent_unclear": 2, "out_of_range": 4, "silent_not_judged": 5, "loaded": 55, "ballast": 42,
+    })
 
     def one_row(row):
         res = MagicMock()
@@ -183,18 +185,22 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         return res
 
     db_fleet = MagicMock()
-    db_fleet.execute = AsyncMock(side_effect=[one_row(ships), one_row(silent)])
+    db_fleet.execute = AsyncMock(side_effect=[one_row(ships)])
     fleet = await get_fleet_status(db=db_fleet)
     assert fleet.total_vessels == 120
-    assert fleet.in_transit == 70
-    assert fleet.at_port == 35
+    assert fleet.in_transit == 60
+    assert fleet.at_port == 25
+    assert fleet.waiting == 10
     assert fleet.loaded == 55
     assert fleet.ballast == 42
-    assert fleet.currently_dark == 9
+    assert fleet.currently_dark == 7
     assert fleet.out_of_range == 4
 
-    # Sequence of queries in get_dashboard: ships, silent ships, ongoing_sts, recent_cargo_events, cargo of 24 hours
-    straits = [SimpleNamespace(congestion_status="congested"), SimpleNamespace(congestion_status="unknown")]
+    # Sequence of queries in get_dashboard: ships, ongoing_sts, alerts of the rules, recent_cargo_events, cargo of 24 hours
+    straits = [
+        SimpleNamespace(id=number, congestion_status=status)
+        for number, status in enumerate(("congested", "low", "normal", "unknown"), start=1)
+    ]
     monkeypatch.setattr("app.api.analytics.get_chokepoint_statuses", AsyncMock(return_value=straits))
     call_no = 0
 
@@ -202,10 +208,13 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
         nonlocal call_no
         call_no += 1
         res = MagicMock()
-        if call_no <= 2:
-            return one_row((ships, silent)[call_no - 1])
-        if call_no == 3:
+        if call_no == 1:
+            return one_row(ships)
+        if call_no == 2:
             res.scalar.return_value = 3
+        elif call_no == 3:
+            assert stmt.compile().params["target_id_1"] == [1, 2]  # Their alerts are not counted twice
+            res.scalar.return_value = 1
         elif call_no == 4:
             res.all.return_value = []
         else:
@@ -218,8 +227,9 @@ async def test_fleet_status_and_dashboard_report_real_cargo_and_congested_counts
     assert dash.fleet.loaded == 55
     assert dash.fleet.ballast == 42
     assert dash.congested_chokepoints == 1
+    assert dash.unusual_chokepoints == 2  # A strait with far fewer ships is news as well
     assert dash.daily_volume_barrels == 5_000_000
-    assert dash.active_alerts == 9 + 3 + 1  # out-of-range ships are not alerts
+    assert dash.active_alerts == 7 + 3 + 2 + 1  # ships out of range or silent in port are no alerts
     assert dash.fleet.out_of_range == 4
     assert dash.daily_volume_barrels == 5_000_000.0
 
@@ -234,7 +244,7 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
         sanc_call += 1
         res = MagicMock()
         if sanc_call == 1:
-            res.scalar.return_value = 115
+            res.all.return_value = [SimpleNamespace(listed_by="US", ships=115, list_date=None, checked_at=now)]
         elif sanc_call == 2:
             res.scalars.return_value.all.return_value = [
                 Vessel(mmsi=273123456, imo=9074729, name="SUNRISE", flag="Russia", last_seen=now),
@@ -242,8 +252,8 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
             ]
         else:
             res.all.return_value = [
-                (9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024", None),
-                (9218492, 256862000, "ANOTHER SHIP", "IRAN", None),
+                ("US", 9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024", None, None, None),
+                ("US", 9218492, 256862000, "ANOTHER SHIP", "IRAN", None, None, None),
             ]
         return res
 
