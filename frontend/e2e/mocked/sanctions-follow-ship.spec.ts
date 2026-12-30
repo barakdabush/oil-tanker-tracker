@@ -5,7 +5,7 @@ const NEW = 631010156;
 
 async function openShip(page: Page, certain: boolean, changes = {}) {
   const sanction = {
-    certain, program: "IRAN-EO13902", listed_name: "BAY GLOBAL", matched_on: "imo", matched_number: 9408695, same_ship_mmsi: OLD, ...changes,
+    listed_by: "US", certain, program: "IRAN-EO13902", listed_name: "BAY GLOBAL", matched_on: "imo", matched_number: 9408695, same_ship_mmsi: OLD, ...changes,
   };
   const ship = {
     mmsi: NEW, name: "TASSOS", imo: null, ship_type: 80, last_seen: new Date().toISOString(), last_lat: 5.4, last_lon: 97, last_speed: 11,
@@ -32,7 +32,7 @@ test.describe("Sanctions of a ship that changed its MMSI, on a phone", () => {
 
   test("a sure match is shown as sanctioned, with the reason", async ({ page }) => {
     await openShip(page, true);
-    await expect(page.getByTestId("sanction-badge")).toHaveText("⛔ OFAC · IRAN-EO13902");
+    await expect(page.getByTestId("sanction-badge")).toHaveText("⛔ Sanctioned · US");
     await expect(page.getByTestId("sanction-reason")).toHaveText(
       `The same ship as MMSI ${OLD}, on the US list as BAY GLOBAL (IRAN-EO13902), matched by IMO 9408695.`
     );

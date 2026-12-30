@@ -8,8 +8,11 @@ export type TankerType = "crude" | "product" | "chemical" | "lng" | "lpg" | "spe
 export type TankerTypeSource = "registry" | "name" | "hull" | "hormuz_now" | "size";
 export type SizeClass = "VLCC" | "Suezmax" | "Aframax" | "Panamax" | "MR" | "Handy" | "Small";
 
-/** Why a ship is, or may be, on the US (OFAC) list. */
+export type SanctionsListName = "US" | "UK";
+
+/** Why a ship is, or may be, on a sanctions list. */
 export interface SanctionMatch {
+  listed_by: SanctionsListName;
   /** False: only possibly the listed ship, so never shown as sanctioned. */
   certain: boolean;
   program: string;
@@ -20,6 +23,21 @@ export interface SanctionMatch {
   confirmed_by?: "imo" | "name" | "callsign" | null;
   /** The other MMSI that links this ship to the list. */
   same_ship_mmsi: number | null;
+  /** What the list imposes, in its own words; null when it doesn't say. */
+  measures?: string | null;
+  /** YYYY-MM-DD; null when the list doesn't say. */
+  listed_since?: string | null;
+  /** The match on each other list, which can be less sure. */
+  also_listed?: SanctionMatch[];
+}
+
+/** How old our copy of a sanctions list is. */
+export interface SanctionsListAge {
+  listed_by: SanctionsListName;
+  ships: number;
+  /** The date on the list itself; the US file has none. */
+  list_date: string | null;
+  checked_at: string;
 }
 
 export interface Vessel {
@@ -463,7 +481,7 @@ export interface STSJourneyShip {
   dwt: number | null;
   /** Without an IMO number the sanctions check rests on the MMSI alone. */
   imo: number | null;
-  /** OFAC program; null when the ship is not surely on the list. */
+  /** Of the first list; null when the ship is not surely on a list. */
   sanctions_program: string | null;
   sanction?: SanctionMatch | null;
   role: "giver" | "receiver" | null;
@@ -512,6 +530,8 @@ export interface STSJourney {
     draft_shared_mmsi?: number | null;
   };
   ships: STSJourneyShip[];
+  /** The lists that both ships were checked against. */
+  sanctions_lists?: SanctionsListAge[];
   separation: STSSeparation[];
   /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
   silence?: { mmsi: number; since: string; assumed_until: string | null } | null;

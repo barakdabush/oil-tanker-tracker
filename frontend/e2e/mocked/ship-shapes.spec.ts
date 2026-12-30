@@ -98,7 +98,7 @@ test("a stopped ship keeps its last direction, and its course is not used", asyn
 });
 
 test("only a sure sanctions match gets the red edge", async ({ page }) => {
-  const match = { program: "IRAN", listed_name: "X", matched_on: "mmsi", matched_number: 2, same_ship_mmsi: null };
+  const match = { listed_by: "US", program: "IRAN", listed_name: "X", matched_on: "mmsi", matched_number: 2, same_ship_mmsi: null };
   await openMap(page, [
     ship(1, 0, { is_sanctioned: true, sanction: { ...match, certain: true } }),
     ship(2, 100, { is_sanctioned: false, sanction: { ...match, certain: false } }),
