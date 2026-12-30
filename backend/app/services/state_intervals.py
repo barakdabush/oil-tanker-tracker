@@ -1,4 +1,4 @@
-"""Read vessels' `vessel_state_history` intervals, for port calls and for the time that a ship lies in a port."""
+"""Read vessels' `vessel_state_history` intervals, for port calls and for the time that a ship lies in one place."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -25,6 +25,7 @@ async def load_state_intervals(session, mmsis: list[int], since: datetime) -> di
                 VesselStateHistory.ended_at,
                 VesselStateHistory.start_lat,
                 VesselStateHistory.start_lon,
+                VesselStateHistory.cargo_status,
             ).where(
                 and_(
                     VesselStateHistory.mmsi.in_(mmsis),
@@ -40,7 +41,7 @@ async def load_state_intervals(session, mmsis: list[int], since: datetime) -> di
 
 
 async def load_lying_since(session, stays: dict[int, StateInterval]) -> dict[int, datetime]:
-    """`{mmsi: when its clock started}` for the stay in a port that is given for every ship."""
+    """`{mmsi: when its clock started}` for the stay that is given for every ship."""
     found: dict[int, datetime] = {}
     mmsis = sorted(stays)
     for i in range(0, len(mmsis), _SHIPS_AT_ONCE):

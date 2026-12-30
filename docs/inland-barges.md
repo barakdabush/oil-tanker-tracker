@@ -29,8 +29,8 @@ known weight keeps visible.
 
 ## Marked on the charts
 
-The daily counts of dark ships, new and ended AIS gaps and idle ships step down when the rule goes live. A dotted line marks the
-day. It is found in the stored snapshots, which hold the version of the rule (`SHOWN_SHIPS_RULE`). Version 3 hid 26 more barges on
+The daily counts of new and ended AIS gaps and idle ships step down when the rule goes live. A dotted line marks the
+day. The dark ships were counted again for all days, so they have no step. It is found in the stored snapshots, which hold the version of the rule (`SHOWN_SHIPS_RULE`). Version 3 hid 26 more barges on
 27 December 2026. At most 3 of them were among some 1,600 dark ships, too few to see as a step, so the mark stays at version 2 (`BARGES_HIDDEN_SINCE_RULE`).
 
 ## Known limits

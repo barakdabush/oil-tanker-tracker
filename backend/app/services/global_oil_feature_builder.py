@@ -15,8 +15,9 @@ from sqlalchemy import select, func, and_, exists, or_, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
+from app.services.daily_ship_counts import count_floating_storage, count_possibly_dark
 from app.services.port_wait_tracker import port_wait_index_hours
-from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, VesselPosition
+from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, DataRepairUndo, FleetMovementDaily, VesselPosition
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
@@ -37,11 +38,6 @@ RUN_INTERVAL_SECONDS = 60 * 60
 # Initial delay: ~15 minutes after midnight UTC
 INITIAL_DELAY_SECONDS = 15 * 60
 
-
-# Dark-count definition (see aggregate()): resolved gaps only count when the ship moved at least
-# this far while silent, and open gaps only count for this many days after they started.
-DARK_MIN_DISPLACEMENT_KM = 20.0
-DARK_OPEN_GAP_MAX_DAYS = 7
 
 # STS counts read a window padded on both sides so the 24h pair dedup and the spoofing-burst
 # check see neighbouring events across midnight, exactly as the Alerts API does.
@@ -86,7 +82,7 @@ class GlobalOilFeatureBuilder:
         """Run feature aggregation hourly (backfilling recent missing days + today)."""
         # Small initial delay to let the system stabilise
         await asyncio.sleep(10)
-        for recompute in (self.recompute_sts_history, self.recompute_cargo_history):
+        for recompute in (self.recompute_sts_history, self.recompute_cargo_history, self.recompute_ship_history):
             try:
                 await recompute()
             except asyncio.CancelledError:
@@ -197,6 +193,42 @@ class GlobalOilFeatureBuilder:
         logger.info(f"Cargo of past days recomputed: {changed} of {len(snapshots)} snapshots changed")
         return changed
 
+    async def recompute_ship_history(self) -> int:
+        """Count the possibly dark and the floating storage ships of every stored day again, with the rules of today.
+
+        A day on which they could not be known loses its number. The first old values are kept in `data_repair_undo`.
+        Returns the number of days changed.
+        """
+        async with async_session() as session:
+            snapshots = (await session.execute(select(OilMarketSnapshot))).scalars().all()
+            if not snapshots:
+                return 0
+            days = [snapshot.snapshot_date for snapshot in snapshots]
+            dark = await count_possibly_dark(session, min(days), max(days), datetime.now(timezone.utc))
+            storage = await count_floating_storage(session, min(days), max(days))
+            changed = 0
+            for snapshot in snapshots:
+                day = snapshot.snapshot_date
+                old = {"dark_vessels_count": snapshot.dark_vessels_count, "floating_storage_count": snapshot.floating_storage_count}
+                new = {"dark_vessels_count": dark.get(day), "floating_storage_count": storage.get(day)}
+                if old == new:
+                    continue
+                undo = pg_insert(DataRepairUndo).values(table_name="oil_market_snapshots", row_key=str(day), old_values=old)
+                # Another repair may have kept other columns of this day. What was kept first stays
+                kept = undo.excluded.old_values.op("||")(DataRepairUndo.old_values)
+                await session.execute(
+                    undo.on_conflict_do_update(index_elements=["table_name", "row_key"], set_={"old_values": kept})
+                )
+                for column, count in new.items():
+                    setattr(snapshot, column, count)
+                changed += 1
+            stored_days = select(FleetMovementDaily).where(FleetMovementDaily.floating_storage_ships.isnot(None))
+            for movement in (await session.execute(stored_days)).scalars():
+                movement.floating_storage_ships = storage.get(movement.day)
+            await session.commit()
+        logger.info(f"Possibly dark and floating storage ships recounted: {changed} of {len(snapshots)} days changed")
+        return changed
+
     async def aggregate(self, target_date: date | None = None):
         """Aggregate all 15 features for the given date (defaults to yesterday UTC).
 
@@ -257,32 +289,9 @@ class GlobalOilFeatureBuilder:
             )).scalar() or 0
 
             # --- Dark Fleet / Sanctions Evasion ---
-            # Count distinct vessels with a true dark gap (>= 6h) overlapping [day_start, day_end).
-            # Excludes reception drop-outs (resolved with the ship < DARK_MIN_DISPLACEMENT_KM from
-            # where it vanished: typically berthed/anchored ships out of receiver range) and caps
-            # still-open gaps at DARK_OPEN_GAP_MAX_DAYS so ships that left our coverage for good
-            # are not counted as "dark" for a month.
-            dark_count = (await session.execute(
-                select(func.count(func.distinct(AISGap.mmsi))).where(
-                    and_(
-                        or_(
-                            and_(
-                                AISGap.status.in_(["dark", "extended_dark"]),
-                                AISGap.gap_start >= day_start - timedelta(days=DARK_OPEN_GAP_MAX_DAYS),
-                            ),
-                            and_(
-                                AISGap.status == "resolved",
-                                func.extract("epoch", AISGap.gap_end - AISGap.gap_start) / 3600 >= 6,
-                                AISGap.distance_jumped_km >= DARK_MIN_DISPLACEMENT_KM,
-                            ),
-                        ),
-                        AISGap.gap_start < day_end,
-                        AISGap.gap_start >= day_start - timedelta(days=30),
-                        or_(AISGap.gap_end.is_(None), AISGap.gap_end >= day_start),
-                        of_shown_ship(AISGap.mmsi),
-                    )
-                )
-            )).scalar() or 0
+            # The same rule as the live count. None on a day on which it cannot be known
+            now = datetime.now(timezone.utc)
+            dark_count = (await count_possibly_dark(session, target_date, target_date, now)).get(target_date)
 
             new_gaps = (await session.execute(
                 select(func.count()).select_from(AISGap).where(
@@ -411,7 +420,6 @@ class GlobalOilFeatureBuilder:
                 text("""
                     SELECT
                         COUNT(DISTINCT mmsi) FILTER (WHERE state = 'anchored_waiting') AS anchored_waiting,
-                        COUNT(DISTINCT mmsi) FILTER (WHERE state = 'floating_storage') AS floating_storage,
                         COUNT(DISTINCT mmsi) FILTER (WHERE state = 'in_transit_laden') AS in_transit_laden,
                         COUNT(DISTINCT mmsi) FILTER (WHERE state = 'in_transit_ballast') AS in_transit_ballast
                     FROM vessel_state_history
@@ -422,7 +430,7 @@ class GlobalOilFeatureBuilder:
             )).one()
 
             anchored_waiting_count = int(getattr(state_row, "anchored_waiting", 0) or 0)
-            floating_storage_count = int(getattr(state_row, "floating_storage", 0) or 0)
+            floating_storage_count = (await count_floating_storage(session, target_date, target_date)).get(target_date)
             in_transit_laden_count = int(getattr(state_row, "in_transit_laden", 0) or 0)
             in_transit_ballast_count = int(getattr(state_row, "in_transit_ballast", 0) or 0)
 

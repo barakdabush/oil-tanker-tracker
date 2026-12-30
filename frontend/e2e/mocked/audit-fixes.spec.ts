@@ -239,7 +239,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     const dayIso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
     await page.route("**/api/global-oil-features/snapshots*", (route) =>
       route.fulfill({
-        json: [3, 2, 1].map((d, i) => ({ snapshot_date: dayIso(d), dark_vessels_count: 1500 + i * 100 })),
+        json: [3, 2, 1].map((d, i) => ({ snapshot_date: dayIso(d), dark_vessels_count: 12 + i })),
       })
     );
     await page.route("**/api/alerts/sts-events*", (route) =>
@@ -281,6 +281,8 @@ test.describe("Web App Audit Fixes E2E", () => {
     await expect(page.getByRole("heading", { name: /Ship-to-Ship Transfers/ })).toHaveCount(0);
     // 30-day trend charts replace the tables
     await expect(page.getByTestId("dark-trend-chart").locator(".recharts-line-curve")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("dark-trend-chart")).toContainText("Possibly dark tankers per day");
+    await expect(page.getByTestId("dark-known-from")).toContainText("Before that we did not record why a ship went silent");
     await expect(page.getByTestId("sts-trend-chart").locator(".recharts-bar-rectangle path").first()).toBeVisible();
     await expect(page.getByText("passed", { exact: true }).first()).toBeVisible();
   });

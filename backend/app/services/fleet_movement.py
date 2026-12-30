@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
 from app.models import AISGap, DataCoverageDaily, FleetMovementDaily, Vessel, VesselPosition, VesselStateHistory
+from app.services.daily_ship_counts import count_floating_storage
 from app.services.data_checks.runner import busy_reason
 from app.services.port_wait_tracker import port_wait_index_hours
 from app.services.ship_records import of_shown_ship
@@ -62,11 +63,10 @@ _SHIPS_OF_DAY = text(f"""
     )
     SELECT ships.*, v.length, v.min_draft, v.max_draft FROM ships JOIN vessels v USING (mmsi)
 """)
-_SHIPS_BY_STATE = text(f"""
-    SELECT COUNT(DISTINCT COALESCE(v.superseded_by_mmsi, v.mmsi)) FILTER (WHERE state = 'anchored_waiting') AS waiting,
-           COUNT(DISTINCT COALESCE(v.superseded_by_mmsi, v.mmsi)) FILTER (WHERE state = 'floating_storage') AS storage
+_WAITING_SHIPS = text(f"""
+    SELECT COUNT(DISTINCT COALESCE(v.superseded_by_mmsi, v.mmsi)) AS waiting
     FROM vessel_state_history h JOIN vessels v ON v.mmsi = h.mmsi
-    WHERE started_at < :end AND (ended_at IS NULL OR ended_at >= :start) AND {COMMERCIAL_TANKER_SQL_PREDICATE}
+    WHERE state = 'anchored_waiting' AND started_at < :end AND (ended_at IS NULL OR ended_at >= :start) AND {COMMERCIAL_TANKER_SQL_PREDICATE}
 """)
 
 
@@ -182,8 +182,9 @@ async def _count_states(session: AsyncSession, day: date) -> dict[str, Any]:
     first = (await session.execute(select(func.min(VesselStateHistory.started_at)))).scalar()
     if first is None or first >= bounds["start"]:
         return {}
-    ships = (await session.execute(_SHIPS_BY_STATE, bounds)).one()
-    return {"waiting_ships": ships.waiting, "floating_storage_ships": ships.storage}
+    storage = await count_floating_storage(session, day, day)
+    waiting = (await session.execute(_WAITING_SHIPS, bounds)).scalar()
+    return {"waiting_ships": waiting, "floating_storage_ships": storage.get(day)}
 
 
 async def _blind_days(session: AsyncSession, days: Sequence[date]) -> set[date]:

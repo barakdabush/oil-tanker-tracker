@@ -96,7 +96,7 @@ async def test_gaps_and_states_leave_out_barges(db, session, few_ships):
     await record_day(session, DAY)
     row = await session.get(FleetMovementDaily, DAY)
     assert (row.new_ais_gaps, row.ended_ais_gaps, row.ended_gap_hours_avg, row.waiting_ships) == (1, 1, 8.0, 1)
-    assert row.floating_storage_ships == 0
+    assert row.floating_storage_ships is None  # The ships have states for less than a week
 
 
 async def test_a_blind_day_is_unknown(db, session, few_ships):

@@ -36,7 +36,8 @@ from app.services.state_intervals import load_lying_since
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.services.mmsi_changes import CHANGED_MMSI
 from app.utils.geo import haversine_km
-from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, StateInterval
+from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, LYING_AT_SEA_STATES, StateInterval
+from app.utils.port_clock import CLOCKED_STATES, FLOATING_STORAGE_AFTER
 from app.utils.port_zones import (
     is_small_barge_or_harbor_craft,
     parse_geojson_zone,
@@ -51,7 +52,6 @@ AT_PORT_RADIUS_KM = 5.0
 KINEMATIC_BERTH_MAX_PORT_KM = 8.0
 ANCHORAGE_RADIUS_KM = 25.0
 ANCHOR_NAV_MAX_PORT_KM = 40.0
-FLOATING_STORAGE_MIN_DAYS = 7.0
 NAMED_PORT_MAX_KM = 100.0  # A port further away is the next voyage, or an old destination
 
 # Stationary berth-vs-anchorage kinematics (3h lookback window)
@@ -319,7 +319,7 @@ def classify_vessel_state_with_reason(
         and anchorage_zone_port_id is None
         and (nearest_port_dist_km is None or nearest_port_dist_km > ANCHORAGE_RADIUS_KM)
         and cargo_status == "laden"
-        and stationary_days >= FLOATING_STORAGE_MIN_DAYS
+        and stationary_days >= FLOATING_STORAGE_AFTER / timedelta(days=1)
     ):
         return "floating_storage", None, "offshore_laden_7d_plus"
 
@@ -374,7 +374,7 @@ class VesselStateClassifier:
     """Classifies active tankers into operational states and logs transitions."""
 
     def __init__(self) -> None:
-        self._clocks_checked = False  # After a start, the clocks of all ships in port are worked out once
+        self._clocks_checked = False  # After a start, the clocks of all ships that lie still are worked out once
 
     async def run_periodic(self):
         """Run vessel state classification every 5 minutes."""
@@ -641,7 +641,7 @@ class VesselStateClassifier:
 
                     age_hours = (now - v.last_seen).total_seconds() / 3600.0 if v.last_seen else 999.0
                     stationary_days = 0.0
-                    if v.operational_state in ("idle_drifting", "floating_storage") and v.state_since:
+                    if v.operational_state in LYING_AT_SEA_STATES and v.state_since:
                         stationary_days = (now - v.state_since).total_seconds() / 86400.0
 
                     small_craft = is_small_barge_or_harbor_craft(
@@ -707,13 +707,13 @@ class VesselStateClassifier:
                         v.state_since = now
                         v.current_port_id = new_port_id
                         transitions += 1
-                        if new_state in IN_PORT_STATES:
+                        if new_state in CLOCKED_STATES:
                             stays[v.mmsi] = StateInterval(new_state, new_port_id, now, None, v.last_lat, v.last_lon)
-                    elif not self._clocks_checked and new_state in IN_PORT_STATES and v.mmsi in open_history_by_mmsi:
+                    elif not self._clocks_checked and new_state in CLOCKED_STATES and v.mmsi in open_history_by_mmsi:
                         row = max(open_history_by_mmsi[v.mmsi], key=lambda r: r.started_at)
                         stays[v.mmsi] = StateInterval(new_state, new_port_id, row.started_at, None, row.start_lat, row.start_lon)
 
-                # 8b. The clocks of the ships that came to lie in a port, and once after a start those of all of them
+                # 8b. The clocks of the ships that came to lie in a port or still at sea, and once after a start those of all of them
                 if stays:
                     with session.no_autoflush:
                         clocks = await load_lying_since(session, stays)
