@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Ships on the UK sanctions list now show as sanctioned, beside the US list
 - The site stays responsive during forecasts, and AI briefings no longer use a withheld price forecast
 - Dashboard counts what ships do now, and calls a ship dark only with good reason
 - News shows what oil really did after similar events, not an untested prediction
