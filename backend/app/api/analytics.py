@@ -336,21 +336,22 @@ async def get_sanctioned_vessels(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get tracked tankers matching the US Treasury OFAC SDN sanctions list.
+    """Get tracked tankers on the US (OFAC SDN) or UK sanctions list.
 
     ``matched_otherwise`` holds ships listed through another MMSI of the same ship or an IMO they
     sent before; those with ``certain: false`` are only possibly sanctioned, which includes ships
     whose own MMSI is listed but no IMO, name or call sign confirms it. ``refused_mmsis`` are on
-    the list for a ship with another IMO, which used that MMSI before.
+    a list for a ship with another IMO, which used that MMSI before. ``lists`` are the lists we
+    hold, each with its age. ``program`` belongs to the first list of ``listed_by``.
     """
-    from app.models import OfacSanctionedVessel
     from app.services.sanctions import carried_sanctions, find_sanctions, refused_mmsis
+    from app.services.sanctions_lists import LISTINGS, UK, US, load_list_ages
 
-    total_ofac = (await db.execute(select(func.count()).select_from(OfacSanctionedVessel))).scalar() or 0
+    lists = await load_list_ages(db)
     listed = select(Vessel).where(
         or_(
-            Vessel.imo.in_(select(OfacSanctionedVessel.imo).where(OfacSanctionedVessel.imo.isnot(None))),
-            Vessel.mmsi.in_(select(OfacSanctionedVessel.mmsi).where(OfacSanctionedVessel.mmsi.isnot(None))),
+            Vessel.imo.in_(select(LISTINGS.c.imo).where(LISTINGS.c.imo.isnot(None))),
+            Vessel.mmsi.in_(select(LISTINGS.c.mmsi).where(LISTINGS.c.mmsi.isnot(None))),
         )
     )
     ships = (await db.execute(listed.order_by(Vessel.mmsi))).scalars().all()
@@ -358,10 +359,13 @@ async def get_sanctioned_vessels(
     otherwise = carried_sanctions()
     matched = [
         (ship, sanctions[ship.mmsi]) for ship in ships if ship.mmsi not in otherwise and ship.mmsi in sanctions and sanctions[ship.mmsi].certain
-    ][:limit]
+    ]
+    ships_on = {age.listed_by: age.ships for age in lists}
 
     return {
-        "total_ofac_vessels": total_ofac,
+        "lists": lists,
+        "total_ofac_vessels": ships_on.get(US, 0),
+        "total_uk_vessels": ships_on.get(UK),  # None: we do not hold the list yet
         "matched_tracked_count": len(matched),
         "vessels": [
             {
@@ -374,8 +378,10 @@ async def get_sanctioned_vessels(
                 "last_speed": ship.last_speed,
                 "last_seen": ship.last_seen.isoformat() if ship.last_seen else None,
                 "program": match.program,
+                "listed_by": [m.listed_by for m in (match, *match.also_listed) if m.certain],
+                "sanction": match,
             }
-            for ship, match in matched
+            for ship, match in matched[:limit]
         ],
         "matched_otherwise": [{"mmsi": mmsi, **match.model_dump()} for mmsi, match in sorted(otherwise.items())],
         "refused_mmsis": refused_mmsis(),

@@ -17,6 +17,7 @@ from app.config import settings
 from app.models import Vessel
 from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
 from app.services.port_code_links import PORTS_WITHOUT_A_CODE
+from app.services.sanctions_lists import LISTINGS
 from app.services.ship_records import is_latest_record
 from app.utils.cargo import _HULL_DWT_CORRECTION, MAX_HULL_MISMATCH
 from app.utils.mmsi_mid import MAX_ASPECT_RATIO, MIN_ASPECT_RATIO
@@ -62,6 +63,8 @@ class DataCheck:
 def _as_sql(condition) -> str:
     return str(condition.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
 
+
+_LISTINGS = f"({_as_sql(LISTINGS.element)})"  # Of all sanctions lists
 
 # For queries FROM vessels without an alias
 _SHOWN = _as_sql(and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
@@ -340,7 +343,7 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "sanctions_flag_without_listing", HOURLY, CRITICAL,
-        "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US list under any "
+        "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US or UK list under any "
         "of its known IMO numbers or MMSIs. That accuses a ship without a reason.",
         _of_shown_sts_events(f"""
         WITH ships AS ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel),
@@ -350,10 +353,10 @@ CHECKS: tuple[DataCheck, ...] = (
                                 UNION SELECT imo FROM vessel_identities WHERE mmsi = ships.mmsi AND imo > 0) known
         ),
         listed AS (
-            SELECT n.event_id FROM numbers n JOIN ofac_sanctioned_vessels l ON l.imo = n.imo
-            UNION SELECT s.event_id FROM ships s JOIN ofac_sanctioned_vessels l ON l.mmsi = s.mmsi
+            SELECT n.event_id FROM numbers n JOIN {_LISTINGS} l ON l.imo = n.imo
+            UNION SELECT s.event_id FROM ships s JOIN {_LISTINGS} l ON l.mmsi = s.mmsi
             UNION SELECT n.event_id FROM numbers n JOIN vessel_identities i ON i.imo = n.imo
-                  JOIN ofac_sanctioned_vessels l ON l.mmsi = i.mmsi
+                  JOIN {_LISTINGS} l ON l.mmsi = i.mmsi
         )
         SELECT event_id, array_agg(mmsi) AS mmsis, max(end_time) AS end_time FROM ships
         WHERE event_id NOT IN (SELECT event_id FROM listed)
@@ -362,12 +365,13 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "sanctions_listing_without_flag", HOURLY, WARNING,
-        "The IMO number of a ship in a ship-to-ship event is on the US sanctions list, but the event is not marked.",
+        "The IMO number of a ship in a ship-to-ship event is on the US or UK sanctions list, but the "
+        "event is not marked.",
         _of_shown_sts_events(f"""
-        SELECT s.event_id, s.mmsi, v.name, v.imo, l.name AS listed_name, s.end_time
+        SELECT s.event_id, s.mmsi, v.name, v.imo, l.listed_by, l.name AS listed_name, s.end_time
         FROM ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel IS FALSE) s
         JOIN vessels v ON v.mmsi = s.mmsi
-        JOIN ofac_sanctioned_vessels l ON l.imo = v.imo
+        JOIN {_LISTINGS} l ON l.imo = v.imo AND (l.listed_since IS NULL OR l.listed_since <= s.end_time)
         """, "event_id"),
     ),
     DataCheck(

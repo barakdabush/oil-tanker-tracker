@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.schemas.alert import DraftBasis, STSMeetingTime, STSType
-from app.schemas.vessel import SanctionMatch
+from app.schemas.vessel import SanctionMatch, SanctionsListAge
 
 
 class JourneyEncounter(BaseModel):
@@ -116,7 +116,7 @@ class STSJourneyShip(BaseModel):
     flag: Optional[str] = None
     dwt: Optional[float] = None
     imo: Optional[int] = None  # without it the sanctions check rests on the MMSI alone
-    sanctions_program: Optional[str] = None  # OFAC program; None when not surely listed
+    sanctions_program: Optional[str] = None  # of the first list; None when not surely listed
     sanction: Optional[SanctionMatch] = None  # also set when it is not certain
     role: Optional[Literal["giver", "receiver"]] = None
     source: Optional[JourneyEndpoint] = None
@@ -152,5 +152,6 @@ class STSJourneyResponse(BaseModel):
     days: int
     meeting: STSJourneyMeeting
     ships: list[STSJourneyShip]  # vessel A, then vessel B
+    sanctions_lists: list[SanctionsListAge] = []  # the lists that both ships were checked against
     separation: list[STSSeparation] = []  # empty when the tracks share no time
     silence: Optional[STSSilence] = None

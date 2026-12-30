@@ -45,7 +45,7 @@ QUERIES_WITHOUT_THE_RULE = {
     "api/analytics.py::get_ingestion_analytics": (1, _RECEPTION),
     "api/analytics.py::get_position_sources": (1, _RECEPTION),
     "api/chokepoints.py::get_coverage_confidence": (2, _RECEPTION),
-    "api/analytics.py::get_sanctioned_vessels": (2, "a ship on the sanctions list is named whatever its size"),
+    "api/analytics.py::get_sanctioned_vessels": (1, "a ship on a sanctions list is named whatever its size"),
     "api/satellite.py::list_satellite_detections": (1, "objects on a radar image, most without a known ship"),
     "api/satellite.py::get_satellite_summary": (1, "objects on a radar image, most without a known ship"),
     "services/global_oil_feature_builder.py::aggregate": (
@@ -73,7 +73,6 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/port_wait_tracker.py::refresh": (1, _COLLECTS),
     "services/port_wait_tracker.py::_berthed_mmsis": (1, _COLLECTS),
     "services/port_stats_backfill.py::_load_candidates": (1, "count_ships_at applies the rule in Python; " + _MIDNIGHT),
-    "services/sanctions.py::_check_ships": (2, "a ship on the sanctions list is named whatever its size"),
     "services/sentinel1_sar_detector.py::_load_ais_candidates": (1, "names an object on a radar image, which can be any ship"),
     "services/sentinel1_sar_detector.py::_load_prior_dark_points": (1, "objects on a radar image without a known ship"),
     "services/ship_records.py::mark_replaced_records": (1, _COLLECTS),

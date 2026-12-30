@@ -49,6 +49,13 @@ def listing(uid: int, imo="NULL", mmsi="NULL") -> str:
     return f"INSERT INTO ofac_sanctioned_vessels (uid, name, imo, mmsi) VALUES ({uid}, 'LISTED {uid}', {imo}, {mmsi})"
 
 
+def uk_listing(uid: str, imo, designated_on="'2025-05-09'") -> str:
+    return (
+        "INSERT INTO uk_sanctioned_vessels (uid, imo, name, regime, designated_on) "
+        f"VALUES ('{uid}', {imo}, 'LISTED {uid}', 'The Russia (Sanctions) (EU Exit) Regulations 2019', {designated_on})"
+    )
+
+
 def snapshot(days_ago: int, ships: int = 5000, bbl: float = 1.0e9) -> str:
     return (
         "INSERT INTO oil_on_water_snapshots (time, total_bbl, low_bbl, high_bbl, ships_counted, ships_live, "
@@ -258,6 +265,7 @@ CASES: dict[str, Case] = {
             sts(211000001, 211000002, sanctioned_vessel="true"), sts(211000002, 211000003, sanctioned_vessel="true"),
             sts(211000004, 211000002, sanctioned_vessel="true"), sts(211000005, 211000002, sanctioned_vessel="false"),
             sts(211000005, 211000002, hours_ago=100, sanctioned_vessel="true"),  # The list may have changed since
+            ship(211000006, imo=9413559), uk_listing("RUS2351", 9413559), sts(211000006, 211000002, sanctioned_vessel="true"),
         ),
         bad=(sts(211000005, 211000002, sanctioned_vessel="true"),),
         found=1,
@@ -267,9 +275,12 @@ CASES: dict[str, Case] = {
             ship(211000001, imo=9308065), ship(211000002), listing(1, imo=9308065),
             sts(211000001, 211000002, sanctioned_vessel="true"),
             sts(211000001, 211000002, sanctioned_vessel="NULL"),  # Not looked at yet
+            ship(211000003, imo=9413559), uk_listing("RUS2351", 9413559),
+            ship(211000004, imo=9562233), uk_listing("RUS9999", 9562233, designated_on="now()::date + 1"),
+            sts(211000004, 211000002, sanctioned_vessel="false"),  # Put on the list after the meeting
         ),
-        bad=(sts(211000002, 211000001, sanctioned_vessel="false"),),
-        found=1,
+        bad=(sts(211000002, 211000001, sanctioned_vessel="false"), sts(211000002, 211000003, sanctioned_vessel="false")),
+        found=2,
     ),
     "deadweight_without_source": Case(
         good=(ship(211000001, dwt=105000, dwt_source="'registry'"), ship(211000002, dwt=105000), ship(211000003)),

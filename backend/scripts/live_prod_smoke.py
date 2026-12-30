@@ -164,12 +164,12 @@ def check_sanctions(base: str, timeout: int, retries: int) -> str:
     for row in vessels:
         require(isinstance(row, dict), "Expected dict row in sanctions.vessels")
         prog = row.get("program")
-        require(isinstance(prog, str) and bool(prog.strip()), f"Empty OFAC program for MMSI {row.get('mmsi')}")
+        require(isinstance(prog, str) and bool(prog.strip()), f"Empty sanctions program for MMSI {row.get('mmsi')}")
         require(
             "[" not in prog and "]" not in prog and ";" not in prog,
-            f"Unclean OFAC program string for MMSI {row.get('mmsi')}: {prog!r}",
+            f"Unclean sanctions program string for MMSI {row.get('mmsi')}: {prog!r}",
         )
-    return f"total_ofac={total_ofac} matched={matched} checked_rows={len(vessels)}"
+    return f"total_ofac={total_ofac} total_uk={data.get('total_uk_vessels')} matched={matched} checked_rows={len(vessels)}"
 
 
 def check_dark_fleet(base: str, timeout: int, retries: int) -> str:

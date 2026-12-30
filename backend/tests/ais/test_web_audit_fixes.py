@@ -244,7 +244,7 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
         sanc_call += 1
         res = MagicMock()
         if sanc_call == 1:
-            res.scalar.return_value = 115
+            res.all.return_value = [SimpleNamespace(listed_by="US", ships=115, list_date=None, checked_at=now)]
         elif sanc_call == 2:
             res.scalars.return_value.all.return_value = [
                 Vessel(mmsi=273123456, imo=9074729, name="SUNRISE", flag="Russia", last_seen=now),
@@ -252,8 +252,8 @@ async def test_sanctions_endpoint_cleans_program_and_dark_fleet_enriches_vessel_
             ]
         else:
             res.all.return_value = [
-                (9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024", None),
-                (9218492, 256862000, "ANOTHER SHIP", "IRAN", None),
+                ("US", 9074729, None, "SUNRISE", "UKRAINE-EO13662] [RUSSIA-EO14024", None, None, None),
+                ("US", 9218492, 256862000, "ANOTHER SHIP", "IRAN", None, None, None),
             ]
         return res
 
