@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import BargesHiddenNote from "@/components/BargesHiddenNote";
 import { getApiUrl } from "@/lib/config";
 import type { STSEvent } from "@/lib/types";
 
@@ -14,7 +13,6 @@ const XAxis = dynamic(() => import("recharts").then((m) => m.XAxis), { ssr: fals
 const YAxis = dynamic(() => import("recharts").then((m) => m.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import("recharts").then((m) => m.CartesianGrid), { ssr: false });
 const RechartsTooltip = dynamic(() => import("recharts").then((m) => m.Tooltip), { ssr: false });
-const ReferenceLine = dynamic(() => import("recharts").then((m) => m.ReferenceLine), { ssr: false });
 const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.ResponsiveContainer), { ssr: false });
 
 export const TREND_DAYS = 30;
@@ -23,7 +21,6 @@ const SERIES_COLOR = "#338ced"; // the app's validated first series slot (as in 
 interface SnapshotRow {
   snapshot_date: string;
   dark_vessels_count: number | null;
-  is_first_day_without_barges?: boolean;
 }
 
 const axisTick = { fill: "var(--text-muted)", fontSize: 11 };
@@ -40,6 +37,9 @@ function completedDays(days: number): string[] {
   }
   return out;
 }
+
+const formatDay = (day: string) =>
+  new Date(day).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
 function ChartPanel({
   title,
@@ -96,9 +96,7 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
       .map((d) => ({ date: d, dark: byDate.get(d) as number }));
   }, [snapshots, days]);
 
-  const bargesHiddenFrom = darkSeries.find(
-    ({ date }) => snapshots?.some((r) => r.snapshot_date === date && r.is_first_day_without_barges)
-  )?.date;
+  const darkKnownFrom = darkSeries.length > 0 && darkSeries[0].date > days[0] ? darkSeries[0].date : null;
 
   const stsSeries = useMemo(() => {
     const counts = new Map(days.map((d) => [d, { total: 0, confirmed: 0 }]));
@@ -123,9 +121,15 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
     >
       <ChartPanel
         testId="dark-trend-chart"
-        title="⚫ Silent tankers per day"
-        subtitle={`Silent > 6h where we hear ships, also in port or at anchor · last ${TREND_DAYS} days`}
-        note={<BargesHiddenNote from={bargesHiddenFrom} />}
+        title="⚫ Possibly dark tankers per day"
+        subtitle={`Went silent for 6+ hours while sailing where we hear ships · last ${TREND_DAYS} days`}
+        note={
+          darkKnownFrom && (
+            <div data-testid="dark-known-from" style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              Starts on {formatDay(darkKnownFrom)}. Before that we did not record why a ship went silent.
+            </div>
+          )
+        }
       >
         {snapshots === null ? (
           <Empty text="Loading…" />
@@ -136,16 +140,15 @@ export default function AlertTrendCharts({ stsEvents, stsLoaded }: { stsEvents: 
             <LineChart data={darkSeries} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
               <CartesianGrid stroke="rgba(148,163,184,0.12)" vertical={false} />
               <XAxis dataKey="date" tick={axisTick} tickFormatter={(d: string) => d.slice(5)} minTickGap={16} stroke={axisStroke} />
-              <YAxis tick={axisTick} stroke={axisStroke} width={48} tickFormatter={(v: number) => v.toLocaleString()} />
+              <YAxis tick={axisTick} stroke={axisStroke} width={48} allowDecimals={false} tickFormatter={(v: number) => v.toLocaleString()} />
               <RechartsTooltip
                 contentStyle={tooltipStyle}
                 itemStyle={{ color: "var(--text-primary)" }}
-                formatter={(value) => [`${Number(value).toLocaleString()} tankers`, "Silent"]}
+                formatter={(value) => [`${Number(value).toLocaleString()} tankers`, "Possibly dark"]}
               />
-              {bargesHiddenFrom && <ReferenceLine x={bargesHiddenFrom} stroke="var(--text-secondary)" strokeDasharray="2 3" />}
               <Line
                 dataKey="dark"
-                name="Silent"
+                name="Possibly dark"
                 stroke={SERIES_COLOR}
                 strokeWidth={2}
                 dot={false}

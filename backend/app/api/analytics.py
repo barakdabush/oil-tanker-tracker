@@ -16,7 +16,7 @@ from app.models import (
 )
 from app.services.alert_rule_evaluator import count_open_alerts
 from app.services.chokepoint_traffic import UNUSUAL_STATUSES, get_chokepoint_statuses, load_counted_days
-from app.services.method_changes import barges_hidden_from, cargo_calculation_changed_at
+from app.services.method_changes import cargo_calculation_changed_at
 from app.services.fleet_counts import load_cargo_moved, load_fleet_status
 from app.services.oil_stock import load_latest_oil_snapshot, summarize_oil_stock
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
@@ -435,8 +435,6 @@ async def get_oil_flow_pulse(
     series_days = max(days, 30)  # always fetch >=30d for 30d baseline
     since_ts = now_utc - timedelta(days=series_days + 1)
     since_24h = now_utc - timedelta(hours=24)
-    # Asked first: a query below that fails is skipped, but no later one works in the same transaction
-    no_barges_from = await barges_hidden_from(db, now_utc - timedelta(days=days))
 
     params_base = {
         "since_ts": since_ts,
@@ -788,7 +786,6 @@ async def get_oil_flow_pulse(
         },
         "chokepoints": chokepoints_out,
         "daily_series": daily_series,
-        "barges_hidden_from": no_barges_from,
     }
 
 

@@ -8,6 +8,13 @@ from types import SimpleNamespace
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 
 
+@pytest.fixture(autouse=True)
+def ship_counts_of_the_day(monkeypatch):
+    """Their own tests need a real PostgreSQL (tests/data_checks/test_daily_ship_counts.py)."""
+    for name, counts in (("count_possibly_dark", {date(2026, 11, 18): 3}), ("count_floating_storage", {})):
+        monkeypatch.setattr(f"app.services.global_oil_feature_builder.{name}", AsyncMock(return_value=counts))
+
+
 @pytest.mark.asyncio
 async def test_aggregate_runs_without_attribute_error():
     """Test that aggregate() does not raise AttributeError for missing AISGap.gap_hours.
@@ -164,3 +171,5 @@ async def test_aggregate_computes_strait_traffic_and_delay_features():
     assert captured_values["portwatch_cape_tankers"] == 28
     assert captured_values["portwatch_other_straits_tankers"] == 112
     assert captured_values["avg_port_wait_hours"] == 3.46
+    # Unknown floating storage is stored as unknown, not as 0
+    assert (captured_values["dark_vessels_count"], captured_values["floating_storage_count"]) == (3, None)

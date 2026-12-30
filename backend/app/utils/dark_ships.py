@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 
 DARK_STATUSES = ("dark", "extended_dark")
 SUSPICIOUS_REASONS = ("silent_inside_coverage",)
@@ -22,6 +22,11 @@ def is_possibly_dark(status: Optional[str], silence_reason: Optional[str]) -> bo
 def possibly_dark(gap: Any):
     """The same rule as an SQLAlchemy predicate. False, not NULL, for a gap without a reason or a ship without a gap."""
     return func.coalesce(and_(gap.status.in_(DARK_STATUSES), gap.silence_reason.in_(SUSPICIOUS_REASONS)), False)
+
+
+def was_possibly_dark(gap: Any):
+    """Also after the ship came back: a gap keeps the last reason that it was given."""
+    return or_(possibly_dark(gap), and_(gap.status == "resolved", gap.silence_reason.in_(SUSPICIOUS_REASONS)))
 
 
 def silent_for_unclear_reason(gap: Any):

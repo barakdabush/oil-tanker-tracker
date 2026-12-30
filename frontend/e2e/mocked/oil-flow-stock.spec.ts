@@ -60,5 +60,5 @@ test("oil through all straits says that a ship counts at each strait, one strait
   await page.getByLabel("Filter by chokepoint").selectOption("1");
   await expect(perStrait).toHaveCount(0);
   await page.getByLabel("Select daily feature").selectOption("dark_vessels");
-  await expect(page.getByText("silent does not mean hiding")).toBeVisible();
+  await expect(page.getByText("They may have turned their signal off")).toBeVisible();
 });

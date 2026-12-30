@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional
 
 IN_PORT_STATES = ("at_port", "anchored_waiting")
+# Lying still away from ports: the second is the first after a week, with cargo
+LYING_AT_SEA_STATES = ("idle_drifting", "floating_storage")
 BERTHED_STATE = "at_port"
 # A finished wait at least this long counts the call as one that waited at anchor.
 WAITED_MIN_HOURS = 1.0
@@ -46,6 +48,7 @@ class StateInterval:
     ended_at: Optional[datetime]  # None while the state is still current
     latitude: Optional[float] = None  # Where the ship was at the start
     longitude: Optional[float] = None
+    cargo_status: Optional[str] = None  # At the start
 
 
 @dataclass(frozen=True)

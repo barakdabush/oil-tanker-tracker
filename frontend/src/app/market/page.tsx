@@ -27,7 +27,7 @@ const ResponsiveContainer = dynamic(() => import("recharts").then((m) => m.Respo
 type FeatureKey = Exclude<keyof MarketSnapshotResponse, "snapshot_date" | "brent_close_usd" | "wti_close_usd">;
 // Counts of silent and idle ships, where river barges made up a part
 const FEATURES_WITH_BARGES: FeatureKey[] = [
-  "dark_vessels_count", "new_ais_gaps_24h", "resolved_gaps_24h", "avg_gap_duration_hours", "vessels_idle_gt_48h",
+  "new_ais_gaps_24h", "resolved_gaps_24h", "avg_gap_duration_hours", "vessels_idle_gt_48h",
 ];
 type TargetMode = "level" | "pct_change";
 type LagDays = 0 | 1 | 3 | 7;
@@ -40,7 +40,7 @@ const FEATURE_OPTIONS: { key: FeatureKey; label: string; color: string; group: F
   { key: "vessels_at_port", label: "Vessels At Port", color: "#10b981", group: "fleet" },
   { key: "avg_fleet_speed", label: "Average Fleet Speed (sailing tankers, knots)", color: "#14b8a6", group: "fleet" },
   { key: "vessels_idle_gt_48h", label: "Vessels Idle >48h", color: "#f97316", group: "fleet" },
-  { key: "dark_vessels_count", label: "Global Dark Fleet", color: "#ef4444", group: "fleet" },
+  { key: "dark_vessels_count", label: "Possibly Dark Tankers", color: "#ef4444", group: "fleet" },
   { key: "new_ais_gaps_24h", label: "New AIS Gaps", color: "#f43f5e", group: "fleet" },
   { key: "resolved_gaps_24h", label: "Resolved AIS Gaps", color: "#84cc16", group: "fleet" },
   { key: "avg_gap_duration_hours", label: "Avg Gap Duration (hrs)", color: "#ec4899", group: "fleet" },
@@ -83,7 +83,7 @@ const FEATURE_OPTIONS: { key: FeatureKey; label: string; color: string; group: F
   { key: "news_event_count_24h", label: "News Ranked Events (24h)", color: "#06b6d4", group: "news" },
   { key: "news_max_rank_24h", label: "News Max Event Rank (24h)", color: "#f59e0b", group: "news" },
   { key: "news_hormuz_x_transit_drop", label: "Hormuz News x Transit Drop (AIS Confirm)", color: "#f43f5e", group: "news" },
-  { key: "news_sanctions_x_dark_fleet", label: "Sanctions News x Dark Fleet Gaps", color: "#a855f7", group: "news" },
+  { key: "news_sanctions_x_dark_fleet", label: "Sanctions News x New AIS Gaps", color: "#a855f7", group: "news" },
 ];
 
 function addDaysIso(isoDate: string, days: number): string {

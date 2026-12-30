@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import BargesHiddenNote from "@/components/BargesHiddenNote";
 import OilAtSeaNote, { type OilAtSea } from "@/components/oil-flow/OilAtSeaNote";
 import OilAtSeaTile from "@/components/oil-flow/OilAtSeaTile";
 import { getApiUrl } from "@/lib/config";
@@ -74,7 +73,6 @@ interface OilFlowPulseResponse {
   chokepoints: ChokepointFlowRow[];
   daily_series: DailyFeaturePoint[];
   /** The first day without river barges; null when the series has no such step. */
-  barges_hidden_from?: string | null;
 }
 
 type FeatureKey =
@@ -185,17 +183,17 @@ const FEATURES: FeatureDef[] = [
     unit: "ships",
     color: "#a855f7",
     chartType: "area",
-    description: "Loaded tankers that lay still at sea, outside ports, for 7+ days. Counted over the whole day, so it can be higher than the number now.",
+    description: "Loaded tankers that lay still at sea, outside ports, for 7+ days. A short silence does not start the week again. Counted over the whole day, so it can be higher than the number now.",
     format: (v) => `${Math.round(v)} ships`,
   },
   {
     key: "dark_vessels",
-    label: "Silent Tankers, Also in Port",
-    shortLabel: "Silent Ships",
+    label: "Possibly Dark Tankers",
+    shortLabel: "Possibly Dark",
     unit: "ships",
     color: "#ef4444",
     chartType: "area",
-    description: "Tankers that sent no signal for 6+ hours where we normally hear ships. It includes ships in port or at anchor, so silent does not mean hiding.",
+    description: "Tankers that went silent for 6+ hours while sailing where we normally hear ships. They may have turned their signal off. Known since late December 2026.",
     format: (v) => `${Math.round(v)} ships`,
   },
 ];
@@ -272,7 +270,6 @@ export default function OilFlowPulseChart() {
 
   const headline = data?.headline;
   const isAllStraits = chokepointId == null;
-  const bargesHiddenFrom = selectedFeature === "dark_vessels" ? data?.barges_hidden_from : null;
   const st = STATUS_STYLE[headline?.status ?? "low_data"];
   const selectedCpName =
     isAllStraits
@@ -587,9 +584,6 @@ export default function OilFlowPulseChart() {
                       strokeOpacity={0.7}
                     />
                   )}
-                  {bargesHiddenFrom && (
-                    <ReferenceLine yAxisId="left" x={bargesHiddenFrom} stroke="#94a3b8" strokeDasharray="2 3" />
-                  )}
                   {featureDef.chartType === "bar" ? (
                     <Bar
                       yAxisId="left"
@@ -637,8 +631,6 @@ export default function OilFlowPulseChart() {
             Empty days: no data. It does not mean that no ships passed.
           </div>
         )}
-
-        <BargesHiddenNote from={bargesHiddenFrom} />
 
         {/* Per-Chokepoint Collapsible Breakdown */}
         {data && data.chokepoints.length > 0 && (

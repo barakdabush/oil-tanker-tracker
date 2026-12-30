@@ -53,6 +53,8 @@ QUERIES_WITHOUT_THE_RULE = {
         "change together with their history"
     ),
     "services/global_oil_feature_builder.py::recompute_cargo_history": (1, "only the time of the first stored event"),
+    "services/daily_ship_counts.py::count_possibly_dark": (1, "only the time of the first stored reason"),
+    "services/daily_ship_counts.py::count_floating_storage": (1, "only the time of the first stored state"),
     "services/fleet_movement.py::_count_gaps": (1, "only the time of the first stored gap"),
     "services/fleet_movement.py::_count_states": (1, "only the time of the first stored state"),
     "services/fleet_movement.py::missing_days": (1, "only the start of the history"),
