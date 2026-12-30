@@ -62,27 +62,42 @@ class AgentNewsIntelContext(BaseModel):
     events_24h: int = 0
     high_impact_events_24h: int = 0
     net_pressure_24h: float = 0.0
-    pressure_label: str = "Balanced / Neutral"
+    pressure_label: str = "No headlines"
     top_events: list[AgentNewsEventDigest] = Field(default_factory=list)
     impact_matrix_brent: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AgentSpikeOutlook(BaseModel):
+    """Chance of a big Brent move, up or down, in one session. The only forecast that beat a simple guess."""
+
+    session_date: date
+    big_move_from_pct: float
+    chance_pct: float
+    simple_guess_pct: float  # The usual share of sessions with such a move
+    backtest_sessions: int
+    better_than_simple_guess_pct: float
+
+
+# Raise it when briefings made from the older context may no longer be shown.
+# 2: without price forecasts that never beat a simple guess
+BRIEFING_CONTEXT_VERSION = 2
+
+
 class AgentIntelContextResponse(BaseModel):
-    """Unified, token-efficient analytics + market intel + news intel + ML forecast payload for AI agents."""
+    """Compact fleet, market and news figures for AI agents, without price forecasts except ``spike_outlook``."""
 
     generated_at: datetime
+    context_version: int = BRIEFING_CONTEXT_VERSION
     window_days: int
+    spike_outlook: Optional[AgentSpikeOutlook] = None
     analytics: AgentAnalyticsContext
     market_intel: AgentMarketIntelContext
     news_intel: AgentNewsIntelContext
-    forecast_ml: dict[str, Any] = Field(default_factory=dict)
 
 
 class BriefingCreateRequest(BaseModel):
     window_days: int = Field(14, ge=1, le=365)
     model_used: Optional[str] = None
-    market_bias: str = Field("neutral", pattern="^(bullish|bearish|neutral|mixed)$")
-    confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
     executive_summary: str = Field(..., min_length=10, max_length=4000)
     key_points: list[str] = Field(default_factory=list)
     watch_items: list[str] = Field(default_factory=list)
@@ -94,8 +109,6 @@ class BriefingResponse(BaseModel):
     id: int
     window_days: int
     model_used: Optional[str] = None
-    market_bias: str
-    confidence: Optional[float] = None
     executive_summary: str
     key_points: list[str] = Field(default_factory=list)
     watch_items: list[str] = Field(default_factory=list)
