@@ -49,8 +49,8 @@ QUERIES_WITHOUT_THE_RULE = {
     "api/satellite.py::list_satellite_detections": (1, "objects on a radar image, most without a known ship"),
     "api/satellite.py::get_satellite_summary": (1, "objects on a radar image, most without a known ship"),
     "services/global_oil_feature_builder.py::aggregate": (
-        5, "NOT DONE YET: ships in the last position of a day, new and ended AIS gaps, strait transits and ship states. The "
-        "forecast models read some of these columns, so they change together with their history and a new test"
+        5, "NOT DONE YET: ships in the last position of a day, new and ended AIS gaps, strait transits and ship states. They "
+        "change together with their history"
     ),
     "services/global_oil_feature_builder.py::recompute_cargo_history": (1, "only the time of the first stored event"),
     "services/fleet_movement.py::_count_gaps": (1, "only the time of the first stored gap"),
@@ -68,7 +68,7 @@ QUERIES_WITHOUT_THE_RULE = {
     "services/passage_monitor.py::_start_of_first_scan": (1, "only the time of the last stored passage"),
     "services/port_presence.py::missing_days": (1, "only the start of the history"),
     "services/port_reception.py::module": (2, _RECEPTION),
-    "services/port_wait_tracker.py::module": (1, "NOT DONE YET: the port wait of the snapshots, which a forecast model learned from"),
+    "services/port_wait_tracker.py::module": (1, "NOT DONE YET: the port wait of the snapshots, which changes together with its history"),
     "services/port_wait_tracker.py::history_handover": (1, "only the start of the history"),
     "services/port_wait_tracker.py::refresh": (1, _COLLECTS),
     "services/port_wait_tracker.py::_berthed_mmsis": (1, _COLLECTS),

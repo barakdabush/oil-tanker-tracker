@@ -12,7 +12,7 @@ from app.services.chokepoint_traffic import (
     judge_own_count,
     share_we_hear,
 )
-from app.services.portwatch_fetcher import CHOKEPOINT_PORTIDS, PRICE_MODEL_PORTIDS
+from app.services.portwatch_fetcher import CHOKEPOINT_PORTIDS, SUMMED_PORTIDS
 
 TODAY = date(2026, 12, 26)
 
@@ -157,6 +157,6 @@ def test_a_strait_closed_for_most_of_the_year_is_still_unusual():
         assert _verdict("part", None, _portwatch(level, 0.6, 25.7)) == ("far_below", "portwatch", "year_ago")
 
 
-def test_new_portwatch_places_do_not_change_the_price_model():
-    assert PRICE_MODEL_PORTIDS == tuple(f"chokepoint{i}" for i in range(1, 16))
+def test_new_portwatch_places_do_not_change_the_daily_sum():
+    assert SUMMED_PORTIDS == tuple(f"chokepoint{i}" for i in range(1, 16))
     assert len(CHOKEPOINT_PORTIDS) == 20

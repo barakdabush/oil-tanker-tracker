@@ -233,7 +233,7 @@ def track_contact(encounter: dict, touching: bool, now: datetime) -> None:
 
 
 def stored_rule(encounter: dict) -> str:
-    """``contact`` only when the original rule was met, so the forecast series keeps its meaning."""
+    """``contact`` only when the original rule was met, so the daily series keeps its meaning."""
     rule = encounter.get("rule", "contact")
     if encounter.get("comparable", rule == "contact"):
         return "contact"

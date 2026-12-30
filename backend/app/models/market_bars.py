@@ -1,4 +1,4 @@
-"""Daily OHLCV bars for the deep-learning forecaster (separate from oil_prices / oil_macro_daily)."""
+"""Daily OHLCV bars from Yahoo Finance (separate from oil_prices / oil_macro_daily)."""
 
 from sqlalchemy import Column, Date, Float, String, text
 from sqlalchemy.dialects.postgresql import TIMESTAMP

@@ -1,8 +1,9 @@
 """Unit tests for the Yahoo OHLCV parser used by MarketBarsFetcher (pure function, no DB/network)."""
 
 from datetime import date
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.services.market_bars_fetcher import parse_yahoo_ohlcv
+from app.services.market_bars_fetcher import MarketBarsFetcher, parse_yahoo_ohlcv
 
 
 def _payload(ts, o, h, l, c, v):
@@ -42,3 +43,29 @@ def test_duplicate_dates_keep_last_and_empty_payload_ok():
     rows = parse_yahoo_ohlcv("X", _payload([D1, D1 + 60], [1, 1], [2, 2], [1, 1], [1.5, 1.8], [1, 1]))
     assert len(rows) == 1 and rows[0]["close"] == 1.8
     assert parse_yahoo_ohlcv("X", {"chart": {"result": None}}) == []
+
+
+async def test_market_bars_fetcher_backfills_sparse_symbols_individually():
+    """New symbols with <200 bars (e.g. BNO, DBO) must request 'max' while populated ones use '1mo'."""
+    seen_ranges: dict[str, str] = {}
+
+    async def fake_fetch(self, client, symbol, range_str):
+        seen_ranges[symbol] = range_str
+        return []
+
+    mock_session = MagicMock()
+    mock_res = MagicMock()
+    mock_res.all.return_value = [("BZ=F", 4800), ("BNO", 29), ("DBO", 29)]
+    mock_session.execute = AsyncMock(return_value=mock_res)
+    mock_session.commit = AsyncMock()
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=mock_session)
+    cm.__aexit__ = AsyncMock(return_value=False)
+
+    fetcher = MarketBarsFetcher()
+    with patch("app.services.market_bars_fetcher.async_session", return_value=cm), patch.object(
+        MarketBarsFetcher, "_fetch_symbol", fake_fetch
+    ):
+        await fetcher.fetch_and_store(symbols=("BZ=F", "BNO", "DBO"))
+
+    assert seen_ranges == {"BZ=F": "1mo", "BNO": "max", "DBO": "max"}

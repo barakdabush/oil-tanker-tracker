@@ -12,8 +12,7 @@ Combines with ``oil_prices`` (``BZ=F`` Brent, ``CL=F`` WTI) to compute:
 - 3-2-1 Crack Spread = ((2 * RB*42 + 1 * HO*42) / 3) - WTI ($/bbl)
 - Brent-WTI Spread = BZ=F - CL=F ($/bbl)
 
-Upserts into ``oil_macro_daily`` so the walk-forward Gradient Boosted Tree
-predictor has 1,250+ trading days of high-signal oil market features.
+Upserts into ``oil_macro_daily``. No page or forecast reads that table now, only the data checks.
 """
 
 from __future__ import annotations

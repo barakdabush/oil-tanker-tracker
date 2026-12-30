@@ -202,21 +202,31 @@ def check_schedules_summary(base: str, timeout: int, retries: int) -> str:
     return f"evaluated={data.get('evaluated_vessels')} regions={len(regions)}"
 
 
-def check_forecast_bottom_line(base: str, timeout: int, retries: int) -> str:
-    status, data = fetch_json(f"{base}/api/forecast/bottom-line", timeout=timeout, retries=retries)
-    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/forecast/bottom-line")
-    require("detail" not in data, f"Unexpected error detail in forecast response: {data.get('detail')!r}")
-    require(bool(data.get("symbol")), f"Missing symbol in /api/forecast/bottom-line")
-    if data.get("forecast_withheld"):
-        # The validation gate withholds models without a passing backtest. That is a valid
-        # state, but it must explain itself and must not leak any forecast numbers.
-        require(bool(data.get("withheld_reason")), "Withheld forecast is missing withheld_reason")
-        require(isinstance(data.get("model_gates"), dict) and data["model_gates"], "Withheld forecast is missing model_gates")
-        require(not data.get("horizons"), "Withheld forecast still exposes horizons")
-        return f"symbol={data.get('symbol')} withheld by validation gate ({data['withheld_reason'][:80]})"
-    require(isinstance(data.get("horizons"), dict) and len(data["horizons"]) > 0, "Missing horizons in forecast")
-    require(bool(data.get("verdict")), "Missing verdict in /api/forecast/bottom-line")
-    return f"symbol={data.get('symbol')} price={data.get('current_price_usd')} verdict={data.get('verdict')}"
+def check_spike_outlook(base: str, timeout: int, retries: int) -> str:
+    """The one forecast that stays must answer, with the normal rate next to every chance."""
+    status, data = fetch_json(f"{base}/api/forecast/spike-outlook", timeout=timeout, retries=retries)
+    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/forecast/spike-outlook")
+    require("latest" in data and isinstance(data.get("backtest"), dict), "Missing latest or backtest in spike outlook")
+    latest = data["latest"]
+    if latest is None:
+        return "no outlook yet"
+    chances = latest.get("probabilities_pct") or {}
+    require("climatology" in chances, "Spike outlook gives a chance without the normal rate")
+    require(latest.get("headline_model") in chances, "Spike outlook has no chance for its own headline")
+    return f"session={latest.get('target_date')} chances={chances}"
+
+
+def check_removed_forecasts(base: str, timeout: int, retries: int) -> str:
+    """The price forecasts that did not beat a simple guess must not come back."""
+    paths = ("/api/forecast/bottom-line", "/api/forecast/replay", "/api/forecast/deep-scorecard", "/api/news/backtest")
+    for path in paths:
+        try:
+            fetch_json(f"{base}{path}", timeout=timeout, retries=retries)
+        except SmokeFailure as failure:
+            require(str(failure).startswith("HTTP 404"), f"Expected HTTP 404 from {path}: {failure}")
+        else:
+            raise SmokeFailure(f"Removed forecast is back: {path}")
+    return f"gone={len(paths)}"
 
 
 def check_satellite_scenes(base: str, timeout: int, retries: int) -> str:
@@ -375,7 +385,8 @@ def main() -> int:
         ("sanctions_cleanup", lambda: check_sanctions(base, args.timeout, args.retries)),
         ("dark_fleet_ordering", lambda: check_dark_fleet(base, args.timeout, args.retries)),
         ("schedules_canonical_regions", lambda: check_schedules_summary(base, args.timeout, args.retries)),
-        ("forecast_bottom_line", lambda: check_forecast_bottom_line(base, args.timeout, args.retries)),
+        ("spike_outlook", lambda: check_spike_outlook(base, args.timeout, args.retries)),
+        ("removed_forecasts", lambda: check_removed_forecasts(base, args.timeout, args.retries)),
         ("satellite_scenes", lambda: check_satellite_scenes(base, args.timeout, args.retries)),
         ("ports_congestion", lambda: check_ports_congestion(base, args.timeout, args.retries)),
         (

@@ -51,9 +51,8 @@ gives the reason of each one. Those that start with "NOT DONE YET" still include
 
 - in the daily snapshots: active ships, in transit, at port, new and ended AIS gaps, strait
   transits by the old count (`chokepoint_transits`), waiting ships, floating storage,
-  ships in transit laden and in ballast, port congestion and port waits. The forecast models read some of these, so they change together
-  with their history, and with a new test of the forecast. Most of their replacements without barges are already
-  counted (`fleet-movement.md`). The average speed has moved there: no forecast used it.
+  ships in transit laden and in ballast, port congestion and port waits. They change together with their history. Most of their replacements without barges are already
+  counted (`fleet-movement.md`). The average speed has moved there.
 
 `port_daily_stats` keeps the count at midnight with barges. Only the port figures of the daily snapshots and the check of
 `port_presence_daily` use it (`port-graph.md`).

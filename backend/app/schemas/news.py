@@ -64,45 +64,22 @@ class SimilarEventHistory(BaseModel):
     highest_pct: Optional[float] = None
 
 
-class HorizonPrediction(BaseModel):
+class SimilarEventWindow(BaseModel):
+    """One window after the start of an event: the moves after similar past events, and after this event."""
+
     horizon: str
-    expected_return_pct: float
-    expected_swing_pct: Optional[float] = None
-    range_low_pct: float
-    range_high_pct: float
-    confidence_pct: float
-    directional_agreement_pct: Optional[float] = None
-    analog_count: int = 0
-    target_at: Optional[datetime] = None
-    is_matured: bool = False
-    predicted_price_usd: Optional[float] = None
-    actual_return_pct: Optional[float] = None
-    actual_price_usd: Optional[float] = None
-    error_pct: Optional[float] = None
-    abs_error_pct: Optional[float] = None
-    direction_correct: Optional[bool] = None
-    history: Optional[SimilarEventHistory] = None
+    actual_return_pct: Optional[float] = None  # None until the window is over
+    history: SimilarEventHistory
 
 
-class EventPricePrediction(BaseModel):
+class SimilarPastEvents(BaseModel):
+    """What the oil price did after similar past events. History, not a forecast."""
+
     symbol: str
-    peak_horizon: str
-    direction: str  # "bullish" | "bearish" | "neutral"
-    has_directional_edge: bool = False
-    expected_return_pct: float
-    expected_swing_pct: Optional[float] = None
-    range_low_pct: float
-    range_high_pct: float
-    confidence_pct: float
-    analog_count: int = 0
-    avg_similarity: float = 0.0
     similarity_mode: str = "hybrid_tfidf_structured"
-    narrative: str
     anchored_at: Optional[datetime] = None
     price_t0: Optional[float] = None
-    active_horizon: Optional[str] = None
-    is_live: bool = True
-    horizons: dict[str, HorizonPrediction] = {}
+    horizons: dict[str, SimilarEventWindow] = {}
     analogs: list[SimilarNewsAnalog] = []
 
 
@@ -131,7 +108,7 @@ class NewsEventResponse(BaseModel):
     llm_rationale: Optional[str] = None
     brent_impact: Optional[EventPriceReaction] = None
     wti_impact: Optional[EventPriceReaction] = None
-    prediction: Optional[EventPricePrediction] = None
+    similar_events: Optional[SimilarPastEvents] = None
     articles: list[NewsArticleItem] = []
 
 

@@ -20,7 +20,7 @@ from app.models import Vessel, AISGap, ChokepointTransit, CargoEvent, VesselPosi
 from app.models.global_oil_features import OilMarketSnapshot
 from app.models.news import NewsEvent, NewsImpactPrior
 from app.services.news_clusterer import EVENT_CATEGORIES
-from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
+from app.services.portwatch_fetcher import SUMMED_PORTIDS
 from app.services.ship_records import is_latest_record, of_shown_ship
 from app.services.sts_event_filter import (
     PortContext,
@@ -55,7 +55,7 @@ async def count_valid_sts_for_day(
 
     Uses :func:`load_valid_sts_events`, so stored encounters the detector no longer accepts
     (in port, self-pairs, spoofing bursts, repeats of one pair) are not counted. Only the
-    original contact rule is counted, so the forecast series keeps one meaning.
+    original contact rule is counted, so the daily series keeps one meaning.
     """
     day_start = datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc)
     events = await load_valid_sts_events(
@@ -173,7 +173,7 @@ class GlobalOilFeatureBuilder:
 
     async def recompute_cargo_history(self) -> int:
         """Rewrite the cargo columns of every stored snapshot, so that a changed rule for the ships shown, or a repaired
-        event, reaches the past days too. No forecast model reads these columns.
+        event, reaches the past days too.
 
         Days before the first stored event are left as they are. Returns the number of days changed.
         """
@@ -396,7 +396,7 @@ class GlobalOilFeatureBuilder:
                     FROM portwatch_chokepoint_daily
                     WHERE date = :target_date AND portid = ANY(:portids)
                 """),
-                {"target_date": target_date, "portids": list(PRICE_MODEL_PORTIDS)},
+                {"target_date": target_date, "portids": list(SUMMED_PORTIDS)},
             )).one()
             pw_cape_raw = getattr(pw_row, "pw_cape_tankers", None)
             pw_other_raw = getattr(pw_row, "pw_other_tankers", None)

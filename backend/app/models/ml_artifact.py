@@ -1,4 +1,4 @@
-"""SQLAlchemy model for persisted trained ML model artifacts and OOS goodness metrics."""
+"""Trained models of removed price forecasts. Kept as a record: nothing writes or reads it."""
 
 from datetime import date, datetime, timezone
 from typing import Any, Optional

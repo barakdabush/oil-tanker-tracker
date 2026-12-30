@@ -13,7 +13,7 @@ from app.schemas.global_oil_features import FleetMovementDay, MarketSnapshotResp
 from app.services.fleet_movement import load_days
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.method_changes import barges_hidden_from
-from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
+from app.services.portwatch_fetcher import SUMMED_PORTIDS
 
 router = APIRouter()
 
@@ -23,7 +23,7 @@ async def get_fleet_movement(
     days: int = Query(90, ge=1, le=730, description="Number of days of history to return"),
     db: AsyncSession = Depends(get_db),
 ):
-    """How many tankers sail and how fast, per finished day, newest first. No forecast uses it yet."""
+    """How many tankers sail and how fast, per finished day, newest first."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
     names = FleetMovementDay.model_fields.keys() - {"is_coverage_step"}
     return [
@@ -74,7 +74,7 @@ async def get_global_oil_snapshots(
                 WHERE date >= :cutoff AND portid = ANY(:portids)
                 GROUP BY date
             """),
-            {"cutoff": cutoff, "portids": list(PRICE_MODEL_PORTIDS)},
+            {"cutoff": cutoff, "portids": list(SUMMED_PORTIDS)},
         )
     ).all()
     risk_rows = (

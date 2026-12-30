@@ -34,15 +34,13 @@ def _clustered_closes(n: int, seed: int = 0, signal_days: set[int] | None = None
 
 
 def test_newton_fit_matches_sklearn():
-    from sklearn.linear_model import LogisticRegression
-
     rng = np.random.default_rng(1)
     Z = rng.normal(size=(400, 3))
     y = (rng.random(400) < 1 / (1 + np.exp(-(0.8 * Z[:, 0] - 0.5 * Z[:, 2] - 1.2)))).astype(float)
     coef, intercept = sf._newton_logit(Z, y, C=0.5)
-    ref = LogisticRegression(C=0.5, max_iter=2000, tol=1e-10).fit(Z, y.astype(int))
-    assert np.allclose(coef, ref.coef_[0], atol=1e-4)
-    assert intercept == pytest.approx(float(ref.intercept_[0]), abs=1e-4)
+    # LogisticRegression(C=0.5, max_iter=2000, tol=1e-10) of scikit-learn 1.5.2 on the same data
+    assert np.allclose(coef, [0.949595, 0.186726, -0.424264], atol=1e-4)
+    assert intercept == pytest.approx(-1.119388, abs=1e-4)
 
 
 def test_threshold_and_outcome_use_only_the_right_sessions():

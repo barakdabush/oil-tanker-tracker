@@ -16,8 +16,8 @@ no waiting time between two passages: a ship can only pass again after it went b
 
 Until December 2026 every ship that entered an area counted, and again after 12 hours. That was up to 5 times too
 much. The past 180 days are counted again from the stored positions. Those reach back to 25 March 2026, with a hole from
-the middle of May to the end of August, when nothing was stored. The old rows are still in `chokepoint_transits`, only for the price model, which learned from
-them.
+the middle of May to the end of August, when nothing was stored. The old rows are still in `chokepoint_transits`, but no
+page shows them.
 
 ## Checked against IMF PortWatch
 

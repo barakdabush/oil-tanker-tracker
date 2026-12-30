@@ -33,7 +33,6 @@ from app.services.portwatch_port_fetcher import PortWatchPortFetcher
 from app.services.oil_flow_estimator import OilFlowEstimator
 from app.services.oil_on_water_estimator import OilOnWaterEstimator
 from app.services.market_bars_fetcher import MarketBarsFetcher
-from app.services.deep_forecast_tracker import DeepForecastTracker
 from app.services.spike_forecaster import SpikeForecaster
 from app.services.ofac_fetcher import OfacSanctionsFetcher
 from app.services.uk_sanctions_fetcher import UkSanctionsFetcher
@@ -53,7 +52,6 @@ from app.services.sentinel1_sar_detector import Sentinel1SARDetector
 from app.services.gfw_identity_fetcher import GfwIdentityFetcher
 from app.services.gfw_sar_fetcher import GfwSarFetcher
 from app.services.schedule_evaluator import ScheduleEvaluator
-from app.services.ml_model_trainer import MLModelTrainer
 from app.services.vessel_dedup_audit import VesselDedupAuditWorker
 from app.services.gnss_spoofing_detector import GNSSSpoofingDetector
 from app.services.alert_rule_evaluator import AlertRuleEvaluator
@@ -80,7 +78,6 @@ async def run_workers():
     oil_on_water_estimator = OilOnWaterEstimator()
     oil_flow_estimator = OilFlowEstimator()
     market_bars_fetcher = MarketBarsFetcher()
-    deep_forecast_tracker = DeepForecastTracker()
     spike_forecaster = SpikeForecaster()
     ofac_fetcher = OfacSanctionsFetcher()
     vessel_registry_fetcher = VesselRegistryFetcher()
@@ -96,7 +93,6 @@ async def run_workers():
     sentinel1_sar_detector = Sentinel1SARDetector()
     gfw_sar_fetcher = GfwSarFetcher()
     schedule_evaluator = ScheduleEvaluator()
-    ml_model_trainer = MLModelTrainer(interval_hours=4.0)
     vessel_dedup_audit = VesselDedupAuditWorker()
     gnss_spoofing_detector = GNSSSpoofingDetector()
     alert_rule_evaluator = AlertRuleEvaluator()
@@ -117,7 +113,6 @@ async def run_workers():
     oil_on_water_task = asyncio.create_task(oil_on_water_estimator.run_periodic())
     oil_flow_task = asyncio.create_task(oil_flow_estimator.run_periodic())
     market_bars_task = asyncio.create_task(market_bars_fetcher.run_periodic())
-    deep_forecast_task = asyncio.create_task(deep_forecast_tracker.run_periodic())
     spike_forecast_task = asyncio.create_task(spike_forecaster.run_periodic())
     ofac_task = asyncio.create_task(ofac_fetcher.run_periodic())
     uk_sanctions_task = asyncio.create_task(UkSanctionsFetcher().run_periodic())
@@ -136,7 +131,6 @@ async def run_workers():
     gfw_sar_task = asyncio.create_task(gfw_sar_fetcher.run_periodic())
     gfw_identity_task = asyncio.create_task(GfwIdentityFetcher().run_periodic())
     schedule_task = asyncio.create_task(schedule_evaluator.run_periodic())
-    ml_trainer_task = asyncio.create_task(ml_model_trainer.run_periodic())
     dedup_audit_task = asyncio.create_task(vessel_dedup_audit.run_periodic())
     gnss_spoofing_task = asyncio.create_task(gnss_spoofing_detector.run_periodic())
     alert_rules_task = asyncio.create_task(alert_rule_evaluator.run_periodic())
@@ -153,9 +147,9 @@ async def run_workers():
         # Wait for all tasks to complete (they loop forever)
         await asyncio.gather(
             detector_task, dark_fleet_task, sts_task, chokepoint_task,
-            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, deep_forecast_task, spike_forecast_task, ofac_task, uk_sanctions_task, log_flush_task,
+            feature_task, oil_price_task, macro_market_task, fundamentals_task, portwatch_task, portwatch_port_task, market_bars_task, spike_forecast_task, ofac_task, uk_sanctions_task, log_flush_task,
             state_task, port_wait_task, strait_risk_task, news_fetch_task, news_embed_task, news_llm_task, news_impact_task,
-            sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, ml_trainer_task, dedup_audit_task, gnss_spoofing_task,
+            sentinel1_task, gfw_sar_task, gfw_identity_task, schedule_task, dedup_audit_task, gnss_spoofing_task,
             coverage_task, oil_on_water_task, oil_flow_task, port_inbound_task, port_presence_task, alert_rules_task, vessel_registry_task, ship_records_task,
             speed_cleanup_task, draft_repair_task, late_call_drafts_task, draft_history_task, passage_task, passage_history_task, fleet_movement_task,
         )

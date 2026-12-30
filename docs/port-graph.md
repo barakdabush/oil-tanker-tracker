@@ -102,7 +102,7 @@ ships that the site shows, so with barges it can be a little lower. Limits: a po
 
 Blind days (`data_coverage_daily`) are not shown.
 
-`port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the forecast use it.
+`port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the daily snapshots use it.
 
 ## The charts of past days on the Ports page
 
@@ -139,8 +139,8 @@ a jump in the market. The line appears after 7 days. Until then the graph shows 
 From the port visits and berths that are stored per ship. River barges are left out when the data is read, so this holds for every
 past day, on the port graph, the Ports page and in the alert on waiting times.
 
-The two port figures that the price forecast uses (`port_wait_index_hours`, `port_congestion_pct`) still include barges, as the model was
-trained on such values. They change together with the model.
+The two port figures of the daily snapshots (`port_wait_index_hours`, `port_congestion_pct`) still include barges. They change together
+with their history.
 
 ## Destination codes
 
