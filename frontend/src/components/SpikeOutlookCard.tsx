@@ -222,7 +222,7 @@ export default function SpikeOutlookCard() {
           The next forecast is logged at {data.log_window_london} London time, before Brent opens at 01:00.
         </div>
       ) : (
-        <div style={{ padding: "12px 16px 4px", display: "grid", gridTemplateColumns: "minmax(220px, 1fr) minmax(260px, 1.4fr)", gap: 24 }}>
+        <div style={{ padding: "12px 16px 4px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 24 }}>
           <div>
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
               Chance of a big move on {formatDay(latest.target_date)}
