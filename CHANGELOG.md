@@ -4,8 +4,9 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Removed price forecasts that never beat a simple guess; only proven big-move odds remain
 - Ships on the UK sanctions list now show as sanctioned, beside the US list
-- The site stays responsive during forecasts, and AI briefings no longer use a withheld price forecast
+- The site stays responsive while news is compared with past events
 - Dashboard counts what ships do now, and calls a ship dark only with good reason
 - News shows what oil really did after similar events, not an untested prediction
 - Oil at sea is the same number on the Analytics page and the Dashboard
