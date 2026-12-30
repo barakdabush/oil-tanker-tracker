@@ -14,14 +14,7 @@ function newsEvent(id: number, headline: string, eventCount: number, figures: Fi
       horizon,
       {
         horizon,
-        expected_return_pct: 9.99,
-        range_low_pct: 8.88,
-        range_high_pct: 11.11,
-        confidence_pct: 77,
-        directional_agreement_pct: 80,
-        analog_count: eventCount,
-        target_at: at,
-        is_matured: actualPct != null,
+        is_over: actualPct != null,
         actual_return_pct: actualPct,
         history: {
           event_count: eventCount,
@@ -59,18 +52,9 @@ function newsEvent(id: number, headline: string, eventCount: number, figures: Fi
     llm_rationale: null,
     brent_impact: null,
     wti_impact: null,
-    prediction: {
+    similar_events: {
       symbol: "BZ=F",
-      peak_horizon: "7d",
-      direction: "bullish",
-      expected_return_pct: 9.99,
-      range_low_pct: 8.88,
-      range_high_pct: 11.11,
-      confidence_pct: 77,
-      analog_count: eventCount,
-      avg_similarity: 0.48,
-      similarity_mode: "hybrid",
-      narrative: "Brent is projected +9.99% over the next 7d.",
+      similarity_mode: "hybrid_tfidf_structured",
       anchored_at: at,
       price_t0: 80,
       horizons,
@@ -109,7 +93,6 @@ for (const width of [375, 1280]) {
       for (const text of await histories.allInnerTexts()) expect(text).not.toMatch(FORECAST_WORDS);
       const body = page.locator("body");
       await expect(body).not.toContainText(/% conf\b/);
-      await expect(body).not.toContainText("9.99%");
       await expect(body).not.toContainText(/Predicted Oil Impact|Past \d+d Accuracy|projected/);
 
       for (const box of await histories.all()) {

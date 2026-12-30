@@ -26,10 +26,13 @@ function attachRuntimeErrorCollectors(page: Page) {
   };
 }
 
+/** Wording of the price forecasts that did not beat a simple guess. */
+const REMOVED_FORECAST_WORDS = /Bottom Line|Buy bias|Sell bias|Hold & Hedge|Deep Ensemble|Big Swing Risk|Likely range|Price Predictor/i;
+
 test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
   test.setTimeout(60_000);
 
-  test('/ Dashboard loads live fleet KPIs without DeepModelCard or wrapped mobile risk pills', async ({ browser }) => {
+  test('/ Dashboard loads live fleet KPIs without a price forecast', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     const guard = attachRuntimeErrorCollectors(page);
@@ -43,16 +46,7 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
       await expect(firstKpi).toBeVisible();
       await expect(firstKpi).not.toHaveText('—', { timeout: 20_000 });
 
-      await expect(page.getByTestId('deep-model-card')).toHaveCount(0);
-      await expect(page.getByText(/Wave GBT/i)).toHaveCount(0);
-
-      const volPill = page.getByTestId('volatility-alert-pill');
-      if ((await volPill.count()) > 0 && (await volPill.first().isVisible())) {
-        const box = await volPill.first().boundingBox();
-        expect(box).not.toBeNull();
-        expect(box!.height).toBeLessThan(38);
-      }
-      await expect(page.getByTestId('spike-alert-pill')).toHaveCount(0);
+      await expect(page.locator('body')).not.toContainText(REMOVED_FORECAST_WORDS);
 
       guard.assertClean();
     } finally {
@@ -153,12 +147,13 @@ test.describe('Live Production Audit Smoke (All 7 Tabs)', () => {
     guard.assertClean();
   });
 
-  test('/news News omits DeepModelCard and shows past events as history', async ({ page }) => {
+  test('/news News gives no price forecast and shows past events as history', async ({ page }) => {
     const guard = attachRuntimeErrorCollectors(page);
 
     await page.goto('/news');
     await expect(page.locator('h1, h2').first()).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('deep-model-card')).toHaveCount(0);
+    await expect(page.getByTestId('news-pressure-card')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText(REMOVED_FORECAST_WORDS);
 
     const history = page.getByTestId('similar-events-history').first();
     if ((await history.count()) > 0) {

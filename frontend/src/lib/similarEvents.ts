@@ -1,4 +1,4 @@
-import type { EventPricePrediction, HorizonPrediction } from "@/lib/types";
+import type { SimilarEventWindow, SimilarPastEvents } from "@/lib/types";
 
 /** One fixed window for every headline: picking the window with the biggest move would flatter the history. */
 export const HISTORY_WINDOW = "3d";
@@ -20,7 +20,7 @@ export interface KnownHistory {
 }
 
 /** Null when there were too few similar events to say anything. */
-export function knownHistory(outcome: HorizonPrediction | undefined): KnownHistory | null {
+export function knownHistory(outcome: SimilarEventWindow | undefined): KnownHistory | null {
   const history = outcome?.history;
   if (!history || history.median_pct == null || history.lowest_pct == null || history.highest_pct == null) return null;
   return {
@@ -38,9 +38,9 @@ export function formatMove(pct: number): string {
 }
 
 /** The largest move of all headlines on the page, so that their bars can be compared with each other. */
-export function sharedScalePct(predictions: (EventPricePrediction | null | undefined)[]): number {
-  const moves = predictions.flatMap((prediction) => {
-    const outcome = prediction?.horizons[HISTORY_WINDOW];
+export function sharedScalePct(similarEvents: (SimilarPastEvents | null | undefined)[]): number {
+  const moves = similarEvents.flatMap((similar) => {
+    const outcome = similar?.horizons[HISTORY_WINDOW];
     const history = knownHistory(outcome);
     return history ? [history.lowestPct, history.highestPct, outcome?.actual_return_pct ?? 0] : [];
   });

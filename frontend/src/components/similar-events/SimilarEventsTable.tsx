@@ -1,14 +1,14 @@
-import type { EventPricePrediction } from "@/lib/types";
+import type { SimilarPastEvents } from "@/lib/types";
 import { formatMove, HISTORY_WINDOWS, knownHistory } from "@/lib/similarEvents";
 
 const cell: React.CSSProperties = { padding: "6px", textAlign: "right", whiteSpace: "nowrap" };
 
 /** Per window: the price moves after similar past events, next to the move after this event. */
 export default function SimilarEventsTable({
-  prediction,
+  similar,
   oilName,
 }: {
-  prediction: EventPricePrediction;
+  similar: SimilarPastEvents;
   oilName: string;
 }) {
   return (
@@ -45,7 +45,7 @@ export default function SimilarEventsTable({
           </thead>
           <tbody>
             {HISTORY_WINDOWS.map(({ key, label }) => {
-              const outcome = prediction.horizons[key];
+              const outcome = similar.horizons[key];
               if (!outcome) return null;
               const history = knownHistory(outcome);
               const actualPct = outcome.actual_return_pct;
@@ -74,7 +74,7 @@ export default function SimilarEventsTable({
                     </td>
                   )}
                   <td style={{ ...cell, fontWeight: 700, color: actualPct == null ? "var(--text-muted)" : "#fbbf24" }}>
-                    {actualPct != null ? formatMove(actualPct) : outcome.is_matured ? "No price" : "Not yet"}
+                    {actualPct != null ? formatMove(actualPct) : outcome.is_over ? "No price" : "Not yet"}
                   </td>
                 </tr>
               );

@@ -1,4 +1,4 @@
-import type { EventPricePrediction } from "@/lib/types";
+import type { SimilarPastEvents } from "@/lib/types";
 import { formatMove, HISTORY_WINDOW, HISTORY_WINDOWS, knownHistory, TOO_FEW_EVENTS } from "@/lib/similarEvents";
 import MoveRangeBar from "./MoveRangeBar";
 
@@ -6,15 +6,15 @@ const WINDOW_LABEL = HISTORY_WINDOWS.find((window) => window.key === HISTORY_WIN
 
 /** What the oil price did after similar past events. This is history, never a forecast. */
 export default function SimilarEventsHistory({
-  prediction,
+  similar,
   oilName,
   scalePct,
 }: {
-  prediction: EventPricePrediction;
+  similar: SimilarPastEvents;
   oilName: string;
   scalePct: number;
 }) {
-  const outcome = prediction.horizons[HISTORY_WINDOW];
+  const outcome = similar.horizons[HISTORY_WINDOW];
   const history = knownHistory(outcome);
   const actualPct = outcome?.actual_return_pct ?? null;
 

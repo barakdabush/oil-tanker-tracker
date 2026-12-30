@@ -9,7 +9,7 @@ import AdminKeyPrompt from "@/components/admin/AdminKeyPrompt";
 import { useAdminKey } from "@/components/admin/useAdminKey";
 import BargesHiddenNote from "@/components/BargesHiddenNote";
 import CoverageStepNote from "@/components/CoverageStepNote";
-import BottomLineCard from "@/components/BottomLineCard";
+import FuturesCurveCard from "@/components/FuturesCurveCard";
 import SpikeOutlookCard from "@/components/SpikeOutlookCard";
 
 // Dynamically import Recharts (prevents SSR hydration errors)
@@ -418,13 +418,10 @@ export default function MarketIntelligencePage() {
     <>
       <div className="page-header">
         <h2>Market Intelligence</h2>
-        <p>Oil price forecast, futures curve, and how global tanker traffic correlates with Brent &amp; WTI prices.</p>
+        <p>Oil prices, the chance of a big move, the futures curve, and how global tanker traffic correlates with Brent &amp; WTI prices.</p>
       </div>
 
       <div className="page-body">
-        {/* Unified Bottom-Line Oil Price Predictor */}
-        <BottomLineCard />
-
         {/* KPI Cards */}
         {latest && (
           <div className="stats-grid animate-in" style={{ marginBottom: 24, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
@@ -447,6 +444,8 @@ export default function MarketIntelligencePage() {
 
         {/* Next-session big-move probability: base rate + earned adjustments, Brier-scored */}
         <SpikeOutlookCard />
+
+        <FuturesCurveCard />
 
         {/* The Dual-Axis ML Correlation Chart */}
         <div className="panel animate-in" style={{ animationDelay: "0.1s", marginBottom: 24 }}>

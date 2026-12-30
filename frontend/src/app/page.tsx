@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { DashboardStats, FleetStatus, NewsEventResponse } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
-import BottomLineCard from "@/components/BottomLineCard";
 import OilOnWaterCard from "@/components/OilOnWaterCard";
 import SimilarEventsHistory from "@/components/similar-events/SimilarEventsHistory";
 import { sharedScalePct } from "@/lib/similarEvents";
@@ -53,7 +52,7 @@ export default function DashboardPage() {
       });
   }, []);
 
-  const newsScalePct = sharedScalePct(topNews.map((ev) => ev.prediction));
+  const newsScalePct = sharedScalePct(topNews.map((ev) => ev.similar_events));
   /** "—" while loading and after a failed request: unknown is not 0. */
   const count = (ships: number | undefined) => ships?.toLocaleString() ?? "—";
   const fleet = stats?.fleet;
@@ -63,13 +62,10 @@ export default function DashboardPage() {
     <>
       <div className="page-header">
         <h2>Dashboard</h2>
-        <p>Global oil tanker fleet overview — real-time monitoring &amp; oil price outlook</p>
+        <p>Global oil tanker fleet overview — real-time ships, cargo &amp; oil news</p>
       </div>
 
       <div className="page-body">
-        {/* Hero Bottom-Line Oil Price Predictor */}
-        <BottomLineCard compact />
-
         {/* Stats Cards */}
         <div
           className="stats-grid animate-in"
@@ -186,7 +182,7 @@ export default function DashboardPage() {
                         {ev.event_type_label} · {timeAgo(ev.first_seen_at)}
                       </div>
                     </div>
-                    {ev.prediction && (
+                    {ev.similar_events && (
                       <div
                         style={{
                           padding: "7px 10px",
@@ -197,7 +193,7 @@ export default function DashboardPage() {
                           minWidth: 220,
                         }}
                       >
-                        <SimilarEventsHistory prediction={ev.prediction} oilName="Brent" scalePct={newsScalePct} />
+                        <SimilarEventsHistory similar={ev.similar_events} oilName="Brent" scalePct={newsScalePct} />
                       </div>
                     )}
                   </div>
