@@ -492,7 +492,7 @@ export default function NewsIntelligencePage() {
                   body: "The backend packages the 14-day structured data snapshot (headlines, physical tanker metrics, and price moves) into a single prompt context.",
                 },
                 {
-                  heading: "2. Written by AI (about 07:20 and 19:20 UTC)",
+                  heading: "2. Written by AI, twice a day",
                   body: "An AI model writes a summary, the main points and what to watch. It is told to give no price forecast of its own.",
                 },
               ]}
@@ -610,7 +610,7 @@ export default function NewsIntelligencePage() {
             {loading
               ? "Loading the briefing…"
               : briefing === null
-                ? "A new briefing is on its way. We write one twice a day, at about 07:20 and 19:20 UTC."
+                ? "A new briefing is on its way. We write two a day, but not at fixed times."
                 : "The briefing could not be loaded right now."}
           </p>
         )}
