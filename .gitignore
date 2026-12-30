@@ -115,13 +115,10 @@ oil-tanker-monitor-ai/
 # Gemini CLI (GitHub Actions agents)
 .gemini/
 gha-creds-*.json
-ml/data/
 __pycache__/
 *.pyc
 .pytest_cache/
-ml/runs/
 
-# ML model folders built by ml/export_sentiment.py (deploy builds it into the image)
 /models/
 /backend/models/
 backend/sar_cache/
