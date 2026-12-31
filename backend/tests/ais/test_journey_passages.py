@@ -51,6 +51,12 @@ def test_suez_is_doubtful_only_when_there_was_time_to_sail_around_africa():
     assert not _found((26.0, 52.0), (52.0, 3.5), 19 * 24)["Suez Canal"]["other_way_possible"]
 
 
+def test_a_strait_is_doubtful_when_another_way_that_fits_misses_it():
+    found = _found((26.0, 52.0), (52.0, 3.5), 45 * 24)  # Around Africa passes neither Suez nor Gibraltar
+    assert found["Strait of Gibraltar"]["other_way_possible"]
+    assert not found["Strait of Hormuz"]["other_way_possible"]
+
+
 def test_no_passage_beside_a_strait_or_when_there_was_too_little_time():
     assert "Strait of Hormuz" not in _found((25.2, 56.6), (30.6, 122.5), 20 * 24)
     assert _found((26.0, 52.0), (30.6, 122.5), 24) == {}

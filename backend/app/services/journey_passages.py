@@ -40,24 +40,32 @@ def estimated_passages(track: Sequence, lines: Sequence[PassageLine], chokepoint
             to_lat=after.latitude, to_lon=after.longitude, hours=hours,
         )
         route = estimate_route(leg)
-        for chokepoint_id, inward in lines_on_route(lines, route) if route else []:
-            chokepoint = chokepoints[chokepoint_id]
+        passed = lines_on_route(lines, route) if route else []
+        others = _other_ways(leg, [chokepoints[chokepoint_id] for chokepoint_id, _ in passed], lines)
+        for chokepoint_id, inward in passed:
             found.append(
                 {
-                    **_passage(chokepoint, inward),
+                    **_passage(chokepoints[chokepoint_id], inward),
                     "estimated": True,
                     "silent_from": before.time,
                     "silent_to": after.time,
-                    "other_way_possible": _other_way(leg, chokepoint, lines),
+                    "other_way_possible": any(chokepoint_id not in other for other in others),
                 }
             )
     return found
 
 
-def _other_way(leg: RouteLeg, chokepoint, lines: Sequence[PassageLine]) -> bool:
-    avoid = _AVOIDABLE.get(chokepoint.name)
-    route = other_route(leg, avoid) if avoid else None
-    return bool(route) and chokepoint.id not in (passed for passed, _ in lines_on_route(lines, route))
+def _other_ways(leg: RouteLeg, passed: Sequence, lines: Sequence[PassageLine]) -> list[set[int]]:
+    """The lines on each route that goes around one of the ``passed`` chokepoints and also fits."""
+    ways = []
+    for chokepoint in passed:
+        avoid = _AVOIDABLE.get(chokepoint.name)
+        route = other_route(leg, avoid) if avoid else None
+        if route:
+            way = {chokepoint_id for chokepoint_id, _ in lines_on_route(lines, route)}
+            if chokepoint.id not in way:
+                ways.append(way)
+    return ways
 
 
 def _passage(chokepoint, inward: bool) -> dict:
