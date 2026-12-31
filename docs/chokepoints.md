@@ -77,6 +77,10 @@ with only the counting line and the counted ships. A counter goes up at the time
 on the same numbers as the chart (`chokepoint_replay.py`). After a silence at the line that time is an estimate, and
 the screen says so.
 
+A ship that was silent at the line would not be on the map just then, and at Hormuz that is nearly every ship. It is
+drawn fainter on the likely sea route (dashed), and reaches the line at the time it was counted. Without a route it
+waits where it was last heard. These places are only drawn, never stored.
+
 The satellite count of PortWatch has no ships or times, so it cannot be replayed.
 
 ## Two sources, never added

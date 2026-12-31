@@ -44,7 +44,7 @@ test("the counters go up when a ship passes, and only counted ships are shown", 
 
   await seek(5.5);
   await expect(inward).toHaveText("0 / 1into the North Sea");
-  expect(await colors()).toEqual({ 1: "#64748b" });
+  expect(await colors()).toEqual({ 1: "#cbd5e1" });
 
   await seek(6.5);
   await expect(inward).toHaveText("1 / 1into the North Sea");
@@ -64,4 +64,34 @@ test("a failed replay says so instead of showing zero", async ({ page }) => {
   await page.goto("/map?strait=9");
   await expect(page.getByText("The replay could not be loaded.")).toBeVisible();
   await expect(page.getByTestId("count-inward")).toHaveCount(0);
+});
+
+test("a ship that passed while silent stays on the map, marked as an estimate", async ({ page }) => {
+  // Heard 5 h before the line and again 6 h after it: 11 hours of silence
+  const silent = {
+    ...ship(3, 12, false),
+    points: [[at(7), 51.15, 1.73, 10, null], [at(18), 50.85, 1.23, 10, null]],
+  };
+  const replay = { ...REPLAY, passages: [{ mmsi: 3, passed_at: iso(12), inward: false, silence_hours: 11 }], vessels: [silent] };
+  await page.route("**/api/chokepoints/9/replay*", (route) => route.fulfill({ json: replay }));
+  await page.route("**/api/vessels/estimated-routes", (route) =>
+    route.fulfill({ json: { routes: [[[51.15, 1.73], [51.0, 1.48], [50.85, 1.23]]] } })
+  );
+  await page.goto(`/map?strait=9&day=${DAY}`);
+  await page.getByRole("button", { name: "Pause replay" }).click();
+  const marker = () =>
+    page.evaluate(() => {
+      const m = (window as any).__replayMarkersMap.get(3);
+      return m ? { ...m.getLatLng(), opacity: m.look.opacity } : null;
+    });
+
+  await page.getByTestId("replay-scrubber").fill(String(at(12)));
+  await expect(page.getByTestId("estimate-note")).toBeVisible();
+  await expect.poll(async () => (await marker())?.opacity).toBe(0.65);
+  const atLine = (await marker())!;
+  // It is at the line at the time it was counted, not 6 hours' worth of the way off
+  expect(Math.abs(atLine.lat - 51.0)).toBeLessThan(0.05);
+
+  await page.getByTestId("replay-scrubber").fill(String(at(7)));
+  expect((await marker())!.opacity).toBe(1);
 });

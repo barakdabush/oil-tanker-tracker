@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Show on the strait replay the ships that passed while they were silent
 - Stop using the deprecated aisstream feed and its false outage errors
 - Floating storage counts only large oil tankers outside ports
 - Daily charts count possibly dark and floating storage ships correctly, also for past days

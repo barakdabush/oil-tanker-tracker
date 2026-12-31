@@ -5,14 +5,18 @@ import { CircleMarker, MapContainer, Polyline, Tooltip } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import { getChokepointReplay } from "@/lib/api";
+import { getChokepointReplay, getEstimatedRoutes } from "@/lib/api";
 import type { ChokepointReplay, VesselReplayTrack } from "@/lib/types";
 import { INWARD_COLOR, OUTWARD_COLOR } from "../chokepoints/traffic";
 import { BaseTiles } from "../map/BaseTiles";
 import { ReplayLayer, createReplayClockBridge } from "../map/ReplayLayer";
 import StraitReplayPanel from "./StraitReplayPanel";
+import { fillSilences, findSilentCrossings } from "./silentCrossings";
 
-const NOT_YET_PASSED = "#64748b";
+const NOT_YET_PASSED = "#cbd5e1";
+/** A ship that was not heard then is drawn fainter: its place is an estimate. */
+const ESTIMATE_OPACITY = 0.65;
+const MAX_ROUTES = 60; // The server refuses more
 /** A ship stands out this long before and after it passes. */
 const HIGHLIGHT_SEC = 20 * 60;
 
@@ -37,6 +41,7 @@ function SideLabel({ at, other, text, color }: { at: [number, number]; other: [n
 export default function StraitReplayMap({ chokepointId, day }: { chokepointId: number; day: string | null }) {
   const [replay, setReplay] = useState<ChokepointReplay | null>(null);
   const [failed, setFailed] = useState(false);
+  const [routes, setRoutes] = useState<([number, number][] | null)[]>([]);
   const [isPlaying, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1800);
   const clock = useMemo(createReplayClockBridge, []);
@@ -50,6 +55,24 @@ export default function StraitReplayMap({ chokepointId, day }: { chokepointId: n
       })
       .catch(() => setFailed(true));
   }, [chokepointId, day, clock]);
+
+  const crossings = useMemo(() => (replay ? findSilentCrossings(replay) : []), [replay]);
+
+  useEffect(() => {
+    if (crossings.length === 0) return;
+    getEstimatedRoutes(
+      crossings.slice(0, MAX_ROUTES).map(({ from, to }) => ({
+        from_lat: from[1], from_lon: from[2], to_lat: to[1], to_lon: to[2], hours: (to[0] - from[0]) / 3600,
+      }))
+    )
+      .then((answer) => setRoutes(answer.routes))
+      .catch(() => setRoutes([])); // The ships then wait where they were last heard
+  }, [crossings]);
+
+  const shown = useMemo(
+    () => replay && { vessels: fillSilences(replay.vessels, crossings, routes, replay.line) },
+    [replay, crossings, routes]
+  );
 
   const passagesByShip = useMemo(() => {
     const byShip = new Map<number, { at: number; inward: boolean }[]>();
@@ -67,9 +90,10 @@ export default function StraitReplayMap({ chokepointId, day }: { chokepointId: n
       const passed = passages.findLast((p) => p.at <= sec);
       const color = passed ? (passed.inward ? INWARD_COLOR : OUTWARD_COLOR) : NOT_YET_PASSED;
       const isPassing = passages.some((p) => Math.abs(p.at - sec) <= HIGHLIGHT_SEC);
-      return { color, emphasis: isPassing ? ("selected" as const) : null };
+      const isEstimate = crossings.some((c) => c.mmsi === track.mmsi && sec > c.from[0] && sec < c.to[0]);
+      return { color, emphasis: isPassing ? ("selected" as const) : null, opacity: isEstimate ? ESTIMATE_OPACITY : 1 };
     },
-    [passagesByShip]
+    [passagesByShip, crossings]
   );
   const stop = useCallback(() => setPlaying(false), []);
 
@@ -89,8 +113,19 @@ export default function StraitReplayMap({ chokepointId, day }: { chokepointId: n
             <Polyline positions={replay.line} pathOptions={{ color: "#facc15", weight: 3, dashArray: "8 6" }} />
             <SideLabel at={replay.inward_side} other={replay.outward_side} text={replay.inward_label ?? "in"} color={INWARD_COLOR} />
             <SideLabel at={replay.outward_side} other={replay.inward_side} text={replay.outward_label ?? "out"} color={OUTWARD_COLOR} />
+            {crossings.map((c, i) => {
+              const route = routes[i];
+              return route ? (
+                <Polyline
+                  key={`${c.mmsi}-${c.passedAt}`}
+                  positions={[[c.from[1], c.from[2]], ...route.slice(1, -1), [c.to[1], c.to[2]]]}
+                  pathOptions={{ color: c.inward ? INWARD_COLOR : OUTWARD_COLOR, weight: 1.5, opacity: 0.55, dashArray: "3 6" }}
+                  interactive={false}
+                />
+              ) : null;
+            })}
             <ReplayLayer
-              replayData={replay}
+              replayData={shown}
               clockBridge={clock}
               startSec={startSec}
               endSec={endSec}
@@ -110,6 +145,7 @@ export default function StraitReplayMap({ chokepointId, day }: { chokepointId: n
       </div>
       <StraitReplayPanel
         replay={replay}
+        hasEstimates={crossings.length > 0}
         failed={failed}
         day={day}
         clock={clock}
