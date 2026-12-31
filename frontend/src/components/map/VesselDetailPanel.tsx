@@ -51,6 +51,9 @@ interface VesselDetailPanelProps {
   showProjectedRoute?: boolean;
   setShowProjectedRoute?: (v: boolean) => void;
   onClose: () => void;
+  /** Only this ship and its path are on the map. */
+  solo: boolean;
+  onToggleSolo: () => void;
   trailHours: number;
   joinedMmsis: JoinedMmsi[];
   trailGaps: TrailGap[];
@@ -69,6 +72,8 @@ export function VesselDetailPanel({
   showProjectedRoute = true,
   setShowProjectedRoute,
   onClose,
+  solo,
+  onToggleSolo,
   trailHours,
   joinedMmsis,
   trailGaps,
@@ -436,6 +441,25 @@ export function VesselDetailPanel({
             <span style={{ fontSize: 11, opacity: 0.75, fontWeight: 400 }}>
               {loadingTrail ? "Loading..." : `${trailPointsCount} points`}
             </span>
+            <button
+              type="button"
+              aria-pressed={solo}
+              data-testid="only-this-ship"
+              onClick={onToggleSolo}
+              style={{
+                padding: "4px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                borderRadius: 6,
+                cursor: "pointer",
+                border: "1px solid rgba(6,182,212,0.4)",
+                background: solo ? "rgba(6,182,212,0.3)" : "transparent",
+                color: solo ? "#00ffff" : "var(--text-muted)",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Only this ship: {solo ? "ON" : "OFF"}
+            </button>
           </div>
 
           <div className="trail-range-group" style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
