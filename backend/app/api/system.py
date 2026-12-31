@@ -285,7 +285,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
         vp_24h = int(vp_row.count_24h or 0) if vp_row else 0
         pipelines.append({
             "name": "AIS Vessel Positions",
-            "source": "aisstream.io + openwaters.io",
+            "source": "openwaters.io + regional AIS feeds",
             "latest_at": vp_latest.isoformat() if vp_latest else None,
             "count": vp_24h,
             "count_label": "last 24h",

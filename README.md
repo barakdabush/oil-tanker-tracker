@@ -17,7 +17,7 @@ Oil accounts for roughly 60% of global maritime trade. Disruptions at key chokep
 | Feature | Description |
 |---|---|
 | 🗺️ **Live Map** | Real-time tanker positions streamed via WebSocket onto an interactive map |
-| 🚢 **AIS Ingestion** | Connects to [aisstream.io](https://aisstream.io) and consumes live AIS position & static data filtered to oil tanker ship types (80–89) |
+| 🚢 **AIS Ingestion** | Consumes live AIS position & static data from the [open feeds](docs/ais-sources.md), filtered to oil tanker ship types (80–89) |
 | 🌊 **Chokepoint Monitoring** | Tracks vessel density and activity across 8 strategic chokepoints (Hormuz, Suez, Malacca, Bosphorus, Bab el-Mandeb, Danish Straits, Cape of Good Hope, Panama Canal) |
 | 🕵️ **Dark Fleet Detection** | Identifies vessels exhibiting AIS-off behavior or other evasion patterns |
 | 🔄 **Ship-to-Ship (STS) Detection** | Detects potential ship-to-ship transfers (a common sanctions evasion technique) |
@@ -33,7 +33,7 @@ Oil accounts for roughly 60% of global maritime trade. Disruptions at key chokep
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                          EXTERNAL DATA SOURCES                              │
 │                                                                             │
-│   aisstream.io (WebSocket)              EIA API (HTTP REST)                 │
+│   Open AIS feeds (docs/ais-sources.md)  EIA API (HTTP REST)                 │
 │   Live AIS position & static data       Brent / WTI Oil Prices             │
 └──────────────┬───────────────────────────────────┬──────────────────────────┘
                │                                   │
@@ -108,7 +108,7 @@ Oil accounts for roughly 60% of global maritime trade. Disruptions at key chokep
 
 ```
 1. AIS INGESTION (websocket container)
-   aisstream.io ──WebSocket──► ais_ingestion.py
+   open AIS feeds ───────────► ais_ingestion.py
                                │
                                ├─► Filter: Only tanker ship types (80-89)
                                ├─► Smart delta: only save if moved >10km or >30min
@@ -158,7 +158,6 @@ AIS data arrives at very high frequency. Writing each position to the database i
 
 ### Prerequisites
 - Docker & Docker Compose
-- An [aisstream.io](https://aisstream.io) API key (free tier available)
 - An [EIA](https://www.eia.gov/opendata/) API key (free)
 
 ### Setup
@@ -171,7 +170,6 @@ cd oil-tanker-tracker
 # 2. Create environment file
 cp .env.example .env
 # Edit .env and set:
-#   AIS_API_KEY=your_aisstream_key
 #   EIA_API_KEY=your_eia_key
 # Optional, free: Norwegian open AIS (register at barentswatch.no, create an API client on My Page)
 #   BARENTSWATCH_CLIENT_ID=...

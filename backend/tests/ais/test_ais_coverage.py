@@ -90,6 +90,7 @@ async def test_monitor_closes_socket_on_revert_and_resubscribes_to_zones(monkeyp
 
     ws = FakeWS()
     ctrl = AISCoverageController(mode="global_trial", trial_minutes=0)
+    monkeypatch.setattr(ing.settings, "AISSTREAM_ENABLED", True)
     monkeypatch.setattr(ing, "_coverage", ctrl)
     monkeypatch.setattr(ing, "_aisstream_ws", ws)
     monkeypatch.setattr(ing, "COVERAGE_SAMPLE_SECONDS", 0.0)

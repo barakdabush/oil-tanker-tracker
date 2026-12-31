@@ -9,7 +9,7 @@ the newest fix wins. `vessel_positions.source` says which feed a stored row came
 
 | Source | Area | Access | Module | Draught unit on the wire |
 |---|---|---|---|---|
-| aisstream.io | Worldwide (community terrestrial; none in Korea / China) | API key `AIS_API_KEY` | `ais_ingestion.py` | metres |
+| aisstream.io (**deprecated, off**) | Worldwide (community terrestrial; none in Korea / China) | `AISSTREAM_ENABLED=true` and `AIS_API_KEY` | `ais_ingestion.py` | metres |
 | Open Waters | 8 chokepoint boxes | optional `OPENWATERS_API_KEY` | `ais_ingestion.py` | metres |
 | hormuz.now | Gulf / Strait of Hormuz | none | `hormuz_now_ingestion.py` | no draught |
 | **Digitraffic** (Finland) | Gulf of Finland, Archipelago Sea, Gulf of Bothnia, northern Baltic | none, CC BY 4.0 | `digitraffic_ingestion.py` | **1/10 m**, converted |
