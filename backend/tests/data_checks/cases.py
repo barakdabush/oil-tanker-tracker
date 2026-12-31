@@ -71,6 +71,13 @@ UUID_1, UUID_2 = "'00000000-0000-0000-0000-000000000001'", "'00000000-0000-0000-
 _PORT = "INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Port', 1, 1)"
 _DAY = "(now() AT TIME ZONE 'UTC')::date"
 
+def _cargo(mmsi: int, hours_ago: int, before: float, after: float) -> str:
+    return (
+        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, departure_time, draft_arrival, draft_departure) "
+        f"VALUES (gen_random_uuid(), {mmsi}, 1, 'loading', now() - interval '{hours_ago} hours', {before}, {after})"
+    )
+
+
 # Every source fresh. ``ago`` is a day old for dates, and an hour for times
 _FRESH_SOURCES = (
     *SHIPS[:1],
@@ -255,6 +262,16 @@ CASES: dict[str, Case] = {
             sts(211000002, 211000003, 20, draft_basis="'shared'", estimated_volume_barrels=5000),
         ),
         found=3,  # The shared one is listed once for each of its two ships
+    ),
+    "port_cargo_counted_twice": Case(
+        good=(
+            *SHIPS, _PORT,
+            _cargo(211000001, 100, 8.6, 13.8),
+            _cargo(211000001, 40, 9.0, 13.8),  # Other drafts: another loading
+            _cargo(211000002, 300, 8.6, 13.8), _cargo(211000002, 40, 8.6, 13.8),  # Weeks apart: another voyage
+        ),
+        bad=(_cargo(211000003, 50, 8.5, 13.2), _cargo(211000003, 2, 8.5, 13.2)),
+        found=1,
     ),
     "sanctions_flag_without_listing": Case(
         good=(

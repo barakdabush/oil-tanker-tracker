@@ -342,6 +342,18 @@ CHECKS: tuple[DataCheck, ...] = (
         """, "id", "other_id"),
     ),
     DataCheck(
+        "port_cargo_counted_twice", HOURLY, WARNING,
+        "One ship has the same draft change stored twice at one port within 4 days, so its barrels count twice. A second "
+        "visit with exactly the same drafts is possible, but rare.",
+        """
+        SELECT x.mmsi, x.port_id, x.departure_time, y.departure_time AS other_departure, x.draft_arrival, x.draft_departure
+        FROM cargo_events x JOIN cargo_events y ON y.mmsi = x.mmsi AND y.port_id = x.port_id AND y.id <> x.id
+            AND y.draft_arrival = x.draft_arrival AND y.draft_departure = x.draft_departure
+            AND y.departure_time > x.departure_time AND y.departure_time <= x.departure_time + interval '4 days'
+        WHERE x.departure_time > now() - interval '30 days'
+        """,
+    ),
+    DataCheck(
         "sanctions_flag_without_listing", HOURLY, CRITICAL,
         "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US or UK list under any "
         "of its known IMO numbers or MMSIs. That accuses a ship without a reason.",

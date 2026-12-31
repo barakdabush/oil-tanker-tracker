@@ -4,7 +4,8 @@
 matching ships to ports by berth / anchorage polygons where a port has them and by
 distance otherwise. A port call is a run of in-port intervals (berthed or waiting at
 anchor) at one port that includes at least one berthed interval. Short breaks, such as
-shifting between berths or a brief AIS gap, do not end a call.
+shifting between berths or a brief AIS gap, do not end a call. Nor does a longer silence
+at the berth: many berths are not heard by any receiver.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable, Iterable, Optional
+
+from app.utils.geo import haversine_km
 
 IN_PORT_STATES = ("at_port", "anchored_waiting")
 # Lying still away from ports: the second is the first after a week, with cargo
@@ -23,6 +26,10 @@ WAITED_MIN_HOURS = 1.0
 SILENT_STATES = ("dark", "out_of_range")
 # A break shorter than this between two stays at the same port is one call.
 MAX_BREAK = timedelta(hours=3)
+# A ship last heard this close to where she is heard again did not leave in between
+SAME_SPOT_KM = 2.0
+# Silent longer than this may be a whole voyage to a meeting at sea and back
+MAX_SILENT_STAY = timedelta(days=4)
 # Wait this long after departure before judging the call: crews often update the
 # AIS draft only after sailing.
 DEPARTURE_SETTLE = timedelta(hours=6)
@@ -121,6 +128,8 @@ def group_port_calls(intervals: Iterable[StateInterval], now: datetime) -> list[
 
     After each stay at a port, the intervals up to the next stay anywhere are a break:
     - back at the same port after less than `MAX_BREAK`: still the same call;
+    - silent where she lay, and heard there again within `MAX_SILENT_STAY`: still the same call;
+      while such a silence lasts it is undecided;
     - at another port, or away for `MAX_BREAK` or more: the vessel left, call complete;
     - nothing after the stay yet, or a short break still going: undecided, stop.
     A completed call is kept if it had a berthed interval and the departure is at
@@ -147,10 +156,17 @@ def group_port_calls(intervals: Iterable[StateInterval], now: datetime) -> list[
             j += 1
         next_stay = ordered[j] if j < len(ordered) else None
 
-        if next_stay is not None and next_stay.port_id == iv.port_id and break_time < MAX_BREAK:
+        gap = ordered[i + 1 : j]
+        if next_stay is not None and next_stay.port_id == iv.port_id and (
+            break_time < MAX_BREAK
+            or (next_stay.started_at - iv.ended_at <= MAX_SILENT_STAY and _silent_at(next_stay, gap))
+        ):
             i = j
             continue
-        if next_stay is None and break_time < MAX_BREAK:
+        if next_stay is None and (
+            break_time < MAX_BREAK
+            or (gap[-1].state in SILENT_STATES and now - iv.ended_at < MAX_SILENT_STAY and _silent_at(iv, gap))
+        ):
             break  # cannot tell yet whether it left
 
         berthed = [r for r in run if r.state == BERTHED_STATE]
@@ -166,6 +182,18 @@ def group_port_calls(intervals: Iterable[StateInterval], now: datetime) -> list[
         run = []
         i = j
     return calls
+
+
+def _silent_at(spot: StateInterval, gap: list[StateInterval]) -> bool:
+    """Whether the ship fell silent during ``gap``, and every time where ``spot`` is."""
+    silences = [iv for iv in gap if iv.state in SILENT_STATES]
+    if not silences or spot.latitude is None or spot.longitude is None:
+        return False
+    return all(
+        iv.latitude is not None and iv.longitude is not None
+        and haversine_km(iv.latitude, iv.longitude, spot.latitude, spot.longitude) <= SAME_SPOT_KM
+        for iv in silences
+    )
 
 
 def classify_call_cargo(
