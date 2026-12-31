@@ -26,6 +26,12 @@ A ship counts as listed whatever the list imposes. That differs per ship, so the
 ("shipping sanctions", "prohibition of port entry") and never says "asset freeze" by itself. When the list refers to
 its column "Other information" for details, we do not repeat those.
 
+## Sanctioned only on the map
+
+The button shows ships that are surely on a list; "possibly sanctioned" ones are left out. The map loads at most 3,000
+ships per view, so it also asks for `/api/vessels?sanctioned_only=true`, which filters before that limit. The replay
+filters the ships it loaded (at most 250).
+
 ## The UK file
 
 About 50 MB, with people and companies too; on 23 December 2026 it had 932 rows for 694 ships, of which 693 have an IMO

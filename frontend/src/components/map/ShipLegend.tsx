@@ -40,6 +40,22 @@ export function ShipColourSwitch({
   );
 }
 
+export function SanctionedOnlySwitch({ filter }: { filter: ShipFilter }) {
+  return (
+    <div className="ship-colour-switch">
+      <button
+        type="button"
+        data-testid="ship-sanctioned-only"
+        aria-pressed={filter.sanctionedOnly}
+        title="Show only ships on the US or UK sanctions list"
+        onClick={filter.toggleSanctionedOnly}
+      >
+        Sanctioned only
+      </button>
+    </div>
+  );
+}
+
 /** What the shape, length and fill of a ship on the map mean. Types and sizes can be hidden here. */
 export function ShipShapeLegend({
   colour,

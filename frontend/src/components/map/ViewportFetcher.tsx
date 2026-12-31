@@ -13,9 +13,11 @@ export interface ViewportBounds {
 export function ViewportFetcher({
   apiBase,
   onVesselsLoaded,
+  sanctionedOnly = false,
 }: {
   apiBase: string;
   onVesselsLoaded: (vessels: Vessel[], viewportBounds?: ViewportBounds) => void;
+  sanctionedOnly?: boolean;
 }) {
   const map = useMap();
   const lastBoundsRef = useRef<L.LatLngBounds | null>(null);
@@ -59,6 +61,7 @@ export function ViewportFetcher({
       seen_within_hours: "48",
       limit: "3000",
     });
+    if (sanctionedOnly) params.set("sanctioned_only", "true");
 
     try {
       const res = await fetch(`${apiBase}/api/vessels?${params}`, { signal: controller.signal });
@@ -68,7 +71,7 @@ export function ViewportFetcher({
         onVesselsLoaded(data.vessels, vpBounds);
       }
     } catch (_) {}
-  }, [map, apiBase, onVesselsLoaded]);
+  }, [map, apiBase, onVesselsLoaded, sanctionedOnly]);
 
   useEffect(() => {
     const handler = () => {
