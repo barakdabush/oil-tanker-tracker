@@ -1,173 +1,8 @@
 import { test, expect } from "@playwright/test";
 
-const MOCK_FORECAST_AUDIT = {
-  symbol: "BZ=F",
-  symbol_label: "Brent Crude",
-  as_of: "2026-12-04T10:00:00Z",
-  current_price_usd: 90.72,
-  price_date: "2026-12-04",
-  daily_vol_pct: 2.3,
-  composite_score: -4.2,
-  primary_horizon: "5d",
-  verdict: "Neutral",
-  direction: "neutral",
-  headline_summary:
-    "5d outlook is range-bound (~$90.63 vs $90.72 now) — driven primarily by news analog memory. High price swings remain likely.",
-  horizons: {
-    "3d": {
-      horizon: "3d",
-      verdict: "Neutral",
-      direction: "neutral",
-      predicted_return_pct: -0.05,
-      predicted_price_usd: 90.67,
-      price_low_usd: 87.9,
-      price_high_usd: 93.4,
-      confidence_pct: 52.0,
-      pillar_return_pct: -0.05,
-      ml_return_pct: null,
-      ml_weight: 0.0,
-      backtest_hit_rate_pct: 81.2,
-      backtest_mae_pct: null,
-      backtest_samples: 80,
-      wave_state: "Range-Bound",
-      up_wave_prob_pct: 28,
-      range_prob_pct: 46,
-      down_wave_prob_pct: 26,
-      volatility_alert: {
-        threshold_pct: 2.6,
-        live_prob_pct: 74.0,
-        alert_state: "High Volatility Alert",
-        tier1_accuracy_pct: 81.2,
-        tier1_samples: 64,
-        tier1_p_value: 0.001,
-        roc_auc: 0.67,
-      },
-      spike_radar: {
-        threshold_pct: 4.1,
-        live_spike_prob_pct: 42.0,
-        alert_state: "Normal",
-        base_rate_pct: 24.0,
-        alert_precision_pct: 22.5,
-        alert_samples: 30,
-        lift_x: 0.94,
-        indep_p_value: 0.42,
-      },
-    },
-    "5d": {
-      horizon: "5d",
-      verdict: "Neutral",
-      direction: "neutral",
-      predicted_return_pct: -0.1,
-      predicted_price_usd: 90.63,
-      price_low_usd: 85.4,
-      price_high_usd: 95.8,
-      confidence_pct: 55.0,
-      pillar_return_pct: -0.1,
-      ml_return_pct: null,
-      ml_weight: 0.0,
-      backtest_hit_rate_pct: 84.4,
-      backtest_mae_pct: null,
-      backtest_samples: 77,
-      wave_state: "Range-Bound",
-      up_wave_prob_pct: 31,
-      range_prob_pct: 40,
-      down_wave_prob_pct: 29,
-      volatility_alert: {
-        threshold_pct: 3.2,
-        live_prob_pct: 78.5,
-        alert_state: "High Volatility Alert",
-        tier1_accuracy_pct: 84.4,
-        tier1_samples: 77,
-        tier1_p_value: 0.0,
-        roc_auc: 0.69,
-      },
-      spike_radar: {
-        threshold_pct: 5.0,
-        live_spike_prob_pct: 61.0,
-        alert_state: "Spike Risk Elevated",
-        base_rate_pct: 26.0,
-        alert_precision_pct: 49.0,
-        alert_samples: 25,
-        lift_x: 1.92,
-        indep_p_value: 0.004,
-      },
-    },
-  },
-  pillars: [
-    {
-      key: "news_analogs",
-      label: "News Analog Memory",
-      score: 12.0,
-      weight: 0.35,
-      direction: "neutral",
-      summary: "Active news points slightly higher.",
-      metrics: ["382 events in last 48h"],
-    },
-    {
-      key: "chokepoint_flow",
-      label: "Chokepoints & Tanker Flows",
-      score: 8.0,
-      weight: 0.3,
-      direction: "neutral",
-      summary: "Hormuz transits elevated.",
-      metrics: ["Hormuz active transits stable"],
-    },
-    {
-      key: "dark_fleet_supply",
-      label: "Dark Fleet & Supply Chain",
-      score: -6.0,
-      weight: 0.2,
-      direction: "neutral",
-      summary: "Floating storage near seasonal average.",
-      metrics: ["1,240 dark tankers"],
-    },
-    {
-      key: "market_momentum",
-      label: "Price Momentum & Regime",
-      score: -10.0,
-      weight: 0.15,
-      direction: "neutral",
-      summary: "Volatility remains elevated.",
-      metrics: ["OVX implied vol elevated"],
-    },
-  ],
-  top_drivers: [
-    {
-      source_type: "news",
-      title: "Sample driver headline",
-      impact_direction: "bullish",
-      expected_move_pct: 1.1,
-      horizon: "3d",
-      confidence_pct: 65,
-      detail: "Historical analogs rose slightly.",
-    },
-  ],
-  active_news_count_48h: 18,
-  analog_memory_size: 4894,
-  latest_briefing_bias: "neutral",
-  latest_briefing_summary: "Mixed signals across crude markets.",
-  deep_model: {
-    symbol: "BZ=F",
-    current_price_usd: 90.72,
-    n_models: 5,
-    horizons: {
-      "5d": {
-        horizon: "5d",
-        predicted_price_usd: 90.9,
-        predicted_return_pct: 0.2,
-        expected_vol_pct: 3.1,
-        band70_low_usd: 87.9,
-        band70_high_usd: 93.9,
-        band90_low_usd: 85.0,
-        band90_high_usd: 96.8,
-        prob_up_pct: 32,
-        prob_range_pct: 40,
-        prob_down_pct: 28,
-        direction: "neutral",
-        conviction: "Low",
-      },
-    },
-  },
+const FLEET = {
+  total_vessels: 11065, in_transit: 2420, at_port: 1373, waiting: 912, stopped_at_sea: 640, state_unknown: 20,
+  currently_dark: 240, silent_unclear: 1690, out_of_range: 2600, silent_not_judged: 1170, loaded: 4100, ballast: 3320,
 };
 
 test.describe("Web App Audit Fixes E2E", () => {
@@ -226,7 +61,7 @@ test.describe("Web App Audit Fixes E2E", () => {
     await context.close();
   });
 
-  test("Dashboard shows loading dashes instead of 0 bbl, deduplicates DeepModelCard, and renders single-line risk pill on mobile", async ({ browser }) => {
+  test("Dashboard shows loading dashes instead of 0 bbl on mobile", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
 
@@ -239,46 +74,34 @@ test.describe("Web App Audit Fixes E2E", () => {
       await dashGate;
       await route.fulfill({
         json: {
-          fleet: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 4100, ballast: 3320 },
-          active_alerts: 1251,
+          fleet: FLEET,
+          active_alerts: 253,
           ongoing_sts_events: 9,
-          congested_chokepoints: 2,
+          congested_chokepoints: 1,
+          unusual_chokepoints: 3,
+          rule_alerts: 1,
           recent_cargo_events: [],
           daily_volume_barrels: 12400000,
         },
       });
     });
-    await page.route("**/api/forecast/bottom-line*", (route) => route.fulfill({ json: MOCK_FORECAST_AUDIT }));
     await page.route("**/api/news/events*", (route) => route.fulfill({ json: [] }));
 
     await page.goto("/");
     // While dashboard fetch is pending, fake "0 bbl" is NOT flashed
-    await expect(page.getByText("Loading alert breakdown…")).toBeVisible();
+    await expect(page.getByText("Loading…", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("0 bbl")).toHaveCount(0);
 
     resolveDash();
     await expect(page.getByText("11,065")).toBeVisible();
-    await expect(page.getByText("9 STS · 2 busy straits · 1,240 dark")).toBeVisible();
+    await expect(page.getByText("Possibly dark 240 · Unusual straits 3 · Possible ship-to-ship transfers 9 · My alerts 1")).toBeVisible();
     // Cargo-event table and duplicate Alert Summary panel were dropped
     await expect(page.getByText("Recent Cargo Events")).toHaveCount(0);
     await expect(page.getByText("Alert Summary")).toHaveCount(0);
-
-    // Dashboard compact card does NOT embed DeepModelCard or Wave GBT jargon
-    await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
-    await expect(page.getByText(/Wave GBT/i)).toHaveCount(0);
-
-    // Mobile Volatility pill stays single-line (< 36px height), and low-edge Upside Spike card is removed
-    const volPill = page.getByTestId("volatility-alert-pill");
-    await expect(volPill).toBeVisible();
-    const pillBox = await volPill.boundingBox();
-    expect(pillBox).not.toBeNull();
-    expect(pillBox!.height).toBeLessThan(36);
-    await expect(page.getByTestId("spike-alert-pill")).toHaveCount(0);
-    await expect(page.getByText("Neutral · +12/100")).toBeVisible();
     await context.close();
   });
 
-  test("News page omits DeepModelCard and Upside Spike Risk, and clarifies Tone vs Past analogs", async ({ page }) => {
+  test("News page keeps the tone of the words apart from the past price moves", async ({ page }) => {
     await page.route("**/api/news/summary*", (route) =>
       route.fulfill({
         json: {
@@ -287,31 +110,12 @@ test.describe("Web App Audit Fixes E2E", () => {
           total_events_30d: 180,
           net_pressure_24h: 2.1,
           net_pressure_score: 48,
-          pressure_label: "Neutral / Balanced",
+          pressure_label: "Mostly bullish headlines",
           top_event_24h: null,
           strongest_learned_driver: null,
           llm_enabled: false,
           llm_provider: null,
           scoring_mode: "Local Rules + Empirical Lag",
-        },
-      })
-    );
-    await page.route("**/api/forecast/bottom-line*", (route) => route.fulfill({ json: MOCK_FORECAST_AUDIT }));
-    await page.route("**/api/forecast/replay*", (route) =>
-      route.fulfill({
-        json: {
-          symbol: "BZ=F",
-          symbol_label: "Brent Crude",
-          anchor_date: "2026-12-04",
-          anchor_price_usd: 90.72,
-          latest_actual_date: "2026-12-04",
-          is_live: true,
-          daily_vol_pct: 2.3,
-          actual_prices: [{ date: "2026-12-04", price_usd: 90.72 }],
-          selectable_dates: ["2026-12-04"],
-          features: [],
-          winner_key: null,
-          winner_label: null,
         },
       })
     );
@@ -347,18 +151,11 @@ test.describe("Web App Audit Fixes E2E", () => {
             llm_rationale: null,
             brent_impact: null,
             wti_impact: null,
-            prediction: {
+            similar_events: {
               symbol: "BZ=F",
-              peak_horizon: "7d",
-              direction: "bearish",
-              expected_return_pct: -0.35,
-              range_low_pct: -1.5,
-              range_high_pct: 0.8,
-              confidence_pct: 58,
-              analog_count: 8,
-              avg_similarity: 0.48,
-              similarity_mode: "hybrid",
-              narrative: "Analogs slipped -0.35% over 7d.",
+              similarity_mode: "hybrid_tfidf_structured",
+              anchored_at: "2026-12-04T09:00:00Z",
+              price_t0: 90.72,
               horizons: {},
               analogs: [],
             },
@@ -369,12 +166,9 @@ test.describe("Web App Audit Fixes E2E", () => {
     );
 
     await page.goto("/news");
-    await expect(page.getByTestId("deep-model-card")).toHaveCount(0);
-    await expect(page.getByText(/Upside Spike Risk/i)).toHaveCount(0);
+    await expect(page.getByTestId("news-pressure-card")).toContainText("Mostly bullish headlines");
     await expect(page.getByText("Tone: ▲ Bullish")).toBeVisible();
-    const banner = page.getByTestId("event-prediction-banner").first();
-    await expect(banner).toContainText("Past analogs:");
-    await expect(banner).toContainText("Brent -0.35% (7d)");
+    await expect(page.getByTestId("similar-events-history").first()).toHaveText("Too few similar events");
   });
 
   test("Analytics keeps only the flow charts and hides empty Top Routes", async ({ page }) => {
@@ -439,13 +233,13 @@ test.describe("Web App Audit Fixes E2E", () => {
 
   test("Alerts page uses true dark KPI, drops long vessel tables, and labels chokepoint zone count", async ({ page }) => {
     await page.route("**/api/analytics/fleet-status*", (route) =>
-      route.fulfill({ json: { total_vessels: 11065, in_transit: 7420, at_port: 3373, currently_dark: 1240, loaded: 0, ballast: 0 } })
+      route.fulfill({ json: FLEET })
     );
     // Dates relative to today so they always fall inside the 30-day trend window
     const dayIso = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
     await page.route("**/api/global-oil-features/snapshots*", (route) =>
       route.fulfill({
-        json: [3, 2, 1].map((d, i) => ({ snapshot_date: dayIso(d), dark_vessels_count: 1500 + i * 100 })),
+        json: [3, 2, 1].map((d, i) => ({ snapshot_date: dayIso(d), dark_vessels_count: 12 + i })),
       })
     );
     await page.route("**/api/alerts/sts-events*", (route) =>
@@ -480,19 +274,21 @@ test.describe("Web App Audit Fixes E2E", () => {
     );
 
     await page.goto("/alerts");
-    await expect(page.getByText("1,240")).toBeVisible();
+    const dark = page.locator(".stat-card", { hasText: "Possibly Dark" });
+    await expect(dark.locator(".stat-card-value")).toHaveText("240");
+    await expect(dark).toContainText("1,690 others silent in port, at anchor or unclear");
     await expect(page.getByText("Dark Fleet Monitor")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /Ship-to-Ship Transfers/ })).toHaveCount(0);
     // 30-day trend charts replace the tables
     await expect(page.getByTestId("dark-trend-chart").locator(".recharts-line-curve")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("dark-trend-chart")).toContainText("Possibly dark tankers per day");
+    await expect(page.getByTestId("dark-known-from")).toContainText("Before that we did not record why a ship went silent");
     await expect(page.getByTestId("sts-trend-chart").locator(".recharts-bar-rectangle path").first()).toBeVisible();
     await expect(page.getByText("passed", { exact: true }).first()).toBeVisible();
   });
 
   test("Market page formats prices cleanly, avoids -0.00 correlations, and hides admin buttons in Tools menu", async ({ page }) => {
-    await page.route("**/api/forecast/bottom-line*", (route) => route.fulfill({ json: MOCK_FORECAST_AUDIT }));
     await page.route("**/api/forecast/futures-curve*", (route) => route.fulfill({ status: 404, json: {} }));
-    await page.route("**/api/forecast/deep-scorecard*", (route) => route.fulfill({ status: 404, json: {} }));
     await page.route("**/api/global-oil-features/snapshots*", (route) =>
       route.fulfill({
         json: [

@@ -1,12 +1,13 @@
 import asyncio
 import websockets
 import json
+import os
 from datetime import datetime, timezone
 
 async def connect_ais_stream():
     # Use the same URL as the app
     url = "wss://stream.aisstream.io/v0/stream"
-    api_key = "a84d09908db610311f1cd0c3f3a53e2b18589b91"
+    api_key = os.environ["AIS_API_KEY"]
 
     print(f"Connecting to {url}...")
     try:

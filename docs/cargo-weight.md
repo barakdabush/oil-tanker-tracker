@@ -52,6 +52,7 @@ AIS does not send deadweight. `vessels.dwt_source` says where each one came from
 | `us_fleet_list` | US Maritime Administration's list of US-flag ships, April 2023 | yes |
 | `hormuz_now` | reported by the hormuz.now feed | yes |
 | `gross_tonnage` | estimated from registered gross tonnage; median error 2–6% over 5,000 GT | yes, as an estimate |
+| `sister_ships` | median of register oil tankers of the same length and beam (±1 m, at least three) | yes, as an estimate |
 | `NULL` | our guess from length × beam | no, "Unknown" |
 
 - **One ship:** always go through `sourced_dwt()`. The API does, so a guess never reaches the browser as a
@@ -62,6 +63,19 @@ AIS does not send deadweight. `vessels.dwt_source` says where each one came from
 - **Older hormuz.now values** were stored without a source. They are recognised because our guesses are whole
   hundreds of tonnes and no other feed reports deadweight; 284 of 285 matched the live feed. A round value
   without a source cannot be told apart, so it counts as unknown.
+
+A ship borrows from sister ships only when no source gives its own figure, and never a gas carrier. Any own
+figure replaces the borrowed one, and the river-barge rule ignores it. Its cargo range uses ±15% for the
+deadweight. Error against registered deadweight, each ship left out of its own estimate (2,993 oil tankers,
+register of 2026-12-27):
+
+| Length | Same size, median / 9 in 10 within | Formula, median / 9 in 10 within |
+|---|---|---|
+| under 170 m | 7.0% / 27% | 11.8% / 70% |
+| 170–250 m | 1.8% / 12% | 4.3% / 17% |
+| 250 m and over | 0.8% / 6% | 3.8% / 7% |
+
+This used the register's own sizes. Sizes sent over AIS have more mistakes, so real errors are likely larger.
 
 `vessel_registry_fetcher.py` runs once a day: it matches the fleet by IMO number
 (`app/utils/vessel_registry.py` decides what to accept) and refreshes the guesses. Values that do not fit
@@ -75,3 +89,9 @@ the daily job removes stored ones. One found in a register by IMO number stays: 
 Source: Kim, Hyoungchul (2026), *Vessels: Vessel Identifiers and Characteristics*,
 https://github.com/hchulkim/vessels (GPL-2.0), built from EU MRV, INTERTANKO, MarineVessels, Wikidata
 and others. It is downloaded at run time, not copied into this repository.
+
+## Data quality tab
+
+`/data-quality` shows, per ship size, how many tankers have a known capacity and an estimated cargo on board
+(`GET /api/data-quality/cargo`, cached for 10 minutes). It counts each shown tanker heard in the last 7 days once.
+Capacity "from a source" is a register or feed deadweight; "estimated" is from gross tonnage or sister ships.

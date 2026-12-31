@@ -285,7 +285,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
         vp_24h = int(vp_row.count_24h or 0) if vp_row else 0
         pipelines.append({
             "name": "AIS Vessel Positions",
-            "source": "aisstream.io + openwaters.io",
+            "source": "openwaters.io + regional AIS feeds",
             "latest_at": vp_latest.isoformat() if vp_latest else None,
             "count": vp_24h,
             "count_label": "last 24h",
@@ -354,6 +354,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             FROM portwatch_chokepoint_daily
         """))).first()
         pw_fetch = pw_row.latest_fetch if pw_row else None
+        pw_latest_dt = datetime.combine(pw_row.latest_date, datetime.min.time()) if pw_row and pw_row.latest_date else None
         pipelines.append({
             "name": "IMF PortWatch Transits",
             "source": "IMF ArcGIS (weekly ~7-9d lag)",
@@ -361,7 +362,7 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             "fetched_at": pw_fetch.isoformat() if pw_fetch else None,
             "count": int(pw_row.cnt or 0) if pw_row else 0,
             "count_label": "rows",
-            "status": _freshness_status(pw_fetch, 24.0),
+            "status": _freshness_status(pw_latest_dt, 18 * 24.0),  # As in data_checks: weekly, and about 9 days behind
         })
 
         # OFAC SDN Sanctions
@@ -376,6 +377,20 @@ async def _build_system_health(db: AsyncSession, check_backend: bool = False) ->
             "count": int(ofac_row.cnt or 0) if ofac_row else 0,
             "count_label": "vessels",
             "status": _freshness_status(ofac_fetch, 24.0),
+        })
+
+        # UK sanctions. The date is the one on the list itself, which can stay the same for weeks
+        uk_row = (await db.execute(text("""
+            SELECT list_date, checked_at, ships FROM sanctions_list_copies WHERE listed_by = 'UK'
+        """))).first()
+        pipelines.append({
+            "name": "UK Sanctions List",
+            "source": "UK government (FCDO)",
+            "latest_at": uk_row.list_date.isoformat() if uk_row else None,
+            "fetched_at": uk_row.checked_at.isoformat() if uk_row else None,
+            "count": uk_row.ships if uk_row else 0,
+            "count_label": "vessels",
+            "status": _freshness_status(uk_row.checked_at if uk_row else None, 24.0),
         })
 
         # Dark fleet / STS / Market snapshots

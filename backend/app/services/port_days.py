@@ -14,8 +14,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import DataCoverageDaily, PortPresenceDaily, Vessel
-from app.services.port_inbound import LIVE_RECENCY
-from app.services.port_reception import silent_ports_now
+from app.services.port_reception import LIVE_RECENCY, silent_ports_now
 from app.services.ship_records import is_latest_record
 from app.types.port_presence import LIVE, PortDayShips, WorldDay
 from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES

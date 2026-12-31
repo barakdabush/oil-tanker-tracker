@@ -52,7 +52,7 @@ const looks = (page: Page) =>
 
 test("the replay draws ships by type and size, and nothing that is not known of the past", async ({ page }) => {
   const still: Point[] = [[START, 25, 55, 0, 10], [START + HOUR, 25, 55, 0, 20]];
-  const match = { program: "IRAN", listed_name: "X", matched_on: "mmsi", matched_number: 2, same_ship_mmsi: null };
+  const match = { listed_by: "US", program: "IRAN", listed_name: "X", matched_on: "mmsi", matched_number: 2, same_ship_mmsi: null };
   await openReplay(page, [
     track(1, still, { tanker_type: "crude", size_class: "VLCC", is_sanctioned: true, sanction: { ...match, certain: true } }),
     track(2, [[START, 25.05, 55, 12, 0], [START + HOUR, 25.05 + sailed(1), 55, 12, 0]], { sanction: { ...match, certain: false } }),

@@ -12,8 +12,7 @@ Combines with ``oil_prices`` (``BZ=F`` Brent, ``CL=F`` WTI) to compute:
 - 3-2-1 Crack Spread = ((2 * RB*42 + 1 * HO*42) / 3) - WTI ($/bbl)
 - Brent-WTI Spread = BZ=F - CL=F ($/bbl)
 
-Upserts into ``oil_macro_daily`` so the walk-forward Gradient Boosted Tree
-predictor has 1,250+ trading days of high-signal oil market features.
+Upserts into ``oil_macro_daily``. No page or forecast reads that table now, only the data checks.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.models.global_oil_features import OilMacroDaily, OilPrice
+from app.utils.price_day import price_day
 
 logger = logging.getLogger(__name__)
 
@@ -148,15 +148,17 @@ class MacroMarketFetcher:
         for ts, close in zip(timestamps, closes):
             if ts is None or close is None:
                 continue
-            d = datetime.fromtimestamp(ts, tz=timezone.utc).date()
-            out[d] = round(float(close), 4)
+            d = price_day(symbol, ts, chart)
+            if d is not None:
+                out[d] = round(float(close), 4)
 
         meta = chart.get("meta") or {}
         mkt_p = meta.get("regularMarketPrice")
         mkt_t = meta.get("regularMarketTime")
         if mkt_p is not None and mkt_t is not None:
-            d_now = datetime.fromtimestamp(mkt_t, tz=timezone.utc).date()
-            out[d_now] = round(float(mkt_p), 4)
+            d_now = price_day(symbol, mkt_t, chart)
+            if d_now is not None:
+                out[d_now] = round(float(mkt_p), 4)
         return out
 
     async def _fetch_noaa_hurricane_risk(self, client: httpx.AsyncClient) -> float:

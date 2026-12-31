@@ -16,7 +16,7 @@ from app.models import Vessel
 from app.schemas import STSEventResponse
 from app.services.sts_event_filter import load_valid_sts_events
 from app.types.sts import CargoAssessment, OilFlow, ShipMeetings
-from app.utils.cargo import estimate_dwt_from_dimensions
+from app.utils.cargo import estimate_dwt_from_dimensions, own_dwt
 from app.utils.gas_carriers import gas_carrier_reason
 from app.utils.geo import haversine_km
 from app.utils.sts_flow import assess_flow
@@ -82,7 +82,7 @@ async def _load_ships(session: AsyncSession, mmsis: set[int]) -> dict[int, _Ship
             row.name or f"MMSI {row.mmsi}",
             row.dwt or estimate_dwt_from_dimensions(row.length, row.beam),
             gas_carrier_reason(row.name, row.length, row.beam, row.max_draft),
-            row.dwt_source is None,
+            own_dwt(row.dwt, row.dwt_source) is None,
         )
         for row in rows
     }

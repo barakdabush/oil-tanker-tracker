@@ -23,6 +23,7 @@ const VESSEL_A = {
   last_course: 156,
   is_sanctioned: true,
   sanctions_program: "IRAN-EO13846",
+  sanction: { listed_by: "US", certain: true, program: "IRAN-EO13846", listed_name: "X", matched_on: "mmsi", matched_number: 750907000, confirmed_by: "name", same_ship_mmsi: null },
 };
 
 const VESSEL_B = {
@@ -140,11 +141,13 @@ test.describe("Map STS Close-Contact Area Highlight", () => {
     await expect(closeContactStat).toContainText("2h");
     await expect(closeContactStat).toContainText("min ");
 
-    await expect(page.getByTestId("sanction-badge")).toContainText("OFAC");
+    await expect(page.getByTestId("sanction-badge")).toHaveText("⛔ Sanctioned · US");
 
     const trailA = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-a");
     const trailB = page.locator(".leaflet-sts-trail-pane-pane path.sts-trail-b");
     const contactLine = page.locator(".leaflet-sts-trail-pane-pane path.sts-contact-line");
+    // The recorded tracks of both ships carry direction arrows
+    await expect(page.locator(".leaflet-sts-trail-pane-pane path.trail-arrows[d*='L']").first()).toBeAttached();
 
     await expect(trailA).toHaveCount(1);
     await expect(trailB).toHaveCount(1);

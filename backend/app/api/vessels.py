@@ -57,8 +57,8 @@ from app.services.vessel_replay import (
 from app.services.cargo_inference import HORMUZ_NAME, infer_cargo_from_hormuz_transit
 from app.services.eta_quality import effective_eta
 from app.services.schedule_evaluator import evaluate_vessel_schedule
-from app.utils.cargo import CargoWeight, estimate_cargo_weight, sourced_dwt
-from app.utils.gas_carriers import gas_carrier_reason
+from app.utils.cargo import sourced_dwt
+from app.services.vessel_cargo import cargo_weight
 from app.utils.geo import MAX_PLAUSIBLE_TANKER_SPEED_KNOTS, _ensure_utc, despike_positions
 from app.utils.port_zones import commercial_tanker_filter
 from app.utils.tanker_types import size_class
@@ -143,21 +143,6 @@ async def _get_port_name_map(db: AsyncSession, vessels: list[Vessel]) -> dict[in
     return {r.id: r.name for r in rows}
 
 
-def _cargo_weight(v: Vessel) -> Optional[CargoWeight]:
-    return estimate_cargo_weight(
-        v.draft,
-        cargo_status=v.cargo_status,
-        own_empty_draft=v.own_empty_draft,
-        own_full_draft=v.own_full_draft,
-        length_m=v.length,
-        beam_m=v.beam,
-        dwt=v.dwt,
-        dwt_source=v.dwt_source,
-        is_gas_carrier=bool(v.is_gas_carrier)
-        or gas_carrier_reason(v.name, v.length, v.beam, v.max_draft) is not None,
-    )
-
-
 def _to_vessel_response(
     v: Vessel,
     sanction: Optional[SanctionMatch],
@@ -182,7 +167,7 @@ def _to_vessel_response(
         resp.delay_hours = s["delay_hours"]
         resp.calculated_eta = s["calculated_eta"]
         resp.remaining_distance_nm = s["remaining_distance_nm"]
-    weight = _cargo_weight(v)
+    weight = cargo_weight(v)
     if weight is not None:
         resp.cargo_tonnes, resp.cargo_fill = weight.tonnes, weight.fill_fraction
         resp.cargo_tonnes_low, resp.cargo_tonnes_high = weight.low, weight.high

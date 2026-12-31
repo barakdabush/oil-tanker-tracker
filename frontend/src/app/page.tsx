@@ -2,32 +2,21 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import type { DashboardStats, NewsEventResponse } from "@/lib/types";
+import type { DashboardStats, FleetStatus, NewsEventResponse } from "@/lib/types";
 import { getApiUrl } from "@/lib/config";
-import BottomLineCard from "@/components/BottomLineCard";
 import OilOnWaterCard from "@/components/OilOnWaterCard";
-
-// Mock data for when backend is unavailable
-const ZERO_STATS: DashboardStats = {
-  fleet: {
-    total_vessels: 0,
-    in_transit: 0,
-    at_port: 0,
-    currently_dark: 0,
-    loaded: 0,
-    ballast: 0,
-  },
-  active_alerts: 0,
-  ongoing_sts_events: 0,
-  congested_chokepoints: 0,
-  recent_cargo_events: [],
-  daily_volume_barrels: 0,
-};
+import SimilarEventsHistory from "@/components/similar-events/SimilarEventsHistory";
+import { sharedScalePct } from "@/lib/similarEvents";
 
 function formatBarrels(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M bbl";
   if (n >= 1_000) return (n / 1_000).toFixed(0) + "K bbl";
   return n.toFixed(0) + " bbl";
+}
+
+/** The other ships are silent. Every ship is in one group. */
+function heardNow(fleet: FleetStatus): number {
+  return fleet.in_transit + fleet.at_port + fleet.waiting + fleet.stopped_at_sea + fleet.state_unknown;
 }
 
 function timeAgo(dateStr: string | null): string {
@@ -41,7 +30,7 @@ function timeAgo(dateStr: string | null): string {
 }
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState<DashboardStats>(ZERO_STATS);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [topNews, setTopNews] = useState<NewsEventResponse[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -63,19 +52,20 @@ export default function DashboardPage() {
       });
   }, []);
 
-  const fleet = stats.fleet;
+  const newsScalePct = sharedScalePct(topNews.map((ev) => ev.similar_events));
+  /** "—" while loading and after a failed request: unknown is not 0. */
+  const count = (ships: number | undefined) => ships?.toLocaleString() ?? "—";
+  const fleet = stats?.fleet;
+  const missing = loading ? "Loading…" : "Could not load";
 
   return (
     <>
       <div className="page-header">
         <h2>Dashboard</h2>
-        <p>Global oil tanker fleet overview — real-time monitoring &amp; oil price outlook</p>
+        <p>Global oil tanker fleet overview — real-time ships, cargo &amp; oil news</p>
       </div>
 
       <div className="page-body">
-        {/* Hero Bottom-Line Oil Price Predictor */}
-        <BottomLineCard compact />
-
         {/* Stats Cards */}
         <div
           className="stats-grid animate-in"
@@ -86,9 +76,11 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-blue)" } as React.CSSProperties}
           >
             <div className="stat-card-label">Total Fleet</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.total_vessels.toLocaleString()}</div>
+            <div className="stat-card-value">{count(fleet?.total_vessels)}</div>
             <div className="stat-card-icon">🚢</div>
-            <div className="stat-card-sub">Tracked commercial tankers</div>
+            <div className="stat-card-sub">
+              {fleet ? `Tankers we ever heard · ${count(heardNow(fleet))} of them in the last 6 hours` : missing}
+            </div>
           </div>
 
           <div
@@ -96,39 +88,39 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-cyan)" } as React.CSSProperties}
           >
             <div className="stat-card-label">In Transit</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.in_transit.toLocaleString()}</div>
+            <div className="stat-card-value">{count(fleet?.in_transit)}</div>
             <div className="stat-card-icon">🌊</div>
-            <div className="stat-card-sub">Vessels underway &gt; 3 knots</div>
+            <div className="stat-card-sub">{fleet ? "Sailing, heard in the last 6 hours" : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-emerald)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">At Port</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.at_port.toLocaleString()}</div>
+            <div className="stat-card-label">At Berth</div>
+            <div className="stat-card-value">{count(fleet?.at_port)}</div>
             <div className="stat-card-icon">⚓</div>
-            <div className="stat-card-sub">Loading or unloading</div>
+            <div className="stat-card-sub">{fleet ? `${count(fleet.waiting)} more wait at anchor near a port` : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-red)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">Dark Fleet</div>
-            <div className="stat-card-value">{loading ? "—" : fleet.currently_dark.toLocaleString()}</div>
+            <div className="stat-card-label">Possibly Dark</div>
+            <div className="stat-card-value">{count(fleet?.currently_dark)}</div>
             <div className="stat-card-icon">⚫</div>
-            <div className="stat-card-sub">AIS transponder off</div>
+            <div className="stat-card-sub">{fleet ? "Went silent while sailing where we hear ships" : missing}</div>
           </div>
 
           <div
             className="stat-card"
             style={{ "--card-accent": "var(--accent-amber)" } as React.CSSProperties}
           >
-            <div className="stat-card-label">Daily Volume</div>
-            <div className="stat-card-value">{loading ? "—" : formatBarrels(stats.daily_volume_barrels)}</div>
+            <div className="stat-card-label">Port Cargo, 24 h</div>
+            <div className="stat-card-value">{stats ? formatBarrels(stats.daily_volume_barrels) : "—"}</div>
             <div className="stat-card-icon">🛢️</div>
-            <div className="stat-card-sub">Estimated barrels moved</div>
+            <div className="stat-card-sub">{stats ? "Estimate: loaded plus unloaded at ports we hear" : missing}</div>
           </div>
 
           <div
@@ -136,12 +128,12 @@ export default function DashboardPage() {
             style={{ "--card-accent": "var(--accent-purple)" } as React.CSSProperties}
           >
             <div className="stat-card-label">Active Alerts</div>
-            <div className="stat-card-value">{loading ? "—" : stats.active_alerts.toLocaleString()}</div>
+            <div className="stat-card-value">{count(stats?.active_alerts)}</div>
             <div className="stat-card-icon">🚨</div>
             <div className="stat-card-sub">
-              {loading
-                ? "Loading alert breakdown…"
-                : `${stats.ongoing_sts_events} STS · ${stats.congested_chokepoints} busy straits · ${fleet.currently_dark.toLocaleString()} dark`}
+              {stats
+                ? `Possibly dark ${count(stats.fleet.currently_dark)} · Unusual straits ${count(stats.unusual_chokepoints)} · Possible ship-to-ship transfers ${count(stats.ongoing_sts_events)} · My alerts ${count(stats.rule_alerts)}`
+                : missing}
             </div>
           </div>
         </div>
@@ -149,10 +141,10 @@ export default function DashboardPage() {
         {/* Oil on water: barrels aboard the tracked fleet, with its trend */}
         <OilOnWaterCard />
 
-        {/* Top Market-Moving News & Predicted Oil Impact */}
+        {/* Top news, with what the oil price did after similar past events */}
         <div className="panel animate-in" style={{ animationDelay: "0.1s" }}>
-          <div className="panel-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3>📰 Top Market-Moving News &amp; Predicted Oil Impact</h3>
+          <div className="panel-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <h3>📰 Top Oil News &amp; Past Price Moves</h3>
             <Link href="/news" style={{ fontSize: 12, color: "#38bdf8", textDecoration: "none" }}>
               Open News Intelligence →
             </Link>
@@ -167,13 +159,6 @@ export default function DashboardPage() {
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "12px 16px" }}>
               {topNews.map((ev) => {
-                const pred = ev.prediction;
-                const moveColor =
-                  pred && pred.expected_return_pct >= 0.25
-                    ? "#34d399"
-                    : pred && pred.expected_return_pct <= -0.25
-                      ? "#f87171"
-                      : "#94a3b8";
                 return (
                   <div
                     key={ev.id}
@@ -195,27 +180,20 @@ export default function DashboardPage() {
                       </div>
                       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                         {ev.event_type_label} · {timeAgo(ev.first_seen_at)}
-                        {pred ? ` · ${pred.narrative}` : ""}
                       </div>
                     </div>
-                    {pred && (
+                    {ev.similar_events && (
                       <div
                         style={{
-                          padding: "5px 10px",
+                          padding: "7px 10px",
                           borderRadius: 8,
                           background: "rgba(2, 6, 23, 0.65)",
-                          border: `1px solid ${moveColor}44`,
-                          textAlign: "right",
-                          minWidth: 120,
+                          border: "1px solid var(--border)",
+                          flex: "0 1 250px",
+                          minWidth: 220,
                         }}
                       >
-                        <div style={{ fontSize: 13, fontWeight: 800, color: moveColor }}>
-                          Brent {pred.expected_return_pct >= 0 ? "+" : ""}
-                          {pred.expected_return_pct.toFixed(2)}%
-                        </div>
-                        <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                          next {pred.peak_horizon} · {pred.confidence_pct.toFixed(0)}% conf
-                        </div>
+                        <SimilarEventsHistory similar={ev.similar_events} oilName="Brent" scalePct={newsScalePct} />
                       </div>
                     )}
                   </div>

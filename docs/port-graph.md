@@ -10,8 +10,31 @@ A ship is in one group at a time, so the three lines can be added and no ship co
 | Line | A ship counts when |
 |---|---|
 | **Inside** | it lies in the berth area of the port |
-| **Waiting** | it lies in the anchorage of the port |
+| **Waiting** | it lies almost still in an anchorage. It waits for the port that it reports as its destination when that is within 100 km, and otherwise for the port of that anchorage |
 | **Coming** | it reports this port as its destination, it was heard in the last 48 hours, it is in no port or anchorage, and it does not lie still near this port already |
+
+More about Waiting:
+
+- **The place decides whether a ship waits, its destination only for which port.** On 27 December 2026, 592 ships waited. 377 named the port
+  of their anchorage, 17 another of our ports within 60 km (such as Singapore, from the anchorage of Pengerang), 18 one further away (one off Sohar
+  named Singapore, 5,400 km away: its next voyage) and 180 none that we know.
+- **A ship in a berth area is in that port**, whatever it reports.
+- A replay of past days uses the areas only, as past destinations are not stored. That concerns about 20 to 25 ships at all ports together.
+
+## Since when a ship lies there
+
+One rule (`port_clock.py`) for the ships now and for the waits of past days: **the clock keeps running while the ship lies in the same
+place.** It starts again when the ship
+
+- comes back more than 1 km from where it lay, or sailed for 3 hours or longer,
+- was silent for more than 48 hours, as it can have left and come back,
+- goes to its berth: that time has its own clock.
+
+A wrong speed for a moment, a short silence, or another destination does not restart it. The history of states itself is not changed.
+
+Before, every change of state restarted the clock. Checked on 27 December 2026 on 61 ships that waited at Houston, Fujairah, Rotterdam and Shinas: the
+time shown was over 3 hours from the time that they really lay within 1 km for 32 ships, and with this rule for 6. Most of those 6 moved
+to another spot of the anchorage while they waited. The time of finished visits (`port_calls`, `port_berthings`) does not use this rule yet.
 
 More about Coming:
 
@@ -79,7 +102,7 @@ ships that the site shows, so with barges it can be a little lower. Limits: a po
 
 Blind days (`data_coverage_daily`) are not shown.
 
-`port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the forecast use it.
+`port_daily_stats` keeps its meaning: the count at midnight, river barges included. Only the check above and the daily snapshots use it.
 
 ## The charts of past days on the Ports page
 
@@ -103,6 +126,10 @@ that it was made with. When `SHOWN_SHIPS_RULE` is raised, the worker does the da
 Counted every 10 minutes. `port_inbound_daily` keeps the sum and the number of runs. A day with fewer than 108 of its 144
 runs is "No data".
 
+**0 ships coming to a port that we do not hear is "No data" too**, by the same rule as for Inside and Waiting. On 27 December 2026, 12 ports
+showed such a 0, among them Ras Tanura and Kharg Island. A number above 0 stays, as we did hear those ships, but it can be too low. A run in
+which a port is unknown is left out, so a day that was partly unknown has too few runs, or an average of the other runs only.
+
 **The line starts again on the first full day after this change.** Earlier days had one count, by a rule that left out ships
 without an ETA and included river barges. Destinations of the past are not stored, so those days cannot be rebuilt, and mixing the two would look like
 a jump in the market. The line appears after 7 days. Until then the graph shows the number of now.
@@ -112,8 +139,8 @@ a jump in the market. The line appears after 7 days. Until then the graph shows 
 From the port visits and berths that are stored per ship. River barges are left out when the data is read, so this holds for every
 past day, on the port graph, the Ports page and in the alert on waiting times.
 
-The two port figures that the price forecast uses (`port_wait_index_hours`, `port_congestion_pct`) still include barges, as the model was
-trained on such values. They change together with the model.
+The two port figures of the daily snapshots (`port_wait_index_hours`, `port_congestion_pct`) still include barges. They change together
+with their history.
 
 ## Destination codes
 

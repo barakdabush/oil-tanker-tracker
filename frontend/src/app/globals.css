@@ -2280,3 +2280,73 @@ html, body {
   font-size: 10px;
   color: var(--text-muted);
 }
+
+/* ─── Replay of one chokepoint count ─────────────────────────────────────── */
+.strait-replay-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.strait-replay {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.strait-replay-map {
+  flex: 1;
+  min-height: 0;
+}
+
+.strait-replay-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: rgba(15, 23, 42, 0.96);
+  border-top: 1px solid var(--border);
+}
+
+.strait-replay-title,
+.strait-replay-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-primary);
+}
+
+.strait-replay-transport .replay-scrubber {
+  flex: 1;
+  min-width: 0;
+}
+
+.strait-counters {
+  display: flex;
+  gap: 8px;
+}
+
+.strait-counter {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid;
+  border-radius: 8px;
+}
+
+.strait-counter strong {
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
+.strait-replay a.replay-btn,
+.strait-replay-picker a.replay-btn {
+  text-decoration: none;
+}
+
+.strait-replay-warning {
+  color: #fbbf24;
+}

@@ -33,7 +33,7 @@ _SIZE_BY_HULL_CLASS = {
     "ULCC": "VLCC", "VLCC": "VLCC", "Suezmax": "Suezmax", "Aframax": "Aframax", "LR1": "Panamax", "MR": "MR",
     "Handysize": "Handy", "Coastal": "Small",
 }
-_CRUDE_SIZES = ("VLCC", "Suezmax", "Aframax")
+CRUDE_SIZES = ("VLCC", "Suezmax", "Aframax")
 _LARGEST_OIL_SIZES = ("VLCC", "Suezmax")
 _TANKER_WORDS = ("tank", "gas", "lng", "lpg", "oil", "asphalt")
 _NOT_OIL_OR_GAS = ("water", "wine", "juice", "edible", "vegetable", "co2")
@@ -79,6 +79,26 @@ def is_other_ship_kind(register_type: str) -> bool:
     return text not in ("", "not available") and not any(word in text for word in _TANKER_WORDS)
 
 
+# Tugs are not in this list, as the largest push oil barges. Neither are "Cargo" and other words of AIS: the register
+# has them for real tankers too, such as INDEPENDENCE (IMO 9710191)
+_SURELY_OTHER_WORDS = (
+    "container", "passenger", "ro-ro", "vehicle", "refrigerated", "reefer", "livestock", "fishing", "trawler", "yacht",
+)
+_CAN_CARRY_OIL_OR_GAS = ("combination carrier", "fsru")
+
+
+def is_surely_no_tanker(register_type: str, *, is_type_verified: bool, is_same_mmsi: bool) -> bool:
+    """Whether to hide a ship because of its register row. When in doubt it stays.
+
+    A verified type counts for every kind of ship. Any other only for kinds that cannot be mistaken, and when the
+    register knows the ship under the same MMSI.
+    """
+    text = register_type.lower()
+    if not is_other_ship_kind(register_type) or any(word in text for word in _CAN_CARRY_OIL_OR_GAS):
+        return False
+    return is_type_verified or (is_same_mmsi and any(word in text for word in _SURELY_OTHER_WORDS))
+
+
 def classify_tanker(
     *,
     register_type: Optional[str],
@@ -105,6 +125,6 @@ def classify_tanker(
             return gas
     if feed_type:
         return feed_type, SOURCE_HORMUZ_NOW
-    if size in _CRUDE_SIZES:
+    if size in CRUDE_SIZES:
         return CRUDE, SOURCE_SIZE
     return None, None

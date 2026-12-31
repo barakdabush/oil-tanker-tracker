@@ -207,6 +207,7 @@ from app.utils.cargo import (
     estimate_dwt_from_dimensions,
     is_another_ships_dwt,
     is_draft_physically_valid,
+    own_dwt,
 )
 
 
@@ -480,8 +481,11 @@ def _parse_ais_timestamp(timestamp_str: Optional[str], fallback: datetime) -> da
 
 def get_ingestion_stats() -> dict:
     """Return a snapshot of per-source AIS ingestion statistics."""
+    aisstream = (
+        {"aisstream": dict(_source_stats["aisstream"]), **_coverage.stats()} if settings.AISSTREAM_ENABLED else {}
+    )
     return {
-        "aisstream": dict(_source_stats["aisstream"]),
+        **aisstream,
         "openwaters": {
             **_source_stats["openwaters"],
             "sub_sources": dict(_source_stats["openwaters"]["sub_sources"]),
@@ -495,7 +499,6 @@ def get_ingestion_stats() -> dict:
         "known_non_tankers": len(_known_non_tankers),
         "suppressed_twin_mmsis": len(_suppressed_twin_positions),
         "suppressed_twin_positions": sum(_suppressed_twin_positions.values()),
-        **_coverage.stats(),
     }
 
 
@@ -548,7 +551,7 @@ async def start_ais_ingestion():
                     row.dwt, row.dwt_source, row.length, row.beam
                 ):
                     _known_dwts[row.mmsi] = row.dwt
-                    if row.dwt_source:
+                    if own_dwt(row.dwt, row.dwt_source):
                         _sourced_dwts.add(row.mmsi)
                 if row.length is not None and row.length > 0:
                     _known_lengths[row.mmsi] = row.length
@@ -649,7 +652,9 @@ async def start_ais_ingestion():
         logger.error(f"Failed to seed whitelist: {e}")
 
     tasks = []
-    if settings.AIS_API_KEY and settings.AIS_API_KEY != "your_aisstream_api_key_here":
+    if not settings.AISSTREAM_ENABLED:
+        logger.info("aisstream.io is switched off (AISSTREAM_ENABLED).")
+    elif settings.AIS_API_KEY and settings.AIS_API_KEY != "your_aisstream_api_key_here":
         tasks.append(_run_stream_loop("aisstream.io", _connect_and_consume_aisstream))
         tasks.append(_coverage_monitor_loop())
     else:
@@ -2103,8 +2108,9 @@ async def start_flush_task():
                 dt_s = _source_stats["digitraffic"]
                 bw_s = _source_stats["barentswatch"]
                 logger.info(
-                    f"📊 AIS sources: aisstream(msgs={ais_s['messages_received']}, tankers={ais_s['tanker_positions']}, glitches={ais_s['dropped_glitches']}) | "
-                    f"openwaters(msgs={ow_s['messages_received']}, tankers={ow_s['tanker_positions']}, glitches={ow_s['dropped_glitches']}, sub={ow_s['sub_sources']}) | "
+                    "📊 AIS sources: "
+                    + (f"aisstream(msgs={ais_s['messages_received']}, tankers={ais_s['tanker_positions']}, glitches={ais_s['dropped_glitches']}) | " if settings.AISSTREAM_ENABLED else "")
+                    + f"openwaters(msgs={ow_s['messages_received']}, tankers={ow_s['tanker_positions']}, glitches={ow_s['dropped_glitches']}, sub={ow_s['sub_sources']}) | "
                     f"hormuz_now(msgs={hn_s['messages_received']}, tankers={hn_s['tanker_positions']}, glitches={hn_s['dropped_glitches']}) | "
                     f"digitraffic(msgs={dt_s['messages_received']}, tankers={dt_s['tanker_positions']}, glitches={dt_s['dropped_glitches']}) | "
                     f"barentswatch(msgs={bw_s['messages_received']}, tankers={bw_s['tanker_positions']}, glitches={bw_s['dropped_glitches']})"

@@ -14,8 +14,7 @@ from app.models import DataCoverageDaily, OilPriceIntraday, Port, Vessel
 from app.services.chokepoint_traffic import load_counted_days
 from app.services.passage_history import counted_since
 from app.services.passage_lines import DAY_KNOWN_MAX_SILENCE_HOURS
-from app.services.port_inbound import LIVE_RECENCY
-from app.services.port_reception import silent_ports_now
+from app.services.port_reception import LIVE_RECENCY, silent_ports_now
 from app.services.port_usual import load_usual_ships
 from app.types.alert_rules import Measurement
 from app.services.ship_records import is_latest_record

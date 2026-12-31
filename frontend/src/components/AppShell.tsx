@@ -30,6 +30,7 @@ const NAV_ITEMS = [
   { href: "/analytics", id: "nav-analytics", icon: "📈", label: "Analytics" },
   { href: "/market", id: "nav-market", icon: "🌍", label: "Market" },
   { href: "/news", id: "nav-news", icon: "📰", label: "News Intel" },
+  { href: "/data-quality", id: "nav-data-quality", icon: "🧪", label: "Data Quality" },
   { href: "/alerts", id: "nav-alerts", icon: "🚨", label: "Alerts" },
 ] as const;
 

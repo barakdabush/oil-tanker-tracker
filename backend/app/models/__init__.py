@@ -9,7 +9,7 @@ from app.models.vessel_identity import VesselIdentity  # noqa: F401
 from app.models.port import Port, PortDailyStat, PortInboundDaily, PortPresenceDaily, PortWatchPortDaily  # noqa: F401
 from app.models.data_coverage import DataCoverageDaily  # noqa: F401
 from app.models.cargo import CargoEvent, PortBerthing, PortCall, VoyageLeg  # noqa: F401
-from app.models.alert import AISCoverageCell, AISGap, STSEvent, GNSSSpoofingEvent  # noqa: F401
+from app.models.alert import AISCoverageCell, AISGap, STSEvent, STSOpenMeeting, GNSSSpoofingEvent  # noqa: F401
 from app.models.alert_rule import AlertRule, TriggeredAlert  # noqa: F401
 from app.models.chokepoint import (  # noqa: F401
     Chokepoint,
@@ -18,8 +18,8 @@ from app.models.chokepoint import (  # noqa: F401
     ChokepointTransit,
     PortWatchChokepointDaily,
 )
-from app.models.global_oil_features import OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
-from app.models.sanctions import OfacSanctionedVessel  # noqa: F401
+from app.models.global_oil_features import FleetMovementDaily, OilMarketSnapshot, OilPrice, StraitRiskDaily, OilMacroDaily, OilFundamentalsWeekly  # noqa: F401
+from app.models.sanctions import OfacSanctionedVessel, SanctionsListCopy, UkSanctionedVessel  # noqa: F401
 from app.models.system_log import SystemLog  # noqa: F401
 from app.models.incident import Incident  # noqa: F401
 from app.models.news import (  # noqa: F401
@@ -55,6 +55,7 @@ __all__ = [
     "VoyageLeg",
     "AISGap",
     "STSEvent",
+    "STSOpenMeeting",
     "GNSSSpoofingEvent",
     "AlertRule",
     "TriggeredAlert",
@@ -70,6 +71,8 @@ __all__ = [
     "OilMacroDaily",
     "OilFundamentalsWeekly",
     "OfacSanctionedVessel",
+    "SanctionsListCopy",
+    "UkSanctionedVessel",
     "SystemLog",
     "Incident",
     "OilPriceIntraday",

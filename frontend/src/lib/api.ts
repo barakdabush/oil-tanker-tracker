@@ -9,6 +9,7 @@ import type {
   STSEvent,
   Chokepoint,
   ChokepointHistory,
+  ChokepointReplay,
   ChokepointTraffic,
   DashboardStats,
   FlowDataPoint,
@@ -28,6 +29,8 @@ import type {
   AlertRule,
   NewAlertRule,
   TriggeredAlert,
+  CargoCoverageResponse,
+  CrudeExportCheck,
 } from "./types";
 
 import { getApiUrl } from "./config";
@@ -179,6 +182,10 @@ export const getChokepointTraffic = () => fetchJSON<ChokepointTraffic[]>(`/api/c
 export const getChokepointHistory = (chokepointId: number, days = 90) =>
   fetchJSON<ChokepointHistory>(`/api/chokepoints/${chokepointId}/history?days=${days}`);
 
+/** Without a day: the last 24 hours. */
+export const getChokepointReplay = (chokepointId: number, day: string | null) =>
+  fetchJSON<ChokepointReplay>(`/api/chokepoints/${chokepointId}/replay${day ? `?day=${encodeURIComponent(day)}` : ""}`);
+
 // ─── Analytics ──────────────────────────────────────────────────────────────
 
 export const getDashboard = () =>
@@ -289,3 +296,7 @@ export const updateAlertRule = (
 
 export const deleteAlertRule = (ruleId: number, adminKey: string) =>
   changeAlertRules(`/${ruleId}`, "DELETE", adminKey);
+
+export const getCargoCoverage = () => fetchJSON<CargoCoverageResponse>("/api/data-quality/cargo");
+
+export const getCrudeExportCheck = () => fetchJSON<CrudeExportCheck>("/api/data-quality/us-crude-exports");

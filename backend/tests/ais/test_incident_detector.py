@@ -268,7 +268,7 @@ async def test_build_system_health_detects_down_backend_and_stale_scheduler(monk
 
     now = datetime.now(timezone.utc)
     stale_time = now - timedelta(minutes=45)
-    # 1: SELECT 1, 2-10: 9 pipeline queries, 11: log_stats
+    # 1: SELECT 1, 2-11: 10 pipeline queries, 12: log_stats
     results = [
         _FakeExecResult(),
         _FakeExecResult(first_row=_FakeRow(latest_time=now, count_24h=10, count_prev_7d=70)),
@@ -277,6 +277,7 @@ async def test_build_system_health_detects_down_backend_and_stale_scheduler(monk
         _FakeExecResult(first_row=_FakeRow(latest_date=now.date(), latest_fetch=now, cnt=10)),
         _FakeExecResult(first_row=_FakeRow(latest_date=now.date(), latest_fetch=now, cnt=10)),
         _FakeExecResult(first_row=_FakeRow(latest_fetch=now, cnt=10)),
+        _FakeExecResult(first_row=_FakeRow(list_date=now.date(), checked_at=now, ships=10)),
         _FakeExecResult(first_row=_FakeRow(latest_at=now, cnt=1)),
         _FakeExecResult(first_row=_FakeRow(latest_at=now, cnt=1)),
         _FakeExecResult(first_row=_FakeRow(latest_date=now.date(), cnt=1)),

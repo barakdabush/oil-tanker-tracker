@@ -1,4 +1,4 @@
-"""Daily logged predictions and realized outcomes for the Deep Ensemble oil forecaster."""
+"""Past predictions and outcomes of a removed price forecast. Kept as a record: nothing writes or reads it."""
 
 from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, func
 

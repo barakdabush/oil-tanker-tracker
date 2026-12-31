@@ -4,6 +4,33 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Stop using the deprecated aisstream feed and its false outage errors
+- Floating storage counts only large oil tankers outside ports
+- Daily charts count possibly dark and floating storage ships correctly, also for past days
+- Removed price forecasts that never beat a simple guess; only proven big-move odds remain
+- Ships on the UK sanctions list now show as sanctioned, beside the US list
+- The site stays responsive while news is compared with past events
+- Dashboard counts what ships do now, and calls a ship dark only with good reason
+- News shows what oil really did after similar events, not an untested prediction
+- Oil at sea is the same number on the Analytics page and the Dashboard
+- Count about twice the oil per loading, and loadings that crews report days later
+- Check our US crude exports against the official weekly figure of the EIA
+- Compare the oil flow estimate with a method that no longer reads too low
+- Show on a Data Quality tab which tankers have known capacity and cargo
+- Show estimated cargo weight for more tankers, using ships of the same size
+- Measure how many tankers per size have type, cargo weight and status
+- See at a glance which way a ship travelled along its path
+- Replay on the map how ships were counted at a strait
+- Show how long ships really wait, and at the port that they name
+- Ask IMF PortWatch for data only when it has something new, in few requests
+- The ship's draft and speed chart loads again, without impossible drafts
+- Average fleet speed counts only sailing tankers, without barges, also for past days
+- "Coming" shows "No data" instead of 0 at ports where we hear no ships
+- Remove oil prices stored on Sundays, when the market is closed, and stop new ones
+- Charts per day start with a whole first day, not one that looks too low
+- Take the ship feed's key out of the public code
+- Hide the last river barges, by their call sign and up to 136 x 24 m
+- Hide ships that a register knows are no tankers, such as cruise and container ships
 - Explain why our strait counts are higher than those of PortWatch
 - Hormuz shows its ships again, and straits we hardly hear show no zeros
 - Leave river barges out of port cargo, the AI briefing, schedules and traffic lanes

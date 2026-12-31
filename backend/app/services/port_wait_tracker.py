@@ -26,6 +26,7 @@ from app.database import async_session
 from app.models import PortBerthing, VesselStateHistory
 from app.services.state_intervals import load_state_intervals
 from app.utils.port_calls import BERTHED_STATE, Berthing, find_berthings
+from app.utils.port_zones import COMMERCIAL_TANKER_SQL_PREDICATE
 
 logger = logging.getLogger(__name__)
 
@@ -83,24 +84,26 @@ INDEX_WINDOW = timedelta(days=7)
 INDEX_MIN_CALLS_PER_PORT = 5
 INDEX_MIN_PORTS = 5
 
-_PORT_WAIT_INDEX_SQL = text("""
+_WITH_BARGES = "TRUE"
+_WITHOUT_BARGES = f"mmsi IN (SELECT v.mmsi FROM vessels v WHERE {COMMERCIAL_TANKER_SQL_PREDICATE})"
+_PORT_WAIT_INDEX_SQL = """
     WITH per_port AS (
         SELECT port_id, AVG(wait_hours) AS mean_wait
         FROM port_berthings
-        WHERE arrival_known AND berth_start >= :window_start AND berth_start < :window_end
+        WHERE arrival_known AND berth_start >= :window_start AND berth_start < :window_end AND {ships}
         GROUP BY port_id
         HAVING COUNT(*) >= :min_calls
     )
     SELECT COUNT(*) AS ports, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY mean_wait) AS median_wait
     FROM per_port
-""")
+"""
 
 
-async def port_wait_index_hours(session, day_end: datetime) -> float | None:
+async def port_wait_index_hours(session, day_end: datetime, shown_ships_only: bool = False) -> float | None:
     """Typical finished wait across ports, for the 7 days up to `day_end`.
 
-    Still includes river barges, unlike everything that is shown: the price model was trained on such values. It
-    changes together with the model (docs/inland-barges.md).
+    Includes river barges by default, unlike everything that is shown, because the stored daily snapshots do.
+    That changes together with their history (docs/inland-barges.md).
 
     Each port's mean finished wait over the window (ports with at least
     `INDEX_MIN_CALLS_PER_PORT` calls of known arrival), then the median across ports, so
@@ -110,7 +113,7 @@ async def port_wait_index_hours(session, day_end: datetime) -> float | None:
     """
     row = (
         await session.execute(
-            _PORT_WAIT_INDEX_SQL,
+            text(_PORT_WAIT_INDEX_SQL.format(ships=_WITHOUT_BARGES if shown_ships_only else _WITH_BARGES)),
             {
                 "window_start": day_end - INDEX_WINDOW,
                 "window_end": day_end,

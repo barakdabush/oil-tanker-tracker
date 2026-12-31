@@ -19,7 +19,7 @@ function Direction({ ships }: { ships: STSJourneyShip[] }) {
 }
 
 /** The answer in one glance: what kind of transfer, and who gave to whom. */
-export function STSHeadline({ journey: { meeting, ships } }: { journey: STSJourney }) {
+export function STSHeadline({ journey: { meeting, ships, sanctions_lists } }: { journey: STSJourney }) {
   const facts = [
     meeting.place,
     formatShortTime(meeting.start_time),
@@ -36,7 +36,7 @@ export function STSHeadline({ journey: { meeting, ships } }: { journey: STSJourn
         draftBasis={meeting.draft_basis}
         sharedShip={ships.find((ship) => ship.mmsi === meeting.draft_shared_mmsi)?.name}
       />
-      <SanctionCheck ships={ships} />
+      <SanctionCheck ships={ships} lists={sanctions_lists ?? []} />
     </section>
   );
 }

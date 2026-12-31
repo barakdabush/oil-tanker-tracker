@@ -26,13 +26,19 @@ from app.models import (
     Port,
     PortDailyStat,
     STSEvent,
+    UnlocodePort,
     Vessel,
     VesselPosition,
+    VesselSchedule,
     VesselStateHistory,
 )
+from app.services.floating_storage import can_store_oil, is_storage_place
+from app.services.state_intervals import load_lying_since
 from app.services.vessel_writer import run_with_deadlock_retry
 from app.services.mmsi_changes import CHANGED_MMSI
 from app.utils.geo import haversine_km
+from app.utils.port_calls import BERTHED_STATE, IN_PORT_STATES, LYING_AT_SEA_STATES, StateInterval
+from app.utils.port_clock import CLOCKED_STATES, FLOATING_STORAGE_AFTER
 from app.utils.port_zones import (
     is_small_barge_or_harbor_craft,
     parse_geojson_zone,
@@ -47,7 +53,7 @@ AT_PORT_RADIUS_KM = 5.0
 KINEMATIC_BERTH_MAX_PORT_KM = 8.0
 ANCHORAGE_RADIUS_KM = 25.0
 ANCHOR_NAV_MAX_PORT_KM = 40.0
-FLOATING_STORAGE_MIN_DAYS = 7.0
+NAMED_PORT_MAX_KM = 100.0  # A port further away is the next voyage, or an old destination
 
 # Stationary berth-vs-anchorage kinematics (3h lookback window)
 KINEMATICS_WINDOW_HOURS = 3.0
@@ -204,6 +210,7 @@ def classify_vessel_state_with_reason(
     is_small_craft: bool = False,
     kinematics: Optional[StationaryKinematics] = None,
     out_of_coverage: bool = False,
+    near_named_port_id: Optional[int] = None,
 ) -> tuple[str, Optional[int], str]:
     """Return `(operational_state, current_port_id, state_reason)` using mutually-exclusive priority rules.
 
@@ -276,11 +283,13 @@ def classify_vessel_state_with_reason(
 
         # 4a. Anchored waiting inside an explicit PostGIS anchorage (or maneuvering slowly in berth zone)
         if spd <= 1.5 and anchorage_zone_port_id is not None:
+            # Ships also wait in the anchorage of a neighbour, so the port that the ship itself names goes first
+            waits_for = near_named_port_id if near_named_port_id is not None else anchorage_zone_port_id
             if is_swing:
-                return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon_swing"
+                return "anchored_waiting", waits_for, "anchorage_polygon_swing"
             if is_locked:
-                return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon_locked_anomaly"
-            return "anchored_waiting", anchorage_zone_port_id, "anchorage_polygon"
+                return "anchored_waiting", waits_for, "anchorage_polygon_locked_anomaly"
+            return "anchored_waiting", waits_for, "anchorage_polygon"
 
         if spd <= 1.5 and berth_zone_port_id is not None:
             return "anchored_waiting", berth_zone_port_id, "berth_zone_maneuvering"
@@ -311,7 +320,7 @@ def classify_vessel_state_with_reason(
         and anchorage_zone_port_id is None
         and (nearest_port_dist_km is None or nearest_port_dist_km > ANCHORAGE_RADIUS_KM)
         and cargo_status == "laden"
-        and stationary_days >= FLOATING_STORAGE_MIN_DAYS
+        and stationary_days >= FLOATING_STORAGE_AFTER / timedelta(days=1)
     ):
         return "floating_storage", None, "offshore_laden_7d_plus"
 
@@ -364,6 +373,9 @@ def classify_vessel_state(
 
 class VesselStateClassifier:
     """Classifies active tankers into operational states and logs transitions."""
+
+    def __init__(self) -> None:
+        self._clocks_checked = False  # After a start, the clocks of all ships that lie still are worked out once
 
     async def run_periodic(self):
         """Run vessel state classification every 5 minutes."""
@@ -555,6 +567,19 @@ class VesselStateClassifier:
                         if kin is not None:
                             kinematics_by_mmsi[m] = kin
 
+                # 7c. The port that each ship reports as its destination
+                named_ports = dict(
+                    (
+                        await session.execute(
+                            select(VesselSchedule.mmsi, UnlocodePort.oil_port_id)
+                            .join(UnlocodePort, UnlocodePort.locode == VesselSchedule.resolved_locode)
+                            .where(VesselSchedule.mmsi.in_(mmsis), UnlocodePort.oil_port_id.isnot(None))
+                        )
+                    ).tuples().all()
+                )
+                port_places = {row[0]: (row[1], row[2]) for row in raw_ports}
+                stays: dict[int, StateInterval] = {}  # Of the ships whose clock must be set
+
                 # 8. Classify each vessel in memory (no DB round-trips inside loop)
                 for v in vessels:
                     v_length = getattr(v, "length", None)
@@ -616,8 +641,13 @@ class VesselStateClassifier:
                                 nearest_port_id = pid
 
                     age_hours = (now - v.last_seen).total_seconds() / 3600.0 if v.last_seen else 999.0
-                    stationary_days = 0.0
-                    if v.operational_state in ("idle_drifting", "floating_storage") and v.state_since:
+                    stationary_days = 0.0  # Only of ships that can be floating storage
+                    if (
+                        v.operational_state in LYING_AT_SEA_STATES
+                        and v.state_since
+                        and can_store_oil(v)
+                        and is_storage_place(v.last_lat, v.last_lon)
+                    ):
                         stationary_days = (now - v.state_since).total_seconds() / 86400.0
 
                     small_craft = is_small_barge_or_harbor_craft(
@@ -628,6 +658,10 @@ class VesselStateClassifier:
 
                     # Set by DarkFleetDetector: this record is silent because the ship uses another MMSI
                     changed_mmsi = getattr(v, "state_reason", None) == CHANGED_MMSI and age_hours > DARK_AGE_HOURS
+                    named_port_id = named_ports.get(v.mmsi)
+                    named_port_is_near = named_port_id in port_places and (
+                        haversine_km(v.last_lat, v.last_lon, *port_places[named_port_id]) <= NAMED_PORT_MAX_KM
+                    )
                     new_state, new_port_id, new_reason = classify_vessel_state_with_reason(
                         age_hours=age_hours,
                         speed=v.last_speed,
@@ -643,6 +677,7 @@ class VesselStateClassifier:
                         anchorage_zone_port_id=anchorage_zone_port_id,
                         is_small_craft=small_craft,
                         kinematics=kinematics_by_mmsi.get(v.mmsi),
+                        near_named_port_id=named_port_id if named_port_is_near else None,
                     )
                     if new_state in ("dark", "out_of_range") and v.mmsi in silence_reason_by_mmsi:
                         new_reason = silence_reason_by_mmsi[v.mmsi]
@@ -678,19 +713,33 @@ class VesselStateClassifier:
                         v.state_since = now
                         v.current_port_id = new_port_id
                         transitions += 1
+                        if new_state in CLOCKED_STATES:
+                            stays[v.mmsi] = StateInterval(new_state, new_port_id, now, None, v.last_lat, v.last_lon)
+                    elif not self._clocks_checked and new_state in CLOCKED_STATES and v.mmsi in open_history_by_mmsi:
+                        row = max(open_history_by_mmsi[v.mmsi], key=lambda r: r.started_at)
+                        stays[v.mmsi] = StateInterval(new_state, new_port_id, row.started_at, None, row.start_lat, row.start_lon)
 
-                    # Accumulate live port congestion stats
+                # 8b. The clocks of the ships that came to lie in a port or still at sea, and once after a start those of all of them
+                if stays:
+                    with session.no_autoflush:
+                        clocks = await load_lying_since(session, stays)
+                    for v in vessels:
+                        if v.mmsi in clocks and v.state_since != clocks[v.mmsi]:
+                            v.state_since = clocks[v.mmsi]
+
+                # 8c. Live port congestion stats
+                for v in vessels:
                     is_latest = getattr(v, "superseded_by_mmsi", None) is None
-                    if is_latest and new_port_id is not None and new_state in ("at_port", "anchored_waiting"):
+                    if is_latest and v.current_port_id is not None and v.operational_state in IN_PORT_STATES:
                         bucket = port_live_counts.setdefault(
-                            new_port_id, {"berthed": [], "anchored": []}
+                            v.current_port_id, {"berthed": [], "anchored": []}
                         )
                         wait_h = (
                             max(0.0, (now - v.state_since).total_seconds() / 3600.0)
                             if v.state_since
                             else 0.0
                         )
-                        if new_state == "at_port":
+                        if v.operational_state == BERTHED_STATE:
                             bucket["berthed"].append(wait_h)
                         else:
                             bucket["anchored"].append(wait_h)
@@ -785,6 +834,7 @@ class VesselStateClassifier:
             _classify_once,
             label="vessel_state_classifier.classify_all",
         )
+        self._clocks_checked = True
 
         elapsed = round(time.time() - start_time, 2)
         if transitions > 0:

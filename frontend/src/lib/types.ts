@@ -1,15 +1,18 @@
 // ─── Vessel Types ───────────────────────────────────────────────────────────
 
-/** Where a deadweight comes from; gross_tonnage is an estimate from the registered tonnage */
-export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage";
+/** Where a deadweight comes from; gross_tonnage and sister_ships are estimates */
+export type DwtSource = "registry" | "us_fleet_list" | "hormuz_now" | "gross_tonnage" | "sister_ships";
 
 export type TankerType = "crude" | "product" | "chemical" | "lng" | "lpg" | "special";
 /** How the type is known, best first; "size" is only probable. */
 export type TankerTypeSource = "registry" | "name" | "hull" | "hormuz_now" | "size";
 export type SizeClass = "VLCC" | "Suezmax" | "Aframax" | "Panamax" | "MR" | "Handy" | "Small";
 
-/** Why a ship is, or may be, on the US (OFAC) list. */
+export type SanctionsListName = "US" | "UK";
+
+/** Why a ship is, or may be, on a sanctions list. */
 export interface SanctionMatch {
+  listed_by: SanctionsListName;
   /** False: only possibly the listed ship, so never shown as sanctioned. */
   certain: boolean;
   program: string;
@@ -20,6 +23,21 @@ export interface SanctionMatch {
   confirmed_by?: "imo" | "name" | "callsign" | null;
   /** The other MMSI that links this ship to the list. */
   same_ship_mmsi: number | null;
+  /** What the list imposes, in its own words; null when it doesn't say. */
+  measures?: string | null;
+  /** YYYY-MM-DD; null when the list doesn't say. */
+  listed_since?: string | null;
+  /** The match on each other list, which can be less sure. */
+  also_listed?: SanctionMatch[];
+}
+
+/** How old our copy of a sanctions list is. */
+export interface SanctionsListAge {
+  listed_by: SanctionsListName;
+  ships: number;
+  /** The date on the list itself; the US file has none. */
+  list_date: string | null;
+  checked_at: string;
 }
 
 export interface Vessel {
@@ -380,6 +398,8 @@ export interface AISGap {
   status: "monitoring" | "dark" | "extended_dark" | "resolved";
   spoofing_suspected: boolean;
   near_port_on_reappear: string | null;
+  /** Went silent while sailing where we hear ships. A dark gap can also be a ship silent in port. */
+  possibly_dark: boolean;
 }
 
 // ─── STS Event Types ────────────────────────────────────────────────────────
@@ -461,7 +481,7 @@ export interface STSJourneyShip {
   dwt: number | null;
   /** Without an IMO number the sanctions check rests on the MMSI alone. */
   imo: number | null;
-  /** OFAC program; null when the ship is not surely on the list. */
+  /** Of the first list; null when the ship is not surely on a list. */
   sanctions_program: string | null;
   sanction?: SanctionMatch | null;
   role: "giver" | "receiver" | null;
@@ -510,6 +530,8 @@ export interface STSJourney {
     draft_shared_mmsi?: number | null;
   };
   ships: STSJourneyShip[];
+  /** The lists that both ships were checked against. */
+  sanctions_lists?: SanctionsListAge[];
   separation: STSSeparation[];
   /** One ship stopped reporting first. Distances up to `assumed_until` take it to have stayed put. */
   silence?: { mmsi: number; since: string; assumed_until: string | null } | null;
@@ -668,6 +690,23 @@ export interface ChokepointHistory {
   days: { day: string; inward: number | null; outward: number | null; portwatch: number | null }[];
 }
 
+export interface ChokepointReplay {
+  id: number;
+  name: string;
+  inward_label: string | null;
+  outward_label: string | null;
+  /** (lat, lon) */
+  line: [number, number][];
+  inward_side: [number, number];
+  outward_side: [number, number];
+  start_time: string;
+  end_time: string;
+  /** Too few ships were heard near the line to trust that these are all. */
+  few_heard: boolean;
+  passages: { mmsi: number; passed_at: string; inward: boolean; silence_hours: number }[];
+  vessels: VesselReplayTrack[];
+}
+
 // ─── Analytics Types ────────────────────────────────────────────────────────
 
 export interface FlowDataPoint {
@@ -693,9 +732,18 @@ export interface TopRoute {
 export interface FleetStatus {
   total_vessels: number;
   in_transit: number;
+  /** At a berth. */
   at_port: number;
+  /** At anchor near a port. */
+  waiting: number;
+  stopped_at_sea: number;
+  state_unknown: number;
+  /** Possibly AIS off: went silent while sailing where we hear ships. */
   currently_dark: number;
-  out_of_range?: number;
+  /** Silent in port, at anchor or for a reason that we do not know. */
+  silent_unclear: number;
+  out_of_range: number;
+  silent_not_judged: number;
   loaded: number;
   ballast: number;
 }
@@ -704,7 +752,12 @@ export interface DashboardStats {
   fleet: FleetStatus;
   active_alerts: number;
   ongoing_sts_events: number;
+  /** Clearly more ships than normal. */
   congested_chokepoints: number;
+  /** Clearly more or fewer ships than normal. */
+  unusual_chokepoints: number;
+  /** Open alerts of the user's rules, without those about an unusual chokepoint. */
+  rule_alerts: number;
   recent_cargo_events: CargoEvent[];
   daily_volume_barrels: number;
 }
@@ -734,7 +787,8 @@ export interface MarketSnapshotResponse {
   total_active_vessels: number;
   vessels_in_transit: number;
   vessels_at_port: number;
-  avg_fleet_speed: number;
+  avg_fleet_speed: number | null; // Knots, of the tankers that sail
+  is_coverage_step?: boolean; // We heard far more or fewer ships than the day before
   vessels_idle_gt_48h: number;
   dark_vessels_count: number;
   new_ais_gaps_24h: number;
@@ -1049,92 +1103,32 @@ export interface SimilarNewsAnalog {
   ret_7d_pct: number | null;
 }
 
-export interface HorizonPrediction {
-  horizon: string;
-  expected_return_pct: number;
-  range_low_pct: number;
-  range_high_pct: number;
-  confidence_pct: number;
-  directional_agreement_pct: number | null;
-  analog_count: number;
-  target_at?: string | null;
-  is_matured?: boolean;
-  predicted_price_usd?: number | null;
-  actual_return_pct?: number | null;
-  actual_price_usd?: number | null;
-  error_pct?: number | null;
-  abs_error_pct?: number | null;
-  direction_correct?: boolean | null;
+/** Real price moves after similar past events. The figures are null when there are too few events. */
+export interface SimilarEventHistory {
+  event_count: number;
+  event_day_count: number;
+  min_event_days: number;
+  median_pct: number | null;
+  lowest_pct: number | null;
+  highest_pct: number | null;
 }
 
-export interface EventPricePrediction {
+/** One window after the start of an event: the moves after similar past events, and after this event. */
+export interface SimilarEventWindow {
+  horizon: string;
+  is_over: boolean;
+  actual_return_pct: number | null; // Null until the window is over, or without a known price
+  history: SimilarEventHistory;
+}
+
+/** What the oil price did after similar past events. History, not a forecast. */
+export interface SimilarPastEvents {
   symbol: string;
-  peak_horizon: string;
-  direction: "bullish" | "bearish" | "neutral";
-  expected_return_pct: number;
-  range_low_pct: number;
-  range_high_pct: number;
-  confidence_pct: number;
-  analog_count: number;
-  avg_similarity: number;
   similarity_mode: string;
-  narrative: string;
-  anchored_at?: string | null;
-  price_t0?: number | null;
-  active_horizon?: string | null;
-  is_live?: boolean;
-  horizons: Record<string, HorizonPrediction>;
+  anchored_at: string | null;
+  price_t0: number | null;
+  horizons: Record<string, SimilarEventWindow>;
   analogs: SimilarNewsAnalog[];
-}
-
-export interface ReplayPricePoint {
-  date: string;
-  price_usd: number;
-}
-
-export interface ReplayFeatureHorizonPoint {
-  horizon: string;
-  days: number;
-  target_date: string;
-  predicted_return_pct: number;
-  predicted_price_usd: number;
-  band_low_usd?: number | null;
-  band_high_usd?: number | null;
-  actual_price_usd: number | null;
-  actual_return_pct: number | null;
-  abs_error_pct: number | null;
-  abs_error_usd: number | null;
-  direction_correct: boolean | null;
-}
-
-export interface ReplayFeatureSeries {
-  key: string;
-  label: string;
-  score: number;
-  weight: number;
-  has_data?: boolean;
-  data_note?: string | null;
-  points: ReplayFeatureHorizonPoint[];
-  matured_horizons: number;
-  direction_hits: number;
-  avg_abs_error_pct: number | null;
-  avg_abs_error_usd: number | null;
-  is_winner: boolean;
-}
-
-export interface ForecastReplayResponse {
-  symbol: string;
-  symbol_label: string;
-  anchor_date: string;
-  anchor_price_usd: number;
-  latest_actual_date: string;
-  is_live: boolean;
-  daily_vol_pct: number;
-  actual_prices: ReplayPricePoint[];
-  selectable_dates: string[];
-  features: ReplayFeatureSeries[];
-  winner_key: string | null;
-  winner_label: string | null;
 }
 
 export interface NewsEventResponse {
@@ -1162,175 +1156,8 @@ export interface NewsEventResponse {
   llm_rationale: string | null;
   brent_impact: EventPriceReaction | null;
   wti_impact: EventPriceReaction | null;
-  prediction?: EventPricePrediction | null;
+  similar_events?: SimilarPastEvents | null;
   articles: NewsArticleItem[];
-}
-
-// ─── Unified Bottom-Line Oil Price Forecast Types ───────────────────────────
-
-export interface ForecastPillar {
-  key: string;
-  label: string;
-  score: number;
-  weight: number;
-  direction: "bullish" | "bearish" | "neutral";
-  summary: string;
-  metrics: string[];
-}
-
-export interface ForecastDriver {
-  source_type: "news" | "chokepoint" | "dark_fleet" | "market" | string;
-  title: string;
-  impact_direction: "bullish" | "bearish" | "neutral";
-  expected_move_pct: number | null;
-  horizon: string | null;
-  confidence_pct: number | null;
-  detail: string;
-}
-
-export interface VolatilityAlertSignal {
-  threshold_pct: number | null;
-  live_prob_pct: number | null;
-  alert_state: "High Volatility Alert" | "Moderate" | "Calm Regime" | string;
-  indep_accuracy_pct: number | null;
-  indep_samples: number;
-  hc_accuracy_pct: number | null;
-  hc_samples: number;
-  tier1_accuracy_pct: number | null;
-  tier1_samples: number;
-  tier1_p_value: number | null;
-  roc_auc: number | null;
-  trained_at?: string | null;
-  explanation: string;
-}
-
-export interface SupplyShockSpikeSignal {
-  threshold_pct: number | null;
-  live_spike_prob_pct: number | null;
-  alert_state: "Spike Risk Elevated" | "Normal" | string;
-  base_rate_pct: number | null;
-  alert_precision_pct: number | null;
-  alert_samples: number;
-  lift_x: number | null;
-  indep_p_value: number | null;
-  roc_auc: number | null;
-  trained_at?: string | null;
-  explanation: string;
-}
-
-export interface HorizonForecast {
-  horizon: string;
-  verdict: string;
-  direction: "bullish" | "bearish" | "neutral";
-  predicted_return_pct: number;
-  predicted_price_usd: number | null;
-  price_low_usd: number | null;
-  price_high_usd: number | null;
-  confidence_pct: number;
-  pillar_return_pct: number;
-  ml_return_pct: number | null;
-  ml_weight: number;
-  backtest_hit_rate_pct: number | null;
-  backtest_mae_pct: number | null;
-  backtest_samples: number;
-  high_conviction_hit_rate_pct?: number | null;
-  high_conviction_samples?: number;
-  indep_hit_rate_pct?: number | null;
-  indep_samples?: number;
-  indep_p_value?: number | null;
-  up_wave_prob_pct?: number | null;
-  down_wave_prob_pct?: number | null;
-  range_prob_pct?: number | null;
-  wave_state?: string;
-  model_name?: string;
-  volatility_alert?: VolatilityAlertSignal | null;
-  spike_radar?: SupplyShockSpikeSignal | null;
-}
-
-export interface DeepHorizonForecast {
-  horizon: string;
-  days: number;
-  direction: "bullish" | "bearish" | "neutral";
-  conviction: "High" | "Medium" | "Low";
-  predicted_return_pct: number;
-  predicted_price_usd: number;
-  band70_low_usd: number;
-  band70_high_usd: number;
-  band90_low_usd: number;
-  band90_high_usd: number;
-  band70_low_pct: number;
-  band70_high_pct: number;
-  expected_vol_pct: number;
-  prob_up_pct: number;
-  prob_range_pct: number;
-  prob_down_pct: number;
-}
-
-export interface DeepModelForecast {
-  model_name: string;
-  symbol: string;
-  as_of_date: string;
-  current_price_usd: number;
-  daily_vol_pct: number;
-  n_models: number;
-  data_cutoff?: string | null;
-  horizons: Record<string, DeepHorizonForecast>;
-  backtest_summary?: Record<string, number>;
-}
-
-export interface ModelGate {
-  status: "passed" | "failed" | "unvalidated";
-  show: boolean;
-  reasons: string[];
-  metrics: Record<string, number | null>;
-  limits: Record<string, unknown>;
-  validated_at: string | null;
-}
-
-export interface BottomLineForecastResponse {
-  symbol: string;
-  symbol_label: string;
-  as_of: string;
-  current_price_usd: number | null;
-  price_date: string | null;
-  daily_vol_pct: number;
-  composite_score: number;
-  primary_horizon: string;
-  verdict: string;
-  direction: "bullish" | "bearish" | "neutral";
-  headline_summary: string;
-  horizons: Record<string, HorizonForecast>;
-  pillars: ForecastPillar[];
-  top_drivers: ForecastDriver[];
-  active_news_count_48h: number;
-  analog_memory_size: number;
-  latest_briefing_bias: string | null;
-  latest_briefing_summary: string | null;
-  deep_model?: DeepModelForecast | null;
-  forecast_withheld?: boolean;
-  withheld_reason?: string | null;
-  model_gates?: Record<string, ModelGate>;
-}
-
-export interface FeatureImportanceItem {
-  feature: string;
-  label: string;
-  group: string;
-  importance_pct: number;
-  std_pct: number;
-  in_active_model: boolean;
-  status: "helpful" | "neutral" | "noisy";
-}
-
-export interface FeatureImportanceResponse {
-  symbol: string;
-  symbol_label: string;
-  horizon: string;
-  include_all_candidates: boolean;
-  train_days: number;
-  test_days: number;
-  baseline_oos_accuracy_pct: number | null;
-  features: FeatureImportanceItem[];
 }
 
 export interface HorizonStatCell {
@@ -1369,7 +1196,7 @@ export interface NewsSummaryResponse {
   high_impact_events_24h: number;
   total_events_30d: number;
   net_pressure_24h: number;
-  net_pressure_score?: number;
+  net_pressure_score: number;
   pressure_label: string;
   top_event_24h: NewsEventResponse | null;
   strongest_learned_driver: ImpactMatrixRow | null;
@@ -1382,8 +1209,6 @@ export interface AIMarketBriefingResponse {
   id: number;
   window_days: number;
   model_used: string | null;
-  market_bias: "bullish" | "bearish" | "neutral" | "mixed";
-  confidence: number | null;
   executive_summary: string;
   key_points: string[];
   watch_items: string[];
@@ -1563,7 +1388,8 @@ export interface OilOnWaterCurrent {
   ships_unknown: number;
   random_sigma_bbl: number;
   systematic_bbl: number;
-  by_group: Record<string, OilOnWaterBucket>;
+  /** By what the ship does; out_of_range and dark ships are silent. Absent in older estimates. */
+  by_state?: Record<string, OilOnWaterBucket>;
   by_basis: Record<string, OilOnWaterBucket>;
   laden_share_by_class: Record<string, number>;
   untracked_extrapolated_bbl: number;
@@ -1685,4 +1511,41 @@ export interface TriggeredAlert {
   baseline_value: number;
   started_at: string;
   resolved_at: string | null;
+}
+
+/** Ships of one size, by what we know of their cargo capacity and of the cargo on board */
+export interface CargoCoverage {
+  size_class: string | null;
+  ships: number;
+  capacity_sourced: number;
+  capacity_estimated: number;
+  capacity_unknown: number;
+  cargo_estimated: number;
+  cargo_gas: number;
+  cargo_unknown: number;
+}
+
+export interface CargoCoverageResponse {
+  checked_at: string;
+  window_days: number;
+  total: CargoCoverage;
+  sizes: CargoCoverage[];
+}
+
+/** One week, Saturday to Friday, in thousand barrels a day. `ours_*` is null when we were not listening all week */
+export interface CrudeExportWeek {
+  week_ending: string;
+  official_kbd: number;
+  ours_kbd: number | null;
+  ours_possible_kbd: number | null;
+  loadings: number;
+  unmeasured_calls: number;
+}
+
+export interface CrudeExportCheck {
+  weeks: CrudeExportWeek[];
+  compared_weeks: number;
+  share_pct: number | null;
+  share_possible_pct: number | null;
+  ports: { name: string; ours_kbd: number }[];
 }

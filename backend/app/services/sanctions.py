@@ -1,4 +1,7 @@
-"""Which ships are on the US (OFAC) list, also after they changed their MMSI or name.
+"""Which ships are on a sanctions list (US or UK), also after they changed their MMSI or name.
+
+Every list is checked by the same rules, one by one, and a ship can be on several. The UK list has no MMSI
+numbers, so what is said below about a listing by MMSI only happens with the US list.
 
 A ship is listed directly when its own IMO or MMSI is on the list. Otherwise it can carry the
 listing of another record of the same hull, as joined by ``load_hull``. When that join is only
@@ -17,19 +20,19 @@ import logging
 import re
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from itertools import pairwise
 from typing import NamedTuple, Optional, Protocol
 
-from sqlalchemy import or_, select, union
+from sqlalchemy import ColumnElement, and_, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import async_session
-from app.models import OfacSanctionedVessel, Vessel, VesselIdentity, VesselPosition
+from app.models import Vessel, VesselIdentity, VesselPosition
 from app.schemas import SanctionMatch
 from app.services.hormuz_now_ingestion import normalize_vessel_name
 from app.services.hull_identity import load_hull
-from app.services.ofac_fetcher import clean_ofac_program
+from app.services.sanctions_lists import LISTINGS, LISTS, plain_program
 from app.types.hull import Hull
 from app.utils.geo import is_plausible_move
 from app.utils.mmsi_mid import is_valid_imo
@@ -45,9 +48,15 @@ _MIN_CALLSIGN = 3  # Shorter ones are garbled or placeholders
 _IMO_SWITCH = timedelta(days=7)
 _AROUND_SWITCH = timedelta(days=1)
 
+
+class _Checked(NamedTuple):
+    imo: Optional[int]
+    matches: dict[str, Optional[SanctionMatch]]  # by list; None for a refused MMSI
+
+
 # Answers that need more than the ship's own numbers: listed through another record or an earlier
-# IMO, or None for a refused MMSI. A few hundred at most.
-_checked: dict[int, Optional[SanctionMatch]] = {}
+# IMO. A few hundred at most.
+_checked: dict[int, _Checked] = {}
 
 
 class Ship(Protocol):
@@ -65,14 +74,19 @@ class ShipDetails(NamedTuple):
 
 
 class _Listing(NamedTuple):
+    listed_by: str
     name: str
     program: str
     imo: Optional[int]
     callsign: Optional[str] = None
+    measures: Optional[str] = None
+    listed_since: Optional[date] = None
 
 
 @dataclass(frozen=True)
 class _Listings:
+    """The entries of one list."""
+
     by_imo: dict[int, _Listing]
     by_mmsi: dict[int, _Listing]
 
@@ -115,6 +129,7 @@ def _match(
     confirmed_by: Optional[str] = None,
 ) -> SanctionMatch:
     return SanctionMatch(
+        listed_by=listing.listed_by,
         certain=certain,
         program=listing.program,
         listed_name=listing.name,
@@ -122,28 +137,28 @@ def _match(
         matched_number=number,
         confirmed_by="imo" if matched_on == "imo" else confirmed_by,
         same_ship_mmsi=same_ship_mmsi,
+        measures=listing.measures,
+        listed_since=listing.listed_since,
     )
 
 
-async def _load_listings(session: AsyncSession, imos: Collection[int], mmsis: Collection[int]) -> _Listings:
-    columns = (
-        OfacSanctionedVessel.imo,
-        OfacSanctionedVessel.mmsi,
-        OfacSanctionedVessel.name,
-        OfacSanctionedVessel.program,
-        OfacSanctionedVessel.callsign,
-    )
-    query = select(*columns).where(
-        or_(OfacSanctionedVessel.imo.in_(imos), OfacSanctionedVessel.mmsi.in_(mmsis))
-    )
-    by_imo, by_mmsi = {}, {}
-    for imo, mmsi, name, program, callsign in (await session.execute(query)).all():
-        listing = _Listing(name, clean_ofac_program(program) or "OFAC SDN", imo, callsign)
+def _combine(matches: Iterable[SanctionMatch]) -> Optional[SanctionMatch]:
+    """One answer for all lists: the surest match, with the others in ``also_listed``. ``matches`` are in the order of LISTS."""
+    best, *others = sorted(matches, key=lambda match: not match.certain) or [None]
+    return best.model_copy(update={"also_listed": others}) if others else best
+
+
+async def _load_listings(session: AsyncSession, imos: Collection[int], mmsis: Collection[int]) -> dict[str, _Listings]:
+    """The entries with these numbers, by list."""
+    query = select(LISTINGS).where(or_(LISTINGS.c.imo.in_(imos), LISTINGS.c.mmsi.in_(mmsis)))
+    found = {name: _Listings({}, {}) for name in LISTS}
+    for listed_by, imo, mmsi, name, program, callsign, measures, since in (await session.execute(query)).all():
+        listing = _Listing(listed_by, name, plain_program(listed_by, program), imo, callsign, measures, since)
         if imo:
-            by_imo[imo] = listing
+            found[listed_by].by_imo[imo] = listing
         if mmsi:
-            by_mmsi[mmsi] = listing
-    return _Listings(by_imo, by_mmsi)
+            found[listed_by].by_mmsi[mmsi] = listing
+    return found
 
 
 def _match_hull(vessel: Ship, hull: Hull, listings: _Listings) -> Optional[SanctionMatch]:
@@ -199,15 +214,24 @@ async def _switched_imo(session: AsyncSession, mmsi: int, listed_imo: int, imo: 
     return sum(moves) * 2 >= len(moves)
 
 
-async def find_hull_sanction(session: AsyncSession, vessel: Ship, hull: Hull) -> Optional[SanctionMatch]:
-    """Check one ship, whose hull is already loaded, against the list."""
+async def find_hull_listings(session: AsyncSession, vessel: Ship, hull: Hull) -> dict[str, SanctionMatch]:
+    """Check one ship, whose hull is already loaded: ``{list: match}``."""
     imo = vessel.imo or hull.imo
-    listings = await _load_listings(session, {n for n in (vessel.imo, hull.imo) if n}, hull.mmsis)
-    match = _match_hull(vessel, hull, listings)
-    listing = listings.by_mmsi.get(vessel.mmsi)
-    if match or not listing or not await _switched_imo(session, vessel.mmsi, listing.imo, imo):
-        return match
-    return _match(listing, "imo", listing.imo, certain=False)
+    by_list = await _load_listings(session, {n for n in (vessel.imo, hull.imo) if n}, hull.mmsis)
+    found = {}
+    for name, listings in by_list.items():
+        match = _match_hull(vessel, hull, listings)
+        listing = listings.by_mmsi.get(vessel.mmsi)
+        if not match and listing and await _switched_imo(session, vessel.mmsi, listing.imo, imo):
+            match = _match(listing, "imo", listing.imo, certain=False)
+        if match:
+            found[name] = match
+    return found
+
+
+async def find_hull_sanction(session: AsyncSession, vessel: Ship, hull: Hull) -> Optional[SanctionMatch]:
+    """Check one ship, whose hull is already loaded, against all lists."""
+    return _combine((await find_hull_listings(session, vessel, hull)).values())
 
 
 async def is_surely_sanctioned(session: AsyncSession, vessels: Iterable[Vessel]) -> bool:
@@ -222,52 +246,73 @@ async def find_sanctions(session: AsyncSession, ships: Collection[Ship]) -> dict
     """``{mmsi: match}`` for many ships in one query. Listings of other records can be 15 minutes old."""
     if not ships:
         return {}
-    listings = await _load_listings(session, {s.imo for s in ships if s.imo}, {s.mmsi for s in ships})
+    by_list = await _load_listings(session, {s.imo for s in ships if s.imo}, {s.mmsi for s in ships})
     found = {}
     for ship in ships:
-        match = listings.by_own_imo(ship)
-        if not match and ship.mmsi in _checked:
-            match = _checked[ship.mmsi]
-        elif not match:
-            match = listings.by_own_mmsi(ship, ship.imo)
-        if match:
+        checked = _checked.get(ship.mmsi)
+        matches = []
+        for name, listings in by_list.items():
+            match = listings.by_own_imo(ship)
+            if not match:
+                match = checked.matches.get(name) if checked else listings.by_own_mmsi(ship, ship.imo)
+            if match:
+                matches.append(match)
+        if match := _combine(matches):
             found[ship.mmsi] = match
     return found
 
 
+def _is_plain(mmsi: int, checked: _Checked, match: SanctionMatch) -> bool:
+    """Whether the ship's present IMO or MMSI is itself on the list, and surely."""
+    return match.certain and match.matched_number in (mmsi, checked.imo)
+
+
 def carried_sanctions() -> dict[int, SanctionMatch]:
-    """Ships that are, or may be, on the list, but not plainly by their present IMO or MMSI."""
-    return {
-        mmsi: match for mmsi, match in _checked.items() if match and not (match.certain and match.matched_number == mmsi)
-    }
+    """Ships that are, or may be, on a list, but on none plainly by their present IMO or MMSI."""
+    carried = {}
+    for mmsi, checked in _checked.items():
+        matches = [match for match in checked.matches.values() if match]
+        if matches and not any(_is_plain(mmsi, checked, match) for match in matches):
+            carried[mmsi] = _combine(matches)
+    return carried
 
 
 def refused_mmsis() -> list[int]:
-    """Ships whose MMSI is on the list for another ship, with another IMO."""
-    return sorted(mmsi for mmsi, match in _checked.items() if match is None)
+    """Ships whose MMSI is on a list for another ship, with another IMO."""
+    return sorted(mmsi for mmsi, checked in _checked.items() if None in checked.matches.values())
 
 
-async def _check_ships(session: AsyncSession) -> dict[int, Optional[SanctionMatch]]:
-    """Only ships with a listed MMSI, or that ever shared an IMO with a listed one, need this slower check."""
-    listed_imos = select(OfacSanctionedVessel.imo).where(OfacSanctionedVessel.imo.isnot(None))
-    listed_mmsis = select(OfacSanctionedVessel.mmsi).where(OfacSanctionedVessel.mmsi.isnot(None))
+def _needs_check(listed_by: str) -> ColumnElement[bool]:
+    """Ships with a listed MMSI, or that ever shared an IMO with a listed one, but whose own IMO is not listed."""
+    listed_imos = select(LISTINGS.c.imo).where(LISTINGS.c.listed_by == listed_by, LISTINGS.c.imo.isnot(None))
+    listed_mmsis = select(LISTINGS.c.mmsi).where(LISTINGS.c.listed_by == listed_by, LISTINGS.c.mmsi.isnot(None))
     imos = union(
         listed_imos,
         select(VesselIdentity.imo).where(VesselIdentity.mmsi.in_(listed_mmsis), VesselIdentity.imo > 0),
     )
-    query = select(Vessel).where(
+    return and_(
         or_(
             Vessel.mmsi.in_(select(VesselIdentity.mmsi).where(VesselIdentity.imo.in_(imos))),
             Vessel.mmsi.in_(listed_mmsis),
         ),
         or_(Vessel.imo.is_(None), Vessel.imo.not_in(listed_imos)),
     )
-    with_listed_mmsi = set((await session.execute(listed_mmsis)).scalars().all())
+
+
+async def _check_ships(session: AsyncSession) -> dict[int, _Checked]:
+    """The slower check, for the ships that need it on any list."""
+    mmsis_on_lists: dict[int, set[str]] = {}
+    for listed_by, mmsi in (
+        await session.execute(select(LISTINGS.c.listed_by, LISTINGS.c.mmsi).where(LISTINGS.c.mmsi.isnot(None)))
+    ).all():
+        mmsis_on_lists.setdefault(mmsi, set()).add(listed_by)
+    query = select(Vessel).where(or_(*map(_needs_check, LISTS)))
     found = {}
     for vessel in (await session.execute(query)).scalars().all():
-        match = await find_hull_sanction(session, vessel, await load_hull(session, vessel))
-        if match or vessel.mmsi in with_listed_mmsi:
-            found[vessel.mmsi] = match
+        matches = await find_hull_listings(session, vessel, await load_hull(session, vessel))
+        refused = {name: None for name in mmsis_on_lists.get(vessel.mmsi, ()) if name not in matches}
+        if matches or refused:
+            found[vessel.mmsi] = _Checked(vessel.imo, matches | refused)
     return found
 
 
@@ -289,5 +334,5 @@ async def keep_checked_ships_fresh() -> None:
             await refresh_checked_ships()
             await asyncio.sleep(_REFRESH_EVERY_S)
         except Exception as e:
-            logger.warning(f"Could not check ships against the sanctions list: {type(e).__name__}: {e}")
+            logger.warning(f"Could not check ships against the sanctions lists: {type(e).__name__}: {e}")
             await asyncio.sleep(_RETRY_AFTER_S)

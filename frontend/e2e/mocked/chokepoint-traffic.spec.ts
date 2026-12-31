@@ -69,6 +69,11 @@ test("a tap on a place shows its days from both sources", async ({ page }) => {
   await expect(history).toContainText("20 loaded, 10 empty, 20 unknown");
   await expect(history.locator(".recharts-bar-rectangle path").first()).toBeVisible();
   await expect(history.locator(".recharts-line-curve")).toBeVisible();
+
+  const replay = history.getByRole("link", { name: "▶ Replay on the map" });
+  await expect(replay).toHaveAttribute("href", "/map?strait=9");
+  await history.getByLabel("Time to replay").selectOption("2026-12-25");
+  await expect(replay).toHaveAttribute("href", "/map?strait=9&day=2026-12-25");
 });
 
 test("a failed request is not shown as no ships", async ({ page }) => {

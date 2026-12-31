@@ -49,6 +49,13 @@ def listing(uid: int, imo="NULL", mmsi="NULL") -> str:
     return f"INSERT INTO ofac_sanctioned_vessels (uid, name, imo, mmsi) VALUES ({uid}, 'LISTED {uid}', {imo}, {mmsi})"
 
 
+def uk_listing(uid: str, imo, designated_on="'2025-05-09'") -> str:
+    return (
+        "INSERT INTO uk_sanctioned_vessels (uid, imo, name, regime, designated_on) "
+        f"VALUES ('{uid}', {imo}, 'LISTED {uid}', 'The Russia (Sanctions) (EU Exit) Regulations 2019', {designated_on})"
+    )
+
+
 def snapshot(days_ago: int, ships: int = 5000, bbl: float = 1.0e9) -> str:
     return (
         "INSERT INTO oil_on_water_snapshots (time, total_bbl, low_bbl, high_bbl, ships_counted, ships_live, "
@@ -69,7 +76,7 @@ _FRESH_SOURCES = (
     *SHIPS[:1],
     _PORT,
     f"""INSERT INTO oil_fundamentals_weekly (report_date, eia_crude_stocks_kbbl, eia_cushing_stocks_kbbl,
-        eia_spr_stocks_kbbl, eia_refinery_util_pct, cftc_mm_net) VALUES ({_DAY} - 12, 1, 1, 1, 1, 1)""",
+        eia_spr_stocks_kbbl, eia_refinery_util_pct, eia_crude_exports_kbd, cftc_mm_net) VALUES ({_DAY} - 12, 1, 1, 1, 1, 1, 1)""",
     f"INSERT INTO oil_prices (price_date, brent_close_usd, wti_close_usd) VALUES ({_DAY} - 4, 70, 66)",
     f"INSERT INTO oil_macro_daily (date, dxy_close) VALUES ({_DAY} - 4, 100)",
     f"INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', {_DAY} - 4, 70)",
@@ -109,6 +116,7 @@ _FULL_DAILY_TABLES = (
     f"INSERT INTO port_inbound_daily (port_id, stat_date, inbound_count, updated_at) SELECT 1, d::date, 1, now() FROM {_DAYS}",
     f"INSERT INTO port_presence_daily (port_id, stat_date, data_source) SELECT 1, d::date, 'unknown' FROM {_DAYS}",
     f"INSERT INTO strait_risk_daily (date) SELECT d::date FROM {_DAYS}",
+    f"INSERT INTO fleet_movement_daily (day, shown_ships_rule, calculation) SELECT d::date, 1, 1 FROM {_DAYS}",
     *(snapshot(days_ago) for days_ago in range(11)),
     f"INSERT INTO portwatch_chokepoint_daily (portid, date, portname, n_total, n_tanker, n_cargo, n_container) "
     f"SELECT 'chokepoint1', d::date, 'Suez', 1, 1, 0, 0 FROM {_DAYS} WHERE d < {_DAY} - 5",
@@ -195,13 +203,13 @@ CASES: dict[str, Case] = {
             *(ship(211000000 + i, last_lat=51.9, last_lon=4.2) for i in range(20)),  # Rotterdam
             # The largest barges, with our estimate of their weight: hidden by the rule
             *(ship(205000000 + i, length=135, beam=14, dwt=9000, callsign="'OT5302'") for i in range(_MAX_RIVER_CALLSIGNS + 1)),
-            # The same kind of call sign: with an IMO number, from Japan, and a few barges just over the size
+            # The same kind of call sign: with an IMO number, from Japan, and a few with a known weight
             *(ship(245000000 + i, callsign="'PB4966'", imo=9308065) for i in range(_MAX_RIVER_CALLSIGNS + 1)),
             *(ship(431000000 + i, callsign="'JD2345'") for i in range(_MAX_RIVER_CALLSIGNS + 1)),
-            *(ship(246000000 + i, length=136, beam=18, callsign="'PH6149'") for i in range(_MAX_RIVER_CALLSIGNS)),
+            *(ship(246000000 + i, dwt=9000, dwt_source="'registry'", callsign="'PH6149'") for i in range(_MAX_RIVER_CALLSIGNS)),
         ),
         # As if the rule stopped working: another width
-        bad=tuple(ship(269000000 + i, length=110, beam=24, last_lat=48.2, last_lon=16.4) for i in range(_MAX_SHIPS_FAR_INLAND)),
+        bad=tuple(ship(269000000 + i, length=110, beam=25, last_lat=48.2, last_lon=16.4) for i in range(_MAX_SHIPS_FAR_INLAND)),
         found=_MAX_SHIPS_FAR_INLAND + 1,
     ),
     "sts_recordings_not_joined": Case(
@@ -257,6 +265,7 @@ CASES: dict[str, Case] = {
             sts(211000001, 211000002, sanctioned_vessel="true"), sts(211000002, 211000003, sanctioned_vessel="true"),
             sts(211000004, 211000002, sanctioned_vessel="true"), sts(211000005, 211000002, sanctioned_vessel="false"),
             sts(211000005, 211000002, hours_ago=100, sanctioned_vessel="true"),  # The list may have changed since
+            ship(211000006, imo=9413559), uk_listing("RUS2351", 9413559), sts(211000006, 211000002, sanctioned_vessel="true"),
         ),
         bad=(sts(211000005, 211000002, sanctioned_vessel="true"),),
         found=1,
@@ -266,9 +275,12 @@ CASES: dict[str, Case] = {
             ship(211000001, imo=9308065), ship(211000002), listing(1, imo=9308065),
             sts(211000001, 211000002, sanctioned_vessel="true"),
             sts(211000001, 211000002, sanctioned_vessel="NULL"),  # Not looked at yet
+            ship(211000003, imo=9413559), uk_listing("RUS2351", 9413559),
+            ship(211000004, imo=9562233), uk_listing("RUS9999", 9562233, designated_on="now()::date + 1"),
+            sts(211000004, 211000002, sanctioned_vessel="false"),  # Put on the list after the meeting
         ),
-        bad=(sts(211000002, 211000001, sanctioned_vessel="false"),),
-        found=1,
+        bad=(sts(211000002, 211000001, sanctioned_vessel="false"), sts(211000002, 211000003, sanctioned_vessel="false")),
+        found=2,
     ),
     "deadweight_without_source": Case(
         good=(ship(211000001, dwt=105000, dwt_source="'registry'"), ship(211000002, dwt=105000), ship(211000003)),
@@ -335,6 +347,21 @@ CASES: dict[str, Case] = {
             sts(211000001, 211000002, cargo_from_mmsi=211000003),
         ),
         found=3,
+    ),
+    "prices_on_a_closed_day": Case(
+        good=(
+            "INSERT INTO oil_prices (price_date, brent_close_usd) VALUES ('2026-12-18', 90), ('2026-12-21', 91)",
+            "INSERT INTO oil_macro_daily (date, vix_close) VALUES ('2026-12-18', 15)",
+            "INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', '2026-12-18', 90), "
+            "('CAD=X', '2026-07-05', 1.4)",
+        ),
+        bad=(
+            "INSERT INTO oil_prices (price_date, brent_close_usd) VALUES ('2026-12-20', 88)",
+            "INSERT INTO oil_macro_daily (date, natgas_close) VALUES ('2026-12-20', 3)",
+            "INSERT INTO market_bars_daily (symbol, bar_date, close) VALUES ('BZ=F', '2026-12-20', 88), "
+            "('CAD=X', '2027-01-03', 1.4)",
+        ),
+        found=4,
     ),
     "missing_days": Case(
         good=_FULL_DAILY_TABLES,

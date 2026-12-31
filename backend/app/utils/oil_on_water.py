@@ -9,6 +9,10 @@ Built only from our own AIS. Per ship:
    Unknown with a draft: the draft estimate, wide. Unknown without a draft: the laden share
    of same-size ships we can read, times capacity.
 
+The total is also split by what each ship does (``by_state``), with the states of
+``vessel_state_classifier.py``. A silent ship's state is not known, so it goes under
+``out_of_range`` or ``dark``. The parts add up to the total.
+
 A ship that changed its MMSI is counted once, under the MMSI heard last.
 
 Total = sum of per-ship means. Range = 2 x quadrature sum of per-ship sigmas (random,
@@ -48,17 +52,8 @@ PRIOR_SHARE_SYSTEMATIC = 0.10  # +/- laden-share points for no-draft ships
 UNKNOWN_DRAFT_SIGMA_OF_CAP = 0.20  # sigma for an ambiguous (deadband) draft, as share of capacity
 Z = 2.0                        # ~95% band for the random part
 
-OBSERVATIONS = ("live", "out_of_range", "dark")
-LIVE_STATE_GROUPS = {
-    "in_transit_laden": "underway",
-    "in_transit_ballast": "underway",
-    "in_transit_unknown": "underway",
-    "at_port": "port_or_anchor",
-    "anchored_waiting": "port_or_anchor",
-    "idle_drifting": "port_or_anchor",
-    "floating_storage": "floating_storage",
-    "sts_transfer": "floating_storage",
-}
+SILENT_STATES = ("out_of_range", "dark")
+STATE_NOT_KNOWN = "unknown"    # just heard, but not classified again yet
 
 
 @dataclass(frozen=True)
@@ -81,7 +76,7 @@ class FleetVessel:
 @dataclass(frozen=True)
 class ShipCargo:
     observation: str      # live | out_of_range | dark | expired | excluded
-    group: str            # underway | port_or_anchor | floating_storage | out_of_range | dark
+    state: str            # its operational state; out_of_range | dark when silent; unknown
     basis: str            # vessel_history | class_drafts | full_load | laden_in_doubt | ballast | ambiguous_draft | prior
     barrels: float
     sigma: float
@@ -102,7 +97,7 @@ class OilOnWaterEstimate:
     ships_unknown: int = 0
     random_sigma_bbl: float = 0.0
     systematic_bbl: float = 0.0
-    by_group: dict[str, dict[str, float]] = field(default_factory=dict)
+    by_state: dict[str, dict[str, float]] = field(default_factory=dict)  # state -> ships, bbl
     by_basis: dict[str, dict[str, float]] = field(default_factory=dict)
     by_class: dict[str, dict[str, float]] = field(default_factory=dict)  # hull class -> ships, bbl
     laden_share_by_class: dict[str, float] = field(default_factory=dict)
@@ -129,7 +124,7 @@ class OilOnWaterEstimate:
             "ships_unknown": self.ships_unknown,
             "random_sigma_bbl": round(self.random_sigma_bbl),
             "systematic_bbl": round(self.systematic_bbl),
-            "by_group": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_group.items()},
+            "by_state": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_state.items()},
             "by_basis": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_basis.items()},
             "by_class": {k: {kk: round(vv) for kk, vv in v.items()} for k, v in self.by_class.items()},
             "laden_share_by_class": {k: round(v, 3) for k, v in self.laden_share_by_class.items()},
@@ -155,6 +150,13 @@ def observation_of(v: FleetVessel) -> str:
     if v.eta_hours_ahead is not None and v.eta_hours_ahead < -ETA_GRACE_H and v.age_hours > ETA_GRACE_H:
         return "expired"  # its own ETA has long passed: the voyage is over
     return "dark" if v.gap_status in ("dark", "extended_dark") else "out_of_range"
+
+
+def state_of(v: FleetVessel, observation: str) -> str:
+    if observation != "live":
+        return observation
+    is_known = v.operational_state and v.operational_state not in SILENT_STATES
+    return v.operational_state if is_known else STATE_NOT_KNOWN
 
 
 def _hull_class(v: FleetVessel) -> str:
@@ -187,12 +189,9 @@ def ship_cargo(v: FleetVessel, shares: dict[str, float]) -> Optional[ShipCargo]:
     if capacity is None or capacity <= 0:
         return None
     obs = observation_of(v)
-    if obs == "live":
-        group = LIVE_STATE_GROUPS.get(v.operational_state or "", "underway")
-    else:
-        group = obs
+    state = state_of(v, obs)
     if obs == "expired":
-        return ShipCargo(obs, group, "expired", 0.0, 0.0, capacity)
+        return ShipCargo(obs, state, "expired", 0.0, 0.0, capacity)
 
     status = v.cargo_status if v.cargo_status in ("laden", "ballast") else "unknown"
     est = estimate_cargo_on_board(
@@ -205,18 +204,18 @@ def ship_cargo(v: FleetVessel, shares: dict[str, float]) -> Optional[ShipCargo]:
         assume_laden=status == "laden",
     )
     if status == "ballast":
-        return ShipCargo(obs, group, "ballast", 0.0, 0.0, capacity)
+        return ShipCargo(obs, state, "ballast", 0.0, 0.0, capacity)
     if status == "laden" and est is not None:
         if est.basis == LADEN_IN_DOUBT:
             sigma = UNKNOWN_DRAFT_SIGMA_OF_CAP * capacity
         else:
             sigma = est.barrels * FILL_BASIS_REL_ERROR[est.basis] / Z
-        return ShipCargo(obs, group, est.basis, est.barrels, sigma, capacity)
+        return ShipCargo(obs, state, est.basis, est.barrels, sigma, capacity)
     if est is not None:  # unknown status, draft in the ambiguous middle
-        return ShipCargo(obs, group, "ambiguous_draft", est.barrels, UNKNOWN_DRAFT_SIGMA_OF_CAP * capacity, capacity)
+        return ShipCargo(obs, state, "ambiguous_draft", est.barrels, UNKNOWN_DRAFT_SIGMA_OF_CAP * capacity, capacity)
     p = shares.get(_hull_class(v), shares.get("*", DEFAULT_LADEN_SHARE))
     full = LADEN_FILL * capacity
-    return ShipCargo(obs, group, "prior", p * full, full * math.sqrt(p * (1 - p)), capacity)
+    return ShipCargo(obs, state, "prior", p * full, full * math.sqrt(p * (1 - p)), capacity)
 
 
 def estimate_oil_on_water(vessels: list[FleetVessel]) -> OilOnWaterEstimate:
@@ -260,7 +259,7 @@ def estimate_oil_on_water(vessels: list[FleetVessel]) -> OilOnWaterEstimate:
             prior_full_bbl += LADEN_FILL * sc.capacity
         out.total_bbl += sc.barrels
         var += sc.sigma**2
-        for bucket, key in ((out.by_group, sc.group), (out.by_basis, sc.basis), (out.by_class, cls)):
+        for bucket, key in ((out.by_state, sc.state), (out.by_basis, sc.basis), (out.by_class, cls)):
             b = bucket.setdefault(key, {"ships": 0, "bbl": 0.0})
             b["ships"] += 1
             b["bbl"] += sc.barrels

@@ -68,9 +68,7 @@ async def async_test_global_oil_feature_builder_logic():
             assert snapshot.total_active_vessels == 3
             assert snapshot.vessels_in_transit == 2
             assert snapshot.vessels_at_port == 1
-            assert snapshot.avg_fleet_speed == 7.5
             assert snapshot.vessels_idle_gt_48h == 1
-            assert snapshot.dark_vessels_count == 1
             assert snapshot.resolved_gaps_24h == 1
             assert snapshot.avg_gap_duration_hours == 8.0
             assert snapshot.sts_events_24h == 2

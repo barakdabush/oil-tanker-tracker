@@ -6,6 +6,7 @@ All schemas are re-exported here so existing imports like
 
 from app.schemas.vessel import (  # noqa: F401
     SanctionMatch,
+    SanctionsListAge,
     VesselBase,
     VesselResponse,
     VesselListResponse,
@@ -59,6 +60,7 @@ from app.schemas.schedule import (  # noqa: F401
 
 __all__ = [
     "SanctionMatch",
+    "SanctionsListAge",
     "VesselBase",
     "VesselResponse",
     "VesselListResponse",

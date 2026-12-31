@@ -22,18 +22,20 @@ on two lines"
 9000004,,,Tanker,
 """
 
-NO_TYPE = {"tanker_type": None, "tanker_type_source": None}
+NO_TYPE = {"tanker_type": None, "tanker_type_source": None, "is_other_ship": None}
 
 
 def _ship(**overrides):
     ship = dict(name="ATLAS", length=333.0, beam=60.0, dwt=None, dwt_source=None, is_gas_carrier=None,
-                registered_draft=None, max_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None)
+                registered_draft=None, max_draft=None, tanker_type=None, tanker_type_source=None, last_seen=None,
+                mmsi=311000001, is_other_ship=None)
     return SimpleNamespace(**(ship | overrides))
 
 
 def _match(entry, **overrides):
     ship = vars(_ship(**overrides))
-    for column in ("is_gas_carrier", "registered_draft", "dwt", "max_draft", "tanker_type", "tanker_type_source", "last_seen"):
+    for column in ("is_gas_carrier", "registered_draft", "dwt", "max_draft", "tanker_type", "tanker_type_source", "last_seen",
+                   "mmsi", "is_other_ship"):
         ship.pop(column)
     return match_registry(entry, **ship)
 
@@ -90,7 +92,7 @@ def test_ship_already_up_to_date_is_not_written_again():
     entry = RegistryEntry(1, "Crude Oil Tanker", 299_000, 160_000)
     changes = changes_for_vessel(_ship(), entry)
     assert changes == {"dwt": 299_000, "dwt_source": "registry", "is_gas_carrier": False, "registered_draft": None,
-                       "tanker_type": "crude", "tanker_type_source": "registry"}
+                       "tanker_type": "crude", "tanker_type_source": "registry", "is_other_ship": None}
     assert changes_for_vessel(_ship(**changes), entry) is None
 
 
@@ -150,9 +152,10 @@ async def test_register_is_still_used_when_the_us_list_fails(monkeypatch):
 def test_feeds_never_replace_a_sourced_deadweight():
     row = {"mmsi": 1, "dwt": 47_300.0, "dwt_source": "hormuz_now", "length": 183.0}
     sql = str(_vessel_upsert([row], set(row)).compile(dialect=postgresql.dialect()))
-    for column in ("dwt", "dwt_source"):
+    for number, column in enumerate(("dwt", "dwt_source"), start=1):
         assert (
-            f"{column} = CASE WHEN (vessels.dwt_source IS NOT NULL) THEN vessels.{column} "
+            f"{column} = CASE WHEN (vessels.dwt_source IS NOT NULL AND (vessels.dwt_source != %(dwt_source_{number})s "
+            f"OR excluded.dwt_source IS NULL)) THEN vessels.{column} "
             f"ELSE coalesce(excluded.{column}, vessels.{column}) END"
         ) in sql
     assert "length = coalesce(excluded.length, vessels.length)" in sql

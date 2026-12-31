@@ -1,4 +1,4 @@
-"""Daily OHLCV bar fetcher for the deep forecaster.
+"""Daily OHLCV bar fetcher, for the chance of a big oil price move and the Brent price in the analytics.
 
 Pulls full Open/High/Low/Close/Volume history (up to ~20y, ``range=max``) from Yahoo Finance
 for the energy complex plus cross-market covariates, and upserts into ``market_bars_daily``.
@@ -19,13 +19,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.models.market_bars import MarketBarDaily
+from app.utils.price_day import price_day
 
 logger = logging.getLogger(__name__)
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 RUN_INTERVAL_SECONDS = 6 * 60 * 60
 
-# Pooled forecast targets (energy complex) + covariate-only series.
+# The energy complex, and series that move with it.
 ENERGY_ASSET_SYMBOLS: tuple[str, ...] = ("BZ=F", "CL=F", "RB=F", "HO=F", "NG=F")
 COVARIATE_SYMBOLS: tuple[str, ...] = (
     "DX-Y.NYB", "^VIX", "^OVX", "FRO", "STNG", "XLE", "HG=F", "FXI", "^TNX",
@@ -47,7 +48,7 @@ def _finite(x: Any) -> Optional[float]:
 def parse_yahoo_ohlcv(symbol: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Parse a Yahoo chart payload into ``market_bars_daily`` row dicts (pure, unit-testable).
 
-    Bars without a valid close are dropped. Inconsistent OHLC (high < low, or open/close
+    Bars without a valid close, and quotes that belong to no trading day (``price_day``), are dropped. Inconsistent OHLC (high < low, or open/close
     outside [low, high]) is repaired by clamping so range-based estimators never see NaN/negatives.
     Duplicate dates keep the last bar.
     """
@@ -75,7 +76,9 @@ def parse_yahoo_ohlcv(symbol: str, payload: dict[str, Any]) -> list[dict[str, An
         l = l if (l is not None and l > 0) else min(o, c)
         h = max(h, o, c, l)
         l = min(l, o, c, h)
-        d = datetime.fromtimestamp(ts, tz=timezone.utc).date()
+        d = price_day(symbol, ts, chart)
+        if d is None:
+            continue
         by_date[d] = {
             "symbol": symbol,
             "bar_date": d,

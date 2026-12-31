@@ -1,10 +1,8 @@
-"""Data Quality & Integrity Audit Pipeline for Oil Price Forecasting.
+"""Checks the stored market data behind our price and market pages, on demand for an admin.
 
-Validates raw PostgreSQL tables (oil_prices, oil_macro_daily, oil_fundamentals_weekly,
-portwatch_chokepoint_daily, news_events) AND the assembled 47-feature ML matrix for:
-1. Completeness (null rates, date span, staleness, cross-table join alignment)
-2. Sanity & Outliers (impossible values, >15% single-day jumps, stuck/flatlined series)
-3. Temporal Distribution Drift (train-half vs recent-half z-shift to catch source drift)
+Reads oil_prices, oil_macro_daily, oil_fundamentals_weekly, portwatch_chokepoint_daily and news_events, and reports:
+1. Completeness: missing values, first and last day, days that one table has and the other has not.
+2. Impossible values, large one-day jumps and series that stay the same too long.
 """
 
 from __future__ import annotations
@@ -24,15 +22,9 @@ from app.models.global_oil_features import (
     OilMacroDaily,
     OilPrice,
 )
-from app.services.gbt_oil_model import (
-    ALL_CANDIDATE_FEATURE_NAMES,
-    FEATURE_METADATA,
-    ORTHOGONAL_FEATURE_NAMES,
-    build_gbt_feature_matrix,
-)
-from app.services.news_predictor import build_news_analog_memory
-from app.services.oil_price_predictor import _assemble_gbt_daily_rows
-from app.services.portwatch_fetcher import PRICE_MODEL_PORTIDS
+from app.models.news import NewsEvent
+from app.services.heavy_reports import plain_rows, run_heavy
+from app.services.portwatch_fetcher import SUMMED_PORTIDS
 
 
 def _max_consecutive_equal(values: list[Optional[float]]) -> int:
@@ -150,113 +142,9 @@ def _audit_numeric_series(
     }
 
 
-def audit_feature_matrix(
-    daily_rows: list[dict[str, Any]],
-    price_key: str = "brent_close_usd",
-) -> list[dict[str, Any]]:
-    """Audit all 47 candidate features for NaN rates, zero-variance, and train-vs-recent drift."""
-    X, _, _ = build_gbt_feature_matrix(
-        daily_rows,
-        price_key=price_key,
-        include_all_candidates=True,
-    )
-    n = X.shape[0]
-    if n == 0:
-        return []
-    mid = n // 2
-    ortho_set = set(ORTHOGONAL_FEATURE_NAMES)
-    out: list[dict[str, Any]] = []
-
-    for j, fname in enumerate(ALL_CANDIDATE_FEATURE_NAMES):
-        col = X[:, j]
-        valid = col[np.isfinite(col)]
-        nan_pct = round(((n - len(valid)) / n) * 100.0, 2)
-        label, group = FEATURE_METADATA.get(fname, (fname, "Other"))
-
-        if len(valid) < 10:
-            out.append({
-                "feature": fname,
-                "label": label,
-                "group": group,
-                "in_10f_model": fname in ortho_set,
-                "nan_pct": nan_pct,
-                "std": 0.0,
-                "drift_z": None,
-                "status": "CRITICAL",
-                "issue": f"Insufficient valid values ({len(valid)}/{n})",
-            })
-            continue
-
-        std_all = float(np.std(valid))
-        mean_all = float(np.mean(valid))
-        skew: Optional[float] = None
-        kurt: Optional[float] = None
-        outlier_pct: float = 0.0
-        max_abs_z: Optional[float] = None
-        if std_all > 1e-9:
-            z_vals = (valid - mean_all) / std_all
-            skew = round(float(np.mean(z_vals ** 3)), 2)
-            kurt = round(float(np.mean(z_vals ** 4) - 3.0), 2)
-            outlier_pct = round(float(np.mean(np.abs(z_vals) > 3.0)) * 100.0, 2)
-            max_abs_z = round(float(np.max(np.abs(z_vals))), 2)
-
-        needs_robust = (
-            (skew is not None and abs(skew) >= 1.5)
-            or (kurt is not None and kurt >= 5.0)
-            or (max_abs_z is not None and max_abs_z >= 5.0)
-        )
-        recommended_scaler = "RobustScaler + Clip" if needs_robust else "StandardScaler OK"
-
-        early = col[:mid]
-        late = col[mid:]
-        early_v = early[np.isfinite(early)]
-        late_v = late[np.isfinite(late)]
-        drift_z: Optional[float] = None
-        if len(early_v) >= 20 and len(late_v) >= 20 and std_all > 1e-9:
-            drift_z = round(abs(float(np.mean(late_v)) - float(np.mean(early_v))) / std_all, 2)
-
-        status = "PASS"
-        issue = None
-        if nan_pct >= 25.0:
-            status = "CRITICAL"
-            issue = f"{nan_pct}% NaN in feature matrix"
-        elif std_all <= 1e-9:
-            status = "CRITICAL"
-            issue = "Zero variance (constant feature)"
-        elif drift_z is not None and drift_z >= 1.0:
-            status = "WARNING"
-            issue = f"Distribution shift between first half & second half (drift={drift_z}σ)"
-        elif needs_robust:
-            status = "WARNING"
-            issue = f"Non-normal distribution (skew={skew}, kurt={kurt}, max|z|={max_abs_z}) — use RobustScaler + Clip"
-        elif nan_pct >= 8.0:
-            status = "WARNING"
-            issue = f"{nan_pct}% NaN (mostly warmup or missing history)"
-
-        out.append({
-            "feature": fname,
-            "label": label,
-            "group": group,
-            "in_10f_model": fname in ortho_set,
-            "nan_pct": nan_pct,
-            "std": round(std_all, 4),
-            "skewness": skew,
-            "excess_kurtosis": kurt,
-            "outlier_pct_gt_3sigma": outlier_pct,
-            "max_abs_z": max_abs_z,
-            "recommended_scaler": recommended_scaler,
-            "drift_z": drift_z,
-            "status": status,
-            "issue": issue,
-        })
-
-    return out
-
-
 async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
-    """Run full end-to-end data quality & integrity audit across all forecasting tables & ML features."""
+    """Load the last five years of market data and news, and check them."""
     now = datetime.now(timezone.utc)
-    today = now.date()
     cutoff_5y = (now - timedelta(days=1850)).date()
 
     price_rows = list(
@@ -295,11 +183,31 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
                     PortWatchChokepointDaily.n_tanker,
                     PortWatchChokepointDaily.capacity_tanker,
                 )
-                .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(PRICE_MODEL_PORTIDS))
+                .where(PortWatchChokepointDaily.date >= cutoff_5y, PortWatchChokepointDaily.portid.in_(SUMMED_PORTIDS))
             )
         ).all()
     )
-    memory = await build_news_analog_memory(db, symbol="BZ=F")
+    news_rows = (
+        await db.execute(
+            select(NewsEvent.market_aligned_at, NewsEvent.effective_direction).where(NewsEvent.first_seen_at >= now - timedelta(days=1850))
+        )
+    ).all()
+    return await run_heavy(
+        _audit_loaded_tables,
+        now, plain_rows(price_rows), plain_rows(macro_rows), plain_rows(fund_rows), pw_rows, news_rows,
+    )
+
+
+def _audit_loaded_tables(
+    now: datetime,
+    price_rows: list[Any],
+    macro_rows: list[Any],
+    fund_rows: list[Any],
+    pw_rows: list[Any],
+    news_rows: list[Any],
+) -> dict[str, Any]:
+    """Check the loaded rows of every table."""
+    today = now.date()
 
     # 1. Oil Prices Audit
     p_dates = [p.price_date for p in price_rows]
@@ -322,7 +230,6 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
 
     # 2. Macro Daily Audit & Join Alignment
     m_dates = [m.date for m in macro_rows]
-    macro_by_date = {m.date: m for m in macro_rows}
     price_date_set = set(p_dates)
     macro_date_set = set(m_dates)
     missing_macro_on_price_days = len(price_date_set - macro_date_set)
@@ -420,18 +327,8 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
     ]
 
     # 5. News Events Temporal Coverage Audit
-    news_by_year = Counter(r.market_aligned_at.year for r in memory.records)
-    news_nonzero_dir = sum(1 for r in memory.records if abs(r.effective_direction) > 0.05)
-
-    # 6. Full 47-Feature Matrix Audit
-    daily_rows = _assemble_gbt_daily_rows(
-        price_rows=price_rows,
-        macro_by_date=macro_by_date,
-        pw_by_date=pw_by_date,
-        fundamentals_rows=fund_rows,
-        news_records=memory.records,
-    )
-    feature_audits = audit_feature_matrix(daily_rows, price_key="brent_close_usd")
+    news_by_year = Counter(r.market_aligned_at.year for r in news_rows)
+    news_nonzero_dir = sum(1 for r in news_rows if abs(r.effective_direction or 0.0) > 0.05)
 
     # Collect actionable findings
     findings: list[dict[str, str]] = []
@@ -462,14 +359,6 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
                     "message": "; ".join(item["issues"]),
                 })
 
-    drifted_features = [f for f in feature_audits if f["status"] != "PASS"]
-    for f in drifted_features:
-        findings.append({
-            "severity": f["status"],
-            "area": f"feature.{f['feature']}",
-            "message": f["issue"] or f["status"],
-        })
-
     crit_n = sum(1 for x in findings if x["severity"] == "CRITICAL")
     warn_n = sum(1 for x in findings if x["severity"] == "WARNING")
     health_score = max(0, 100 - crit_n * 15 - warn_n * 3)
@@ -490,8 +379,8 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
             "eia_weeks": len(eia_rows),
         },
         "news_coverage": {
-            "total_events": len(memory.records),
-            "nonzero_direction_pct": round((news_nonzero_dir / max(1, len(memory.records))) * 100.0, 1),
+            "total_events": len(news_rows),
+            "nonzero_direction_pct": round((news_nonzero_dir / max(1, len(news_rows))) * 100.0, 1),
             "events_by_year": dict(sorted(news_by_year.items())),
         },
         "findings": findings,
@@ -501,134 +390,4 @@ async def run_data_quality_audit(db: AsyncSession) -> dict[str, Any]:
             "oil_fundamentals_weekly": fund_audits,
             "portwatch": pw_audits,
         },
-        "feature_matrix": feature_audits,
     }
-
-
-async def build_spike_forensics_report(
-    db: AsyncSession,
-    symbol: str = "BZ=F",
-    top_n: int = 3,
-    horizon_days: int = 5,
-    min_separation_days: int = 45,
-) -> dict[str, Any]:
-    """Find the top N distinct historical upward price spikes and inspect all 7-day pre-spike precursors.
-
-    For each spike starting at trading day ``t`` (measured by forward ``horizon_days`` return),
-    extracts strictly backward-looking pre-spike state at ``t`` (macro, crack spread, curve,
-    PortWatch physical tankers, CFTC, EIA storage, and top pre-spike news headlines from
-    ``t - 7d .. t``) plus z-scores relative to the 5-year distribution.
-    """
-    from app.services.oil_price_predictor import _load_5y_daily_rows
-
-    price_key = "brent_close_usd" if symbol == "BZ=F" else "wti_close_usd"
-    daily_rows, _ = await _load_5y_daily_rows(db, symbol=symbol)
-    memory = await build_news_analog_memory(db, symbol=symbol)
-
-    priced = [r for r in daily_rows if r.get(price_key) is not None and float(r[price_key]) > 0]
-    n = len(priced)
-    if n < horizon_days + 30:
-        return {"symbol": symbol, "spikes": []}
-
-    # Build full 47-feature matrix for standardized precursor z-scores
-    X, prices, dates = build_gbt_feature_matrix(
-        priced,
-        price_key=price_key,
-        include_all_candidates=True,
-    )
-    col_meds = np.nanmedian(X, axis=0)
-    col_iqrs = np.nanpercentile(X, 75, axis=0) - np.nanpercentile(X, 25, axis=0)
-    col_iqrs = np.where(np.isfinite(col_iqrs) & (col_iqrs > 1e-9), col_iqrs, 1.0)
-
-    # Candidate forward H-day returns (skip first 40 warmup days)
-    candidates: list[tuple[float, int]] = []
-    for i in range(40, n - horizon_days):
-        ret_pct = ((prices[i + horizon_days] / prices[i]) - 1.0) * 100.0
-        candidates.append((ret_pct, i))
-    candidates.sort(key=lambda x: x[0], reverse=True)
-
-    # Greedily select top_n distinct spikes separated by at least min_separation_days
-    chosen: list[tuple[float, int]] = []
-    for ret_pct, idx in candidates:
-        d = dates[idx]
-        if all(abs((d - dates[prev_idx]).days) >= min_separation_days for _, prev_idx in chosen):
-            chosen.append((ret_pct, idx))
-            if len(chosen) >= top_n:
-                break
-
-    spikes_out: list[dict[str, Any]] = []
-    for rank, (ret_pct, idx) in enumerate(chosen, 1):
-        start_d = dates[idx]
-        end_d = dates[idx + horizon_days]
-        row = priced[idx]
-        prev_5_row = priced[max(0, idx - 5)]
-
-        # Pre-spike 7-day window news headlines (strictly <= start_d, zero leakage)
-        win_start = start_d - timedelta(days=7)
-        pre_news = [
-            r for r in memory.records
-            if win_start <= r.market_aligned_at.date() <= start_d
-        ]
-        pre_news.sort(key=lambda r: r.prior_rank_score, reverse=True)
-
-        # Robust z-scores of all 47 features right before the spike (day idx)
-        precursors: list[dict[str, Any]] = []
-        for j, fname in enumerate(ALL_CANDIDATE_FEATURE_NAMES):
-            val = X[idx, j]
-            if not math.isfinite(val) or not math.isfinite(col_meds[j]):
-                continue
-            rz = round(float((val - col_meds[j]) / col_iqrs[j]), 2)
-            label, group = FEATURE_METADATA.get(fname, (fname, "Other"))
-            precursors.append({
-                "feature": fname,
-                "label": label,
-                "group": group,
-                "value": round(float(val), 4),
-                "median": round(float(col_meds[j]), 4),
-                "robust_z": rz,
-            })
-        precursors.sort(key=lambda x: abs(x["robust_z"]), reverse=True)
-
-        spikes_out.append({
-            "rank": rank,
-            "spike_start_date": start_d.isoformat(),
-            "spike_end_date": end_d.isoformat(),
-            "price_before_usd": round(float(prices[idx]), 2),
-            "price_after_usd": round(float(prices[idx + horizon_days]), 2),
-            "forward_return_pct": round(ret_pct, 2),
-            "pre_spike_snapshot": {
-                "crack_spread_321_usd": row.get("crack_spread_321_usd"),
-                "crack_5d_chg": (
-                    round(row["crack_spread_321_usd"] - prev_5_row["crack_spread_321_usd"], 2)
-                    if (row.get("crack_spread_321_usd") is not None and prev_5_row.get("crack_spread_321_usd") is not None)
-                    else None
-                ),
-                "brent_wti_spread_usd": row.get("brent_wti_spread_usd"),
-                "vix_close": row.get("vix_close"),
-                "dxy_close": row.get("dxy_close"),
-                "tanker_etf_close": row.get("tanker_etf_close"),
-                "cftc_mm_net_pct_oi": row.get("cftc_mm_net_pct_oi"),
-                "eia_crude_stocks_chg_kbbl": row.get("eia_crude_stocks_chg_kbbl"),
-                "pw_hormuz_tankers": row.get("pw_hormuz_tankers"),
-                "pw_global_tankers": row.get("pw_global_tankers"),
-            },
-            "top_anomalous_precursors": precursors[:10],
-            "pre_spike_news_count_7d": len(pre_news),
-            "pre_spike_news_top8": [
-                {
-                    "date": r.market_aligned_at.date().isoformat(),
-                    "event_type": r.event_type,
-                    "direction": round(r.effective_direction, 2),
-                    "rank_score": round(r.prior_rank_score, 1),
-                    "headline": r.headline[:160],
-                }
-                for r in pre_news[:8]
-            ],
-        })
-
-    return {
-        "symbol": symbol,
-        "horizon_days": horizon_days,
-        "spikes": spikes_out,
-    }
-

@@ -265,8 +265,9 @@ FILL_BASIS_REL_ERROR = {
 LADEN_IN_DOUBT = "laden_in_doubt"
 _DOUBT_BELOW = 0.4  # of the way from the empty to the full draft
 # Stored with each estimate, so that charts can show the day the calculation changed.
-# 2: a loaded ship is weighed against its own full draft. Older estimates have no number.
-CARGO_CALCULATION = 2
+# 2: a loaded ship is weighed against its own full draft. 3: deadweights borrowed from sister ships.
+# Older estimates have no number.
+CARGO_CALCULATION = 3
 
 
 @dataclass(frozen=True)
@@ -426,23 +427,73 @@ def estimate_cargo_on_board(
     )
 
 
+def _laden_share(draft_m: float, limits: tuple[float, float]) -> float:
+    """0 at the draft of an empty ship, 1 at a laden one, and in between where the draft does not tell."""
+    ballast_max, laden_min = limits
+    return min(1.0, max(0.0, (draft_m - ballast_max) / (laden_min - ballast_max)))
+
+
+def estimate_cargo_moved(
+    draft_before: float,
+    draft_after: float,
+    *,
+    own_empty_draft: Optional[float],
+    own_full_draft: Optional[float],
+    length_m: Optional[float],
+    beam_m: Optional[float],
+    dwt: Optional[float],
+    is_gas_carrier: bool = False,
+) -> Optional[float]:
+    """Barrels loaded or discharged between two drafts of a ship.
+
+    An empty ship is deep because of ballast water, which she pumps out while she loads. So from empty to laden the
+    draft changes much less than the cargo, and the cargo is what a laden ship at the deeper draft carries. When she
+    was laden before as well, or empty after as well, the change of the draft is all there is to go by.
+    Gas carriers are too light for that, so for them it is always the change of the draft.
+    """
+    by_draft = estimate_cargo_volume(length_m or 0.0, beam_m or 0.0, draft_after - draft_before)
+    capacity = estimate_laden_barrels_from_dwt(dwt, length_m=length_m, beam_m=beam_m)
+    limits = get_class_laden_ballast_thresholds(_effective_hull_length(length_m, beam_m))
+    if capacity is None or not by_draft:
+        return by_draft or None
+    by_draft = min(by_draft, capacity)
+    if is_gas_carrier or limits is None:
+        return by_draft
+    light, deep = sorted((draft_before, draft_after))
+    on_board = estimate_cargo_on_board(
+        deep, own_empty_draft=own_empty_draft, own_full_draft=own_full_draft, length_m=length_m, beam_m=beam_m, dwt=dwt,
+        assume_laden=True,
+    )
+    if on_board is None:
+        return by_draft
+    from_empty_to_laden = _laden_share(deep, limits) * (1 - _laden_share(light, limits))
+    return round(by_draft + from_empty_to_laden * max(0.0, on_board.barrels - by_draft), 0)
+
+
 DWT_SOURCE_REGISTRY = "registry"
 DWT_SOURCE_US_FLEET = "us_fleet_list"
 DWT_SOURCE_HORMUZ_NOW = "hormuz_now"
 _DWT_SOURCES_BY_IMO = (DWT_SOURCE_REGISTRY, DWT_SOURCE_US_FLEET)
 DWT_SOURCE_GROSS_TONNAGE = "gross_tonnage"  # an estimate, but from the ship's registered tonnage
 # Relative ± error of the deadweight itself, by where it came from.
+DWT_SOURCE_SISTERS = "sister_ships"  # an estimate: the median of register ships of the same size
 _DWT_REL_ERROR = {
     DWT_SOURCE_REGISTRY: 0.02,
     DWT_SOURCE_US_FLEET: 0.02,
     DWT_SOURCE_HORMUZ_NOW: 0.05,
     DWT_SOURCE_GROSS_TONNAGE: 0.10,
+    DWT_SOURCE_SISTERS: 0.15,
 }
 
 
 def sourced_dwt(dwt: Optional[float], dwt_source: Optional[str]) -> Optional[float]:
     """The deadweight to show for one ship: None when it is only our guess from length × beam."""
     return dwt if dwt_source else None
+
+
+def own_dwt(dwt: Optional[float], dwt_source: Optional[str]) -> Optional[float]:
+    """`sourced_dwt` without the figure borrowed from sister ships: what is known about this very ship."""
+    return None if dwt_source == DWT_SOURCE_SISTERS else sourced_dwt(dwt, dwt_source)
 
 
 @dataclass(frozen=True)

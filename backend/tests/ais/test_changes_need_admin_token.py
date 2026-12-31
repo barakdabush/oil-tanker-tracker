@@ -12,7 +12,6 @@ from app.main import app
 OPEN_ROUTES = {
     "/api/vessels/estimated-routes",  # Only calculates
     "/api/agent-intel/briefings",  # Has its own token (AGENT_BRIEFING_TOKEN)
-    "/api/forecast/upload-deep-model",  # Checks the admin token itself
 }
 JOBS = [
     "/api/chokepoints/recalculate",
@@ -23,10 +22,8 @@ JOBS = [
     "/api/vessels/cleanup-positions",
     "/api/vessels/cleanup-duplicates",
     "/api/vessels/cleanup-synthetic-duplicates",
-    "/api/forecast/retrain",
     "/api/forecast/backfill-bars",
     "/api/forecast/backfill-macro",
-    "/api/forecast/upload-deep-model",
 ]
 
 

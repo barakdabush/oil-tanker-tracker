@@ -1,21 +1,37 @@
 """Vessel-related Pydantic schemas."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
 
-class SanctionMatch(BaseModel):
-    """Why a ship is, or may be, on the US (OFAC) list."""
+SanctionsListName = Literal["US", "UK"]
 
+
+class SanctionMatch(BaseModel):
+    """Why a ship is, or may be, on a sanctions list. On several, the surest comes first, then the US."""
+
+    listed_by: SanctionsListName
     certain: bool  # False: only possibly the listed ship, so never "sanctioned"
-    program: str
+    program: str  # of this list
     listed_name: str  # the name on the list, which can be an old one
     matched_on: Literal["imo", "mmsi"]
     matched_number: int
     confirmed_by: Optional[Literal["imo", "name", "callsign"]] = None  # None: the MMSI alone matches
     same_ship_mmsi: Optional[int] = None  # the other MMSI that links this ship to the list
+    measures: Optional[str] = None  # what the list imposes, in its own words; None when it doesn't say
+    listed_since: Optional[date] = None  # None when the list doesn't say
+    also_listed: list["SanctionMatch"] = []  # the match on each other list, which can be less sure
+
+
+class SanctionsListAge(BaseModel):
+    """How old our copy of a sanctions list is."""
+
+    listed_by: SanctionsListName
+    ships: int
+    list_date: Optional[date] = None  # the date on the list itself; the US file has none
+    checked_at: datetime  # when we last saw that our copy is the newest
 
 
 class VesselBase(BaseModel):
@@ -46,8 +62,8 @@ class VesselResponse(VesselBase):
     current_port_id: Optional[int] = None
     current_port_name: Optional[str] = None
     cargo_status: Optional[str] = None
-    is_sanctioned: bool = False
-    sanctions_program: Optional[str] = None
+    is_sanctioned: bool = False  # surely on at least one list
+    sanctions_program: Optional[str] = None  # of the first list; the others are in sanction.also_listed
     sanction: Optional[SanctionMatch] = None  # the reason; also set when it is not certain
     resolved_locode: Optional[str] = None
     resolved_destination_name: Optional[str] = None
@@ -59,7 +75,7 @@ class VesselResponse(VesselBase):
     effective_eta: Optional[datetime] = None
     eta_source: Optional[str] = None  # reported | calculated | none
     eta_is_stale: bool = False
-    # registry | us_fleet_list | hormuz_now | gross_tonnage (an estimate); None = unknown, and so is dwt
+    # registry | us_fleet_list | hormuz_now | gross_tonnage, sister_ships (estimates); None = unknown, and so is dwt
     dwt_source: Optional[str] = None
     # crude | product | chemical | lng | lpg | special; None = unknown
     tanker_type: Optional[str] = None

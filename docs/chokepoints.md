@@ -16,8 +16,8 @@ no waiting time between two passages: a ship can only pass again after it went b
 
 Until December 2026 every ship that entered an area counted, and again after 12 hours. That was up to 5 times too
 much. The past 180 days are counted again from the stored positions. Those reach back to 25 March 2026, with a hole from
-the middle of May to the end of August, when nothing was stored. The old rows are still in `chokepoint_transits`, only for the price model, which learned from
-them.
+the middle of May to the end of August, when nothing was stored. The old rows are still in `chokepoint_transits`, but no
+page shows them.
 
 ## Checked against IMF PortWatch
 
@@ -69,6 +69,15 @@ A test on a part of the positions must say so.
 Our count is a minimum. We lose many ships in the Bosporus. In the test, one direction was heard better in Malacca
 (190 to East Asia, 288 back) and Gibraltar (172 in, 112 out), so the two directions there are not proven. In Hormuz
 ships switch off for hours; the 16 passages that the test found were followed one by one.
+
+## Replay a count
+
+On the analytics page a place with our own count has "Replay on the map". It shows one day, or the last 24 hours,
+with only the counting line and the counted ships. A counter goes up at the time of each stored passage, so it ends
+on the same numbers as the chart (`chokepoint_replay.py`). After a silence at the line that time is an estimate, and
+the screen says so.
+
+The satellite count of PortWatch has no ships or times, so it cannot be replayed.
 
 ## Two sources, never added
 

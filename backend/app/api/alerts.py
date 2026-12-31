@@ -22,6 +22,8 @@ from app.services.hull_identity import load_hull
 from app.services.ship_records import of_shown_ship
 from app.services.sts_journey import build_sts_journey
 from app.services.sts_meetings import load_joined_event
+from app.utils.dark_ships import possibly_dark
+from app.utils.utc_days import start_of_day
 
 router = APIRouter()
 
@@ -49,7 +51,7 @@ async def list_dark_fleet(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List vessels currently dark or with recent AIS gaps (prioritizing dark/extended_dark)."""
+    """Silent ships: first those that are possibly dark, then those silent in port, at anchor or for an unclear reason."""
     query = select(AISGap, Vessel.name.label("vessel_name")).outerjoin(
         Vessel, Vessel.mmsi == AISGap.mmsi
     ).where(of_shown_ship(AISGap.mmsi))
@@ -70,7 +72,7 @@ async def list_dark_fleet(
         (AISGap.status == "monitoring", 2),
         else_=3,
     )
-    query = query.order_by(severity_rank, desc(AISGap.gap_start)).limit(limit)
+    query = query.order_by(desc(possibly_dark(AISGap)), severity_rank, desc(AISGap.gap_start)).limit(limit)
     result = await db.execute(query)
     rows = result.all()
     items: list[AISGapResponse] = []
@@ -122,7 +124,7 @@ async def list_sts_events(
     # hundreds of newer detected rows.
     events = await load_valid_sts_events(
         db,
-        start=datetime.now(timezone.utc) - timedelta(days=days),
+        start=start_of_day(datetime.now(timezone.utc), days),  # The Alerts page counts them per day
         statuses=statuses,
         deduplicate=deduplicate,
         limit=limit,

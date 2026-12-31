@@ -1,6 +1,5 @@
 """Application configuration via environment variables."""
 
-from datetime import date
 
 from pydantic_settings import BaseSettings
 
@@ -13,19 +12,9 @@ class Settings(BaseSettings):
     AIS_API_KEY: str = "your_aisstream_api_key_here"
     EIA_API_KEY: str = "your_eia_api_key_here"
 
-    # Forecast validation gate: a model is only shown if its stored backtest clears these limits.
-    FORECAST_GATE_ENABLED: bool = True
-    FORECAST_GATE_REPORT_PATH: str = "data/forecast_gate_report.json"  # output of scripts.pillar_backtest --out
-    FORECAST_GATE_HORIZON: str = "5d"
-    FORECAST_GATE_MIN_SAMPLES: int = 30
-    FORECAST_GATE_MIN_SKILL_PCT: float = 0.0       # MAE improvement vs random walk must exceed this
-    FORECAST_GATE_MAX_DM_P: float = 0.05           # Diebold-Mariano p-value must be below this
-    FORECAST_GATE_MIN_COVERAGE_PCT: float = 55.0   # 1-sigma band coverage sanity range (nominal ~68%)
-    FORECAST_GATE_MAX_COVERAGE_PCT: float = 82.0
-    FORECAST_GATE_MAX_REPORT_AGE_DAYS: int = 45    # older reports count as unvalidated
-    FORECAST_GATE_HIDE_UNVALIDATED: bool = True    # models with no/stale/thin backtest stay hidden until filled
-
     # AIS ingestion settings
+    # aisstream.io is deprecated and switched off; its key and coverage settings below apply only when on
+    AISSTREAM_ENABLED: bool = False
     AIS_WS_URL: str = "wss://stream.aisstream.io/v0/stream"
     # aisstream coverage: "zones" | "global" | "global_trial" (see app/services/ais_coverage.py)
     AIS_COVERAGE_MODE: str = "zones"
@@ -56,8 +45,8 @@ class Settings(BaseSettings):
     MIN_TANKER_DWT: float = 3000.0     # Keep commercial tankers with ocean DWT even if AIS length is bad
     # River tank barges (docs/inland-barges.md) are not seaborne oil flow. Excluded at read time only
     # (ingestion still stores them).
-    INLAND_BARGE_MAX_BEAM_M: float = 23.0
-    INLAND_BARGE_MAX_LENGTH_M: float = 135.0
+    INLAND_BARGE_MAX_BEAM_M: float = 24.0
+    INLAND_BARGE_MAX_LENGTH_M: float = 136.0
     INLAND_BARGE_MAX_DWT: float = 8000.0
 
     # Open-source Satellite SAR vessel detection settings (Strait of Hormuz & chokepoints)
@@ -93,10 +82,6 @@ class Settings(BaseSettings):
     AIS_COVERAGE_REFRESH_MINUTES: int = 60
     STS_PROXIMITY_M: float = 50.0  # Hull-to-hull: AIS GPS error is ~10 m, so >50 m apart is not a transfer
     STS_MAX_POSITION_AGE_S: int = 300  # Both AIS fixes must be fresh and near-simultaneous
-    # First day STS counts are comparable with today's: on 2026-12-06 the detector moved from
-    # 250 m to 50 m proximity, and stored events keep no separation to re-test old ones against.
-    # Forecast features ignore STS counts before this date.
-    STS_SERIES_CONSISTENT_SINCE: date = date(2026, 12, 6)
     STS_MIN_DURATION_MIN: int = 30
     # Hull-size-aware "alongside" rule, used when both tankers report a heading.
     STS_MAX_HEADING_DIFF_DEG: float = 15.0

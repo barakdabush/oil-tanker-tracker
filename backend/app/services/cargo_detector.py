@@ -4,7 +4,8 @@ Port calls come from `vessel_state_history`, which `VesselStateClassifier` keeps
 using each port's berth / anchorage polygons (distance from the port where a port has
 no polygons). For each completed call the detector compares the AIS draft reported
 around arrival with the draft reported up to 12 hours after departure: deeper means
-the tanker loaded, shallower that it discharged.
+the tanker loaded, shallower that it discharged. Many crews report the new draft later,
+so calls without a change are looked at again for 5 days (`app/services/late_call_drafts.py`).
 
 Every call is stored in `port_calls`, so calls seen and cargo measured can be counted
 apart; calls that moved cargo also get a `cargo_events` row whose `created_at` is the
@@ -19,21 +20,28 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, select, text
+from sqlalchemy import and_, or_, select, text
 
 from app.config import settings
 from app.database import async_session
-from app.models import CargoEvent, PortCall, Vessel, VesselStateHistory
+from app.models import CargoEvent, PortCall, STSEvent, Vessel, VesselStateHistory
 from app.services.state_intervals import load_state_intervals
-from app.utils.cargo import estimate_cargo_volume, estimate_laden_barrels_from_dwt, is_draft_physically_valid
+from app.services.vessel_cargo import is_gas_carrier
+from app.utils.cargo import estimate_cargo_moved, estimate_laden_barrels_from_dwt, is_draft_physically_valid
 from app.utils.port_calls import (
+    BERTHED_STATE,
     DEPARTURE_SETTLE,
     IN_PORT_STATES,
+    LATE_DRAFT,
+    LATE_MIN_CHANGE_M,
+    LATE_MIN_SHARE_OF_CAPACITY,
     LOADING,
     UNLOADING,
+    CallDrafts,
     PortCall as CallWindow,
     classify_call_cargo,
     group_port_calls,
+    pick_departure_draft,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,13 +68,28 @@ _DRAFTS_SQL = text("""
           ORDER BY p.time DESC LIMIT 1) AS draft_in,
         (SELECT p.draft FROM vessel_positions p
           WHERE p.mmsi = c.mmsi AND p.draft IS NOT NULL AND p.time BETWEEN c.out_lo AND c.out_hi
-          ORDER BY p.time DESC LIMIT 1) AS draft_out
+          ORDER BY p.time DESC LIMIT 1) AS draft_out,
+        (SELECT p.draft FROM vessel_positions p
+          WHERE p.mmsi = c.mmsi AND p.draft IS NOT NULL AND p.time > c.in_hi AND p.time < c.out_lo
+          ORDER BY p.time DESC LIMIT 1) AS at_berth,
+        (SELECT array_agg(d.draft ORDER BY d.first) FROM (
+            SELECT p.draft, min(p.time) AS first FROM vessel_positions p
+            WHERE p.mmsi = c.mmsi AND p.draft IS NOT NULL AND p.time > c.out_hi AND p.time < c.late_hi
+            GROUP BY p.draft) d) AS late
     FROM unnest(
         CAST(:idx AS int[]), CAST(:mmsi AS bigint[]),
         CAST(:in_lo AS timestamptz[]), CAST(:in_hi AS timestamptz[]),
-        CAST(:out_lo AS timestamptz[]), CAST(:out_hi AS timestamptz[])
-    ) AS c(idx, mmsi, in_lo, in_hi, out_lo, out_hi)
+        CAST(:out_lo AS timestamptz[]), CAST(:out_hi AS timestamptz[]), CAST(:late_hi AS timestamptz[])
+    ) AS c(idx, mmsi, in_lo, in_hi, out_lo, out_hi, late_hi)
 """)
+
+
+def cargo_moved(ship: Vessel, draft_before: float, draft_after: float) -> Optional[float]:
+    """Barrels one ship loaded or discharged; None when her size is unknown."""
+    return estimate_cargo_moved(
+        draft_before, draft_after, own_empty_draft=ship.own_empty_draft, own_full_draft=ship.own_full_draft,
+        length_m=ship.length, beam_m=ship.beam, dwt=ship.dwt, is_gas_carrier=is_gas_carrier(ship),
+    )
 
 
 class CargoDetector:
@@ -138,15 +161,12 @@ class CargoDetector:
             v.mmsi: v
             for v in (await session.execute(select(Vessel).where(Vessel.mmsi.in_({m for m, _ in new_calls})))).scalars()
         }
-        drafts = await self._call_drafts(session, new_calls)
+        drafts = await self._call_drafts(session, new_calls, vessels)
         legacy = await self._legacy_events(session, mmsis, since)
 
         for idx, (mmsi, call) in enumerate(new_calls):
             vessel = vessels.get(mmsi)
-            length = getattr(vessel, "length", None)
-            draft_in, draft_out = (
-                d if is_draft_physically_valid(d, length) else None for d in drafts.get(idx, (None, None))
-            )
+            draft_in, draft_out = drafts.get(idx, (None, None))
             outcome = classify_call_cargo(draft_in, draft_out, settings.DRAFT_CHANGE_THRESHOLD_M)
             row = PortCall(
                 mmsi=mmsi,
@@ -180,8 +200,11 @@ class CargoDetector:
         )
         return {tuple(r) for r in rows.all()}
 
-    async def _call_drafts(self, session, calls: list[tuple[int, CallWindow]]) -> dict[int, tuple]:
-        """`{index in calls: (draft_in, draft_out)}` in one query."""
+    async def _call_drafts(
+        self, session, calls: list[tuple[int, CallWindow]], ships: dict[int, Vessel]
+    ) -> dict[int, tuple[Optional[float], Optional[float]]]:
+        """`{index in calls: (draft in, draft out)}` in one query. Impossible drafts are left out."""
+        late_until = await self._late_drafts_until(session, calls)
         params = {
             "idx": list(range(len(calls))),
             "mmsi": [m for m, _ in calls],
@@ -189,9 +212,61 @@ class CargoDetector:
             "in_hi": [c.arrival_time + DRAFT_IN_AFTER for _, c in calls],
             "out_lo": [c.departure_time - DRAFT_OUT_BEFORE for _, c in calls],
             "out_hi": [c.departure_time + DRAFT_OUT_AFTER for _, c in calls],
+            "late_hi": late_until,
         }
-        rows = await session.execute(_DRAFTS_SQL, params)
-        return {r.idx: (r.draft_in, r.draft_out) for r in rows}
+        found = {}
+        for r in await session.execute(_DRAFTS_SQL, params):
+            ship = ships.get(calls[r.idx][0])
+            length = getattr(ship, "length", None)
+
+            def valid(draft):
+                return draft if is_draft_physically_valid(draft, length) else None
+
+            drafts = CallDrafts(
+                valid(r.draft_in), valid(r.draft_out), valid(r.at_berth), tuple(d for d in r.late or () if valid(d))
+            )
+            out = pick_departure_draft(
+                drafts, settings.DRAFT_CHANGE_THRESHOLD_M, lambda before, after: self._is_surely_cargo(ship, before, after)
+            )
+            found[r.idx] = (drafts.before, out)
+        return found
+
+    @staticmethod
+    async def _late_drafts_until(session, calls: list[tuple[int, CallWindow]]) -> list[datetime]:
+        """Per call, when a late draft may no longer belong to it: the ship's next berth or meeting with another ship."""
+        mmsis = list({mmsi for mmsi, _ in calls})
+        first = min(call.departure_time for _, call in calls)
+        last = max(call.departure_time for _, call in calls) + LATE_DRAFT
+        berths = await session.execute(
+            select(VesselStateHistory.mmsi, VesselStateHistory.started_at).where(
+                VesselStateHistory.mmsi.in_(mmsis), VesselStateHistory.state == BERTHED_STATE,
+                VesselStateHistory.started_at > first, VesselStateHistory.started_at < last,
+            )
+        )
+        meetings = await session.execute(
+            select(STSEvent.vessel_a_mmsi, STSEvent.vessel_b_mmsi, STSEvent.start_time).where(
+                or_(STSEvent.vessel_a_mmsi.in_(mmsis), STSEvent.vessel_b_mmsi.in_(mmsis)),
+                STSEvent.start_time > first, STSEvent.start_time < last, STSEvent.status != "dismissed",
+            )
+        )
+        stops: dict[int, list[datetime]] = defaultdict(list)
+        for mmsi, started in berths:
+            stops[mmsi].append(started)
+        for ship, other, started in meetings:
+            stops[ship].append(started)
+            stops[other].append(started)
+        return [
+            min([call.departure_time + LATE_DRAFT, *(t for t in stops[mmsi] if t > call.departure_time)])
+            for mmsi, call in calls
+        ]
+
+    @staticmethod
+    def _is_surely_cargo(ship: Optional[Vessel], before: float, after: float) -> bool:
+        """Whether a change seen late is a cargo, and not ballast or a correction."""
+        capacity = ship and estimate_laden_barrels_from_dwt(ship.dwt, length_m=ship.length, beam_m=ship.beam)
+        if not capacity or abs(after - before) < LATE_MIN_CHANGE_M:
+            return False
+        return (cargo_moved(ship, before, after) or 0) >= LATE_MIN_SHARE_OF_CAPACITY * capacity
 
     async def _legacy_events(self, session, mmsis: list[int], since: datetime) -> dict[int, list]:
         """Events from the old distance-based detector that no port call links to yet."""
@@ -228,10 +303,6 @@ class CargoDetector:
     @staticmethod
     def _cargo_event(vessel: Vessel, call: CallWindow, draft_in: float, draft_out: float, outcome: str) -> CargoEvent:
         change = draft_out - draft_in
-        volume = estimate_cargo_volume(vessel.length, vessel.beam, change)
-        capacity = estimate_laden_barrels_from_dwt(vessel.dwt, length_m=vessel.length, beam_m=vessel.beam)
-        if capacity:
-            volume = min(volume, capacity)
         return CargoEvent(
             mmsi=vessel.mmsi,
             port_id=call.port_id,
@@ -241,7 +312,7 @@ class CargoDetector:
             draft_arrival=draft_in,
             draft_departure=draft_out,
             draft_change=change,
-            estimated_volume_barrels=volume or None,
+            estimated_volume_barrels=cargo_moved(vessel, draft_in, draft_out),
             confidence=0.8 if abs(change) > 1.0 else 0.5,
             created_at=call.departure_time,
         )

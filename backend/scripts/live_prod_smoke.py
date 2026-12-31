@@ -106,29 +106,41 @@ def check_dashboard_and_chokepoints(base: str, timeout: int, retries: int) -> st
         f"Chokepoint congestion mismatch: dashboard={dash_congested} vs alerts/chokepoints={cp_congested}",
     )
 
+    unusual = sum(1 for c in cps if isinstance(c, dict) and c.get("congestion_status") in ("low", "congested"))
+    require(
+        dash.get("unusual_chokepoints") == unusual,
+        f"Unusual chokepoints mismatch: dashboard={dash.get('unusual_chokepoints')} vs alerts/chokepoints={unusual}",
+    )
+
     fleet = dash.get("fleet")
     require(isinstance(fleet, dict), "Missing fleet object in dashboard")
     expected_alerts = (
         int(fleet.get("currently_dark", 0))
         + int(dash.get("ongoing_sts_events", 0))
-        + int(dash_congested)
+        + unusual
+        + int(dash.get("rule_alerts", 0))
     )
     require(
         dash.get("active_alerts") == expected_alerts,
         f"active_alerts mismatch: got {dash.get('active_alerts')}, expected {expected_alerts}",
     )
-    return f"congested_chokepoints={cp_congested} active_alerts={expected_alerts}"
+    return f"congested_chokepoints={cp_congested} unusual_chokepoints={unusual} active_alerts={expected_alerts}"
 
 
 def check_fleet_status(base: str, timeout: int, retries: int) -> str:
     _, fs = fetch_json(f"{base}/api/analytics/fleet-status", timeout=timeout, retries=retries)
     require(isinstance(fs, dict), "Expected dict from /api/analytics/fleet-status")
-    required_fields = ("total_vessels", "in_transit", "at_port", "currently_dark", "loaded", "ballast")
-    for field in required_fields:
+    groups = (
+        "in_transit", "at_port", "waiting", "stopped_at_sea", "state_unknown",
+        "currently_dark", "silent_unclear", "out_of_range", "silent_not_judged",
+    )
+    for field in ("total_vessels", *groups, "loaded", "ballast"):
         val = fs.get(field)
         require(isinstance(val, int) and not isinstance(val, bool) and val >= 0, f"Invalid {field}: {val!r}")
 
     require(fs["total_vessels"] > 0, f"Expected total_vessels > 0 in live DB, got {fs['total_vessels']}")
+    in_groups = sum(fs[group] for group in groups)
+    require(in_groups == fs["total_vessels"], f"The groups hold {in_groups} ships, not {fs['total_vessels']}")
     require(
         fs["loaded"] + fs["ballast"] <= fs["total_vessels"],
         f"loaded ({fs['loaded']}) + ballast ({fs['ballast']}) > total_vessels ({fs['total_vessels']})",
@@ -152,28 +164,28 @@ def check_sanctions(base: str, timeout: int, retries: int) -> str:
     for row in vessels:
         require(isinstance(row, dict), "Expected dict row in sanctions.vessels")
         prog = row.get("program")
-        require(isinstance(prog, str) and bool(prog.strip()), f"Empty OFAC program for MMSI {row.get('mmsi')}")
+        require(isinstance(prog, str) and bool(prog.strip()), f"Empty sanctions program for MMSI {row.get('mmsi')}")
         require(
             "[" not in prog and "]" not in prog and ";" not in prog,
-            f"Unclean OFAC program string for MMSI {row.get('mmsi')}: {prog!r}",
+            f"Unclean sanctions program string for MMSI {row.get('mmsi')}: {prog!r}",
         )
-    return f"total_ofac={total_ofac} matched={matched} checked_rows={len(vessels)}"
+    return f"total_ofac={total_ofac} total_uk={data.get('total_uk_vessels')} matched={matched} checked_rows={len(vessels)}"
 
 
 def check_dark_fleet(base: str, timeout: int, retries: int) -> str:
     _, rows = fetch_json(f"{base}/api/alerts/dark-fleet?limit=50", timeout=timeout, retries=retries)
     require(isinstance(rows, list), "Expected list from /api/alerts/dark-fleet")
-    prev_rank = -1
+    prev_rank = (False, -1)
     named = 0
     for idx, row in enumerate(rows):
         require(isinstance(row, dict), f"Row {idx} is not a dict")
         require("vessel_name" in row, f"Missing vessel_name key on row {idx} (MMSI {row.get('mmsi')})")
         if row.get("vessel_name"):
             named += 1
-        rank = DARK_SEVERITY_ORDER.get(str(row.get("status", "")), 99)
+        rank = (not row.get("possibly_dark"), DARK_SEVERITY_ORDER.get(str(row.get("status", "")), 99))
         require(
             rank >= prev_rank,
-            f"Dark fleet not sorted by severity at index {idx}: {row.get('status')!r} after rank {prev_rank}",
+            f"Dark fleet not sorted with possibly dark ships first, then by severity, at index {idx}: {row.get('status')!r} after rank {prev_rank}",
         )
         prev_rank = rank
     return f"rows={len(rows)} named={named}"
@@ -190,21 +202,31 @@ def check_schedules_summary(base: str, timeout: int, retries: int) -> str:
     return f"evaluated={data.get('evaluated_vessels')} regions={len(regions)}"
 
 
-def check_forecast_bottom_line(base: str, timeout: int, retries: int) -> str:
-    status, data = fetch_json(f"{base}/api/forecast/bottom-line", timeout=timeout, retries=retries)
-    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/forecast/bottom-line")
-    require("detail" not in data, f"Unexpected error detail in forecast response: {data.get('detail')!r}")
-    require(bool(data.get("symbol")), f"Missing symbol in /api/forecast/bottom-line")
-    if data.get("forecast_withheld"):
-        # The validation gate withholds models without a passing backtest. That is a valid
-        # state, but it must explain itself and must not leak any forecast numbers.
-        require(bool(data.get("withheld_reason")), "Withheld forecast is missing withheld_reason")
-        require(isinstance(data.get("model_gates"), dict) and data["model_gates"], "Withheld forecast is missing model_gates")
-        require(not data.get("horizons"), "Withheld forecast still exposes horizons")
-        return f"symbol={data.get('symbol')} withheld by validation gate ({data['withheld_reason'][:80]})"
-    require(isinstance(data.get("horizons"), dict) and len(data["horizons"]) > 0, "Missing horizons in forecast")
-    require(bool(data.get("verdict")), "Missing verdict in /api/forecast/bottom-line")
-    return f"symbol={data.get('symbol')} price={data.get('current_price_usd')} verdict={data.get('verdict')}"
+def check_spike_outlook(base: str, timeout: int, retries: int) -> str:
+    """The one forecast that stays must answer, with the normal rate next to every chance."""
+    status, data = fetch_json(f"{base}/api/forecast/spike-outlook", timeout=timeout, retries=retries)
+    require(status == 200 and isinstance(data, dict), "Expected HTTP 200 dict from /api/forecast/spike-outlook")
+    require("latest" in data and isinstance(data.get("backtest"), dict), "Missing latest or backtest in spike outlook")
+    latest = data["latest"]
+    if latest is None:
+        return "no outlook yet"
+    chances = latest.get("probabilities_pct") or {}
+    require("climatology" in chances, "Spike outlook gives a chance without the normal rate")
+    require(latest.get("headline_model") in chances, "Spike outlook has no chance for its own headline")
+    return f"session={latest.get('target_date')} chances={chances}"
+
+
+def check_removed_forecasts(base: str, timeout: int, retries: int) -> str:
+    """The price forecasts that did not beat a simple guess must not come back."""
+    paths = ("/api/forecast/bottom-line", "/api/forecast/replay", "/api/forecast/deep-scorecard", "/api/news/backtest")
+    for path in paths:
+        try:
+            fetch_json(f"{base}{path}", timeout=timeout, retries=retries)
+        except SmokeFailure as failure:
+            require(str(failure).startswith("HTTP 404"), f"Expected HTTP 404 from {path}: {failure}")
+        else:
+            raise SmokeFailure(f"Removed forecast is back: {path}")
+    return f"gone={len(paths)}"
 
 
 def check_satellite_scenes(base: str, timeout: int, retries: int) -> str:
@@ -363,7 +385,8 @@ def main() -> int:
         ("sanctions_cleanup", lambda: check_sanctions(base, args.timeout, args.retries)),
         ("dark_fleet_ordering", lambda: check_dark_fleet(base, args.timeout, args.retries)),
         ("schedules_canonical_regions", lambda: check_schedules_summary(base, args.timeout, args.retries)),
-        ("forecast_bottom_line", lambda: check_forecast_bottom_line(base, args.timeout, args.retries)),
+        ("spike_outlook", lambda: check_spike_outlook(base, args.timeout, args.retries)),
+        ("removed_forecasts", lambda: check_removed_forecasts(base, args.timeout, args.retries)),
         ("satellite_scenes", lambda: check_satellite_scenes(base, args.timeout, args.retries)),
         ("ports_congestion", lambda: check_ports_congestion(base, args.timeout, args.retries)),
         (

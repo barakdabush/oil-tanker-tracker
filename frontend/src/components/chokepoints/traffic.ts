@@ -2,6 +2,10 @@ import type { ChokepointTraffic, TrafficLevel } from "@/lib/types";
 
 const ORDER: Record<TrafficLevel, number> = { far_below: 0, below: 1, above: 2, normal: 3, unknown: 3 };
 
+/** The two directions through a line, the same in the chart and in the replay. */
+export const INWARD_COLOR = "#0891b2";
+export const OUTWARD_COLOR = "#d97706";
+
 export const LEVELS: Record<TrafficLevel, { label: string; color: string } | null> = {
   far_below: { label: "▼▼ far fewer", color: "#f87171" },
   below: { label: "▼ fewer", color: "#fbbf24" },

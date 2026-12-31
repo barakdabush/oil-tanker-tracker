@@ -17,6 +17,7 @@ from app.config import settings
 from app.models import Vessel
 from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
 from app.services.port_code_links import PORTS_WITHOUT_A_CODE
+from app.services.sanctions_lists import LISTINGS
 from app.services.ship_records import is_latest_record
 from app.utils.cargo import _HULL_DWT_CORRECTION, MAX_HULL_MISMATCH
 from app.utils.mmsi_mid import MAX_ASPECT_RATIO, MIN_ASPECT_RATIO
@@ -27,7 +28,7 @@ from app.utils.geo import (
     NULL_ISLAND_EPSILON_DEG,
 )
 from app.utils.mmsi_mid import has_valid_imo
-from app.utils.port_zones import RIVER_MIDS, commercial_tanker_filter
+from app.utils.port_zones import RIVER_CALLSIGN, RIVER_MIDS, commercial_tanker_filter
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,8 @@ def _as_sql(condition) -> str:
     return str(condition.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
 
 
+_LISTINGS = f"({_as_sql(LISTINGS.element)})"  # Of all sanctions lists
+
 # For queries FROM vessels without an alias
 _SHOWN = _as_sql(and_(commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
 _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commercial_tanker_filter(Vessel), is_latest_record(Vessel)))
@@ -70,11 +73,8 @@ _COUNTED = _as_sql(and_(Vessel.ship_type.in_(settings.AIS_TANKER_TYPES), commerc
 _LONGEST_TANKER_M = 460  # Seawise Giant, the longest ever, was 458 m
 _FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistake, in harbour and on the way
 _MIN_JUMP_KM = 25
-_MAX_SHIPS_FAR_INLAND = 10  # 4 barges with a wrong size or none on 26 December 2026
-# Two letters and four digits, as OT5302. On 26 December 2026 97% of the river barges sent one. Of the ships that are
-# still shown about 25 did: barges with a wrong size, or just over the size of the rule
-_RIVER_CALLSIGN = "^[A-Z]{2}[0-9]{4}$"
-_MAX_RIVER_CALLSIGNS = 60
+_MAX_SHIPS_FAR_INLAND = 5  # 3 on 27 December 2026: two barges without a river call sign, and one ship with an IMO number
+_MAX_RIVER_CALLSIGNS = 10  # 1 on 27 December 2026. A known weight keeps such a ship visible, and that weight can be wrong
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
 # estimate_dwt_from_dimensions() in SQL, for hulls it accepts
@@ -154,6 +154,7 @@ _PIPELINES = (
     ("EIA Cushing stocks", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_cushing_stocks_kbbl IS NOT NULL", "16 days"),
     ("EIA strategic reserve", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_spr_stocks_kbbl IS NOT NULL", "16 days"),
     ("EIA refinery use", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_refinery_util_pct IS NOT NULL", "16 days"),
+    ("EIA crude exports", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE eia_crude_exports_kbd IS NOT NULL", "16 days"),
     ("CFTC positions", "SELECT max(report_date) FROM oil_fundamentals_weekly WHERE cftc_mm_net IS NOT NULL", "16 days"),
     # Trading days, so a long weekend is normal
     ("Brent price", "SELECT max(price_date) FROM oil_prices WHERE brent_close_usd IS NOT NULL", "6 days"),
@@ -186,6 +187,7 @@ _DAILY_TABLES = (
     ("port_inbound_daily", "stat_date", "current_date - 1"),
     ("port_presence_daily", "stat_date", "current_date - 1"),
     ("strait_risk_daily", "date", "current_date - 1"),
+    ("fleet_movement_daily", "day", "current_date - 1"),
     ("oil_on_water_snapshots", "time::date", "current_date - 1"),
     # Published a week or more late, so only holes count
     ("portwatch_chokepoint_daily", "date", "(SELECT max(date) FROM portwatch_chokepoint_daily)"),
@@ -341,7 +343,7 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "sanctions_flag_without_listing", HOURLY, CRITICAL,
-        "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US list under any "
+        "A ship-to-ship event is marked as involving a sanctioned ship, but neither ship is on the US or UK list under any "
         "of its known IMO numbers or MMSIs. That accuses a ship without a reason.",
         _of_shown_sts_events(f"""
         WITH ships AS ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel),
@@ -351,10 +353,10 @@ CHECKS: tuple[DataCheck, ...] = (
                                 UNION SELECT imo FROM vessel_identities WHERE mmsi = ships.mmsi AND imo > 0) known
         ),
         listed AS (
-            SELECT n.event_id FROM numbers n JOIN ofac_sanctioned_vessels l ON l.imo = n.imo
-            UNION SELECT s.event_id FROM ships s JOIN ofac_sanctioned_vessels l ON l.mmsi = s.mmsi
+            SELECT n.event_id FROM numbers n JOIN {_LISTINGS} l ON l.imo = n.imo
+            UNION SELECT s.event_id FROM ships s JOIN {_LISTINGS} l ON l.mmsi = s.mmsi
             UNION SELECT n.event_id FROM numbers n JOIN vessel_identities i ON i.imo = n.imo
-                  JOIN ofac_sanctioned_vessels l ON l.mmsi = i.mmsi
+                  JOIN {_LISTINGS} l ON l.mmsi = i.mmsi
         )
         SELECT event_id, array_agg(mmsi) AS mmsis, max(end_time) AS end_time FROM ships
         WHERE event_id NOT IN (SELECT event_id FROM listed)
@@ -363,12 +365,13 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "sanctions_listing_without_flag", HOURLY, WARNING,
-        "The IMO number of a ship in a ship-to-ship event is on the US sanctions list, but the event is not marked.",
+        "The IMO number of a ship in a ship-to-ship event is on the US or UK sanctions list, but the "
+        "event is not marked.",
         _of_shown_sts_events(f"""
-        SELECT s.event_id, s.mmsi, v.name, v.imo, l.name AS listed_name, s.end_time
+        SELECT s.event_id, s.mmsi, v.name, v.imo, l.listed_by, l.name AS listed_name, s.end_time
         FROM ({_RECENT_STS_SHIPS} AND e.sanctioned_vessel IS FALSE) s
         JOIN vessels v ON v.mmsi = s.mmsi
-        JOIN ofac_sanctioned_vessels l ON l.imo = v.imo
+        JOIN {_LISTINGS} l ON l.imo = v.imo AND (l.listed_since IS NULL OR l.listed_since <= s.end_time)
         """, "event_id"),
     ),
     DataCheck(
@@ -378,7 +381,7 @@ CHECKS: tuple[DataCheck, ...] = (
         SELECT mmsi, name, dwt, dwt_source FROM vessels
         WHERE dwt_source IS NOT NULL
           AND (dwt IS NULL OR dwt <= 0
-               OR dwt_source NOT IN ('registry', 'us_fleet_list', 'hormuz_now', 'gross_tonnage'))
+               OR dwt_source NOT IN ('registry', 'us_fleet_list', 'hormuz_now', 'gross_tonnage', 'sister_ships'))
         """,
     ),
     DataCheck(
@@ -439,7 +442,7 @@ CHECKS: tuple[DataCheck, ...] = (
             SELECT mmsi, name, imo, callsign, length, beam, last_lat, last_lon,
                    COALESCE((last_lat BETWEEN 47.4 AND 51.3 AND last_lon BETWEEN 6.3 AND 9)
                             OR (last_lat BETWEEN 47.4 AND 49 AND last_lon BETWEEN 12.5 AND 19.2), false) AS far_inland,
-                   COALESCE(trim(callsign) ~ '{_RIVER_CALLSIGN}', false) AND NOT {_valid_imo("imo")}
+                   COALESCE(trim(callsign) ~ '{RIVER_CALLSIGN}', false) AND NOT {_valid_imo("imo")}
                        AND mmsi / 1000000 IN ({", ".join(map(str, RIVER_MIDS))}) AS river_callsign
             FROM vessels WHERE last_seen > now() - interval '7 days' AND {_SHOWN}
         )
@@ -500,6 +503,18 @@ CHECKS: tuple[DataCheck, ...] = (
         UNION ALL
         SELECT 'sts_events.cargo_from_mmsi', cargo_from_mmsi, count(*) FROM sts_events
         WHERE cargo_from_mmsi NOT IN (vessel_a_mmsi, vessel_b_mmsi) GROUP BY cargo_from_mmsi
+        """,
+    ),
+    DataCheck(
+        "prices_on_a_closed_day", HOURLY, WARNING,
+        "A daily price is stored on a Saturday or Sunday, when the market is closed, so daily changes are wrong.",
+        """
+        SELECT 'oil_prices' AS daily_table, price_date AS day, NULL AS symbol
+        FROM oil_prices WHERE extract(isodow FROM price_date) > 5
+        UNION ALL SELECT 'oil_macro_daily', date, NULL FROM oil_macro_daily WHERE extract(isodow FROM date) > 5
+        -- Exchange rates stored before 27 December 2026 have Monday on Sunday in summer
+        UNION ALL SELECT 'market_bars_daily', bar_date, symbol FROM market_bars_daily
+        WHERE extract(isodow FROM bar_date) > 5 AND (symbol NOT LIKE '%=X' OR bar_date > '2026-12-27')
         """,
     ),
     DataCheck(

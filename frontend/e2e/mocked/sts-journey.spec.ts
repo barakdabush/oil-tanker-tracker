@@ -34,7 +34,12 @@ const JOURNEY = {
   },
   ships: [
     {
-      mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, imo: 9234567, sanctions_program: "IRAN-EO13902", role: "giver",
+      mmsi: MMSI_A, name: "ATLAS PIONEER", flag: "PA", dwt: 300000, imo: 9234567, sanctions_program: "IRAN-EO13902",
+      sanction: {
+        listed_by: "US", certain: true, program: "IRAN-EO13902", listed_name: "ATLAS PIONEER", matched_on: "imo", matched_number: 9234567, confirmed_by: "imo", same_ship_mmsi: null,
+        also_listed: [{ listed_by: "UK", certain: true, program: "Russia sanctions", listed_name: "ATLAS", matched_on: "imo", matched_number: 9234567, confirmed_by: "imo", same_ship_mmsi: null, measures: "Shipping sanctions", listed_since: "2025-05-09" }],
+      },
+      role: "giver",
       source: { basis: "loaded", place: "Ras Tanura", time: isoAgo(300), remaining_nm: null },
       destination: { basis: "next_stop", place: "Fujairah", time: isoAgo(5), remaining_nm: null },
       stops: [],
@@ -49,6 +54,10 @@ const JOURNEY = {
       destination: { basis: "declared", place: "Ningbo", time: isoAgo(-48), remaining_nm: 640 },
       stops: [{ place: "Singapore", start_time: isoAgo(120), end_time: isoAgo(90) }],
     },
+  ],
+  sanctions_lists: [
+    { listed_by: "US", ships: 1500, list_date: null, checked_at: "2026-12-30T06:00:00Z" },
+    { listed_by: "UK", ships: 694, list_date: "2026-12-23", checked_at: "2026-12-30T06:00:00Z" },
   ],
   separation: SEPARATION,
 };
@@ -93,8 +102,10 @@ test("shows who gave to whom, the distance graph and a short timeline", async ({
 
   const sanctions = dialog.getByTestId("sts-sanctions").locator("> li");
   await expect(sanctions).toHaveText([
-    /ATLAS PIONEER.*SANCTIONED by the US · IRAN-EO13902/, /EASTERN GLORY.*Not on the US list \(no IMO number/,
+    /ATLAS PIONEER.*SANCTIONED by the US and the UK.*on the US list as ATLAS PIONEER \(IRAN-EO13902\).*on the UK list since 9 May 2025 as ATLAS \(Russia sanctions\)/,
+    /EASTERN GLORY.*Not on the US or UK list \(no IMO number/,
   ]);
+  await expect(dialog.getByTestId("sanctions-lists")).toHaveText("US list checked on 30 Dec 2026 · UK list of 23 Dec 2026, checked on 30 Dec 2026");
 
   const identities = dialog.getByTestId("other-identities");
   await expect(identities).toContainText("Previously: BAY GLOBAL · Cameroon · MMSI 613000003 · 2 Mar 2026 – 9 Nov 2026");

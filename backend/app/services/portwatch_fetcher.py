@@ -2,7 +2,7 @@
 
 Fetches satellite-AIS daily transit counts and capacity estimates from the
 public IMF PortWatch ArcGIS FeatureServer (no API key required) and upserts
-them into portwatch_chokepoint_daily.
+them into portwatch_chokepoint_daily. Only when PortWatch published something new (portwatch_client.py).
 """
 
 import asyncio
@@ -15,15 +15,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import async_session
 from app.models.chokepoint import PortWatchChokepointDaily
+from app.services.portwatch_client import STRAITS_TABLE, fetch_rows, is_up_to_date, published_at
 
 logger = logging.getLogger(__name__)
 
-PORTWATCH_QUERY_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "Daily_Chokepoints_Data/FeatureServer/0/query"
-)
 RUN_INTERVAL_SECONDS = 6 * 60 * 60
 LOOKBACK_DAYS = 400
+PAGE_SIZE = 10_000  # The most that PortWatch gives at once from this table
+_FIELDS = "portid,portname,date,n_total,n_tanker,n_cargo,n_container,capacity_tanker,capacity"
 
 
 def _parse_arcgis_date(val) -> Optional[date]:
@@ -43,7 +42,7 @@ def _parse_arcgis_date(val) -> Optional[date]:
     return None
 
 
-def _parse_portwatch_feature(attrs: dict) -> Optional[dict]:
+def _parse_portwatch_feature(attrs: dict, asked_at: Optional[datetime] = None) -> Optional[dict]:
     """Normalize one ArcGIS feature attributes dict into a DB row dict."""
     portid = (attrs.get("portid") or "").strip()
     portname = (attrs.get("portname") or "").strip()
@@ -72,15 +71,15 @@ def _parse_portwatch_feature(attrs: dict) -> Optional[dict]:
         "n_container": n_container,
         "capacity_tanker": float(cap_tanker) if cap_tanker is not None else None,
         "capacity_total": float(cap_total) if cap_total is not None else None,
-        "updated_at": datetime.now(timezone.utc),
+        "updated_at": asked_at or datetime.now(timezone.utc),
     }
 
 
-# The price model adds up the tankers of all these, so a new chokepoint must not join them unnoticed
-PRICE_MODEL_PORTIDS = tuple(f"chokepoint{i}" for i in range(1, 16))
+# The daily figures add up the tankers of all these, so a new chokepoint must not join them unnoticed
+SUMMED_PORTIDS = tuple(f"chokepoint{i}" for i in range(1, 16))
 # Bohai, Sunda, Makassar, Yucatan and Mindoro. Left out: the places that almost no oil passes
 # (Ombai, Torres, Magellan, Windward, Mona, Balabac, Bering and Kerch)
-CHOKEPOINT_PORTIDS = PRICE_MODEL_PORTIDS + tuple(f"chokepoint{i}" for i in (17, 19, 20, 22, 27))
+CHOKEPOINT_PORTIDS = SUMMED_PORTIDS + tuple(f"chokepoint{i}" for i in (17, 19, 20, 22, 27))
 
 
 class PortWatchFetcher:
@@ -100,57 +99,28 @@ class PortWatchFetcher:
                 continue
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
-    async def fetch_and_store(self, lookback_days: int = LOOKBACK_DAYS) -> int:
-        """Query IMF PortWatch ArcGIS FeatureServer per chokepoint and upsert daily rows."""
-        cutoff_date = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).date()
-        rows: list[dict] = []
+    async def fetch_and_store(self, lookback_days: Optional[int] = None) -> int:
+        """Store the daily rows of all straits, all or nothing. Returns the number of rows.
 
+        Without ``lookback_days`` only when PortWatch has something new.
+        """
+        # Stored as the time of the rows, so that news that comes during the fetch is not missed
+        asked_at = datetime.now(timezone.utc)
         async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-            for portid in CHOKEPOINT_PORTIDS:
-                offset = 0
-                page_size = min(lookback_days + 10, 1000)
-                while True:
-                    params = {
-                        "where": f"portid='{portid}'",
-                        "outFields": "portid,portname,date,n_total,n_tanker,n_cargo,n_container,capacity_tanker,capacity",
-                        "orderByFields": "date DESC",
-                        "resultRecordCount": page_size,
-                        "resultOffset": offset,
-                        "f": "json",
-                    }
-                    resp = await client.get(PORTWATCH_QUERY_URL, params=params)
-                    resp.raise_for_status()
-                    payload = resp.json()
+            if lookback_days is None:
+                published = await published_at(client, STRAITS_TABLE)
+                async with async_session() as session:
+                    if await is_up_to_date(session, PortWatchChokepointDaily, CHOKEPOINT_PORTIDS, published):
+                        logger.info(f"IMF PortWatch: nothing new since {published:%Y-%m-%d %H:%M} UTC.")
+                        return 0
+            since = asked_at.date() - timedelta(days=lookback_days or LOOKBACK_DAYS)
+            found = await fetch_rows(client, STRAITS_TABLE, CHOKEPOINT_PORTIDS, since, _FIELDS, PAGE_SIZE)
 
-                    if "error" in payload:
-                        logger.error(f"IMF PortWatch ArcGIS error ({portid}): {payload['error']}")
-                        break
-
-                    features = payload.get("features") or []
-                    if not features:
-                        break
-
-                    reached_cutoff = False
-                    for feat in features:
-                        parsed = _parse_portwatch_feature(feat.get("attributes") or {})
-                        if parsed is None:
-                            continue
-                        if parsed["date"] < cutoff_date:
-                            reached_cutoff = True
-                        else:
-                            rows.append(parsed)
-
-                    if reached_cutoff or not payload.get("exceededTransferLimit") or len(features) < page_size:
-                        break
-                    offset += len(features)
-
-        if not rows:
+        parsed = (_parse_portwatch_feature(attributes, asked_at) for attributes in found)
+        batch = list({(row["portid"], row["date"]): row for row in parsed if row is not None}.values())
+        if not batch:
             logger.warning("IMF PortWatch returned 0 rows.")
             return 0
-
-        # Deduplicate on (portid, date) in case pagination overlaps
-        deduped = {(r["portid"], r["date"]): r for r in rows}
-        batch = list(deduped.values())
 
         async with async_session() as session:
             chunk_size = 1000
