@@ -8,6 +8,8 @@ import { REPLAY_SPEED_PRESETS, formatReplayUtc } from "../map/replayUtils";
 interface StraitReplayPanelProps {
   replay: ChokepointReplay | null;
   failed: boolean;
+  /** Some ships are drawn where they were not heard. */
+  hasEstimates: boolean;
   day: string | null;
   clock: ReplayClockBridge;
   isPlaying: boolean;
@@ -30,7 +32,7 @@ function Counter({ label, count, total, color, testId }: { label: string; count:
 
 /** The two counters, the clock and what the count leaves out. */
 export default function StraitReplayPanel(props: StraitReplayPanelProps) {
-  const { replay, failed, day, clock, isPlaying, onTogglePlay, speed, onChangeSpeed } = props;
+  const { replay, failed, hasEstimates, day, clock, isPlaying, onTogglePlay, speed, onChangeSpeed } = props;
   const [sec, setSec] = useState(clock.currentSec);
 
   useEffect(() => {
@@ -111,6 +113,11 @@ export default function StraitReplayPanel(props: StraitReplayPanelProps) {
               : "No ship has passed yet."}
           </div>
         </>
+      )}
+      {hasEstimates && (
+        <div className="strait-replay-note" data-testid="estimate-note">
+          A faint ship was not heard then, so its place is an estimate. The dashed line is its likely way.
+        </div>
       )}
       <div className="strait-replay-note">
         {replay.few_heard && <span className="strait-replay-warning">We heard few ships here then. </span>}
