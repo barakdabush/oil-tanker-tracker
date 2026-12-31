@@ -42,9 +42,9 @@ def estimate_route(leg: RouteLeg) -> Optional[Route]:
     return route if length_km <= leg.hours * _MAX_SPEED_KNOTS * KM_PER_NM else None
 
 
-def other_route(leg: RouteLeg, avoid: str) -> Optional[Route]:
-    """A sea route around one passage that the ship could also have sailed at a usual speed."""
-    route, length_km = _sea_route(*_ends(leg), (avoid,))
+def other_route(leg: RouteLeg, *avoid: str) -> Optional[Route]:
+    """A sea route around these passages that the ship could also have sailed at a usual speed."""
+    route, length_km = _sea_route(*_ends(leg), avoid)
     return route if length_km <= leg.hours * _USUAL_MAX_SPEED_KNOTS * KM_PER_NM else None
 
 

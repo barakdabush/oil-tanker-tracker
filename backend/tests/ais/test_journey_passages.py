@@ -55,6 +55,13 @@ def test_a_strait_is_doubtful_when_another_way_that_fits_misses_it():
     found = _found((26.0, 52.0), (52.0, 3.5), 45 * 24)  # Around Africa passes neither Suez nor Gibraltar
     assert found["Strait of Gibraltar"]["other_way_possible"]
     assert not found["Strait of Hormuz"]["other_way_possible"]
+    assert [ways for p in found.values() for ways in p.get("or_ways", [])] == [["Cape of Good Hope"]]
+
+
+def test_the_way_around_africa_is_named_also_when_panama_comes_first():
+    found = _found((29.0, -90.0), (2.0, 102.0), 45 * 24)
+    ways = [way for p in found.values() for way in p.get("or_ways", [])]
+    assert any("Panama Canal" in way for way in ways) and any("Cape of Good Hope" in way for way in ways)
 
 
 def test_no_passage_beside_a_strait_or_when_there_was_too_little_time():

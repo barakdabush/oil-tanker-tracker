@@ -88,8 +88,8 @@ that starts or ends at a line, gives nothing.
 
 "Another way also fits" means that a route that misses the strait could be sailed in the silent time at 16 knots, such
 as around Africa, which misses Suez and also Gibraltar. Other routes are only searched around Suez, Bab el-Mandeb,
-Panama, Malacca, Sunda and the Cape. The other way itself is not listed, so a ship that went around Africa shows no
-passage of the Cape.
+Panama, Malacca, Sunda and the Cape. Under the doubtful passages an "or" line names the straits that the other way
+goes through instead, such as the Cape. Straits on both ways are not repeated.
 
 ### Checked against port visits
 

@@ -432,6 +432,8 @@ export interface JourneyPassage {
   silent_from: string | null;
   silent_to: string | null;
   other_way_possible: boolean;
+  /** The chokepoints that each other way passes instead. */
+  or_ways?: string[][];
 }
 
 export interface JourneyStep {

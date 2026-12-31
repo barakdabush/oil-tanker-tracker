@@ -39,6 +39,7 @@ class JourneyPassage(BaseModel):
     silent_from: Optional[datetime] = None  # an estimated passage was between these two
     silent_to: Optional[datetime] = None
     other_way_possible: bool = False  # a route around it also fits in the silent time
+    or_ways: list[list[str]] = []  # the chokepoints that each such route passes instead
 
 
 class JourneyStep(BaseModel):
