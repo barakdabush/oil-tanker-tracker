@@ -78,7 +78,8 @@ on the same numbers as the chart (`chokepoint_replay.py`). After a silence at th
 the screen says so.
 
 A ship that was silent at the line would not be on the map just then, and at Hormuz that is nearly every ship. It is
-drawn fainter on the likely sea route (dashed), and reaches the line at the time it was counted. Without a route it
+drawn fainter on the likely sea route, and reaches the line at the time it was counted. That route is dashed only for
+the ship that passes then. Without a route it
 waits where it was last heard. These places are only drawn, never stored.
 
 The satellite count of PortWatch has no ships or times, so it cannot be replayed.

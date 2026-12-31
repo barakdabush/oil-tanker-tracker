@@ -91,7 +91,10 @@ test("a ship that passed while silent stays on the map, marked as an estimate", 
   const atLine = (await marker())!;
   // It is at the line at the time it was counted, not 6 hours' worth of the way off
   expect(Math.abs(atLine.lat - 51.0)).toBeLessThan(0.05);
+  await expect(page.locator("path.estimated-route")).toHaveCount(1);
 
   await page.getByTestId("replay-scrubber").fill(String(at(7)));
   expect((await marker())!.opacity).toBe(1);
+  // No ship is passing then, so no route is drawn
+  await expect(page.locator("path.estimated-route")).toHaveCount(0);
 });

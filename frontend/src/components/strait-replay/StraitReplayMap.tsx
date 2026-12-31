@@ -9,14 +9,16 @@ import { getChokepointReplay, getEstimatedRoutes } from "@/lib/api";
 import type { ChokepointReplay, VesselReplayTrack } from "@/lib/types";
 import { INWARD_COLOR, OUTWARD_COLOR } from "../chokepoints/traffic";
 import { BaseTiles } from "../map/BaseTiles";
-import { ReplayLayer, createReplayClockBridge } from "../map/ReplayLayer";
+import { ReplayLayer, createReplayClockBridge, type ReplayClockBridge } from "../map/ReplayLayer";
 import StraitReplayPanel from "./StraitReplayPanel";
-import { fillSilences, findSilentCrossings } from "./silentCrossings";
+import { fillSilences, findSilentCrossings, type SilentCrossing } from "./silentCrossings";
 
 const NOT_YET_PASSED = "#cbd5e1";
 /** A ship that was not heard then is drawn fainter: its place is an estimate. */
 const ESTIMATE_OPACITY = 0.65;
 const MAX_ROUTES = 60; // The server refuses more
+/** The route of a silent ship is drawn this long before and after it passes. */
+const ROUTE_SHOWN_SEC = 90 * 60;
 /** A ship stands out this long before and after it passes. */
 const HIGHLIGHT_SEC = 20 * 60;
 
@@ -34,6 +36,45 @@ function SideLabel({ at, other, text, color }: { at: [number, number]; other: [n
         <strong style={{ color }}>{text}</strong>
       </Tooltip>
     </CircleMarker>
+  );
+}
+
+/** The likely way of one ship, the one passing now: all of them together cannot be told apart. */
+function PassingRoute({ crossings, routes, clock }: {
+  crossings: SilentCrossing[];
+  routes: ([number, number][] | null)[];
+  clock: ReplayClockBridge;
+}) {
+  const [index, setIndex] = useState(-1);
+
+  useEffect(() => {
+    const pick = (sec: number) => {
+      let nearest = -1;
+      let distance = ROUTE_SHOWN_SEC;
+      crossings.forEach((c, i) => {
+        if (Math.abs(c.passedAt - sec) <= distance) [nearest, distance] = [i, Math.abs(c.passedAt - sec)];
+      });
+      setIndex(nearest);
+    };
+    clock.listeners.add(pick);
+    pick(clock.currentSec);
+    return () => {
+      clock.listeners.delete(pick);
+    };
+  }, [crossings, clock]);
+
+  const crossing = crossings[index];
+  const route = routes[index];
+  if (!crossing || !route) return null;
+  const { from, to, inward } = crossing;
+  return (
+    <Polyline
+      positions={[[from[1], from[2]], ...route.slice(1, -1), [to[1], to[2]]]}
+      pathOptions={{
+        color: inward ? INWARD_COLOR : OUTWARD_COLOR, weight: 2.5, dashArray: "4 8", className: "estimated-route",
+      }}
+      interactive={false}
+    />
   );
 }
 
@@ -110,20 +151,10 @@ export default function StraitReplayMap({ chokepointId, day }: { chokepointId: n
             style={{ height: "100%", width: "100%" }}
           >
             <BaseTiles />
-            <Polyline positions={replay.line} pathOptions={{ color: "#facc15", weight: 3, dashArray: "8 6" }} />
+            <Polyline positions={replay.line} pathOptions={{ color: "#facc15", weight: 3 }} />
             <SideLabel at={replay.inward_side} other={replay.outward_side} text={replay.inward_label ?? "in"} color={INWARD_COLOR} />
             <SideLabel at={replay.outward_side} other={replay.inward_side} text={replay.outward_label ?? "out"} color={OUTWARD_COLOR} />
-            {crossings.map((c, i) => {
-              const route = routes[i];
-              return route ? (
-                <Polyline
-                  key={`${c.mmsi}-${c.passedAt}`}
-                  positions={[[c.from[1], c.from[2]], ...route.slice(1, -1), [c.to[1], c.to[2]]]}
-                  pathOptions={{ color: c.inward ? INWARD_COLOR : OUTWARD_COLOR, weight: 1.5, opacity: 0.55, dashArray: "3 6" }}
-                  interactive={false}
-                />
-              ) : null;
-            })}
+            <PassingRoute crossings={crossings} routes={routes} clock={clock} />
             <ReplayLayer
               replayData={shown}
               clockBridge={clock}

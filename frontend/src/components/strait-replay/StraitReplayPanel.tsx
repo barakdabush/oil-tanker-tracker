@@ -116,7 +116,7 @@ export default function StraitReplayPanel(props: StraitReplayPanelProps) {
       )}
       {hasEstimates && (
         <div className="strait-replay-note" data-testid="estimate-note">
-          A faint ship was not heard then. Its place, on the dashed line, is an estimate.
+          A faint ship was not heard then, so its place is an estimate. The dashed line is its likely way.
         </div>
       )}
       <div className="strait-replay-note">
