@@ -29,6 +29,18 @@ class JourneyEncounter(BaseModel):
     confidence: float
 
 
+class JourneyPassage(BaseModel):
+    """A chokepoint that the ship passed, or probably passed while we could not hear it."""
+
+    name: str
+    direction: Optional[str] = None  # such as "into the Gulf"
+    estimated: bool  # worked out from a likely sea route, not counted from positions near the line
+    time: Optional[datetime] = None  # of a counted passage
+    silent_from: Optional[datetime] = None  # an estimated passage was between these two
+    silent_to: Optional[datetime] = None
+    other_way_possible: bool = False  # a route around it also fits in the silent time
+
+
 class JourneyStep(BaseModel):
     kind: Literal["stop", "sail"]
     start_time: datetime
@@ -41,6 +53,7 @@ class JourneyStep(BaseModel):
     draft_in: Optional[float] = None
     draft_out: Optional[float] = None
     encounters: list[JourneyEncounter] = []
+    passages: list[JourneyPassage] = []
     # sail
     distance_nm: Optional[float] = None
     silent_hours: Optional[float] = None

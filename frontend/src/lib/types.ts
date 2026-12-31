@@ -423,6 +423,17 @@ export interface JourneyEncounter {
 
 export type JourneyLoad = "loaded" | "empty" | "unknown";
 
+export interface JourneyPassage {
+  name: string;
+  direction: string | null;
+  /** Worked out from a likely sea route, not counted from positions near the line. */
+  estimated: boolean;
+  time: string | null;
+  silent_from: string | null;
+  silent_to: string | null;
+  other_way_possible: boolean;
+}
+
 export interface JourneyStep {
   kind: "stop" | "sail";
   start_time: string;
@@ -432,6 +443,8 @@ export interface JourneyStep {
   draft_in: number | null;
   draft_out: number | null;
   encounters: JourneyEncounter[];
+  /** Missing in answers from an older backend. */
+  passages?: JourneyPassage[];
   distance_nm: number | null;
   silent_hours: number | null;
   from_place?: string | null;

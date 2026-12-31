@@ -1,0 +1,112 @@
+"""The chokepoints on a ship's journey: the counted ones, and the probable ones of its silences."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from datetime import datetime
+from itertools import pairwise
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Chokepoint, ChokepointPassage
+from app.schemas import RouteLeg
+from app.services.estimated_route import estimate_route, other_route
+from app.services.passage_monitor import load_lines
+from app.services.passage_tracker import lines_on_route
+from app.types.chokepoints import PassageLine
+
+# The names that the sea-lane network gives to passages it can route around
+_AVOIDABLE = {
+    "Suez Canal": "suez",
+    "Bab el-Mandeb": "babalmandab",
+    "Panama Canal": "panama",
+    "Strait of Malacca": "malacca",
+    "Sunda Strait": "sunda",
+    "Cape of Good Hope": "south_africa",
+}
+
+
+def estimated_passages(track: Sequence, lines: Sequence[PassageLine], chokepoints: dict) -> list[dict]:
+    """The lines on the likely sea route of each silence. Slow, so call it off the event loop."""
+    found = []
+    for before, after in pairwise(track):
+        hours = (after.time - before.time).total_seconds() / 3600.0
+        if hours <= 0:
+            continue
+        leg = RouteLeg(
+            from_lat=before.latitude, from_lon=before.longitude,
+            to_lat=after.latitude, to_lon=after.longitude, hours=hours,
+        )
+        route = estimate_route(leg)
+        for chokepoint_id, inward in lines_on_route(lines, route) if route else []:
+            chokepoint = chokepoints[chokepoint_id]
+            found.append(
+                {
+                    **_passage(chokepoint, inward),
+                    "estimated": True,
+                    "silent_from": before.time,
+                    "silent_to": after.time,
+                    "other_way_possible": _other_way(leg, chokepoint, lines),
+                }
+            )
+    return found
+
+
+def _other_way(leg: RouteLeg, chokepoint, lines: Sequence[PassageLine]) -> bool:
+    avoid = _AVOIDABLE.get(chokepoint.name)
+    route = other_route(leg, avoid) if avoid else None
+    return bool(route) and chokepoint.id not in (passed for passed, _ in lines_on_route(lines, route))
+
+
+def _passage(chokepoint, inward: bool) -> dict:
+    return {
+        "chokepoint_id": chokepoint.id,
+        "name": chokepoint.name,
+        "direction": chokepoint.inward_label if inward else chokepoint.outward_label,
+    }
+
+
+async def _counted_passages(session: AsyncSession, mmsis: Sequence[int], since: datetime, chokepoints: dict) -> list[dict]:
+    rows = await session.execute(
+        select(ChokepointPassage.chokepoint_id, ChokepointPassage.inward, ChokepointPassage.passed_at)
+        .where(ChokepointPassage.mmsi.in_(mmsis), ChokepointPassage.passed_at >= since)
+    )
+    return [
+        {**_passage(chokepoints[r.chokepoint_id], r.inward), "estimated": False, "time": r.passed_at}
+        for r in rows
+        if r.chokepoint_id in chokepoints
+    ]
+
+
+def _is_counted(estimate: dict, counted: Sequence[dict]) -> bool:
+    return any(
+        passage["chokepoint_id"] == estimate["chokepoint_id"]
+        and estimate["silent_from"] <= passage["time"] <= estimate["silent_to"]
+        for passage in counted
+    )
+
+
+def place_on_steps(steps: list[dict], passages: Sequence[dict]) -> None:
+    """Each passage goes to the last step that began before it."""
+    for passage in sorted(passages, key=lambda p: p.get("time") or p["silent_from"]):
+        moment = passage.get("time") or passage["silent_from"]
+        step = next((s for s in reversed(steps) if s["start_time"] <= moment), steps[0])
+        step.setdefault("passages", []).append(passage)
+
+
+async def add_passages(
+    session: AsyncSession, steps: list[dict], track: Sequence, mmsis: Sequence[int], since: datetime
+) -> None:
+    """Put the chokepoints of one ship's ``track`` on the ``steps`` of its journey."""
+    if not steps:
+        return
+    lines = await load_lines(session)
+    rows = await session.execute(
+        select(Chokepoint.id, Chokepoint.name, Chokepoint.inward_label, Chokepoint.outward_label)
+    )
+    chokepoints = {row.id: row for row in rows}
+    counted = await _counted_passages(session, mmsis, since, chokepoints)
+    estimates = await asyncio.to_thread(estimated_passages, track, lines, chokepoints)
+    place_on_steps(steps, [*counted, *(e for e in estimates if not _is_counted(e, counted))])

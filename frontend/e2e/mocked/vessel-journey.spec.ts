@@ -21,7 +21,8 @@ const journey = (mmsi: number, name: string, giver: number, partner: number, par
       }],
       distance_nm: null, silent_hours: null,
     },
-    { kind: "sail", start_time: isoAgo(18), end_time: isoAgo(1), load: "loaded", place: null, draft_in: null, draft_out: null, encounters: [], distance_nm: 180, silent_hours: 1 },
+    { kind: "sail", start_time: isoAgo(18), end_time: isoAgo(1), load: "loaded", place: null, draft_in: null, draft_out: null, encounters: [], distance_nm: 180, silent_hours: 1,
+      passages: [{ name: "Strait of Malacca", direction: "to East Asia", estimated: true, time: null, silent_from: isoAgo(17), silent_to: isoAgo(2), other_way_possible: false }] },
   ],
 });
 
@@ -44,6 +45,7 @@ test("analyzes a vessel journey and follows the transfer partner", async ({ page
   await expect(dialog.getByTestId("journey-meeting")).toContainText("received oil from");
   await expect(dialog.getByTestId("other-identities")).toContainText("Later: no name · MMSI 613000003");
   await expect(dialog.getByTestId("journey-sail")).toContainText("180 nm");
+  await expect(dialog.getByTestId("journey-passage")).toContainText("Probably passed Strait of Malacca · to East Asia");
 
   await dialog.getByRole("button", { name: "DHT AMAZON" }).click();
   await expect(dialog.getByTestId("journey-meeting")).toContainText("gave oil to");

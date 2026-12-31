@@ -79,6 +79,17 @@ the screen says so.
 
 The satellite count of PortWatch has no ships or times, so it cannot be replayed.
 
+## On a ship's journey
+
+"Analyze journey" shows the counted passages of the ship. For each silence between two places at least 50 km apart
+it also takes the likely sea route, the same one the map draws, and lists the lines that route goes through, marked
+as estimates (`journey_passages.py`). These are in no count. A route that the ship could not have sailed in time, or
+that starts or ends at a line, gives nothing.
+
+"Another way also fits" means that a route around the passage could be sailed in the silent time at 16 knots, such as
+around Africa in place of Suez. This is only checked for Suez, Bab el-Mandeb, Panama, Malacca, Sunda and the Cape.
+**Not proven:** how often the estimate is right has not been measured on real silences.
+
 ## Two sources, never added
 
 - **Our own count**: now, with a direction. Only where receivers hear ships.
