@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from app.utils.port_calls import StateInterval, group_port_calls
+from app.utils.port_calls import StateInterval, find_berthings, group_port_calls
 
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 BERTH = (27.83, -97.49)
@@ -50,3 +50,19 @@ def test_a_call_waits_while_the_ship_is_silent_at_the_berth_but_not_for_ever():
 
     assert _calls(stay, now_h=50) == []
     assert _hours(_calls(stay, now_h=103)) == [(0, 6)]
+
+
+def test_a_trip_that_was_heard_is_not_joined_even_if_the_silence_began_at_the_berth():
+    visits = [
+        iv("at_port", 0, 20), iv("out_of_range", 20, 24), iv("in_transit_laden", 24, 30, AT_SEA),
+        iv("idle_drifting", 30, 50, AT_SEA), iv("in_transit_ballast", 50, 58, AT_SEA), iv("at_port", 58, 80),
+        iv("in_transit_laden", 80, None),
+    ]
+
+    assert _hours(_calls(visits)) == [(0, 20), (58, 80)]
+
+
+def test_a_split_stay_is_one_berthing_too():
+    stay = [iv("at_port", 0, 6), iv("out_of_range", 6, 52), iv("at_port", 52, 53), iv("in_transit_laden", 53, None)]
+
+    assert len(find_berthings(stay)) == 1

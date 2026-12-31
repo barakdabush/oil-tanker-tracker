@@ -110,3 +110,77 @@ async def test_stored_halves_are_joined_once_and_the_old_rows_are_kept(houston):
     assert houston.fetchone() == (2,)
     houston.execute("SELECT rows_changed FROM data_repairs WHERE name = 'silent_stay_calls'")
     assert houston.fetchall() == [(1,)]
+
+
+def _old_call(db, arrival_h, departure_h, outcome="no_change", drafts=(FULL, FULL), event=None):
+    values = ", ".join("NULL" if d is None else str(d) for d in drafts)
+    db.execute(f"""
+        INSERT INTO port_calls (id, mmsi, port_id, arrival_time, berth_start, departure_time, draft_in, draft_out, outcome, cargo_event_id)
+        SELECT gen_random_uuid(), {SHIP}, 1, now() - interval '{arrival_h} hours', now() - interval '{arrival_h} hours',
+            now() - interval '{departure_h} hours', {values}, '{outcome}', {f"'{event}'" if event else 'NULL'}
+    """)
+
+
+def _old_event(db, departure_h):
+    db.execute(f"""
+        INSERT INTO cargo_events (id, mmsi, port_id, event_type, departure_time, estimated_volume_barrels)
+        VALUES ('00000000-0000-0000-0000-000000000001', {SHIP}, 1, 'loading', now() - interval '{departure_h} hours', 500000)
+    """)
+    return "00000000-0000-0000-0000-000000000001"
+
+
+async def test_a_stay_longer_than_the_read_window_is_not_stored_twice(houston):
+    _draft(houston, 36 * 24 + 1, EMPTY)
+    _draft(houston, 40, FULL)
+    _state(houston, "at_port", 36 * 24, 35 * 24)  # ended before the 21 days read ahead of the window
+    _state(houston, "out_of_range", 35 * 24, 32 * 24)
+    _state(houston, "at_port", 32 * 24, 39)  # one long stay, to keep the test short
+    _state(houston, "in_transit_laden", 39, None)
+    _old_call(houston, 36 * 24, 39, "loading", (EMPTY, FULL))
+
+    await CargoDetector().detect(datetime.now(timezone.utc) - timedelta(days=6))
+
+    houston.execute("SELECT count(*) FROM port_calls")
+    assert houston.fetchone() == (1,)
+
+
+async def test_cargo_of_the_old_detector_is_not_lost_without_drafts(houston):
+    _state(houston, "at_port", 100, 94)
+    _state(houston, "out_of_range", 94, 41)
+    _state(houston, "at_port", 41, 39)
+    _state(houston, "in_transit_laden", 39, None)
+    _old_call(houston, 100, 94, "loading", (None, None), _old_event(houston, 95))
+
+    await late_call_drafts.correct_split_calls()
+
+    houston.execute("SELECT count(*) FROM cargo_events")
+    assert houston.fetchone() == (1,)
+
+
+async def test_cargo_of_the_old_detector_is_not_counted_beside_the_new_one(houston):
+    _draft(houston, 100, EMPTY)
+    _draft(houston, 40, FULL)
+    _state(houston, "at_port", 100, 94)
+    _state(houston, "out_of_range", 94, 41)
+    _state(houston, "at_port", 41, 39)
+    _state(houston, "in_transit_laden", 39, None)
+    _old_call(houston, 100, 94, "no_draft", (EMPTY, None))
+    _old_event(houston, 60)  # fell in the silence
+
+    await late_call_drafts.correct_split_calls()
+
+    assert _stored(houston) == [("loading", EMPTY, FULL, "loading")]
+    houston.execute("SELECT count(*) FROM cargo_events")
+    assert houston.fetchone() == (1,)
+
+
+async def test_the_correction_adds_no_calls_that_were_never_stored(houston):
+    _state(houston, "at_port", 100, 94)
+    _state(houston, "in_transit_laden", 94, None)
+    _state(houston, "at_port", 60, 50)
+    _old_call(houston, 100, 94)  # the later stay was never stored
+
+    await late_call_drafts.correct_split_calls()
+
+    houston.execute("SELECT count(*) FROM port_calls")
+    assert houston.fetchone() == (1,)

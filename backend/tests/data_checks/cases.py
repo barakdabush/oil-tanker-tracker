@@ -71,10 +71,10 @@ UUID_1, UUID_2 = "'00000000-0000-0000-0000-000000000001'", "'00000000-0000-0000-
 _PORT = "INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Port', 1, 1)"
 _DAY = "(now() AT TIME ZONE 'UTC')::date"
 
-def _cargo(mmsi: int, hours_ago: int, before: float, after: float) -> str:
+def _cargo(mmsi: int, arrived_h: int, left_h: int) -> str:
     return (
-        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, departure_time, draft_arrival, draft_departure) "
-        f"VALUES (gen_random_uuid(), {mmsi}, 1, 'loading', now() - interval '{hours_ago} hours', {before}, {after})"
+        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, arrival_time, departure_time) VALUES "
+        f"(gen_random_uuid(), {mmsi}, 1, 'loading', now() - interval '{arrived_h} hours', now() - interval '{left_h} hours')"
     )
 
 
@@ -266,11 +266,11 @@ CASES: dict[str, Case] = {
     "port_cargo_counted_twice": Case(
         good=(
             *SHIPS, _PORT,
-            _cargo(211000001, 100, 8.6, 13.8),
-            _cargo(211000001, 40, 9.0, 13.8),  # Other drafts: another loading
-            _cargo(211000002, 300, 8.6, 13.8), _cargo(211000002, 40, 8.6, 13.8),  # Weeks apart: another voyage
+            _cargo(211000001, 100, 80),
+            _cargo(211000001, 40, 20),  # A shuttle: the same ship again, after the first visit
+            _cargo(211000002, 100, 80),
         ),
-        bad=(_cargo(211000003, 50, 8.5, 13.2), _cargo(211000003, 2, 8.5, 13.2)),
+        bad=(_cargo(211000003, 100, 40), _cargo(211000003, 60, 40)),
         found=1,
     ),
     "sanctions_flag_without_listing": Case(

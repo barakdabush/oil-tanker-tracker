@@ -46,11 +46,14 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
   **Not done yet:** barrels of ship-to-ship transfers still use the change of the draft only, so they read low.
 - **All stored calls and events were corrected** once (`data_repairs`: `late_call_drafts`), so the charts have no jump. The
   barrels of the last 5 days can still rise.
-- **Many berths are not heard.** A ship that falls silent at its berth and is heard there again within 4 days (within 2 km)
-  is still in the same call; while such a silence lasts, the call is not judged. Before, the silence made two calls and
-  the loading was lost. When only the last minutes of a stay are heard, the draft in is read before them, so that it is
-  not the draft the ship leaves with. Stored calls were corrected once (`data_repairs`: `silent_stay_calls`), the rows
-  before are in `data_repair_undo`. **Not done yet:** waiting times (`port_berthings`) still count such a stay twice.
+- **Many berths are not heard.** A ship that falls silent at its berth and is heard there again within 4 days is still in
+  the same call, and in the same berthing, if it was not heard more than 2 km away in between. While such a silence lasts,
+  the call is not judged. Before, the silence made two calls and the loading was lost. When only the last minutes of a stay
+  are heard, the draft in is read before them, so that it is not the draft the ship leaves with. Stored calls were
+  corrected once (`data_repairs`: `silent_stay_calls`), the rows before are in `data_repair_undo`.
+  **Limits:** a draft read before a long silence can be from before an unheard change elsewhere, or one the crew corrects
+  on arrival; the change then counts at this port. Cargo of the older detector without drafts is left as it is. Second
+  berthings already stored stay; wait averages leave them out, as their arrival is unknown.
 - **Every call is kept in `port_calls`** (`loading` / `unloading` / `no_change` / `no_draft`).
   Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
   the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the

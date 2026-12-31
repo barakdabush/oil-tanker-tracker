@@ -17,6 +17,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -25,6 +26,7 @@ from sqlalchemy import and_, or_, select, text
 from app.config import settings
 from app.database import async_session
 from app.models import CargoEvent, PortCall, STSEvent, Vessel, VesselStateHistory
+from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.port_call_changes import replace_calls
 from app.services.state_intervals import load_state_intervals
 from app.services.vessel_cargo import is_gas_carrier
@@ -60,6 +62,8 @@ DRAFT_IN_BEFORE = timedelta(hours=72)  # latest draft from 72h before arrival ..
 DRAFT_IN_AFTER = timedelta(hours=2)    # ... up to 2h after it, but not the draft she leaves with
 DRAFT_OUT_BEFORE = timedelta(hours=2)  # latest draft from 2h before departure ...
 DRAFT_OUT_AFTER = timedelta(hours=12)  # ... up to 12h after it
+# One writer of port calls at a time: the live detector, the one-time correction and the late drafts
+PORT_CALLS_LOCK = asyncio.Lock()
 # An event from the old distance-based detector this close to a call is the same call.
 LEGACY_MATCH = timedelta(hours=12)
 
@@ -91,6 +95,10 @@ def _draft_in_until(call: CallWindow) -> datetime:
     return min(call.arrival_time + DRAFT_IN_AFTER, max(call.arrival_time, call.departure_time - DRAFT_OUT_BEFORE))
 
 
+def _is_past_day(call: CallWindow) -> bool:
+    return call.departure_time.date() < (datetime.now(timezone.utc) - timedelta(days=1)).date()
+
+
 def cargo_moved(ship: Vessel, draft_before: float, draft_after: float) -> Optional[float]:
     """Barrels one ship loaded or discharged; None when her size is unknown."""
     return estimate_cargo_moved(
@@ -114,12 +122,20 @@ class CargoDetector:
                 logger.error(f"Cargo detection error: {type(e).__name__}: {e}")
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
-    async def detect(self, since: Optional[datetime] = None, judge_short_again: bool = False) -> dict[str, int]:
+    async def detect(self, since: Optional[datetime] = None, correcting: bool = False) -> dict[str, int]:
         """Record calls that departed since `since` (default: 6 days, or 60 on the first run).
 
-        A stored call that is now part of a longer one is replaced. ``judge_short_again``: also read the drafts
-        of stored short calls again, for the one-time correction.
+        A stored call that is now part of a longer one is replaced. ``correcting``: the one-time correction, which
+        also reads the drafts of stored short calls again, and adds no call where none is stored.
         """
+        async with PORT_CALLS_LOCK:
+            stats = await self._detect(since, correcting)
+        # The daily snapshots count only yesterday and today again, and a call recorded late can be older
+        if stats.get("past_days"):
+            await GlobalOilFeatureBuilder().recompute_cargo_history()
+        return stats
+
+    async def _detect(self, since: Optional[datetime], correcting: bool) -> dict[str, int]:
         started = time.time()
         now = datetime.now(timezone.utc)
         stats: dict[str, int] = defaultdict(int)
@@ -146,9 +162,7 @@ class CargoDetector:
 
         for i in range(0, len(mmsis), MMSI_CHUNK):
             async with async_session() as session:
-                await self._detect_chunk(
-                    session, list(mmsis[i : i + MMSI_CHUNK]), since, now, stats, judge_short_again
-                )
+                await self._detect_chunk(session, list(mmsis[i : i + MMSI_CHUNK]), since, now, stats, correcting)
                 await session.commit()
 
         logger.info(
@@ -160,7 +174,7 @@ class CargoDetector:
         return dict(stats)
 
     async def _detect_chunk(
-        self, session, mmsis: list[int], since: datetime, now: datetime, stats, judge_short_again: bool
+        self, session, mmsis: list[int], since: datetime, now: datetime, stats, correcting: bool
     ) -> None:
         intervals = await load_state_intervals(session, mmsis, since - CALL_CONTEXT)
         known = await self._known_calls(session, mmsis, since)
@@ -173,14 +187,20 @@ class CargoDetector:
                     continue
                 stored = [
                     row for row in known.get((mmsi, call.port_id), ())
-                    if call.arrival_time <= row.arrival_time <= call.departure_time
+                    if row.arrival_time <= call.departure_time and row.departure_time >= call.arrival_time
                 ]
                 if stored:
+                    # A stay longer than what was read starts, as far as we know, when its stored row does
+                    arrival = min(call.arrival_time, *(row.arrival_time for row in stored))
+                    berth_start = min(call.berth_start, *(row.berth_start for row in stored))
+                    call = replace(call, arrival_time=arrival, berth_start=berth_start)
                     grown = len(stored) > 1 or stored[0].departure_time < call.departure_time
                     short = _draft_in_until(call) < call.arrival_time + DRAFT_IN_AFTER
-                    if not (grown or (judge_short_again and short)):
+                    if not (grown or (correcting and short)):
                         continue
                     replaced[len(new_calls)] = stored
+                elif correcting:
+                    continue
                 new_calls.append((mmsi, call))
         if not new_calls:
             return
@@ -200,8 +220,12 @@ class CargoDetector:
                 event = None
                 if outcome in (LOADING, UNLOADING) and vessel is not None:
                     event = self._cargo_event(vessel, call, draft_in, draft_out, outcome)
-                if await replace_calls(session, replaced[idx], call, draft_in, draft_out, outcome, event):
+                unlinked = []
+                while event is not None and (match := self._match_legacy(legacy, mmsi, call)) is not None:
+                    unlinked.append(match.id)
+                if await replace_calls(session, replaced[idx], call, draft_in, draft_out, outcome, event, unlinked):
                     stats["replaced"] += 1
+                    stats["past_days"] += _is_past_day(call)
                 continue
 
             row = PortCall(
@@ -225,6 +249,7 @@ class CargoDetector:
                 await session.flush([event])
                 row.cargo_event_id = event.id
             session.add(row)
+            stats["past_days"] += row.cargo_event_id is not None and _is_past_day(call)
             stats["calls"] += 1
             stats[row.outcome] += 1
 

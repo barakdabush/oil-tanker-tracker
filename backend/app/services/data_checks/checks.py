@@ -343,13 +343,12 @@ CHECKS: tuple[DataCheck, ...] = (
     ),
     DataCheck(
         "port_cargo_counted_twice", HOURLY, WARNING,
-        "One ship has the same draft change stored twice at one port within 4 days, so its barrels count twice. A second "
-        "visit with exactly the same drafts is possible, but rare.",
+        "One ship has two cargoes at one port whose visits overlap in time, so the same visit counts twice.",
         """
-        SELECT x.mmsi, x.port_id, x.departure_time, y.departure_time AS other_departure, x.draft_arrival, x.draft_departure
-        FROM cargo_events x JOIN cargo_events y ON y.mmsi = x.mmsi AND y.port_id = x.port_id AND y.id <> x.id
-            AND y.draft_arrival = x.draft_arrival AND y.draft_departure = x.draft_departure
-            AND y.departure_time > x.departure_time AND y.departure_time <= x.departure_time + interval '4 days'
+        SELECT x.mmsi, x.port_id, x.arrival_time, x.departure_time, y.arrival_time AS other_arrival,
+            y.departure_time AS other_departure
+        FROM cargo_events x JOIN cargo_events y ON y.mmsi = x.mmsi AND y.port_id = x.port_id AND y.id > x.id
+            AND y.arrival_time <= x.departure_time AND y.departure_time >= x.arrival_time
         WHERE x.departure_time > now() - interval '30 days'
         """,
     ),

@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import async_session
 from app.models import CargoEvent, DataRepair, DataRepairUndo, PortCall, Vessel
-from app.services.cargo_detector import DRAFT_OUT_AFTER, CargoDetector, cargo_moved
+from app.services.cargo_detector import DRAFT_OUT_AFTER, PORT_CALLS_LOCK, CargoDetector, cargo_moved
 from app.services.draft_repair import drafts_are_repaired
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
 from app.services.ship_records import of_shown_ship
@@ -93,7 +93,7 @@ async def look_again(since: Optional[datetime] = None) -> int:
         where.append(PortCall.departure_time >= since)
     found, last = 0, None
     while True:
-        async with async_session() as session:
+        async with PORT_CALLS_LOCK, async_session() as session:
             await _limit_time(session)
             ids = await _next_ids(session, PortCall.id, last, *where)
             if not ids:
@@ -137,14 +137,12 @@ async def correct_split_calls() -> None:
             return
         shown = select(func.min(PortCall.departure_time)).where(of_shown_ship(PortCall.mmsi))
         first = (await session.execute(shown)).scalar()
-    stats = await CargoDetector().detect(first, judge_short_again=True) if first else {}
-    changed = stats.get("replaced", 0) + stats.get("calls", 0)
+    stats = await CargoDetector().detect(first, correcting=True) if first else {}
+    changed = stats.get("replaced", 0)
     async with async_session() as session:
         session.add(DataRepair(name=SPLIT_NAME, part=_FINISHED, rows_changed=changed))
         await session.commit()
     logger.info(f"Split port calls: {changed} calls changed")
-    if changed:
-        await GlobalOilFeatureBuilder().recompute_cargo_history()
 
 
 async def correct_history() -> bool:
