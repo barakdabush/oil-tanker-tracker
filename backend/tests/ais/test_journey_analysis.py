@@ -95,6 +95,7 @@ async def test_build_journey_tells_the_story(monkeypatch):
         journey_analysis, "draft_change", AsyncMock(side_effect=lambda _s, v, *_: 9.0 if v.mmsi == 1 else -10.0)
     )
     monkeypatch.setattr(journey_analysis, "find_stored_event", AsyncMock(return_value=None))
+    monkeypatch.setattr(journey_analysis, "add_passages", AsyncMock())
     monkeypatch.setattr(journey_analysis, "find_hull_sanction", AsyncMock(return_value=None))
     monkeypatch.setattr(journey_analysis, "load_hull", AsyncMock(side_effect=lambda _s, v: Hull((ShipId(v.mmsi, None),), v)))
     ports = MagicMock()

@@ -6,6 +6,7 @@ import { SanctionReason } from "../Sanction";
 import type { JourneyStep, VesselJourney } from "@/lib/types";
 import { JourneyDialog, journeyButtonStyle, OpenJourneyButton } from "./JourneyDialog";
 import { JourneyMeeting } from "./JourneyMeeting";
+import { JourneyPassageRow } from "./JourneyPassageRow";
 import { OtherIdentities } from "./OtherIdentities";
 import { formatHours, formatShortTime, hoursBetween, LOAD_COLORS, LOAD_LABELS, SILENCE_WORTH_SHOWING_HOURS } from "./journeyFormat";
 
@@ -22,6 +23,9 @@ function Step({ step, mmsi, onOpen }: { step: JourneyStep; mmsi: number; onOpen:
         {isStop && step.draft_out != null && ` · draft ${draftChanged ? `${step.draft_in} → ${step.draft_out}` : step.draft_out} m`}
         {!isStop && (step.silent_hours ?? 0) >= SILENCE_WORTH_SHOWING_HOURS && ` · no signal for ${formatHours(step.silent_hours ?? 0)}`}
       </div>
+      {step.passages?.map((passage) => (
+        <JourneyPassageRow key={`${passage.name}-${passage.time ?? passage.silent_from}`} passage={passage} />
+      ))}
       {step.encounters.map((meeting) => (
         <JourneyMeeting key={`${meeting.partner_mmsi}-${meeting.start_time}`} meeting={meeting} mmsi={mmsi} onOpen={onOpen} />
       ))}

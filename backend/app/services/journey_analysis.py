@@ -19,6 +19,7 @@ from app.services.ais_tracks import TRACK_COLUMNS, load_track
 from app.services.destination_resolver import load_ports_from_file
 from app.services.hormuz_now_ingestion import is_self_sts_pair
 from app.services.hull_identity import load_hull
+from app.services.journey_passages import add_passages
 from app.services.sanctions import find_hull_sanction
 from app.services.sts_evidence import draft_change
 from app.services.sts_meetings import find_stored_event
@@ -208,10 +209,13 @@ async def build_steps(
 async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dict:
     """The vessel's last ``days`` as alternating stops and sailing legs."""
     now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
     hull = await load_hull(session, vessel)
-    track = await load_track(session, hull.mmsis, now - timedelta(days=days), now)
+    track = await load_track(session, hull.mmsis, since, now)
     ports = await load_port_places(session)
     sanction = await find_hull_sanction(session, vessel, hull)
+    steps = await build_steps(session, vessel, track, ports, hull)
+    await add_passages(session, steps, track, hull.mmsis, since)
     return {
         "mmsi": vessel.mmsi,
         "name": vessel.name,
@@ -220,5 +224,5 @@ async def build_journey(session: AsyncSession, vessel: Vessel, days: int) -> dic
         "sanction": sanction,
         "days": days,
         "other_identities": [asdict(identity) for identity in hull.others],
-        "steps": await build_steps(session, vessel, track, ports, hull),
+        "steps": steps,
     }
