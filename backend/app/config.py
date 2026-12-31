@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     EIA_API_KEY: str = "your_eia_api_key_here"
 
     # AIS ingestion settings
+    # aisstream.io is deprecated and switched off; its key and coverage settings below apply only when on
+    AISSTREAM_ENABLED: bool = False
     AIS_WS_URL: str = "wss://stream.aisstream.io/v0/stream"
     # aisstream coverage: "zones" | "global" | "global_trial" (see app/services/ais_coverage.py)
     AIS_COVERAGE_MODE: str = "zones"
