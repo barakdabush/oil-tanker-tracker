@@ -90,6 +90,7 @@ def compute_sea_route(
     origin_lon: float,
     dest_lat: float,
     dest_lon: float,
+    avoid: tuple[str, ...] = (),
 ) -> SeaRouteResult:
     """Compute maritime sea-lane distance (nm) and simplified Leaflet ``[[lat, lon], ...]`` polyline."""
     direct_km = haversine_km(origin_lat, origin_lon, dest_lat, dest_lon)
@@ -110,6 +111,7 @@ def compute_sea_route(
             [origin_lon, origin_lat],
             [dest_lon, dest_lat],
             units="naut",
+            restrictions=["northwest", *avoid],
         )
         props = feature.get("properties") or {}
         geom = feature.get("geometry") or {}

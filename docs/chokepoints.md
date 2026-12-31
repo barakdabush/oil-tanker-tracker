@@ -84,6 +84,32 @@ waits where it was last heard. These places are only drawn, never stored.
 
 The satellite count of PortWatch has no ships or times, so it cannot be replayed.
 
+## On a ship's journey
+
+"Analyze journey" shows the counted passages of the ship. For each silence between two places at least 50 km apart
+it also takes the likely sea route, the same one the map draws, and lists the lines that route goes through, marked
+as estimates (`journey_passages.py`). These are in no count. A route that the ship could not have sailed in time, or
+that starts or ends at a line, gives nothing.
+
+"Another way also fits" means that a route that misses the strait could be sailed in the silent time at 16 knots, such
+as around Africa, which misses Suez and also Gibraltar. Other routes are only searched around Suez, Bab el-Mandeb,
+Panama, Malacca, Sunda and the Cape. Under the doubtful passages an "or" line names the straits that the other way
+goes through instead, such as the Cape. Straits on both ways are not repeated.
+
+### Checked against port visits
+
+Global Fishing Watch port visits of 132 tankers, April to December 2026: 2,472 voyages from one port to the next,
+each treated as one silence. Canal calls were hidden from the estimate and then compared with it.
+
+| | Voyages with the canal call | Shown | Shown without a canal call |
+|---|---|---|---|
+| Suez | 91 | 82 (90%) | 4 "Probably", 19 "Possibly" |
+| Panama | 20 | 18 (90%) | 0 "Probably", 4 "Possibly" |
+
+The 4 "Probably" at Suez had no other way that fits, so the call was probably missed there. Hormuz was shown on all
+32 voyages from one side to the other, and never otherwise. **Not proven:** Dover, Gibraltar, Malacca and the other
+open straits, and silences in the middle of a voyage.
+
 ## Two sources, never added
 
 - **Our own count**: now, with a direction. Only where receivers hear ships.

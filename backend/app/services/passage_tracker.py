@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
 from shapely.geometry import Point
 from shapely.prepared import prep
@@ -117,6 +117,22 @@ def _nearest_on(segment, position: ShipPosition, shrink: float) -> tuple[float, 
     share = max(0.0, min(1.0, (px * dx + py * dy) / (dx * dx + dy * dy)))
     lon, lat = x1 + share * (x2 - x1), y1 + share * (y2 - y1)
     return ((position.lon - lon) * shrink) ** 2 + (position.lat - lat) ** 2, lon, lat
+
+
+def lines_on_route(lines: Iterable[PassageLine], route: Sequence[tuple[float, float]]) -> list[tuple[int, bool]]:
+    """(chokepoint id, inward) of each line that a route of (lat, lon) points goes through, in route order.
+
+    A route that starts or ends at a line, or goes over it and back, does not count.
+    """
+    points = [ShipPosition(None, lat, lon) for lat, lon in route]
+    found = []
+    for line in map(_Line, lines):
+        steps = [line._crossed_line(a, b) for a, b in zip(points, points[1:])]
+        net = sum(steps)
+        if net and min(line.distance_km(points[0]), line.distance_km(points[-1])) >= CLEAR_OF_LINE_KM:
+            first = next(index for index, step in enumerate(steps) if step)
+            found.append((first, line.line.chokepoint_id, net > 0))
+    return [(chokepoint_id, inward) for _, chokepoint_id, inward in sorted(found)]
 
 
 class PassageTracker:
