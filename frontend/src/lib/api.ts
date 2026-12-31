@@ -10,6 +10,7 @@ import type {
   Chokepoint,
   ChokepointHistory,
   ChokepointReplay,
+  EstimatedRoutesResponse,
   ChokepointTraffic,
   DashboardStats,
   FlowDataPoint,
@@ -185,6 +186,19 @@ export const getChokepointHistory = (chokepointId: number, days = 90) =>
 /** Without a day: the last 24 hours. */
 export const getChokepointReplay = (chokepointId: number, day: string | null) =>
   fetchJSON<ChokepointReplay>(`/api/chokepoints/${chokepointId}/replay${day ? `?day=${encodeURIComponent(day)}` : ""}`);
+
+/** Likely sea routes while ships were not heard. It works out an answer and stores nothing. */
+export const getEstimatedRoutes = async (
+  legs: { from_lat: number; from_lon: number; to_lat: number; to_lon: number; hours: number }[]
+): Promise<EstimatedRoutesResponse> => {
+  const res = await fetch(`${getApiUrl()}/api/vessels/estimated-routes`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ legs }),
+  });
+  if (!res.ok) throw new Error(`API error ${res.status}: estimated routes`);
+  return res.json();
+};
 
 // ─── Analytics ──────────────────────────────────────────────────────────────
 
