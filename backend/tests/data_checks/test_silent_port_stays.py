@@ -1,5 +1,6 @@
 """Port calls of ships that are silent at the berth, on a real database."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -183,4 +184,51 @@ async def test_the_correction_adds_no_calls_that_were_never_stored(houston):
     await late_call_drafts.correct_split_calls()
 
     houston.execute("SELECT count(*) FROM port_calls")
+    assert houston.fetchone() == (1,)
+
+
+def _count(db, table):
+    db.execute(f"SELECT count(*) FROM {table}")
+    return db.fetchone()[0]
+
+
+async def test_two_detectors_at_once_store_one_cargo(houston, monkeypatch):
+    """The one-time correction and the live detector run in the same worker: both may see the same grown call."""
+    _draft(houston, 200, EMPTY)
+    _state(houston, "at_port", 200, 194)
+    _state(houston, "out_of_range", 194, None)
+    await _detect()
+    houston.execute("UPDATE vessel_state_history SET ended_at = now() - interval '105 hours' WHERE state = 'out_of_range'")
+    _draft(houston, 104, FULL)
+    _state(houston, "at_port", 105, 103)
+    _state(houston, "in_transit_laden", 103, None)
+
+    read_drafts = CargoDetector._call_drafts
+
+    async def slow_drafts(self, *args):
+        await asyncio.sleep(0.5)  # Both have read the stored calls before either writes
+        return await read_drafts(self, *args)
+
+    monkeypatch.setattr(CargoDetector, "_call_drafts", slow_drafts)
+    results = await asyncio.gather(_detect(), _detect(), return_exceptions=True)
+
+    assert [r for r in results if isinstance(r, Exception)] == []
+    assert (_count(houston, "port_calls"), _count(houston, "cargo_events")) == (1, 1)
+
+
+async def test_a_call_recorded_days_late_is_counted_on_its_stored_day(houston):
+    """A call held while the ship was silent is recorded 4 days after it left: that day is stored already."""
+    _draft(houston, 250, EMPTY)
+    _draft(houston, 190, FULL)
+    _state(houston, "at_port", 200, 194)
+    _state(houston, "out_of_range", 194, None)
+    day = "(now() - interval '194 hours') AT TIME ZONE 'UTC'"
+    houston.execute(f"INSERT INTO oil_market_snapshots (snapshot_date, cargo_events_24h, estimated_volume_barrels_24h) VALUES (({day})::date, 0, 0)")
+    houston.execute(  # An earlier event: the recount leaves the days up to the first event as they are
+        f"INSERT INTO cargo_events (id, mmsi, port_id, event_type, created_at) VALUES (gen_random_uuid(), {SHIP}, 1, 'loading', now() - interval '30 days')"
+    )
+
+    await _detect()
+
+    houston.execute(f"SELECT cargo_events_24h FROM oil_market_snapshots WHERE snapshot_date = ({day})::date")
     assert houston.fetchone() == (1,)

@@ -100,6 +100,11 @@ def _silent_at(spot: StateInterval, gap: list[StateInterval]) -> bool:
     )
 
 
+def _fell_silent(gap: list[StateInterval]) -> StateInterval:
+    """The first silence of a gap: it starts where the ship was last heard, which is where she lies."""
+    return next(iv for iv in gap if iv.state in SILENT_STATES)
+
+
 def _back_after_silence(left: StateInterval, back: StateInterval, gap: list[StateInterval]) -> bool:
     """Whether ``back`` is the same stay as ``left``: the ship only fell silent in between."""
     return (
@@ -187,7 +192,7 @@ def group_port_calls(intervals: Iterable[StateInterval], now: datetime) -> list[
             continue
         if next_stay is None and (
             break_time < MAX_BREAK
-            or (gap[-1].state in SILENT_STATES and now - iv.ended_at < MAX_SILENT_STAY and _silent_at(iv, gap))
+            or (gap[-1].state in SILENT_STATES and now - iv.ended_at < MAX_SILENT_STAY and _silent_at(_fell_silent(gap), gap))
         ):
             break  # cannot tell yet whether it left
 
