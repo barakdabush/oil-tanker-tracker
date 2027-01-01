@@ -5,6 +5,7 @@ database and run in test_checks_on_postgres.py. SQL is used so that a case reads
 """
 
 from dataclasses import dataclass
+from typing import Optional
 
 from app.services.data_checks.checks import (
     _DAILY_TABLES,
@@ -70,6 +71,54 @@ UUID_1, UUID_2 = "'00000000-0000-0000-0000-000000000001'", "'00000000-0000-0000-
 
 _PORT = "INSERT INTO ports (id, name, latitude, longitude) VALUES (1, 'Port', 1, 1)"
 _DAY = "(now() AT TIME ZONE 'UTC')::date"
+
+def _cargo(mmsi: int, arrived_h: int, left_h: int) -> str:
+    return (
+        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, arrival_time, departure_time) VALUES "
+        f"(gen_random_uuid(), {mmsi}, 1, 'loading', now() - interval '{arrived_h} hours', now() - interval '{left_h} hours')"
+    )
+
+
+_HOUR = "date_trunc('hour', now())"  # One time for every row of a case, so a call and its event can match
+
+
+def _event(key: int, mmsi: int, arrived_h: float, departed_h: float, before="8.6", after="13.8", kind="loading", barrels=700000) -> str:
+    """A cargo event with a fixed id (``key``), so that a port call can point at it."""
+    return (
+        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, arrival_time, departure_time, draft_arrival, "
+        "draft_departure, estimated_volume_barrels, created_at) VALUES "
+        f"('00000000-0000-0000-0000-{key:012d}', {mmsi}, 1, '{kind}', {_HOUR} - interval '{arrived_h} hours', "
+        f"{_HOUR} - interval '{departed_h} hours', {before}, {after}, {barrels}, {_HOUR} - interval '{departed_h} hours')"
+    )
+
+
+def _call(mmsi: int, arrived_h: float, departed_h: float, event: Optional[int] = None) -> str:
+    """A port call stored 20 days ago, at the times of its event when it has one."""
+    link = "NULL" if event is None else f"'00000000-0000-0000-0000-{event:012d}'"
+    return (
+        "INSERT INTO port_calls (id, mmsi, port_id, arrival_time, berth_start, departure_time, outcome, cargo_event_id, "
+        f"created_at) VALUES (gen_random_uuid(), {mmsi}, 1, {_HOUR} - interval '{arrived_h} hours', "
+        f"{_HOUR} - interval '{arrived_h} hours', {_HOUR} - interval '{departed_h} hours', 'loading', {link}, "
+        "now() - interval '20 days')"
+    )
+
+
+def _snapshot(days_ago: int, events: int, barrels: int) -> str:
+    return (
+        "INSERT INTO oil_market_snapshots (snapshot_date, cargo_events_24h, estimated_volume_barrels_24h) "
+        f"VALUES (current_date - {days_ago}, {events}, {barrels})"
+    )
+
+
+def _event_on_day(key: int, days_ago: int, barrels: int = 700000) -> str:
+    """A cargo event counted on a day ``days_ago``, at noon UTC."""
+    return (
+        "INSERT INTO cargo_events (id, mmsi, port_id, event_type, departure_time, estimated_volume_barrels, created_at) "
+        f"VALUES ('00000000-0000-0000-0000-{key:012d}', 211000001, 1, 'loading', "
+        f"(current_date - {days_ago})::timestamp AT TIME ZONE 'UTC' + interval '12 hours', {barrels}, "
+        f"(current_date - {days_ago})::timestamp AT TIME ZONE 'UTC' + interval '12 hours')"
+    )
+
 
 # Every source fresh. ``ago`` is a day old for dates, and an hour for times
 _FRESH_SOURCES = (
@@ -255,6 +304,62 @@ CASES: dict[str, Case] = {
             sts(211000002, 211000003, 20, draft_basis="'shared'", estimated_volume_barrels=5000),
         ),
         found=3,  # The shared one is listed once for each of its two ships
+    ),
+    "port_calls_overlap": Case(
+        good=(
+            *SHIPS, _PORT,
+            _call(211000001, 100, 90), _call(211000001, 80, 70),  # One after the other
+            _call(211000002, 95, 75),  # Another ship at the same time
+        ),
+        bad=(_call(211000003, 50, 40), _call(211000003, 45, 30)),
+        found=1,
+    ),
+    "cargo_event_without_port_call": Case(
+        good=(
+            *SHIPS, _PORT,
+            _event(1, 211000001, 30, 20), _call(211000001, 30, 20, event=1),
+            _event(2, 211000002, 600, 590),  # From the old detector, before port calls were stored
+        ),
+        bad=(_event(3, 211000003, 12, 2),),
+        found=1,
+    ),
+    "cargo_without_drafts": Case(
+        good=(
+            *SHIPS, _PORT,
+            _event(1, 211000001, 30, 20), _call(211000001, 30, 20, event=1),
+            _event(2, 211000002, 30, 20, before="14.0", after="9.0", kind="unloading"), _call(211000002, 30, 20, event=2),
+            _event(3, 211000003, 61, 59, before="NULL"), _call(211000003, 60, 50, event=3),  # Old detector: its own times
+        ),
+        bad=(
+            _event(4, 211000001, 90, 80, before="NULL"), _call(211000001, 90, 80, event=4),
+            _event(5, 211000002, 90, 80, before="13.8", after="8.6"), _call(211000002, 90, 80, event=5),  # Rose, not sank
+        ),
+        found=2,
+    ),
+    "cargo_larger_than_hull": Case(
+        good=(ship(211000001, dwt=100000), _PORT, _event(1, 211000001, 30, 20, barrels=700000)),
+        bad=(_event(2, 211000001, 90, 80, barrels=900000),),
+        found=1,
+    ),
+    "stored_days_cargo_not_recounted": Case(
+        good=(
+            *SHIPS, _PORT,
+            _event_on_day(1, 10),  # The first event: days before it are not judged
+            _event_on_day(2, 3), _snapshot(3, 1, 700000),
+            _snapshot(5, 0, 0),
+        ),
+        bad=(_event_on_day(3, 5, 500000),),  # Recorded late: its day still says 0
+        found=1,
+    ),
+    "port_cargo_counted_twice": Case(
+        good=(
+            *SHIPS, _PORT,
+            _cargo(211000001, 100, 80),
+            _cargo(211000001, 40, 20),  # A shuttle: the same ship again, after the first visit
+            _cargo(211000002, 100, 80),
+        ),
+        bad=(_cargo(211000003, 100, 40), _cargo(211000003, 60, 40)),
+        found=1,
     ),
     "sanctions_flag_without_listing": Case(
         good=(
