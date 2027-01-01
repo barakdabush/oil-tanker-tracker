@@ -14,12 +14,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import aliased
 
 from app.config import settings
-from app.models import Vessel
+from app.models import CargoEvent, Vessel
 from app.services.hormuz_now_ingestion import SYNTHETIC_MMSI_BASE
 from app.services.port_code_links import PORTS_WITHOUT_A_CODE
 from app.services.sanctions_lists import LISTINGS
-from app.services.ship_records import is_latest_record
-from app.utils.cargo import _HULL_DWT_CORRECTION, MAX_HULL_MISMATCH
+from app.services.ship_records import is_latest_record, of_shown_ship
+from app.utils.cargo import _HULL_DWT_CORRECTION, BARRELS_PER_M3, MAX_HULL_MISMATCH
 from app.utils.mmsi_mid import MAX_ASPECT_RATIO, MIN_ASPECT_RATIO
 from app.utils.geo import (
     EARTH_RADIUS_KM,
@@ -75,6 +75,8 @@ _FASTEST_FISHING_KN = 7  # Inland barges leave the status on 'fishing' by mistak
 _MIN_JUMP_KM = 25
 _MAX_SHIPS_FAR_INLAND = 5  # 3 on 27 December 2026: two barges without a river call sign, and one ship with an IMO number
 _MAX_RIVER_CALLSIGNS = 10  # 1 on 27 December 2026. A known weight keeps such a ship visible, and that weight can be wrong
+_LIGHTEST_OIL_T_PER_M3 = 0.74  # Light condensate: the most barrels a tonne of deadweight can hold
+_MOST_BARRELS_PER_DWT = round(BARRELS_PER_M3 / _LIGHTEST_OIL_T_PER_M3, 1)
 _MAX_SHIPS_JUMPING = 5  # A few per run are normal: GPS jamming, and ships coming back from it
 
 # estimate_dwt_from_dimensions() in SQL, for hulls it accepts
@@ -350,6 +352,76 @@ CHECKS: tuple[DataCheck, ...] = (
         FROM cargo_events x JOIN cargo_events y ON y.mmsi = x.mmsi AND y.port_id = x.port_id AND y.id > x.id
             AND y.arrival_time <= x.departure_time AND y.departure_time >= x.arrival_time
         WHERE x.departure_time > now() - interval '30 days'
+        """,
+    ),
+    DataCheck(
+        "port_calls_overlap", HOURLY, CRITICAL,
+        "One ship has two port calls at the same time, at one port or at two. A ship is in one place at a time, so the "
+        "stay is stored twice and its cargo may count twice.",
+        """
+        SELECT x.mmsi, x.port_id, x.arrival_time, x.departure_time, y.port_id AS other_port_id,
+               y.arrival_time AS other_arrival, y.departure_time AS other_departure
+        FROM port_calls x JOIN port_calls y ON y.mmsi = x.mmsi AND y.id > x.id
+            AND y.arrival_time < x.departure_time AND y.departure_time > x.arrival_time
+        WHERE x.departure_time > now() - interval '30 days'
+        """,
+    ),
+    DataCheck(
+        "cargo_event_without_port_call", HOURLY, WARNING,
+        "A cargo event of the last 30 days belongs to no port call, so it counts in the totals while no call explains "
+        "it. Only events of the old distance-based detector, from before port calls were stored, may stand alone.",
+        """
+        SELECT e.id, e.mmsi, e.port_id, e.event_type, e.departure_time, e.estimated_volume_barrels
+        FROM cargo_events e
+        WHERE e.departure_time > now() - interval '30 days'
+          AND e.departure_time > (SELECT min(created_at) + interval '1 day' FROM port_calls)
+          AND NOT EXISTS (SELECT 1 FROM port_calls p WHERE p.cargo_event_id = e.id)
+        """,
+    ),
+    DataCheck(
+        "cargo_without_drafts", HOURLY, CRITICAL,
+        "A loading or discharge stored from a port call lacks the draft before or after, or the drafts go the wrong way "
+        "(a loading must leave the ship deeper). Without both drafts there is no evidence of a cargo.",
+        """
+        SELECT e.id, e.mmsi, e.port_id, e.event_type, e.draft_arrival, e.draft_departure
+        FROM cargo_events e JOIN port_calls p ON p.cargo_event_id = e.id
+            AND p.arrival_time = e.arrival_time AND p.departure_time = e.departure_time
+        WHERE e.departure_time > now() - interval '30 days'
+          AND (e.draft_arrival IS NULL OR e.draft_departure IS NULL
+               OR (e.event_type = 'loading') <> (e.draft_departure > e.draft_arrival))
+        """,
+    ),
+    DataCheck(
+        "cargo_larger_than_hull", HOURLY, CRITICAL,
+        f"A cargo of the last 30 days is more barrels than the ship's deadweight could hold even as the lightest oil "
+        f"({_MOST_BARRELS_PER_DWT} barrels per tonne). Look at the drafts and at the deadweight.",
+        f"""
+        SELECT e.id, e.mmsi, v.dwt, round(e.estimated_volume_barrels) AS barrels,
+               round(v.dwt * {_MOST_BARRELS_PER_DWT}) AS most_the_hull_holds
+        FROM cargo_events e JOIN vessels v ON v.mmsi = e.mmsi
+        WHERE e.departure_time > now() - interval '30 days' AND v.dwt > 0
+          AND e.estimated_volume_barrels > v.dwt * {_MOST_BARRELS_PER_DWT}
+        """,
+    ),
+    DataCheck(
+        "stored_days_cargo_not_recounted", NIGHTLY, WARNING,
+        "A stored day of the last 60 days has other cargo totals than a fresh count of its cargo events, so the "
+        "history chart shows old numbers. A call recorded late, or replaced, must count its day again.",
+        f"""
+        WITH counted AS (
+            SELECT (created_at AT TIME ZONE 'UTC')::date AS day, count(*) AS events,
+                   coalesce(sum(estimated_volume_barrels), 0) AS barrels
+            FROM cargo_events
+            WHERE created_at >= current_date - 61 AND {_as_sql(of_shown_ship(CargoEvent.mmsi))}
+            GROUP BY 1
+        )
+        SELECT s.snapshot_date, s.cargo_events_24h AS stored_events, coalesce(c.events, 0) AS counted_events,
+               round(s.estimated_volume_barrels_24h) AS stored_barrels, round(coalesce(c.barrels, 0)) AS counted_barrels
+        FROM oil_market_snapshots s LEFT JOIN counted c ON c.day = s.snapshot_date
+        WHERE s.snapshot_date >= current_date - 60 AND s.snapshot_date < current_date - 1
+          AND s.snapshot_date > (SELECT min(created_at)::date FROM cargo_events)
+          AND (s.cargo_events_24h IS DISTINCT FROM coalesce(c.events, 0)
+               OR abs(coalesce(s.estimated_volume_barrels_24h, 0) - coalesce(c.barrels, 0)) > 1)
         """,
     ),
     DataCheck(

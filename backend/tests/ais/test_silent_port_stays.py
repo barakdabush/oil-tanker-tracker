@@ -66,3 +66,12 @@ def test_a_split_stay_is_one_berthing_too():
     stay = [iv("at_port", 0, 6), iv("out_of_range", 6, 52), iv("at_port", 52, 53), iv("in_transit_laden", 53, None)]
 
     assert len(find_berthings(stay)) == 1
+
+
+ENTRANCE = (27.80, -97.40)  # About 9 km from the berth, where the ship entered the port
+
+
+def test_a_call_is_held_where_the_ship_fell_silent_not_where_she_entered_the_port():
+    stay = [iv("at_port", 0, 6, ENTRANCE), iv("out_of_range", 6, None)]
+
+    assert _calls(stay, now_h=50) == []
