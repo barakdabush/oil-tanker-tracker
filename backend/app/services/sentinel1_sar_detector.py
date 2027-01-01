@@ -24,7 +24,7 @@ import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -1435,11 +1435,14 @@ async def _fetch_sar_png(
     speckle_window: int = 0,
     data_type: str = "sentinel-1-grd",
     evalscript: Optional[str] = None,
+    count_new_image: Optional[Callable[[], Awaitable[None]]] = None,
+    may_store: Callable[[bytes], bool] = lambda png: True,
 ) -> Optional[bytes]:
     """Fetch a Sentinel-1 (or Sentinel-2) RGBA PNG in EPSG:3857 with LRU caching & deduplication.
 
     ``data_type`` selects the Sentinel Hub collection: ``sentinel-1-grd`` (radar, default)
-    or ``sentinel-2-l2a`` (optical true colour, used by STS satellite verification).
+    or ``sentinel-2-l2a`` (optical true colour). ``count_new_image`` runs before each
+    request that spends quota, and can raise to stop it. An image that ``may_store`` refuses is not cached.
     """
     global _CDSE_PROCESS_BACKOFF_UNTIL
     cached = cache.get(cache_key)
@@ -1486,6 +1489,8 @@ async def _fetch_sar_png(
         if not token:
             fut.set_result(None)
             return None
+        if count_new_image is not None:
+            await count_new_image()
 
         acq_utc = (
             acquired_at.astimezone(timezone.utc)
@@ -1603,11 +1608,12 @@ async def _fetch_sar_png(
             fut.set_result(None)
             return None
 
-        cache[cache_key] = png_bytes
-        cache.move_to_end(cache_key)
-        while len(cache) > cache_max:
-            cache.popitem(last=False)
-        await asyncio.to_thread(_disk_cache_write, disk_path, png_bytes)
+        if may_store(png_bytes):
+            cache[cache_key] = png_bytes
+            cache.move_to_end(cache_key)
+            while len(cache) > cache_max:
+                cache.popitem(last=False)
+            await asyncio.to_thread(_disk_cache_write, disk_path, png_bytes)
 
         fut.set_result(png_bytes)
         return png_bytes

@@ -39,6 +39,8 @@ interface MapUIProps {
   measureEnabled: boolean;
   setMeasureEnabled: (s: boolean) => void;
   measurePointsCount: number;
+  satelliteOpen: boolean;
+  onToggleSatellite: () => void;
   replayMode: boolean;
   setReplayMode: (s: boolean) => void;
   showSpoofing: boolean;
@@ -469,6 +471,8 @@ export function MapLayerControls({
   measureEnabled,
   setMeasureEnabled,
   measurePointsCount,
+  satelliteOpen,
+  onToggleSatellite,
   replayMode,
   setReplayMode,
   showSpoofing,
@@ -499,6 +503,8 @@ export function MapLayerControls({
   | "measureEnabled"
   | "setMeasureEnabled"
   | "measurePointsCount"
+  | "satelliteOpen"
+  | "onToggleSatellite"
   | "replayMode"
   | "setReplayMode"
   | "showSpoofing"
@@ -632,6 +638,18 @@ export function MapLayerControls({
           <path d="m17.5 15.5 2-2" />
         </svg>
         <span>Measure{measurePointsCount > 0 ? ` (${measurePointsCount})` : ""}</span>
+      </button>
+      <button
+        type="button"
+        data-testid="satellite-compare-btn"
+        aria-pressed={satelliteOpen}
+        onClick={onToggleSatellite}
+        title="See a place from space, with our ships at the moment of the image"
+        className={`map-layer-btn${satelliteOpen ? " active-teal" : ""}`}
+      >
+        <span>📷</span>
+        <span className="label-desktop">Satellite image</span>
+        <span className="label-mobile">Image</span>
       </button>
       <button
         type="button"

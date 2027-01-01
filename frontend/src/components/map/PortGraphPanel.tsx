@@ -223,6 +223,7 @@ export function PortGraphPanel({
   overview,
   failed,
   onClose,
+  onShowSatellite,
   dockSize = "compact",
   onCycleDockSize,
 }: {
@@ -230,6 +231,7 @@ export function PortGraphPanel({
   overview: PortOverview | null;
   failed: boolean;
   onClose: () => void;
+  onShowSatellite: () => void;
   dockSize?: DockSize;
   onCycleDockSize?: () => void;
 }) {
@@ -253,6 +255,13 @@ export function PortGraphPanel({
           <Link href={`/ports?port_id=${port.id}`} style={{ fontSize: 11, color: "#38bdf8" }}>
             More →
           </Link>
+          <button
+            type="button"
+            onClick={onShowSatellite}
+            style={{ fontSize: 11, color: "#38bdf8", background: "none", border: 0, padding: 0, cursor: "pointer" }}
+          >
+            🛰️ Satellite images
+          </button>
         </div>
         <div className="detail-panel-actions">
           {onCycleDockSize && (
