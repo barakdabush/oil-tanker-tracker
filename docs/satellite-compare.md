@@ -39,6 +39,10 @@ echo; 2 of them met another ship by chance. Photos were not measured.
 
 ## Quota
 
-Searching is free. Making an image uses the Copernicus quota that the Hormuz ship detector needs too, so at most 40 new images
-are made per UTC day for all users together (the count starts again when the server restarts). Images are stored on disk, and
-opening a stored one is free.
+Searching is free. Making an image uses the Copernicus quota that the Hormuz ship detector needs too, so this page makes at most
+40 new images per UTC day and 1,000 per month, for all users together (`app/services/satellite_image_limit.py`, counted in
+`satellite_image_days`). Images are stored on disk, and opening a stored one is free. The older radar tiles, popups and
+ship-to-ship images are not in this limit.
+
+A blank image of a pass from the last 7 days is not stored, as Copernicus can list a pass before it has the image. We ask again
+after 6 hours at the earliest.

@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -37,6 +38,15 @@ class SatelliteScene(Base):
     error_message = Column(Text, nullable=True)
     processed_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=text("NOW()"))
+
+
+class SatelliteImageDay(Base):
+    """New images that the map asked Copernicus for on one UTC day (app/services/satellite_image_limit.py)."""
+
+    __tablename__ = "satellite_image_days"
+
+    day = Column(Date, primary_key=True)
+    new_images = Column(Integer, nullable=False)
 
 
 class SatelliteDetection(Base):

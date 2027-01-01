@@ -22,9 +22,9 @@ import math
 import os
 import time
 from collections import OrderedDict, deque
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -777,27 +777,6 @@ class SarImageryUnavailable(Exception):
     """Copernicus returned no usable tile for a pass (rate-limited); the pass should be retried later."""
 
 
-class DailyImageLimitReached(Exception):
-    """No more new pictures today, so that the detector keeps its share of the Copernicus quota."""
-
-
-class DailyImageLimit:
-    """Counts the new pictures of one UTC day. A restart starts a new count."""
-
-    def __init__(self, per_day: int) -> None:
-        self._per_day = per_day
-        self._day: Optional[date] = None
-        self._used = 0
-
-    def take(self) -> None:
-        today = datetime.now(timezone.utc).date()
-        if today != self._day:
-            self._day, self._used = today, 0
-        if self._used >= self._per_day:
-            raise DailyImageLimitReached()
-        self._used += 1
-
-
 def _process_api_paused() -> bool:
     """True while a 403 quota block or upstream error has paused Process API requests."""
     return _CDSE_PROCESS_BACKOFF_UNTIL > time.monotonic()
@@ -1456,12 +1435,14 @@ async def _fetch_sar_png(
     speckle_window: int = 0,
     data_type: str = "sentinel-1-grd",
     evalscript: Optional[str] = None,
-    daily_limit: Optional[DailyImageLimit] = None,
+    count_new_image: Optional[Callable[[], Awaitable[None]]] = None,
+    may_store: Callable[[bytes], bool] = lambda png: True,
 ) -> Optional[bytes]:
     """Fetch a Sentinel-1 (or Sentinel-2) RGBA PNG in EPSG:3857 with LRU caching & deduplication.
 
     ``data_type`` selects the Sentinel Hub collection: ``sentinel-1-grd`` (radar, default)
-    or ``sentinel-2-l2a`` (optical true colour). ``daily_limit`` counts only pictures not stored yet.
+    or ``sentinel-2-l2a`` (optical true colour). ``count_new_image`` runs before each
+    request that spends quota, and can raise to stop it. An image that ``may_store`` refuses is not cached.
     """
     global _CDSE_PROCESS_BACKOFF_UNTIL
     cached = cache.get(cache_key)
@@ -1499,9 +1480,6 @@ async def _fetch_sar_png(
     if existing is not None:
         return await asyncio.shield(existing)
 
-    if daily_limit is not None:
-        daily_limit.take()
-
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[Optional[bytes]] = loop.create_future()
     in_flight[flight_key] = fut
@@ -1511,6 +1489,8 @@ async def _fetch_sar_png(
         if not token:
             fut.set_result(None)
             return None
+        if count_new_image is not None:
+            await count_new_image()
 
         acq_utc = (
             acquired_at.astimezone(timezone.utc)
@@ -1628,11 +1608,12 @@ async def _fetch_sar_png(
             fut.set_result(None)
             return None
 
-        cache[cache_key] = png_bytes
-        cache.move_to_end(cache_key)
-        while len(cache) > cache_max:
-            cache.popitem(last=False)
-        await asyncio.to_thread(_disk_cache_write, disk_path, png_bytes)
+        if may_store(png_bytes):
+            cache[cache_key] = png_bytes
+            cache.move_to_end(cache_key)
+            while len(cache) > cache_max:
+                cache.popitem(last=False)
+            await asyncio.to_thread(_disk_cache_write, disk_path, png_bytes)
 
         fut.set_result(png_bytes)
         return png_bytes

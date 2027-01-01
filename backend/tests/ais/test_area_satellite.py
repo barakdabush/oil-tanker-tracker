@@ -1,5 +1,8 @@
 """Compare a spot with satellite pictures: where AIS puts each ship then, and which pictures may be made."""
 
+import struct
+import zlib
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +16,7 @@ from app.main import app
 from app.services import area_satellite as area
 from app.services import sentinel1_sar_detector as detector
 from app.services import sts_satellite
+from app.services.satellite_image_limit import ImageLimitReached
 
 AT = datetime(2026, 12, 29, 16, 55, tzinfo=timezone.utc)
 SPOT = {"lat": 35.87, "lon": 14.77}
@@ -53,7 +57,7 @@ async def _ships(rows):
 def _clean(monkeypatch, tmp_path):
     sts_satellite._PASSES_CACHE.clear()
     area._AREA_IMAGE_CACHE.clear()
-    monkeypatch.setattr(area, "_daily_limit", detector.DailyImageLimit(2))
+    area._blank_images.clear()
     monkeypatch.setattr(settings, "SAR_DISK_CACHE_DIR", str(tmp_path))
 
 
@@ -111,20 +115,74 @@ async def test_a_failed_search_is_not_shown_as_no_passes():
     assert image.status_code == 502
 
 
-@pytest.mark.asyncio
-async def test_new_images_have_a_daily_limit_and_stored_ones_are_free():
-    passes = [{**PASS, "product_id": f"S1D_{i}.SAFE"} for i in range(3)]
-    copernicus = AsyncMock(return_value=httpx.Response(200, content=b"png", request=httpx.Request("POST", "http://t")))
+def _png(pixel, size=3):
+    lines = (b"\x00" + bytes(pixel) * size) * size
+    chunks = [(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)), (b"IDAT", zlib.compress(lines)), (b"IEND", b"")]
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body)) for kind, body in chunks
+    )
 
+
+SEA, BLANK = _png((3, 9, 20, 235)), _png((0, 0, 0, 0))
+
+
+@contextmanager
+def _copernicus(passes, *images):
+    answers = [httpx.Response(200, content=i, request=httpx.Request("POST", "http://t")) for i in images]
     with (
         patch.object(sts_satellite, "search_passes", AsyncMock(return_value=passes)),
         patch.object(detector.Sentinel1SARDetector, "_get_cdse_token", AsyncMock(return_value="token")),
-        patch.object(httpx.AsyncClient, "post", copernicus),
+        patch.object(httpx.AsyncClient, "post", AsyncMock(side_effect=answers)) as post,
     ):
-        codes = [(await _get("image", {"product_id": f"S1D_{i}.SAFE"})).status_code for i in (0, 0, 1, 2, 0)]
-        unknown = await _get("image", {"product_id": "S1D_elsewhere.SAFE"})
-    assert codes == [200, 200, 200, 429, 200]
-    assert copernicus.await_count == 2
+        yield post
+
+
+async def _image(product_id):
+    return await _get("image", {"product_id": product_id})
+
+
+@pytest.mark.asyncio
+async def test_new_images_are_limited_and_stored_ones_are_free(monkeypatch):
+    count = AsyncMock(side_effect=[None, None, ImageLimitReached("No more this month.")])
+    monkeypatch.setattr(area, "count_new_image", count)
+    passes = [{**PASS, "product_id": f"S1D_{i}.SAFE"} for i in range(3)]
+    with _copernicus(passes, SEA, SEA) as post:
+        answers = [await _image(f"S1D_{i}.SAFE") for i in (0, 0, 1, 2)]
+        area._AREA_IMAGE_CACHE.clear()  # as after a restart
+        answers.append(await _image("S1D_0.SAFE"))
+        unknown = await _image("S1D_elsewhere.SAFE")
+    assert [a.status_code for a in answers] == [200, 200, 200, 429, 200]
+    assert answers[3].json()["detail"] == "No more this month."
+    assert post.await_count == 2 and count.await_count == 3
     assert unknown.status_code == 404
-    asked = copernicus.await_args.kwargs["json"]["input"]["bounds"]["bbox"]
+    asked = post.await_args.kwargs["json"]["input"]["bounds"]["bbox"]
     assert asked == pytest.approx(detector._bbox_4326_to_3857(area.snap_spot(**SPOT).bbox))
+
+
+@pytest.mark.asyncio
+async def test_a_blank_image_of_a_new_pass_is_replaced_by_the_real_one(monkeypatch):
+    monkeypatch.setattr(area, "count_new_image", AsyncMock())
+    new_pass = {**PASS, "acquired_at": datetime.now(timezone.utc) - timedelta(days=1)}
+    with _copernicus([new_pass], BLANK, SEA) as post:
+        first, again = await _image(PASS["product_id"]), await _image(PASS["product_id"])
+        assert first.content == again.content == BLANK
+        assert first.headers["cache-control"] == "no-store"
+        assert post.await_count == 1  # not asked again at once
+        area._blank_images = {key: (0.0, png) for key, (_, png) in area._blank_images.items()}  # 6 hours later
+        later = await _image(PASS["product_id"])
+    assert later.content == SEA and "max-age" in later.headers["cache-control"]
+
+
+@pytest.mark.asyncio
+async def test_a_blank_image_of_an_old_pass_is_stored(monkeypatch):
+    monkeypatch.setattr(area, "count_new_image", AsyncMock())
+    old_pass = {**PASS, "acquired_at": datetime.now(timezone.utc) - timedelta(days=20)}
+    with _copernicus([old_pass], BLANK) as post:
+        await _image(PASS["product_id"])
+        area._AREA_IMAGE_CACHE.clear()
+        assert (await _image(PASS["product_id"])).content == BLANK
+    assert post.await_count == 1
+
+
+def test_only_a_wholly_empty_image_is_blank():
+    assert area.is_blank(BLANK) and not area.is_blank(SEA)

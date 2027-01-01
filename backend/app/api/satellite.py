@@ -30,7 +30,6 @@ from app.schemas.satellite import (
 )
 from app.services.sentinel1_sar_detector import (
     TRANSPARENT_1X1_PNG,
-    DailyImageLimitReached,
     Sentinel1SARDetector,
     fetch_sar_chip_png,
     fetch_sar_overlay_png,
@@ -39,6 +38,7 @@ from app.services.sentinel1_sar_detector import (
     tile_intersects_bbox,
 )
 from app.services import area_satellite, sts_satellite
+from app.services.satellite_image_limit import ImageLimitReached
 from app.services.sts_meetings import load_joined_event
 
 router = APIRouter()
@@ -572,13 +572,15 @@ async def get_area_image(
         raise HTTPException(status_code=404, detail="No such satellite pass over this spot")
     try:
         png_bytes = await area_satellite.render_image(spot, chosen)
-    except DailyImageLimitReached as exc:
-        raise HTTPException(status_code=429, detail="No more new satellite images today (UTC)") from exc
+    except ImageLimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Copernicus could not make this image") from exc
     if not png_bytes:
         raise HTTPException(status_code=503, detail="Satellite image unavailable")
-    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    # The browser must not keep a blank image either: the real one may still come
+    keep = "no-store" if area_satellite.is_blank(png_bytes) else "public, max-age=86400"
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": keep})
 
 
 @router.get("/area/ships", response_model=AreaShipsResponse)

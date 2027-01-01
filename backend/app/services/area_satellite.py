@@ -3,6 +3,8 @@ and where AIS puts each tanker at the moment of that pass. Method: docs/satellit
 
 from __future__ import annotations
 
+import time
+import zlib
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, Optional
@@ -12,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Vessel, VesselPosition
 from app.schemas.satellite import AreaShip, AreaShipReport
-from app.services.sentinel1_sar_detector import DailyImageLimit, _fetch_sar_png
+from app.services.sentinel1_sar_detector import _fetch_sar_png
+from app.services.satellite_image_limit import count_new_image
 from app.services.sts_satellite import (
     AIS_MAX_GAP,
     MISSION_S2,
@@ -33,12 +36,13 @@ MAX_LATITUDE = 80.0
 REPORT_SEARCH_RADIUS_KM = 40.0
 # A ship at anchor swings around its anchor; further apart than this, it sailed between its two reports
 STILL_MAX_MOVE_KM = 0.3
-# New pictures share the Copernicus quota with the ship detector; stored ones are free
-MAX_NEW_IMAGES_PER_DAY = 40
+# Copernicus can list a pass before it has the image. Ask again after a while; an older pass stays blank
+BLANK_IS_FINAL_AFTER = timedelta(days=7)
+BLANK_RETRY_SECONDS = 6 * 3600.0
 
 _AREA_IMAGE_CACHE_MAX = 16
 _AREA_IMAGE_CACHE: OrderedDict[str, bytes] = OrderedDict()
-_daily_limit = DailyImageLimit(MAX_NEW_IMAGES_PER_DAY)
+_blank_images: dict[str, tuple[float, bytes]] = {}  # cache key: (when to ask again, the blank image)
 
 Report = tuple[datetime, float, float]
 
@@ -66,11 +70,37 @@ async def find_passes(spot: AreaSpot, now: Optional[datetime] = None) -> list[di
     return await cached_search_passes(key, spot.lat, spot.lon, end - timedelta(days=SEARCH_DAYS), end, ongoing=True)
 
 
+def is_blank(png: bytes) -> bool:
+    """True when every byte of every pixel is 0, so the satellite saw nothing here.
+
+    Each PNG line is a filter number and then the pixels. Every filter leaves zeros as they are.
+    """
+    packed, at = b"", 8  # after the PNG signature
+    while at < len(png):
+        length, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
+        if kind == b"IHDR" and png[at + 16:at + 21] != b"\x08\x06\x00\x00\x00":
+            return False  # not 8-bit RGBA, so zeros can mean something else
+        if kind == b"IDAT":
+            packed += png[at + 8:at + 8 + length]
+        at += length + 12
+    width = int.from_bytes(png[16:20], "big")
+    lines = bytearray(zlib.decompress(packed))
+    del lines[:: 1 + 4 * width]
+    return not any(lines)
+
+
 async def render_image(spot: AreaSpot, satellite_pass: dict) -> Optional[bytes]:
+    cache_key = f"area:{satellite_pass['product_id']}:{spot.lat}:{spot.lon}"
+    ask_again_at, blank_image = _blank_images.get(cache_key, (0.0, None))
+    if blank_image and time.monotonic() < ask_again_at:
+        return blank_image
+    _blank_images.pop(cache_key, None)
+
+    is_final = datetime.now(timezone.utc) - satellite_pass["acquired_at"] > BLANK_IS_FINAL_AFTER
     is_optical = satellite_pass["mission"] == MISSION_S2
-    return await _fetch_sar_png(
+    png = await _fetch_sar_png(
         cache=_AREA_IMAGE_CACHE,
-        cache_key=f"area:{satellite_pass['product_id']}:{spot.lat}:{spot.lon}",
+        cache_key=cache_key,
         cache_max=_AREA_IMAGE_CACHE_MAX,
         acquired_at=satellite_pass["acquired_at"],
         bbox=spot.bbox,
@@ -78,8 +108,12 @@ async def render_image(spot: AreaSpot, satellite_pass: dict) -> Optional[bytes]:
         height=AREA_IMAGE_PX,
         data_type="sentinel-2-l2a" if is_optical else "sentinel-1-grd",
         evalscript=SENTINEL2_TRUE_COLOR_EVALSCRIPT if is_optical else None,
-        daily_limit=_daily_limit,
+        count_new_image=count_new_image,
+        may_store=lambda image: is_final or not is_blank(image),
     )
+    if png and not is_final and is_blank(png):
+        _blank_images[cache_key] = (time.monotonic() + BLANK_RETRY_SECONDS, png)
+    return png
 
 
 def _as_report(report: Optional[Report]) -> Optional[AreaShipReport]:

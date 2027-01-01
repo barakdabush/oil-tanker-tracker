@@ -9,7 +9,6 @@ export interface Picture {
 const SAMPLE_PX = 64;
 
 const FAILED_TEXT: Record<number, string> = {
-  429: "No more new images today, to save our Copernicus quota. Images opened before still work.",
   503: "Copernicus cannot make this image now. Try again later.",
 };
 
@@ -31,6 +30,10 @@ async function measureSeenShare(blob: Blob): Promise<number> {
 export async function loadPicture(imageUrl: string, signal: AbortSignal): Promise<Loaded<Picture>> {
   try {
     const response = await fetch(imageUrl, { signal });
+    if (response.status === 429) {
+      const { detail } = await response.json();
+      return { status: "failed", reason: `${detail} This saves our Copernicus quota. Images opened before still work.` };
+    }
     if (!response.ok) {
       return { status: "failed", reason: FAILED_TEXT[response.status] ?? "Could not load this image." };
     }

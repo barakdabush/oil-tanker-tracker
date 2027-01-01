@@ -96,9 +96,9 @@ test('Missing data is never shown as an empty sea', async ({ page }) => {
 });
 
 test('The daily limit and a failed search are explained', async ({ page }) => {
-  await openMap(page, { image: { status: 429 } });
+  await openMap(page, { image: { status: 429, body: Buffer.from('{"detail":"No more new satellite images this month."}') } });
   await chooseSpot(page);
-  await expect(page.getByTestId('satellite-picture-note')).toContainText('No more new images today');
+  await expect(page.getByTestId('satellite-picture-note')).toContainText('images this month. This saves our Copernicus quota');
   await expect(page.locator('.satellite-ship-ring')).toHaveCount(2);
 
   await page.route('**/api/satellite/area/passes*', (route) => route.fulfill({ status: 500, json: {} }));
