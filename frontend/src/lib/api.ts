@@ -36,8 +36,8 @@ import type {
 
 import { getApiUrl } from "./config";
 
-async function fetchJSON<T>(path: string): Promise<T> {
-  const res = await fetch(`${getApiUrl()}${path}`, { cache: "no-store" });
+async function fetchJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`${getApiUrl()}${path}`, { cache: "no-store", signal });
   if (!res.ok) throw new Error(`API error ${res.status}: ${path}`);
   return res.json();
 }
@@ -269,6 +269,20 @@ export const getSTSSatellitePasses = (eventId: string, includeNearby = false) =>
 /** includeNearby must be set to render a pass from just outside the STS window. */
 export const getSTSSatelliteImageUrl = (eventId: string, productId: string, includeNearby = false) =>
   `${getApiUrl()}/api/satellite/sts/${encodeURIComponent(eventId)}/image?product_id=${encodeURIComponent(productId)}${includeNearby ? "&include_nearby=true" : ""}`;
+
+const areaQuery = (spot: { lat: number; lon: number }) => `lat=${spot.lat.toFixed(5)}&lon=${spot.lon.toFixed(5)}`;
+
+export const getAreaPasses = (spot: { lat: number; lon: number }, signal: AbortSignal) =>
+  fetchJSON<import("./types").AreaPassesResponse>(`/api/satellite/area/passes?${areaQuery(spot)}`, signal);
+
+export const getAreaShips = (spot: { lat: number; lon: number }, acquiredAt: string, signal: AbortSignal) =>
+  fetchJSON<{ ships: import("./types").AreaShip[] }>(
+    `/api/satellite/area/ships?${areaQuery(spot)}&acquired_at=${encodeURIComponent(acquiredAt)}`,
+    signal
+  );
+
+export const getAreaImageUrl = (spot: { lat: number; lon: number }, productId: string) =>
+  `${getApiUrl()}/api/satellite/area/image?${areaQuery(spot)}&product_id=${encodeURIComponent(productId)}`;
 
 export const getSatelliteSummary = (hours = 336) =>
   fetchJSON<import("./types").SatelliteSummary>(`/api/satellite/summary?hours=${hours}`);

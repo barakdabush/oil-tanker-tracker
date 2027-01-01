@@ -738,7 +738,7 @@ html, body {
 
   /* On a short screen it scrolls, instead of covering the last layer buttons (Replay) */
   .map-legend:not(.with-shapes, .in-replay) {
-    max-height: max(150px, calc(100% - 480px));
+    max-height: max(150px, calc(100% - 520px));
     overflow-y: auto;
   }
 

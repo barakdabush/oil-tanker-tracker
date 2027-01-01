@@ -101,3 +101,49 @@ class STSSatelliteResponse(BaseModel):
     imagery_available: bool
     imagery_unavailable_reason: Optional[str] = None
     catalog_error: Optional[str] = None
+
+
+class AreaPass(BaseModel):
+    product_id: str
+    mission: str  # "sentinel-1" (radar) or "sentinel-2" (optical)
+    satellite: str
+    acquired_at: datetime
+    cloud_cover: Optional[float] = None  # of the whole 100 km tile, not of this spot
+
+
+class AreaPassesResponse(BaseModel):
+    """Copernicus passes over one spot of the map, oldest first."""
+
+    lat: float
+    lon: float
+    bounds: tuple[float, float, float, float]  # south, west, north, east of every picture
+    searched_from: datetime
+    searched_until: datetime
+    passes: list[AreaPass] = []
+    imagery_available: bool
+    imagery_unavailable_reason: Optional[str] = None
+    catalog_error: Optional[str] = None
+
+
+class AreaShipReport(BaseModel):
+    time: datetime
+    lat: float
+    lon: float
+
+
+class AreaShip(BaseModel):
+    """Where AIS puts one tanker at the moment of a satellite picture."""
+
+    mmsi: int
+    name: Optional[str] = None
+    lat: float
+    lon: float
+    certainty: str  # still | moving | one_report (app/services/area_satellite.py)
+    minutes_to_nearest_report: float
+    before: Optional[AreaShipReport] = None
+    after: Optional[AreaShipReport] = None
+
+
+class AreaShipsResponse(BaseModel):
+    acquired_at: datetime
+    ships: list[AreaShip]

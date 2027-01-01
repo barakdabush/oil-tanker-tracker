@@ -40,6 +40,9 @@ import { MeasureLayer, MeasureHUD, type MeasurePoint } from "./map/MeasureLayer"
 import { SpoofingLayer } from "./map/SpoofingLayer";
 import { ReplayLayer, MapBoundsBridge, createReplayClockBridge, type MapBoundsAccessor } from "./map/ReplayLayer";
 import { ReplayControls } from "./map/ReplayControls";
+import { SatelliteCompareBar } from "./satellite-compare/SatelliteCompareBar";
+import { SatelliteCompareLayer } from "./satellite-compare/SatelliteCompareLayer";
+import { useSatelliteCompare } from "./satellite-compare/useSatelliteCompare";
 import {
   buildUtcStartIso,
   toUtcDateInputValue,
@@ -191,6 +194,14 @@ export default function MapView() {
   // Regional GNSS Spoofing / EW overlay state
   const [showSpoofing, setShowSpoofing] = useState(true);
   const [spoofingEvents, setSpoofingEvents] = useState<GNSSSpoofingEvent[]>([]);
+
+  const satelliteCompare = useSatelliteCompare();
+  const {
+    isOpen: satelliteOpen, isPicking: satellitePicking, close: closeSatellite,
+    startPicking: pickSatelliteSpot, openSpot: openSatelliteSpot,
+  } = satelliteCompare;
+  // The picture is of the past, so nothing that shows ships of now may lie on it
+  const showsPast = satelliteCompare.spot !== null;
 
   const replayClockRef = useRef(createReplayClockBridge());
   const mapBoundsRef = useRef<MapBoundsAccessor | null>(null);
@@ -761,6 +772,7 @@ export default function MapView() {
   const handleToggleReplayMode = useCallback(
     (enabled: boolean) => {
       if (enabled) {
+        closeSatellite();
         setReplayMode(true);
         setMeasureEnabled(false);
         setSelectedPort(null);
@@ -779,8 +791,28 @@ export default function MapView() {
         replayClockRef.current.activeCount = 0;
       }
     },
-    []
+    [closeSatellite]
   );
+
+  const clearMapForSatellite = useCallback(() => {
+    handleToggleReplayMode(false);
+    setMeasureEnabled(false);
+    setSelectedPort(null);
+    setSelectedVessel(null);
+    setSelectedStsEvent(null);
+    setStsHighlightedMmsis(null);
+    setActiveDetail(null);
+    setMobileLegendOpen(false);
+  }, [handleToggleReplayMode]);
+
+  const handleToggleSatellite = useCallback(() => {
+    if (satelliteOpen) {
+      closeSatellite();
+      return;
+    }
+    clearMapForSatellite();
+    pickSatelliteSpot();
+  }, [satelliteOpen, closeSatellite, clearMapForSatellite, pickSatelliteSpot]);
 
   const handleToggleHideSpoofed = useCallback(() => {
     setReplayHideSpoofed((prev) => {
@@ -884,6 +916,10 @@ export default function MapView() {
   }, []);
 
   const handleVesselClick = useCallback((v: Vessel) => {
+    if (satellitePicking && v.last_lat != null && v.last_lon != null) {
+      openSatelliteSpot(v.last_lat, v.last_lon);
+      return;
+    }
     if (measureEnabled && v.last_lat != null && v.last_lon != null) {
       handleAddMeasurePoint(v.last_lat, v.last_lon);
       return;
@@ -896,7 +932,7 @@ export default function MapView() {
     setMobileLegendOpen(false);
     fetchTrail(v, trailHours);
     fetchSchedule(v);
-  }, [fetchTrail, fetchSchedule, trailHours, measureEnabled, handleAddMeasurePoint]);
+  }, [fetchTrail, fetchSchedule, trailHours, measureEnabled, handleAddMeasurePoint, satellitePicking, openSatelliteSpot]);
 
   const handleSelectReplayVessel = useCallback(
     async (track: VesselReplayTrack, state: InterpolatedVesselState, atSec: number) => {
@@ -1090,6 +1126,7 @@ export default function MapView() {
               alsoSeenAs={alsoSeenAs}
               isSearching={isSearching}
               onSelectVessel={(v) => {
+                closeSatellite();
                 setSelectedStsEvent(null);
                 setStsHighlightedMmsis(null);
                 setSelectedVessel(v);
@@ -1137,7 +1174,12 @@ export default function MapView() {
             satelliteCount={satelliteDetections.length}
             satelliteDarkCount={satelliteDarkCount}
             measureEnabled={measureEnabled}
-            setMeasureEnabled={setMeasureEnabled}
+            setMeasureEnabled={(enabled) => {
+              if (enabled) closeSatellite();
+              setMeasureEnabled(enabled);
+            }}
+            satelliteOpen={satelliteOpen}
+            onToggleSatellite={handleToggleSatellite}
             measurePointsCount={measurePoints.length}
             replayMode={replayMode}
             setReplayMode={handleToggleReplayMode}
@@ -1173,8 +1215,8 @@ export default function MapView() {
             )}
             <PortLayer
               ports={ports}
-              showPorts={showPorts}
-              measureEnabled={measureEnabled}
+              showPorts={showPorts && !showsPast}
+              measureEnabled={measureEnabled || satellitePicking}
               onSelectPort={handleSelectPort}
             />
             {selectedPort && <PortFocus port={selectedPort} />}
@@ -1201,7 +1243,7 @@ export default function MapView() {
                 schedule={vesselSchedules[selectedVessel.mmsi]}
               />
             )}
-            {!solo && (
+            {!solo && !satelliteOpen && (
               <STSLayer
                 events={visibleStsEvents}
                 selectedStsEvent={selectedStsEvent}
@@ -1212,7 +1254,7 @@ export default function MapView() {
                 onContactAnalysisChange={setStsContactAnalysis}
               />
             )}
-            {showSatellite && !solo && (
+            {showSatellite && !solo && !satelliteOpen && (
               <SatelliteLayer
                 detections={satelliteDetections}
                 overlayUrl={sarImageryUnavailable ? null : sarOverlayUrl}
@@ -1222,13 +1264,13 @@ export default function MapView() {
                 onImageryError={handleSarImageryError}
               />
             )}
-            {showSpoofing && !solo && spoofingEvents.length > 0 && (
+            {showSpoofing && !solo && !satelliteOpen && spoofingEvents.length > 0 && (
               <SpoofingLayer
                 events={spoofingEvents}
                 onReplayEvent={handleReplaySpoofingEvent}
               />
             )}
-            {!replayMode && (
+            {!replayMode && !showsPast && (
               <VesselLayer
                 vessels={shownVessels}
                 selectedVessel={selectedVessel}
@@ -1256,6 +1298,7 @@ export default function MapView() {
                 onPlaybackEnd={handleReplayPlaybackEnd}
               />
             )}
+            <SatelliteCompareLayer compare={satelliteCompare} />
             <MeasureLayer
               enabled={measureEnabled}
               points={measurePoints}
@@ -1263,7 +1306,7 @@ export default function MapView() {
             />
           </MapContainer>
 
-          {showSatellite && satelliteScenes.length > 0 && !replayMode && (
+          {showSatellite && satelliteScenes.length > 0 && !replayMode && !satelliteOpen && (
             <SarPassBar
               scenes={satelliteScenes}
               selectedSceneId={selectedSceneId}
@@ -1277,7 +1320,8 @@ export default function MapView() {
             />
           )}
 
-          <MapLegend
+          <SatelliteCompareBar compare={satelliteCompare} />
+          {!showsPast && <MapLegend
             showChokepoints={showChokepoints}
             showSatellite={showSatellite}
             vesselStateCounts={vesselStateCounts}
@@ -1301,7 +1345,7 @@ export default function MapView() {
             setPathsDays={setPathsDays}
             pathsMaxVessels={pathsView?.maxVessels || paths?.max_vessels}
             pathsDetail={!!pathsView?.detail}
-          />
+          />}
 
           {replayMode ? (
             <ReplayControls
@@ -1391,6 +1435,10 @@ export default function MapView() {
               overview={portOverview}
               failed={portOverviewFailed}
               onClose={() => setSelectedPort(null)}
+              onShowSatellite={() => {
+                clearMapForSatellite();
+                openSatelliteSpot(selectedPort.latitude, selectedPort.longitude);
+              }}
               dockSize={dockSize}
               onCycleDockSize={cycleDockSize}
             />
