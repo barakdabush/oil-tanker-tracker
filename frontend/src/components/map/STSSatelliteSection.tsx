@@ -67,7 +67,7 @@ function copernicusBrowserUrl(p: STSSatellitePass): string {
   return `https://browser.dataspace.copernicus.eu/?${q.toString()}`;
 }
 
-const UNAVAILABLE_TEXT: Record<string, string> = {
+export const UNAVAILABLE_TEXT: Record<string, string> = {
   not_configured:
     "Image rendering needs Copernicus credentials (CDSE_CLIENT_ID / CDSE_CLIENT_SECRET) on the server.",
   upstream_unavailable: "Copernicus imagery service is temporarily unavailable. Try again in a minute.",

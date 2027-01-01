@@ -1,0 +1,144 @@
+.bar {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1002;
+  width: min(560px, calc(100% - 20px));
+  max-height: 55dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6);
+  color: #f1f5f9;
+  font-size: 12px;
+}
+
+.bar small {
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.head strong {
+  flex: 1;
+}
+
+.head button,
+.passRow button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.95);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.head button:hover,
+.passRow button:hover:enabled {
+  border-color: #38bdf8;
+}
+
+.passRow button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.passRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: center;
+}
+
+.passRow small {
+  display: block;
+}
+
+.timelineRow {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  align-items: center;
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.track {
+  position: relative;
+  height: 24px;
+  margin: 0 8px;
+  background: linear-gradient(#334155, #334155) center / 100% 2px no-repeat;
+}
+
+.track button {
+  position: absolute;
+  top: 0;
+  width: 16px;
+  height: 24px;
+  margin-left: -8px;
+  padding: 0;
+  border: 0;
+  background: radial-gradient(circle, #38bdf8 5px, transparent 5.5px);
+  cursor: pointer;
+}
+
+.track button[aria-pressed="true"] {
+  z-index: 1;
+  background: radial-gradient(circle, #ffffff 7px, transparent 7.5px);
+}
+
+.timelineDates {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 48px;
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.note {
+  color: #fbbf24;
+}
+
+.ships {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.ringLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ringLabel i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+}
+
+.help summary {
+  cursor: pointer;
+  color: #38bdf8;
+}
+
+.help p {
+  margin: 4px 0 0;
+  color: #cbd5e1;
+}

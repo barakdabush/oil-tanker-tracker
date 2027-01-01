@@ -18,6 +18,8 @@ from app.database import get_db
 from app.models.satellite import SatelliteDetection, SatelliteScene
 from app.schemas import STSEventResponse
 from app.schemas.satellite import (
+    AreaPassesResponse,
+    AreaShipsResponse,
     SatelliteDetectionListResponse,
     SatelliteDetectionResponse,
     SatelliteSceneResponse,
@@ -35,7 +37,8 @@ from app.services.sentinel1_sar_detector import (
     get_cdse_imagery_status,
     tile_intersects_bbox,
 )
-from app.services import sts_satellite
+from app.services import area_satellite, sts_satellite
+from app.services.satellite_image_limit import ImageLimitReached
 from app.services.sts_meetings import load_joined_event
 
 router = APIRouter()
@@ -518,3 +521,73 @@ async def get_sts_satellite_image(
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+# ─── Compare one spot of the map with satellite pictures ───────────────────────
+
+
+def _area_spot(
+    lat: float = Query(..., ge=-area_satellite.MAX_LATITUDE, le=area_satellite.MAX_LATITUDE),
+    lon: float = Query(..., ge=-179.9, le=179.9),
+) -> area_satellite.AreaSpot:
+    return area_satellite.snap_spot(lat, lon)
+
+
+@router.get("/area/passes", response_model=AreaPassesResponse)
+async def list_area_passes(spot: area_satellite.AreaSpot = Depends(_area_spot)):
+    """Radar and optical passes over one spot in the last 30 days. Spends no Copernicus quota."""
+    now = datetime.now(timezone.utc)
+    imagery_status = get_cdse_imagery_status()
+    west, south, east, north = spot.bbox
+    passes, catalog_error = [], None
+    try:
+        passes = await area_satellite.find_passes(spot, now)
+    except httpx.HTTPError as exc:
+        catalog_error = f"Copernicus catalogue unavailable ({type(exc).__name__})"
+    return AreaPassesResponse(
+        lat=spot.lat,
+        lon=spot.lon,
+        bounds=(south, west, north, east),
+        searched_from=now - timedelta(days=area_satellite.SEARCH_DAYS),
+        searched_until=now,
+        passes=passes,
+        imagery_available=bool(imagery_status["available"]),
+        imagery_unavailable_reason=imagery_status["reason"],
+        catalog_error=catalog_error,
+    )
+
+
+@router.get("/area/image")
+async def get_area_image(
+    product_id: str = Query(..., description="product_id from /area/passes"),
+    spot: area_satellite.AreaSpot = Depends(_area_spot),
+):
+    """PNG of one pass over the spot, exactly as large as ``bounds`` of /area/passes."""
+    try:
+        passes = await area_satellite.find_passes(spot)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Copernicus catalogue unavailable") from exc
+    chosen = next((p for p in passes if p["product_id"] == product_id), None)
+    if chosen is None:
+        raise HTTPException(status_code=404, detail="No such satellite pass over this spot")
+    try:
+        png_bytes = await area_satellite.render_image(spot, chosen)
+    except ImageLimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Copernicus could not make this image") from exc
+    if not png_bytes:
+        raise HTTPException(status_code=503, detail="Satellite image unavailable")
+    # The browser must not keep a blank image either: the real one may still come
+    keep = "no-store" if area_satellite.is_blank(png_bytes) else "public, max-age=86400"
+    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": keep})
+
+
+@router.get("/area/ships", response_model=AreaShipsResponse)
+async def list_area_ships(
+    acquired_at: datetime = Query(..., description="Moment of the satellite picture (UTC)"),
+    spot: area_satellite.AreaSpot = Depends(_area_spot),
+    db: AsyncSession = Depends(get_db),
+):
+    """Where AIS puts each tanker inside the picture at the moment it was taken."""
+    return AreaShipsResponse(acquired_at=acquired_at, ships=await area_satellite.ships_at(db, spot, acquired_at))

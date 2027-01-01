@@ -4,6 +4,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 
 ## Next
 
+- Map: compare satellite images of any place with our ships at that moment
 - Count tanker loadings that were lost when a ship was silent at berth
 - Map: show only the selected ship and its path, to follow one ship.
 - A ship's journey shows straits it probably passed while we couldn't hear it

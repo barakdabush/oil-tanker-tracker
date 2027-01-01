@@ -1564,3 +1564,45 @@ export interface CrudeExportCheck {
   share_possible_pct: number | null;
   ports: { name: string; ours_kbd: number }[];
 }
+
+// ─── Compare a spot of the map with satellite pictures ─────────────────────
+
+export interface AreaPass {
+  product_id: string;
+  mission: "sentinel-1" | "sentinel-2";
+  satellite: string;
+  acquired_at: string;
+  /** Of the whole 100 km tile, not of the chosen spot. */
+  cloud_cover: number | null;
+}
+
+export interface AreaPassesResponse {
+  lat: number;
+  lon: number;
+  /** South, west, north, east of every picture. */
+  bounds: [number, number, number, number];
+  searched_from: string;
+  searched_until: string;
+  passes: AreaPass[];
+  imagery_available: boolean;
+  imagery_unavailable_reason: string | null;
+  catalog_error: string | null;
+}
+
+export interface AreaShipReport {
+  time: string;
+  lat: number;
+  lon: number;
+}
+
+export interface AreaShip {
+  mmsi: number;
+  name: string | null;
+  lat: number;
+  lon: number;
+  /** still: reported at one place before and after. moving: near the line between the two reports. */
+  certainty: "still" | "moving" | "one_report";
+  minutes_to_nearest_report: number;
+  before: AreaShipReport | null;
+  after: AreaShipReport | null;
+}
