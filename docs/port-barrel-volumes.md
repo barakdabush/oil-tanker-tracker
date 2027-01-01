@@ -46,6 +46,22 @@ equals the cargo's weight. Oil is lighter than seawater, so that weight fills mo
   **Not done yet:** barrels of ship-to-ship transfers still use the change of the draft only, so they read low.
 - **All stored calls and events were corrected** once (`data_repairs`: `late_call_drafts`), so the charts have no jump. The
   barrels of the last 5 days can still rise.
+- **Many berths are not heard.** A ship that falls silent at its berth and is heard there again within 4 days is still in
+  the same call, and in the same berthing, if it was not heard more than 2 km away in between. While such a silence lasts,
+  the call is not judged. Before, the silence made two calls and the loading was lost. When only the last minutes of a stay
+  are heard, the draft in is read before them, so that it is not the draft the ship leaves with. Stored calls were
+  corrected once (`data_repairs`: `silent_stay_calls`), the rows before are in `data_repair_undo`.
+  **Limits:** a draft read before a long silence can be from before an unheard change elsewhere, or one the crew corrects
+  on arrival; the change then counts at this port. Cargo of the older detector without drafts is left as it is. Second
+  berthings already stored stay; wait averages leave them out, as their arrival is unknown.
+  A call is held from where the ship fell silent, not from where it entered the port.
+- **Guards.** Data checks: calls of one ship that overlap (at any port), cargo without a port call, cargo without both
+  drafts or with drafts the wrong way, cargo larger than the hull holds as the lightest oil, and stored days that differ
+  from a fresh count (`docs/data-checks.md`).
+- **Cargo is judged from drafts only.** A test of judging it without the draft (time at the berth, and what the berth
+  usually does) on 159 foreign crude tankers at Houston, Corpus Christi and Port Arthur, 28 Nov to 26 Dec 2026: the clues
+  called 7 stays a loading, and the drafts proved 2 of them had no change. 101 of 115 stays had drafts that prove the
+  outcome, so the clues would add 1 loading. No estimate from clues is shown.
 - **Every call is kept in `port_calls`** (`loading` / `unloading` / `no_change` / `no_draft`).
   Only real loads and discharges become `cargo_events`. Many readers (24 h counts, analytics,
   the classifier's cargo status) count every `cargo_events` row and treat `created_at` as the

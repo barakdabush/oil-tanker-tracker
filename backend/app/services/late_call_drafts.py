@@ -4,6 +4,8 @@
 - Once: all stored calls, and the barrels of all stored events, which left out the ballast water until then.
   It runs in small steps after a deploy. Old events are kept in `data_repair_undo`; new ones are the calls whose
   outcome was `no_change` or `no_draft` there.
+- Once: stored calls that a silence at the berth had split, or whose draft in was read too late. The rows before are
+  kept in `data_repair_undo` as `joined_port_calls` and `joined_cargo_events`.
 """
 
 from __future__ import annotations
@@ -13,16 +15,17 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import async_session
 from app.models import CargoEvent, DataRepair, DataRepairUndo, PortCall, Vessel
-from app.services.cargo_detector import DRAFT_OUT_AFTER, CargoDetector, cargo_moved
+from app.services.cargo_detector import DRAFT_OUT_AFTER, PORT_CALLS_LOCK, CargoDetector, cargo_moved
 from app.services.draft_repair import drafts_are_repaired
 from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
+from app.services.ship_records import of_shown_ship
 from app.utils.port_calls import (
     LATE_DRAFT, LOADING, NO_CHANGE, NO_DRAFT, UNLOADING, PortCall as CallWindow, classify_call_cargo,
 )
@@ -30,6 +33,7 @@ from app.utils.port_calls import (
 logger = logging.getLogger(__name__)
 
 NAME = "late_call_drafts"
+SPLIT_NAME = "silent_stay_calls"
 _FINISHED = "finished"
 _RUN_EVERY_S = 3600
 _STARTUP_DELAY_S = 6 * 60
@@ -89,7 +93,7 @@ async def look_again(since: Optional[datetime] = None) -> int:
         where.append(PortCall.departure_time >= since)
     found, last = 0, None
     while True:
-        async with async_session() as session:
+        async with PORT_CALLS_LOCK, async_session() as session:
             await _limit_time(session)
             ids = await _next_ids(session, PortCall.id, last, *where)
             if not ids:
@@ -126,6 +130,21 @@ async def _weigh_events_again() -> int:
         await asyncio.sleep(_PAUSE_S)
 
 
+async def correct_split_calls() -> None:
+    """Once, over all stored calls: join the halves of a stay that a silence had split, and read short calls again."""
+    async with async_session() as session:
+        if await session.get(DataRepair, (SPLIT_NAME, _FINISHED)):
+            return
+        shown = select(func.min(PortCall.departure_time)).where(of_shown_ship(PortCall.mmsi))
+        first = (await session.execute(shown)).scalar()
+    stats = await CargoDetector().detect(first, correcting=True) if first else {}
+    changed = stats.get("replaced", 0)
+    async with async_session() as session:
+        session.add(DataRepair(name=SPLIT_NAME, part=_FINISHED, rows_changed=changed))
+        await session.commit()
+    logger.info(f"Split port calls: {changed} calls changed")
+
+
 async def correct_history() -> bool:
     """Once. False: wait, as the drafts themselves are not repaired yet."""
     async with async_session() as session:
@@ -148,6 +167,7 @@ class LateCallDrafts:
         while True:
             try:
                 if await correct_history():
+                    await correct_split_calls()
                     found = await look_again(datetime.now(timezone.utc) - LATE_DRAFT - timedelta(days=1))
                     logger.info(f"Late drafts: {found} more port calls with cargo")
                     if found:
