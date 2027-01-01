@@ -17,6 +17,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -25,6 +26,8 @@ from sqlalchemy import and_, or_, select, text
 from app.config import settings
 from app.database import async_session
 from app.models import CargoEvent, PortCall, STSEvent, Vessel, VesselStateHistory
+from app.services.global_oil_feature_builder import GlobalOilFeatureBuilder
+from app.services.port_call_changes import replace_calls
 from app.services.state_intervals import load_state_intervals
 from app.services.vessel_cargo import is_gas_carrier
 from app.utils.cargo import estimate_cargo_moved, estimate_laden_barrels_from_dwt, is_draft_physically_valid
@@ -47,7 +50,8 @@ from app.utils.port_calls import (
 logger = logging.getLogger(__name__)
 
 RUN_INTERVAL_SECONDS = 10 * 60
-LIVE_LOOKBACK = timedelta(days=3)
+# More than MAX_SILENT_STAY, so that a call that waited for a silent ship is still recorded
+LIVE_LOOKBACK = timedelta(days=6)
 REBUILD_LOOKBACK = timedelta(days=60)
 # Intervals this far before the window are read so a long call's arrival is found.
 CALL_CONTEXT = timedelta(days=21)
@@ -55,9 +59,11 @@ MMSI_CHUNK = 300
 
 # Where to read the draft "in" and "out" of a call
 DRAFT_IN_BEFORE = timedelta(hours=72)  # latest draft from 72h before arrival ...
-DRAFT_IN_AFTER = timedelta(hours=2)    # ... up to 2h after it
+DRAFT_IN_AFTER = timedelta(hours=2)    # ... up to 2h after it, but not the draft she leaves with
 DRAFT_OUT_BEFORE = timedelta(hours=2)  # latest draft from 2h before departure ...
 DRAFT_OUT_AFTER = timedelta(hours=12)  # ... up to 12h after it
+# One writer of port calls at a time: the live detector, the one-time correction and the late drafts
+PORT_CALLS_LOCK = asyncio.Lock()
 # An event from the old distance-based detector this close to a call is the same call.
 LEGACY_MATCH = timedelta(hours=12)
 
@@ -84,6 +90,15 @@ _DRAFTS_SQL = text("""
 """)
 
 
+def _draft_in_until(call: CallWindow) -> datetime:
+    """A stay heard only for a short time ends within the hours after arrival, and the draft then is the new one."""
+    return min(call.arrival_time + DRAFT_IN_AFTER, max(call.arrival_time, call.departure_time - DRAFT_OUT_BEFORE))
+
+
+def _is_past_day(call: CallWindow) -> bool:
+    return call.departure_time.date() < (datetime.now(timezone.utc) - timedelta(days=1)).date()
+
+
 def cargo_moved(ship: Vessel, draft_before: float, draft_after: float) -> Optional[float]:
     """Barrels one ship loaded or discharged; None when her size is unknown."""
     return estimate_cargo_moved(
@@ -107,8 +122,20 @@ class CargoDetector:
                 logger.error(f"Cargo detection error: {type(e).__name__}: {e}")
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
 
-    async def detect(self, since: Optional[datetime] = None) -> dict[str, int]:
-        """Record calls that departed since `since` (default: 3 days, or 60 on the first run)."""
+    async def detect(self, since: Optional[datetime] = None, correcting: bool = False) -> dict[str, int]:
+        """Record calls that departed since `since` (default: 6 days, or 60 on the first run).
+
+        A stored call that is now part of a longer one is replaced. ``correcting``: the one-time correction, which
+        also reads the drafts of stored short calls again, and adds no call where none is stored.
+        """
+        async with PORT_CALLS_LOCK:
+            stats = await self._detect(since, correcting)
+        # The daily snapshots count only yesterday and today again, and a call recorded late can be older
+        if stats.get("past_days"):
+            await GlobalOilFeatureBuilder().recompute_cargo_history()
+        return stats
+
+    async def _detect(self, since: Optional[datetime], correcting: bool) -> dict[str, int]:
         started = time.time()
         now = datetime.now(timezone.utc)
         stats: dict[str, int] = defaultdict(int)
@@ -135,25 +162,46 @@ class CargoDetector:
 
         for i in range(0, len(mmsis), MMSI_CHUNK):
             async with async_session() as session:
-                await self._detect_chunk(session, list(mmsis[i : i + MMSI_CHUNK]), since, now, stats)
+                await self._detect_chunk(session, list(mmsis[i : i + MMSI_CHUNK]), since, now, stats, correcting)
                 await session.commit()
 
         logger.info(
             f"Cargo scan in {time.time() - started:.1f}s since {since:%Y-%m-%d %H:%M}: "
             f"{stats['calls']} new port calls ({stats['loading']} loading, {stats['unloading']} unloading, "
-            f"{stats['no_change']} no draft change, {stats['no_draft']} no draft, {stats['legacy']} matched old events)"
+            f"{stats['no_change']} no draft change, {stats['no_draft']} no draft, {stats['legacy']} matched old events, "
+            f"{stats['replaced']} stored calls replaced)"
         )
         return dict(stats)
 
-    async def _detect_chunk(self, session, mmsis: list[int], since: datetime, now: datetime, stats) -> None:
+    async def _detect_chunk(
+        self, session, mmsis: list[int], since: datetime, now: datetime, stats, correcting: bool
+    ) -> None:
         intervals = await load_state_intervals(session, mmsis, since - CALL_CONTEXT)
         known = await self._known_calls(session, mmsis, since)
 
         new_calls: list[tuple[int, CallWindow]] = []
+        replaced: dict[int, list[PortCall]] = {}  # By index in new_calls
         for mmsi, ivs in intervals.items():
             for call in group_port_calls(ivs, now):
-                if call.departure_time >= since and (mmsi, call.port_id, call.arrival_time) not in known:
-                    new_calls.append((mmsi, call))
+                if call.departure_time < since:
+                    continue
+                stored = [
+                    row for row in known.get((mmsi, call.port_id), ())
+                    if row.arrival_time <= call.departure_time and row.departure_time >= call.arrival_time
+                ]
+                if stored:
+                    # A stay longer than what was read starts, as far as we know, when its stored row does
+                    arrival = min(call.arrival_time, *(row.arrival_time for row in stored))
+                    berth_start = min(call.berth_start, *(row.berth_start for row in stored))
+                    call = replace(call, arrival_time=arrival, berth_start=berth_start)
+                    grown = len(stored) > 1 or stored[0].departure_time < call.departure_time
+                    short = _draft_in_until(call) < call.arrival_time + DRAFT_IN_AFTER
+                    if not (grown or (correcting and short)):
+                        continue
+                    replaced[len(new_calls)] = stored
+                elif correcting:
+                    continue
+                new_calls.append((mmsi, call))
         if not new_calls:
             return
 
@@ -168,6 +216,18 @@ class CargoDetector:
             vessel = vessels.get(mmsi)
             draft_in, draft_out = drafts.get(idx, (None, None))
             outcome = classify_call_cargo(draft_in, draft_out, settings.DRAFT_CHANGE_THRESHOLD_M)
+            if idx in replaced:
+                event = None
+                if outcome in (LOADING, UNLOADING) and vessel is not None:
+                    event = self._cargo_event(vessel, call, draft_in, draft_out, outcome)
+                unlinked = []
+                while event is not None and (match := self._match_legacy(legacy, mmsi, call)) is not None:
+                    unlinked.append(match.id)
+                if await replace_calls(session, replaced[idx], call, draft_in, draft_out, outcome, event, unlinked):
+                    stats["replaced"] += 1
+                    stats["past_days"] += _is_past_day(call)
+                continue
+
             row = PortCall(
                 mmsi=mmsi,
                 port_id=call.port_id,
@@ -189,16 +249,19 @@ class CargoDetector:
                 await session.flush([event])
                 row.cargo_event_id = event.id
             session.add(row)
+            stats["past_days"] += row.cargo_event_id is not None and _is_past_day(call)
             stats["calls"] += 1
             stats[row.outcome] += 1
 
-    async def _known_calls(self, session, mmsis: list[int], since: datetime) -> set[tuple]:
+    async def _known_calls(self, session, mmsis: list[int], since: datetime) -> dict[tuple, list[PortCall]]:
+        """``{(mmsi, port): stored calls}``."""
         rows = await session.execute(
-            select(PortCall.mmsi, PortCall.port_id, PortCall.arrival_time).where(
-                and_(PortCall.mmsi.in_(mmsis), PortCall.departure_time >= since - CALL_CONTEXT)
-            )
+            select(PortCall).where(and_(PortCall.mmsi.in_(mmsis), PortCall.departure_time >= since - CALL_CONTEXT))
         )
-        return {tuple(r) for r in rows.all()}
+        known: dict[tuple, list[PortCall]] = defaultdict(list)
+        for row in rows.scalars():
+            known[(row.mmsi, row.port_id)].append(row)
+        return known
 
     async def _call_drafts(
         self, session, calls: list[tuple[int, CallWindow]], ships: dict[int, Vessel]
@@ -209,7 +272,7 @@ class CargoDetector:
             "idx": list(range(len(calls))),
             "mmsi": [m for m, _ in calls],
             "in_lo": [c.arrival_time - DRAFT_IN_BEFORE for _, c in calls],
-            "in_hi": [c.arrival_time + DRAFT_IN_AFTER for _, c in calls],
+            "in_hi": [_draft_in_until(c) for _, c in calls],
             "out_lo": [c.departure_time - DRAFT_OUT_BEFORE for _, c in calls],
             "out_hi": [c.departure_time + DRAFT_OUT_AFTER for _, c in calls],
             "late_hi": late_until,
