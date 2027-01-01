@@ -5,6 +5,7 @@ One line per merged pull request, newest first: its purpose, in at most 15 words
 ## Next
 
 - Show only sanctioned ships on the map, and find the size filter more easily
+- Map: show only the selected ship and its path, to follow one ship.
 - A ship's journey shows straits it probably passed while we couldn't hear it
 - Show on the strait replay the ships that passed while they were silent
 - Stop using the deprecated aisstream feed and its false outage errors

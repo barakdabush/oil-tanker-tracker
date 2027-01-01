@@ -129,6 +129,8 @@ export default function MapView() {
         ? "error"
         : "loading";
   const [showTrails, setShowTrails] = useState(true);
+  // "Only this ship": the other ships and their paths leave the map
+  const [soloMmsi, setSoloMmsi] = useState<number | null>(null);
   const [showSatellite, setShowSatellite] = useState(true);
   const [satelliteScenes, setSatelliteScenes] = useState<SatelliteScene[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
@@ -221,13 +223,15 @@ export default function MapView() {
     if (!selectedVessel || portVessels.some((v) => v.mmsi === selectedVessel.mmsi)) return portVessels;
     return [...portVessels, selectedVessel];
   }, [selectedPort, portOverview, vessels, selectedVessel]);
+  const solo = soloMmsi !== null && selectedVessel?.mmsi === soloMmsi;
   // The selected ship and a highlighted STS pair are never filtered out
   const shownVessels = useMemo(() => {
+    if (solo && selectedVessel) return [selectedVessel];
     if (!shipFilter.isActive) return portOrAllVessels;
     return portOrAllVessels.filter(
       (v) => shipFilter.isShown(v) || v.mmsi === selectedVessel?.mmsi || stsHighlightedMmsis?.includes(v.mmsi)
     );
-  }, [portOrAllVessels, shipFilter, selectedVessel?.mmsi, stsHighlightedMmsis]);
+  }, [portOrAllVessels, shipFilter, selectedVessel, stsHighlightedMmsis, solo]);
 
   const selectedVesselRef = useRef(selectedVessel);
   const stsHighlightedMmsisRef = useRef(stsHighlightedMmsis);
@@ -1030,8 +1034,10 @@ export default function MapView() {
   }, [legendShips]);
   const isShownInReplay = useCallback(
     (track: VesselReplayTrack) =>
-      shipFilter.isShown(track) || track.mmsi === selectedVessel?.mmsi || track.mmsi === replayFocusMmsi,
-    [shipFilter, selectedVessel?.mmsi, replayFocusMmsi]
+      solo
+        ? track.mmsi === soloMmsi
+        : shipFilter.isShown(track) || track.mmsi === selectedVessel?.mmsi || track.mmsi === replayFocusMmsi,
+    [shipFilter, selectedVessel?.mmsi, replayFocusMmsi, solo, soloMmsi]
   );
   const shownShipCount = replayMode
     ? (replayData?.vessels ?? []).filter(isShownInReplay).length
@@ -1165,8 +1171,8 @@ export default function MapView() {
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />
             <CoverageLayer cells={coverage?.cells ?? []} show={showCoverage} />
-            {showOpenWaters && <OpenWatersLayer apiBase={API} />}
-            {showPaths && (
+            {showOpenWaters && !solo && <OpenWatersLayer apiBase={API} />}
+            {showPaths && !solo && (
               <PathsLayer data={paths} apiBase={API} days={pathsDays} onView={setPathsView} />
             )}
             <PortLayer
@@ -1199,16 +1205,18 @@ export default function MapView() {
                 schedule={vesselSchedules[selectedVessel.mmsi]}
               />
             )}
-            <STSLayer
-              events={visibleStsEvents}
-              selectedStsEvent={selectedStsEvent}
-              onSelectSts={handleSelectSts}
-              onLoadingChange={setStsLoading}
-              onHighlightVessels={setStsHighlightedMmsis}
-              onEnsureVessels={mergeVessels}
-              onContactAnalysisChange={setStsContactAnalysis}
-            />
-            {showSatellite && (
+            {!solo && (
+              <STSLayer
+                events={visibleStsEvents}
+                selectedStsEvent={selectedStsEvent}
+                onSelectSts={handleSelectSts}
+                onLoadingChange={setStsLoading}
+                onHighlightVessels={setStsHighlightedMmsis}
+                onEnsureVessels={mergeVessels}
+                onContactAnalysisChange={setStsContactAnalysis}
+              />
+            )}
+            {showSatellite && !solo && (
               <SatelliteLayer
                 detections={satelliteDetections}
                 overlayUrl={sarImageryUnavailable ? null : sarOverlayUrl}
@@ -1218,7 +1226,7 @@ export default function MapView() {
                 onImageryError={handleSarImageryError}
               />
             )}
-            {showSpoofing && spoofingEvents.length > 0 && (
+            {showSpoofing && !solo && spoofingEvents.length > 0 && (
               <SpoofingLayer
                 events={spoofingEvents}
                 onReplayEvent={handleReplaySpoofingEvent}
@@ -1281,7 +1289,7 @@ export default function MapView() {
             shipColour={shipColour}
             setShipColour={setShipColour}
             shipFilter={shipFilter}
-            hiddenShips={legendShips.length - shownShipCount}
+            hiddenShips={solo ? 0 : legendShips.length - shownShipCount}
             shipCount={shownShipCount}
             replayMode={replayMode}
             portsCount={ports.length}
@@ -1361,8 +1369,14 @@ export default function MapView() {
               loadingSchedule={loadingSchedule}
               showProjectedRoute={showProjectedRoute}
               setShowProjectedRoute={setShowProjectedRoute}
+              solo={solo}
+              onToggleSolo={() => {
+                setSoloMmsi(solo ? null : selectedVessel.mmsi);
+                if (!solo) setShowTrails(true);
+              }}
               onClose={() => {
                 setSelectedVessel(null);
+                setSoloMmsi(null);
                 setActiveDetail(selectedStsEvent ? "sts" : null);
               }}
               trailHours={trailHours}
