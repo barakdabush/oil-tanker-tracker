@@ -213,6 +213,7 @@ async def list_vessels(
         ge=0,
         description="Only show vessels seen within this many hours. Defaults to 6h for map browsing, 0 (no cutoff) for search or dark status.",
     ),
+    sanctioned_only: bool = Query(False, description="Only ships surely on the US or UK sanctions list"),
     lat_min: Optional[float] = Query(None, description="Viewport south bound"),
     lon_min: Optional[float] = Query(None, description="Viewport west bound"),
     lat_max: Optional[float] = Query(None, description="Viewport north bound"),
@@ -272,6 +273,12 @@ async def list_vessels(
             query = query.join(VesselSchedule, VesselSchedule.mmsi == Vessel.mmsi).where(
                 VesselSchedule.schedule_status.in_(statuses)
             )
+
+    # Filtered before the limit, so that no sanctioned ship falls off the page
+    if sanctioned_only:
+        candidates = await db.execute(query.with_only_columns(Vessel.mmsi, Vessel.imo, Vessel.name, Vessel.callsign))
+        matches = await find_sanctions(db, candidates.all())
+        query = query.where(Vessel.mmsi.in_([mmsi for mmsi, match in matches.items() if match.certain]))
 
     # Count total
     count_q = select(func.count()).select_from(query.subquery())

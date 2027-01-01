@@ -194,6 +194,23 @@ test("types and sizes can be hidden, but never the selected ship", async ({ page
   await expect.poll(shown).toEqual([1, 2]);
 });
 
+test("sanctioned only shows the sure matches, also ones past the ship limit, and combines with size", async ({ page }) => {
+  const sanctioned = { is_sanctioned: true };
+  const loaded = [ship(1, 0, { ...sanctioned, size_class: "VLCC" }), ship(2, 100)];
+  await openMap(page, loaded);
+  // Only the server's sanctioned list has ship 3, as when the ship limit cut it off
+  await page.route((url) => url.searchParams.get("sanctioned_only") === "true", (route) =>
+    route.fulfill({ json: { vessels: [loaded[0], ship(3, 200, sanctioned)], total: 2 } }),
+  );
+  const shown = () => page.evaluate(() => [...(window as any).__vesselMarkersMap.keys()].sort());
+  await page.getByTestId("ship-sanctioned-only").click();
+  await expect.poll(shown).toEqual([1, 3]);
+  await page.getByTestId("ship-size-VLCC").click();
+  await expect.poll(shown).toEqual([3]);
+  await page.getByTestId("ship-filter-reset").click();
+  await expect.poll(shown).toEqual([1, 2, 3]);
+});
+
 test("a newer live position does not hide a new status from the list", async ({ page }) => {
   const sockets: WebSocketRoute[] = [];
   await page.routeWebSocket(/\/api\/ws\/vessels/, (ws) => void sockets.push(ws));

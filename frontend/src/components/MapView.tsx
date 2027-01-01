@@ -1205,6 +1205,10 @@ export default function MapView() {
               <MapUpdater selectedVessel={selectedVessel} trailLatLngs={trailLatLngs} trailHours={trailHours} loadingTrail={loadingTrail} />
             )}
             {!replayMode && <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} />}
+            {/* The fetch above is capped, so it can miss sanctioned ships */}
+            {!replayMode && shipFilter.sanctionedOnly && (
+              <ViewportFetcher apiBase={API} onVesselsLoaded={mergeVessels} sanctionedOnly />
+            )}
             <BaseTiles />
 
             <ChokepointLayer chokepoints={dynamicChokepoints} zones={monitoredZones} showChokepoints={showChokepoints} />

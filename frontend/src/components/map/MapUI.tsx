@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { SatelliteScene, Vessel } from "@/lib/types";
 
-import { ShipColourSwitch, ShipShapeLegend } from "./ShipLegend";
+import { SanctionedOnlySwitch, ShipColourSwitch, ShipShapeLegend } from "./ShipLegend";
 import type { ShipKind } from "./shipTypes";
 import type { ShipColour } from "./useShipColour";
 import type { ShipFilter } from "./useShipFilter";
@@ -244,13 +244,14 @@ export function MapLegend({
             type="button"
             data-testid="ship-shapes-toggle"
             aria-expanded={shapesOpen}
-            title="What the shape, length and fill of a ship mean"
+            title="Filter by type or size, and what the shapes mean"
             onClick={() => setShapesOpen((open) => !open)}
           >
-            Shapes {shapesOpen ? "▾" : "▸"}
+            Filter {shapesOpen ? "▾" : "▸"}
           </button>
         )}
       </ShipColourSwitch>
+      <SanctionedOnlySwitch filter={shipFilter} />
       {shipColour === "status" && stateGroups.map((group) => {
         const count = group.keys.reduce((sum, k) => sum + (vesselStateCounts[k] || 0), 0);
         return (
